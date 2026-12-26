@@ -90,6 +90,8 @@ A transpiler alone cannot establish type correctness. Even a complete checker ca
 
 ## Sandbox boundaries
 
+See [sandbox profiles and placement](security.md#sandbox-profiles-and-placement) for workload requirements and remote worker limits.
+
 | Boundary | Starting design | What still needs enforcement |
 |---|---|---|
 | Guest language | Fresh QuickJS runtime per program. No ambient file, network, environment, module-loading or process APIs | VM limits and an interrupt callback bound ordinary work. Native engine bugs and blocking host calls require independent controls |
