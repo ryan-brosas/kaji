@@ -15,6 +15,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | Where do GDP Wired, Bend 2 and Prism Forge fit? | [Policy verification and Rust builds](verification.md) |
 | How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
 | What should each actor remember, share and retrieve within a prompt budget? | [Context engineering and memory](context.md) |
+| How do we trace, debug and replay work across machines? | [Observability and replay](observability.md) |
 | Who can authorize actions, delegate access and run code on another machine? | [Security and permissions](security.md) |
 | How can a package add tools, actors, skills and terminal panels? | [Plugins, extensions and skills](plugins.md) |
 | How do we replace a model, driver or workspace without changing its consumers? | [Component architecture](components.md) |
@@ -31,6 +32,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [Rust replay example](observability.md#try-the-offline-replay) steps through a remote workflow, a phone approval and a local write receipt.
 - [Security decision model](security.md#run-the-decision-model) exercises scoped permissions, one-use approval races and revocation before dispatch.
 - [Rust plugin example](plugins.md#try-the-trace-inspector) binds a user-only skill, trace tool, actor template and evidence panel in one package.
 - [Interactive Rust terminal preview](tui.md#try-the-terminal-preview) exercises actor drafts, a blocked review and competing decisions from the phone and terminal.

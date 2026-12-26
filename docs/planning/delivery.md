@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## Observability milestones
+
+Use the [replay release evidence](observability.md#release-evidence) throughout delivery. Ship cursor-based inspection with the journal, record scripted regressions before live tools and verify remote receipt reconciliation before enabling cross-machine retries.
+
 ## Security milestones
 
 Apply the [security release gates](security.md#release-gates) across milestones. Require scoped admission for the first read, verified isolation before untrusted execution, durable approval consumption before writes and lease reconciliation before remote handoff.
