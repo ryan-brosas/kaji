@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## Git workspace milestones
+
+Follow the [workspace delivery gates](workspaces.md#delivery-gates). Verify isolated edits, candidate integration and preservation of user changes before remote publication. Evaluate Herdr terminal attachment separately from Git ownership.
+
 ## Remote execution milestones
 
 Follow the [environment delivery gates](environments.md#delivery-gates). Validate a scoped workspace adapter, then an operator-owned VPS, before adding managed infrastructure. Require a provider inventory and teardown drill before scaling disposable workers.

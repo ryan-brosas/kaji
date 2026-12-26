@@ -8,6 +8,8 @@ See the [code mode reuse map](code-mode.md#reuse-map) for guest and MCP fixtures
 
 The [provider reuse map](providers.md#reuse-map) identifies Pi AI, the Pi agent loop, DSH adapters, credential handling and account scheduling fixtures.
 
+See [Herdr Core and Git worktrees](workspaces.md#where-herdr-fits) for the optional terminal protocol adapter and separate Herdr Rust worktree implementation. Both roots use Apache-2.0. Check applicable notices and mark modified files before distributing adapted source.
+
 ## First imports to evaluate
 
 | Pinned source | Concrete choice | What would disqualify it |

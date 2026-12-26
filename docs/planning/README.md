@@ -16,6 +16,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
 | What should each actor remember, share and retrieve within a prompt budget? | [Context engineering and memory](context.md) |
 | How do we benchmark agents, tools and workflows and catch regressions? | [Testing and evals](evals.md) |
+| How do agents edit in parallel and integrate changes across machines? | [Git, worktrees and patches](workspaces.md) |
 | How do we connect a VPS, provision disposable workers and verify cleanup? | [Remote execution and environments](environments.md) |
 | How do the CLI, TUI, mobile Hub and workers communicate? | [Daemon and protocols](daemon.md) |
 | Where do sessions, events, artifacts and agent state live across machines? | [Storage and persistence](storage.md) |
@@ -36,6 +37,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [Git workspace exercise](workspaces.md#run-the-git-exercise) tests parallel proposals, conflict isolation, patch transfer and stale ref updates.
 - [Rust environment lifecycle](environments.md#run-the-lifecycle-exercise) tests lost provisioning replies, placement, expiry, ownership and deletion confirmation.
 - [Rust protocol exercise](daemon.md#try-the-protocol) tests JSONL framing, repeated commands, reconnects and worker receipts.
 - [SQLite crash fixture](storage.md#run-the-crash-fixture) tests atomic commits, lost replies, stale owners and replica recovery.

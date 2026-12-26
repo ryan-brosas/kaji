@@ -1,6 +1,6 @@
 # Continue one Kaji session across machines
 
-Design proposal · [Hub](hub.md) · [Component model](components.md) · [Local acceptance fixture](examples/handoff_test.py) · [Storage and sync](storage.md)
+Design proposal · [Hub](hub.md) · [Component model](components.md) · [Local acceptance fixture](examples/handoff_test.py) · [Storage and sync](storage.md) · [Git workspaces](workspaces.md)
 
 **Keep the conversation on a durable host. Move the workspace as often as needed.** The phone follows a session ID. It should never need to know which box holds the current checkout.
 
