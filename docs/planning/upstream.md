@@ -2,6 +2,8 @@
 
 These are inspected references and proposed imports. This branch adds documentation only. Prefer a maintained dependency or protocol when it preserves upstream fixes. Copy a small self-contained module with its tests when importing the parent would pull in a second host. For TypeScript coupled to its host, port the behavior and fixtures into Rust. Keep upstream-specific code behind a Kaji component.
 
+The [context reuse map](context.md#reuse-from-pi-and-fabric) identifies Pi and Fabric source paths, test fixtures and the proposed Rust equivalents for compaction and recall.
+
 ## First imports to evaluate
 
 | Pinned source | Concrete choice | What would disqualify it |

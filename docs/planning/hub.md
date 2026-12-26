@@ -19,6 +19,8 @@ Start with a responsive web app that can be installed as a PWA. One client cover
 
 The initial mobile experience prioritizes decisions, delegation and evidence over terminal emulation. Notifications carry opaque links and generic status. Never approve from a lock-screen action. Cache the static app shell only. When offline, show the last sync time and disable effectful controls. Reconnect before submitting an approval.
 
+Use the [context inspector](context.md#inspect-and-correct-memory) to preview shared extracts, inspect prompt costs and correct stale evidence from a phone.
+
 ## Topology
 
 ```mermaid

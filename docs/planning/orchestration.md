@@ -73,6 +73,8 @@ The actor supervisor owns an actor ID, session ID, parent or root relationship, 
 
 The lead is a participant. It can plan, negotiate and summarize. Runtime correctness must survive its absence. If the lead stops, already approved deterministic checks may finish. Further discretionary changes wait for an authorized replacement. Transfer the lead role using a team revision check, preserve the audit history and rebuild its view from shared facts. A new lead gets no automatic access to the old lead's private session.
 
+See [delegation and memory](context.md#what-crosses-a-delegation-boundary) for child seeds, selective sharing and the result returned to the parent.
+
 ## Teams and authority
 
 | Role in the example | Allowed by default for this team | Requires separate authority |

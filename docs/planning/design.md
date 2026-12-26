@@ -81,6 +81,8 @@ The trusted host always enforces identity, grant ceilings, deadlines, revocation
 
 The first proof of composition is swapping both the model and workspace in tests with zero conditionals in the driver. The second is removing the team bundle and seeing its actions, guidance and UI disappear together.
 
+See [context engineering and memory](context.md) for the per-turn budget, evidence selection and compaction rules.
+
 ## One conversation, two execution paths
 
 A session has a single writer. A prompt creates a turn, the context builder selects a branch, and the provider streams deltas. Buffer tool arguments by call ID. Dispatch only after a complete, successful model message. Truncation or malformed arguments produce a repairable error with zero effects. Persist each call and matching result before the next model request. Drain steering at the next safe boundary. Follow-ups wait until the loop would otherwise finish. Cancellation propagates immediately to provider, guest, subprocess tree and attached children.

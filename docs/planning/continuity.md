@@ -45,6 +45,8 @@ Use a versioned export per stateful component, for example a stable component ID
 
 **Continuity test.** Before switching, reconstruct the next model-visible request in a dry run. Compare the ordered messages, call/result pairing, active leaf, pending user input and prompt versions to the source. Report allowed differences such as workspace description and tool availability. If the destination lacks a required model, context capacity, attachment or provider continuation feature, pause and offer an explicit rebase onto a compatible model. Hidden model state, cache hits and identical future wording cannot be guaranteed.
 
+The [context builder](context.md#building-one-model-request) records why each range entered the request. Restore its source references and recheck current grants before rendering on the destination.
+
 ### Safe points
 
 - Let an in-flight model message finish or mark the attempt interrupted. Never execute partial streamed arguments. Preserve provider usage and reconcile billing uncertainty before retrying.
