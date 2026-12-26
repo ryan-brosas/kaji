@@ -6,7 +6,7 @@ These documents describe proposed behavior. The [repository README](../../README
 
 ## Current focus
 
-Start with [the local harness milestones](delivery.md#local-harness-priorities). Read [the agent loop](providers.md), [tool execution](code-mode.md), [context](context.md) and [session storage](storage.md) together. The CLI and headless API should run one shared Rust driver.
+Start with [the core harness walkthrough](harness.md) and [the local harness milestones](delivery.md#local-harness-priorities). Read [the agent loop](providers.md), [tool execution](code-mode.md), [context](context.md) and [session storage](storage.md) together. The CLI and headless API should run one shared Rust driver.
 
 The remote worker, mobile Hub, external client and fleet plans below are optional integrations. Keep their dependencies out of the local execution path.
 
@@ -49,6 +49,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.
 - [Credential grant exercise](credentials.md#offline-exercise) checks scope, expiry, cancellation and handoff.
 - [Profile sync exercise](profile-sync.md#offline-exercise) checks ownership, local edits, shared skills and worker replacement.
 - [MCP stdio exercise](gateway.md#try-the-stdio-exercise) checks tool discovery, scoped reads and workflow retries against a synthetic server.

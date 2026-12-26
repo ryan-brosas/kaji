@@ -1,6 +1,6 @@
 # Context engineering and memory for Kaji
 
-Design proposal · [Planning index](README.md) · [Orchestration](orchestration.md) · [Session continuity](continuity.md) · [Rust experiment](examples/context.rs) · [Cross-environment mesh](mesh.md)
+Design proposal · [Planning index](README.md) · [Orchestration](orchestration.md) · [Session continuity](continuity.md) · [Rust experiment](examples/context.rs) · [Cross-environment mesh](mesh.md) · [Core harness](harness.md)
 
 **Give each actor the smallest set of evidence it needs to make its next decision.** Keep the original evidence addressable. A ten-person team should not force a tenfold increase in every member's prompt.
 
