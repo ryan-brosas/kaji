@@ -6,6 +6,8 @@ The [context reuse map](context.md#reuse-from-pi-and-fabric) identifies Pi and F
 
 See the [code mode reuse map](code-mode.md#reuse-map) for guest and MCP fixtures and [policy verification](verification.md) for GDP Wired, Bend and Forge.
 
+The [provider reuse map](providers.md#reuse-map) identifies Pi AI, the Pi agent loop, DSH adapters, credential handling and account scheduling fixtures.
+
 ## First imports to evaluate
 
 | Pinned source | Concrete choice | What would disqualify it |

@@ -21,6 +21,8 @@ The initial mobile experience prioritizes decisions, delegation and evidence ove
 
 Use the [context inspector](context.md#inspect-and-correct-memory) to preview shared extracts, inspect prompt costs and correct stale evidence from a phone.
 
+The [model picker and attempt timeline](providers.md#switch-models-without-losing-the-session) show the active route, affected actor, retry countdown and proposed changes to cost or data destination.
+
 ## Topology
 
 ```mermaid

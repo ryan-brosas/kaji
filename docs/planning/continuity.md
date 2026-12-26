@@ -47,6 +47,8 @@ Use a versioned export per stateful component, for example a stable component ID
 
 The [context builder](context.md#building-one-model-request) records why each range entered the request. Restore its source references and recheck current grants before rendering on the destination.
 
+If the destination needs a different model or account, follow the [model switch protocol](providers.md#switch-models-without-losing-the-session) before resuming inference.
+
 ### Safe points
 
 - Let an in-flight model message finish or mark the attempt interrupted. Never execute partial streamed arguments. Preserve provider usage and reconcile billing uncertainty before retrying.

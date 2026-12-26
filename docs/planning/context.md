@@ -82,6 +82,8 @@ A persistent teammate returning after a week receives the last accepted task rev
 
 The parent receives a result envelope containing outcome, unresolved questions, changed paths, evidence handles, usage and a short explanation. It receives no automatic copy of the child's reasoning or tool history. For recursive work, return original evidence references through every level. Avoid successive paraphrases of a prior summary.
 
+The [provider adapter](providers.md) owns final wire conversion, replay metadata and compatibility checks when an actor changes models.
+
 ## Building one model request
 
 ```text

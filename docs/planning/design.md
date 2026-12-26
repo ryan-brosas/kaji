@@ -87,6 +87,8 @@ See [context engineering and memory](context.md) for the per-turn budget, eviden
 
 See [code mode and tool execution](code-mode.md) for the checked guest, sandbox, MCP lifecycle and dispatch protocol.
 
+The [agent loop and provider plan](providers.md) defines attempt identity, authentication, streaming, model transitions and fallback policy.
+
 A session has a single writer. A prompt creates a turn, the context builder selects a branch, and the provider streams deltas. Buffer tool arguments by call ID. Dispatch only after a complete, successful model message. Truncation or malformed arguments produce a repairable error with zero effects. Persist each call and matching result before the next model request. Drain steering at the next safe boundary. Follow-ups wait until the loop would otherwise finish. Cancellation propagates immediately to provider, guest, subprocess tree and attached children.
 
 **Full code mode** is the proposed default for capable models. Advertise one `fabric_exec` tool. Generate its available functions from the scoped catalog. Direct mode exposes selected individual tools for simpler models and diagnostics. Both routes call the same dispatcher. MCP and child actors obey the same path. Never advertise both copies accidentally.

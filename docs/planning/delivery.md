@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## Provider milestones
+
+Follow the [provider implementation sequence](providers.md#implementation-sequence-and-evidence) for the first streaming adapter. Use OpenAI Responses as the proposed offline protocol target and Anthropic Messages as a second conversion test. Confirm available credentials and operator policy before selecting live endpoints. Keep automatic fallback disabled until cross-provider and recovery tests pass.
+
 ## Tool execution milestones
 
 Apply the [code mode gates](code-mode.md#delivery-gates) to A and B. The isolated QuickJS example establishes feasibility only. Require a checked guest and worker isolation before untrusted calls. Exercise local MCP fixtures early and enable external servers in F. Evaluate [policy and compiler tooling](verification.md) separately from the runtime release.
