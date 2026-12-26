@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## Tool execution milestones
+
+Apply the [code mode gates](code-mode.md#delivery-gates) to A and B. The isolated QuickJS example establishes feasibility only. Require a checked guest and worker isolation before untrusted calls. Exercise local MCP fixtures early and enable external servers in F. Evaluate [policy and compiler tooling](verification.md) separately from the runtime release.
+
 ## Context and memory milestones
 
 Run the [context release gates](context.md#evidence-and-release-gates) alongside each product milestone. Start with active-branch isolation and provider request budgeting. Establish recall quality and total team cost before adding semantic search.

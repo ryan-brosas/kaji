@@ -9,6 +9,8 @@ These documents describe proposed behavior. The [repository README](../../README
 | Question | Plan |
 |---|---|
 | How do the model, tools, actors and teams work together? | [Runtime design](design.md) |
+| How does a checked program call native tools and MCP servers? | [Code mode and tool execution](code-mode.md) |
+| Where do GDP Wired, Bend 2 and Prism Forge fit? | [Policy verification and Rust builds](verification.md) |
 | How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
 | What should each actor remember, share and retrieve within a prompt budget? | [Context engineering and memory](context.md) |
 | How do we replace a model, driver or workspace without changing its consumers? | [Component architecture](components.md) |
@@ -28,6 +30,7 @@ The guest language, first live provider and first remote deployment still need v
 - [Rust component example](examples/composition.rs) tests binding lifetimes, failed replacement and permission revocation. See the [run instructions](components.md#run-the-small-ownership-experiment).
 - [Orchestration model](examples/orchestration.rs) checks task claims, lost workers, inbox retries and parallel verification. See the [test instructions](orchestration.md#what-to-borrow-and-test).
 - [Context projection](examples/context.rs) checks bounded selection, duplicate reports, scope changes and unrelated team traffic. See the [test instructions](context.md#evidence-and-release-gates).
+- [QuickJS bridge](examples/code-mode/src/lib.rs) runs fixed JavaScript against a mock MCP handler. [Policy experiments](verification.md) check call admission separately. Both Cargo examples are independent workspaces.
 - [Hub mockup](examples/hub.html) simulates choosing a destination and reviewing a handoff. Open the HTML locally to try it.
 - [Handoff fixture](examples/handoff_test.py) exercises Git workspace recovery and a SQLite ownership model. Run `python3 docs/planning/examples/handoff_test.py -v` from the repository root.
 

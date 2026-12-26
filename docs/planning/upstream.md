@@ -4,6 +4,8 @@ These are inspected references and proposed imports. This branch adds documentat
 
 The [context reuse map](context.md#reuse-from-pi-and-fabric) identifies Pi and Fabric source paths, test fixtures and the proposed Rust equivalents for compaction and recall.
 
+See the [code mode reuse map](code-mode.md#reuse-map) for guest and MCP fixtures and [policy verification](verification.md) for GDP Wired, Bend and Forge.
+
 ## First imports to evaluate
 
 | Pinned source | Concrete choice | What would disqualify it |
