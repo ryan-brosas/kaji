@@ -1,6 +1,6 @@
 # Daemon and communication protocols
 
-[Planning index](README.md) · [Storage](storage.md) · [Hub](hub.md) · [Security](security.md) · [Rust protocol exercise](examples/protocol/src/main.rs)
+[Planning index](README.md) · [Storage](storage.md) · [Hub](hub.md) · [Security](security.md) · [Rust protocol exercise](examples/protocol/src/main.rs) · [Environment lifecycle](environments.md)
 
 **The terminal can disappear while a run continues.** Put scheduling and durable command handling in a resident Rust supervisor. Give the CLI, TUI and phone the same command semantics. Connect remote workers through a separate, narrower interface. Start local and require an explicit choice to expose a Hub.
 

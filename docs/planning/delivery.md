@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## Remote execution milestones
+
+Follow the [environment delivery gates](environments.md#delivery-gates). Validate a scoped workspace adapter, then an operator-owned VPS, before adding managed infrastructure. Require a provider inventory and teardown drill before scaling disposable workers.
+
 ## Daemon milestones
 
 Follow the [daemon delivery gates](daemon.md#delivery-gates). Prove local command and event semantics over IPC, then reuse the same conformance cases for HTTPS and mobile catch-up. Validate worker leases separately from workspace RPC.
