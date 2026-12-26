@@ -1,6 +1,6 @@
 # Plugins, extensions and skills
 
-[Planning index](README.md) · [Component lifecycle](components.md) · [Tool execution](code-mode.md) · [Terminal](tui.md) · [Example package](examples/plugins/plugin.json) · [Security and permissions](security.md)
+[Planning index](README.md) · [Component lifecycle](components.md) · [Tool execution](code-mode.md) · [Terminal](tui.md) · [Example package](examples/plugins/plugin.json) · [Security and permissions](security.md) · [Agent gateway](gateway.md)
 
 **A developer should be able to share a specialist by committing a few files.** For example, a team investigating duplicate completions can give Kaji a trace inspector, an instruction sheet and a panel showing repeated IDs. A second team can reuse the same tool in a headless workflow. Neither needs to fork the agent loop.
 

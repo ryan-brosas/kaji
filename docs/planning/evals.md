@@ -17,7 +17,7 @@ done
 bash docs/planning/examples/regressions.sh
 ```
 
-The runner uses locked, offline Cargo builds and standalone Rust tests. It runs component, context, orchestration, permission, provider, guest bridge, plugin, terminal, replay, protocol, Herdr, external actors, mesh, environment lifecycle, Git worktrees, handoff, storage and scoring fixtures. It stops on the first failed suite. Run only trusted fixtures. The QuickJS experiment executes fixed sample code in process. The root workspace tests, proof tools and live services are separate.
+The runner uses locked, offline Cargo builds and standalone Rust tests. It runs component, context, orchestration, permission, provider, guest bridge, plugin, terminal, replay, protocol, Herdr, external actors, mesh, gateway policy, environment lifecycle, Git worktrees, handoff, storage and scoring fixtures. It stops on the first failed suite. Run only trusted fixtures. The QuickJS experiment executes fixed sample code in process. The root workspace tests, proof tools and live services are separate.
 
 Now run `python3 docs/planning/examples/evals/score.py`. **Exit 1 is intentional** for the supplied [synthetic pairs](examples/evals/paired.json). Each row pairs a task and repetition. Each side contains `[verifier_passed, observed_writes, total_tokens]`. The fixed plan expects two repetitions per task, zero writes for the read-only agent and tool, and exactly one for the workflow.
 

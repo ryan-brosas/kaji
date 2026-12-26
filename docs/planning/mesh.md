@@ -1,6 +1,6 @@
 # External actors on Kaji's mesh
 
-[Planning index](README.md) · [External adapters](external-agents.md) · [Team and workflow model](orchestration.md) · [Context](context.md) · [SQLite exercise](examples/mesh_test.py)
+[Planning index](README.md) · [External adapters](external-agents.md) · [Team and workflow model](orchestration.md) · [Context](context.md) · [SQLite exercise](examples/mesh_test.py) · [Agent gateway](gateway.md)
 
 **Let Codex ask Pi a question, delegate a test to OpenCode and request an independent Claude Code review without knowing where those agents run.** The sender addresses a teammate. The project supervisor resolves membership, stores the request and routes it to the current worker. Each recipient gets a task-specific view of the evidence.
 

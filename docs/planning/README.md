@@ -16,6 +16,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
 | What should each actor remember, share and retrieve within a prompt budget? | [Context engineering and memory](context.md) |
 | How do we benchmark agents, tools and workflows and catch regressions? | [Testing and evals](evals.md) |
+| How can external clients use Kaji through MCP, skills and hooks? | [Agent gateway](gateway.md) |
 | How do external actors message peers, delegate tasks and share evidence across machines? | [Cross-environment mesh](mesh.md) |
 | How can Claude Code, Codex, OpenCode and Pi collaborate as actors? | [External agents through Herdr](external-agents.md) |
 | How can the TUI and phone share persistent agent terminals? | [Herdr Core integration](herdr.md) |
@@ -40,6 +41,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [MCP stdio exercise](gateway.md#try-the-stdio-exercise) checks tool discovery, scoped reads and workflow retries against a synthetic server.
 - [SQLite mesh exercise](mesh.md#run-the-mesh-exercise) checks delegated offers, redelivery, worker changes and context revocation.
 - [Mixed team exercise](external-agents.md#run-the-team-exercise) checks cross-agent task delivery, independent verification and stale reports.
 - [Herdr adapter exercise](herdr.md#run-the-adapter-exercise) checks framed reads, control handoffs and stale input rejection.

@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## External client access
+
+Follow the [gateway release gates](gateway.md#release-gates). Start with scoped MCP reads over stdio. Require durable mesh and workflow receipts before enabling delegation. Qualify each client with hooks disabled first.
+
 ## Mesh milestones
 
 Use the [mesh delivery gates](mesh.md#delivery-gates) to qualify inbox transactions, adapter reconciliation and context filtering before multi-host fan-out. Test the four-agent workflow with a shared root budget.
