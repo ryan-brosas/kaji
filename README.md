@@ -6,7 +6,7 @@ This initial workspace provides a CLI and a shared runtime crate. The CLI suppor
 
 ## Design proposal
 
-Read the [runtime design](docs/design.md), [delivery plan](docs/delivery.md) and [upstream reuse map](docs/upstream.md). These describe proposed behavior.
+Read the [runtime design](docs/design.md), [component architecture](docs/components.md), [delivery plan](docs/delivery.md) and [upstream reuse map](docs/upstream.md). These describe proposed behavior.
 
 ## Run locally
 
