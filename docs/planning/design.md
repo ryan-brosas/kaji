@@ -105,6 +105,8 @@ One model call can express data-dependent work. The host caps concurrent reads e
 
 ## Actors and teams
 
+The [orchestration plan](orchestration.md) follows a reconnect fix from a single prompt through team formation, task claims, peer communication, revision and operator review.
+
 Keep five things separate. A **profile** describes how to work. An **actor** owns identity, conversation and inbox. A **task** describes a desired outcome and dependencies. A **run** is one attempt with a budget. A **workspace** is where its tools act. Reassigning a task must not transfer the previous actor's private transcript or authority.
 
 | User intent | Composition | Completion |

@@ -9,6 +9,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | Question | Plan |
 |---|---|
 | How do the model, tools, actors and teams work together? | [Runtime design](design.md) |
+| How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
 | How do we replace a model, driver or workspace without changing its consumers? | [Component architecture](components.md) |
 | How do we manage a workflow across a laptop, VPS and disposable workers? | [Mobile and web Hub](hub.md) |
 | How do we preserve conversation context, uncommitted changes and job ownership during a move? | [Session continuity](continuity.md) |
@@ -24,6 +25,7 @@ The guest language, first live provider and first remote deployment still need v
 ## Design experiments
 
 - [Rust component example](examples/composition.rs) tests binding lifetimes, failed replacement and permission revocation. See the [run instructions](components.md#run-the-small-ownership-experiment).
+- [Orchestration model](examples/orchestration.rs) checks task claims, lost workers, inbox retries and parallel verification. See the [test instructions](orchestration.md#what-to-borrow-and-test).
 - [Hub mockup](examples/hub.html) simulates choosing a destination and reviewing a handoff. Open the HTML locally to try it.
 - [Handoff fixture](examples/handoff_test.py) exercises Git workspace recovery and a SQLite ownership model. Run `python3 docs/planning/examples/handoff_test.py -v` from the repository root.
 

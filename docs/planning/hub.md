@@ -67,6 +67,8 @@ Use DSH's [remote facade](https://github.com/ryan-brosas/deepseek-harness/tree/3
 
 ## Expand a running workflow
 
+The Hub uses the [shared task board and workflow rules](orchestration.md#workflows-and-scheduling) for every change. The CLI and phone see the same claims, blockers and evidence.
+
 1. A lead on VPS A identifies a bug at base commit B. The user selects **Add step** on mobile and approves a builder on an ephemeral Linux box. The box receives the allowed snapshot, a task brief and a restricted upload capability.
 2. The builder exports patch P, tests and logs. The hub verifies the export and records the result before destroying the sandbox. Workers never need access to one another.
 3. The user selects **Verify on another machine**. Two independent steps consume B + P on VPS B and a fresh disposable box. Reserve both budgets atomically and expose the cost ceiling before launch. If a target cannot run the required architecture or receive P, show the specific conflict.

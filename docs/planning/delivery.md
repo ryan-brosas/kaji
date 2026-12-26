@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## Orchestration milestones
+
+Use the [reconnect scenario](orchestration.md) across releases C through E. In C, prove one child can report once after a parent reconnects. In D, add a team board, serial inboxes and a graph that requires both a test and an independent review of the same patch. In E, restart the lead and lose a remote launch response. Reconcile the original job before reassigning work. Defer quorum and automatic revision loops until these cases pass.
+
 ## Mobile and web delivery
 
 Use the [Session continuity](continuity.md) protocol for laptop-to-VPS moves and recovery from disposable boxes. Follow the [Hub release gates](hub.md#release-gates) across releases. A provides the event contract for a read-only viewer. B adds authenticated controls. C and D expose remote placement and team views. E adds durable handoff, cleanup tracking and capability-tested hosted adapters. Start with the [offline handoff mockup](examples/hub.html).
