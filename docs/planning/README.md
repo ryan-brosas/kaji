@@ -9,6 +9,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | Question | Plan |
 |---|---|
 | How do the model, tools, actors and teams work together? | [Runtime design](design.md) |
+| How do I manage actors, teams and workflows in the terminal? | [Terminal experience](tui.md) |
 | How does the agent stream responses, authenticate and switch providers safely? | [Agent loop and model providers](providers.md) |
 | How does a checked program call native tools and MCP servers? | [Code mode and tool execution](code-mode.md) |
 | Where do GDP Wired, Bend 2 and Prism Forge fit? | [Policy verification and Rust builds](verification.md) |
@@ -28,6 +29,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [Interactive Rust terminal preview](tui.md#try-the-terminal-preview) exercises actor drafts, a blocked review and competing decisions from the phone and terminal.
 - [Rust component example](examples/composition.rs) tests binding lifetimes, failed replacement and permission revocation. See the [run instructions](components.md#run-the-small-ownership-experiment).
 - [Orchestration model](examples/orchestration.rs) checks task claims, lost workers, inbox retries and parallel verification. See the [test instructions](orchestration.md#what-to-borrow-and-test).
 - [Context projection](examples/context.rs) checks bounded selection, duplicate reports, scope changes and unrelated team traffic. See the [test instructions](context.md#evidence-and-release-gates).

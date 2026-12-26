@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "kaji-tui-preview"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+crossterm = "0.29"
+unicode-width = "0.2"
+unicode-segmentation = "1"
