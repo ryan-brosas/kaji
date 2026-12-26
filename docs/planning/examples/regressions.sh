@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 examples=docs/planning/examples
 mkdir -p target/evals
-for name in composition context orchestration security environments; do
+for name in composition context orchestration security environments external_actors; do
     echo "Testing $name"
     rustc +stable --edition 2024 --test -D warnings "$examples/$name.rs" -o "target/evals/$name"
     "target/evals/$name"

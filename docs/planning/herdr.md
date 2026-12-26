@@ -1,6 +1,6 @@
 # Persistent terminals and remote attachment with Herdr Core
 
-[Planning index](README.md) · [Daemon](daemon.md) · [TUI](tui.md) · [Mobile Hub](hub.md) · [Worktrees](workspaces.md#where-herdr-fits) · [Rust exercise](examples/herdr/src/main.rs)
+[Planning index](README.md) · [Daemon](daemon.md) · [TUI](tui.md) · [Mobile Hub](hub.md) · [Worktrees](workspaces.md#where-herdr-fits) · [Rust exercise](examples/herdr/src/main.rs) · [External agent teams](external-agents.md)
 
 **Use Herdr Core as an optional process and terminal owner on a trusted worker.** Kaji should be able to start an interactive agent on a VPS, close the laptop, inspect the live screen from a phone and take over from another terminal. Keep the Kaji session, workspace lease, decisions and verified outcomes in the project supervisor.
 

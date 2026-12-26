@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## External actor milestones
+
+Follow the [adapter qualification order](external-agents.md#qualification-order) from scripted vendor protocols to a live mixed team. Test human-controlled terminals and managed bridges separately before admitting unattended tasks.
+
 ## Persistent terminal milestones
 
 Follow the [Herdr adoption gates](herdr.md#adoption-gates). Verify lifecycle and read-only observation before keyboard takeover. Keep the headless runner independent of Core.

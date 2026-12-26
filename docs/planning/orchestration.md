@@ -1,6 +1,6 @@
 # Agent orchestration
 
-Design proposal · [Planning index](README.md) · [Runtime](design.md) · [Rust experiment](examples/orchestration.rs) · [Run inspection and replay](observability.md)
+Design proposal · [Planning index](README.md) · [Runtime](design.md) · [Rust experiment](examples/orchestration.rs) · [Run inspection and replay](observability.md) · [External agent teams](external-agents.md)
 
 A developer should be able to ask one agent a question, bring in a specialist, then keep both working together without rebuilding the conversation as a workflow. Kaji should make each escalation visible in terms of extra work, access and cost.
 
