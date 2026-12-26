@@ -6,7 +6,7 @@ Start from `main`. Keep `feat/offline-replay` as an experiment. Its scripted pro
 
 Use the [core harness trace](harness.md#the-integration-trace) as the integration fixture for releases A and B. The first user is a developer in a repository with a terminal and one provider. The core should also be usable as a Rust library with a scripted provider, temporary workspace and local session store.
 
-1. Build one turn driver for interactive and headless callers. Stream typed events, accept cancellation and record a terminal outcome for each attempt.
+1. Follow the [agent loop design](agent-loop.md) to build one turn driver for interactive and headless callers. Stream typed events, accept cancellation and record a terminal outcome for each attempt.
 2. Exercise the read-only tool loop against the repository question below. Bound context and tool results. Let users inspect why a file or excerpt reached the model.
 3. Resume an interrupted turn from its durable record. Reconcile incomplete effects before continuing. Prove that restart cannot duplicate a completed action.
 4. Add a reviewed edit and test cycle. Show the diff, command decision, test evidence and final workspace state in the same session.

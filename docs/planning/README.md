@@ -6,7 +6,7 @@ These documents describe proposed behavior. The [repository README](../../README
 
 ## Current focus
 
-Start with [the core harness walkthrough](harness.md) and [the local harness milestones](delivery.md#local-harness-priorities). Read [the agent loop](providers.md), [tool execution](code-mode.md), [context](context.md) and [session storage](storage.md) together. The CLI and headless API should run one shared Rust driver.
+Start with [the core harness walkthrough](harness.md) and [the local harness milestones](delivery.md#local-harness-priorities). Read [the agent loop](agent-loop.md), [provider adapters](providers.md), [tool execution](code-mode.md), [context](context.md) and [session storage](storage.md) together. The CLI and headless API should run one shared Rust driver.
 
 The remote worker, mobile Hub, external client and fleet plans below are optional integrations. Keep their dependencies out of the local execution path.
 
@@ -16,6 +16,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 |---|---|
 | How do the model, tools, actors and teams work together? | [Runtime design](design.md) |
 | How do I manage actors, teams and workflows in the terminal? | [Terminal experience](tui.md) |
+| When do steering, follow-ups, cancellation and recovery take effect? | [Inside the Rust agent loop](agent-loop.md) |
 | How does the agent stream responses, authenticate and switch providers safely? | [Agent loop and model providers](providers.md) |
 | How does a checked program call native tools and MCP servers? | [Code mode and tool execution](code-mode.md) |
 | Where do GDP Wired, Bend 2 and Prism Forge fit? | [Policy verification and Rust builds](verification.md) |
@@ -50,6 +51,7 @@ The guest language, first live provider and first remote deployment still need v
 ## Design experiments
 
 - [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.
+- [Agent loop tests](agent-loop.md#run-the-scheduling-tests) exercise stream interruption, queue delivery, stop races and uncertain effects.
 - [Credential grant exercise](credentials.md#offline-exercise) checks scope, expiry, cancellation and handoff.
 - [Profile sync exercise](profile-sync.md#offline-exercise) checks ownership, local edits, shared skills and worker replacement.
 - [MCP stdio exercise](gateway.md#try-the-stdio-exercise) checks tool discovery, scoped reads and workflow retries against a synthetic server.

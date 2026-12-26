@@ -1,6 +1,6 @@
 # Working with Kaji in the terminal
 
-[Planning index](README.md) · [Orchestration](orchestration.md) · [Hub](hub.md) · [Rust preview](examples/tui/src/main.rs) · [Run inspection and replay](observability.md) · [Herdr terminals](herdr.md)
+[Planning index](README.md) · [Orchestration](orchestration.md) · [Hub](hub.md) · [Rust preview](examples/tui/src/main.rs) · [Run inspection and replay](observability.md) · [Herdr terminals](herdr.md) · [Agent loop](agent-loop.md)
 
 Start with a conversation. Bring up the team when work splits, inspect the workflow when progress stalls and return to the same unfinished sentence. **Looking at another actor must never redirect the next message.** This is a proposed interaction contract. The preview exercises a small part of it.
 

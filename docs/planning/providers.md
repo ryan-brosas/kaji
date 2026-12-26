@@ -1,6 +1,6 @@
 # Agent loop and model providers
 
-Design proposal · [Planning index](README.md) · [Context](context.md) · [Tool execution](code-mode.md) · [Offline Rust fixture](examples/providers/src/lib.rs) · [Credentials](credentials.md) · [Core harness](harness.md)
+Design proposal · [Planning index](README.md) · [Context](context.md) · [Tool execution](code-mode.md) · [Offline Rust fixture](examples/providers/src/lib.rs) · [Credentials](credentials.md) · [Core harness](harness.md) · [Agent loop](agent-loop.md)
 
 **Give every actor one durable conversation and make each provider request an identifiable attempt.** A user should be able to see which model is answering, stop it, change models and continue from the last completed work. The provider adapter translates requests and responses. The driver decides what happens next.
 
