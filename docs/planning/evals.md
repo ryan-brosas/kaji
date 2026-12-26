@@ -11,13 +11,13 @@ This plan covers the standalone Rust harness, comparisons with Pi and Pi plus Fa
 From the repository root use Bash, stable Rust through rustup, Python 3.10+, Git and the native build prerequisites for QuickJS. Populate the Cargo cache once on a connected machine if needed.
 
 ```sh
-for name in providers code-mode plugins tui replay; do
+for name in providers code-mode plugins tui replay protocol; do
   cargo +stable fetch --locked --manifest-path "docs/planning/examples/$name/Cargo.toml"
 done
 bash docs/planning/examples/regressions.sh
 ```
 
-The runner uses locked, offline Cargo builds and standalone Rust tests. It runs component, context, orchestration, permission, provider, guest bridge, plugin, terminal, replay, handoff, storage and scoring fixtures. It stops on the first failed suite. Run only trusted fixtures. The QuickJS experiment executes fixed sample code in process. The root workspace tests, proof tools and live services are separate.
+The runner uses locked, offline Cargo builds and standalone Rust tests. It runs component, context, orchestration, permission, provider, guest bridge, plugin, terminal, replay, protocol, handoff, storage and scoring fixtures. It stops on the first failed suite. Run only trusted fixtures. The QuickJS experiment executes fixed sample code in process. The root workspace tests, proof tools and live services are separate.
 
 Now run `python3 docs/planning/examples/evals/score.py`. **Exit 1 is intentional** for the supplied [synthetic pairs](examples/evals/paired.json). Each row pairs a task and repetition. Each side contains `[verifier_passed, observed_writes, total_tokens]`. The fixed plan expects two repetitions per task, zero writes for the read-only agent and tool, and exactly one for the workflow.
 

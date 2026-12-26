@@ -1,6 +1,6 @@
 # Kaji Hub • control a workflow from anywhere
 
-[Interactive offline mockup](examples/hub.html) · [Session continuity](continuity.md) · [Component contracts](components.md) · [Runtime design](design.md) · [Approval protocol](security.md#approval-protocol) · [Storage and sync](storage.md)
+[Interactive offline mockup](examples/hub.html) · [Session continuity](continuity.md) · [Component contracts](components.md) · [Runtime design](design.md) · [Approval protocol](security.md#approval-protocol) · [Storage and sync](storage.md) · [Daemon protocol](daemon.md)
 
 **One project, one workflow history, many execution environments.** Start from the terminal, inspect progress on a phone, send a test to another VPS and review the resulting patch on a laptop. The phone can disconnect without interrupting the run. This is a design proposal. The standalone HTML demo uses simulated data and sends no requests to providers.
 

@@ -1,0 +1,4 @@
+{"id":"1","body":{"op":"hello","major":1}}
+{"id":"2","body":{"op":"steer","command":"C1","expected":0,"text":"Check the failing test"}}
+{"id":"3","body":{"op":"steer","command":"C1","expected":0,"text":"Check the failing test"}}
+{"id":"4","body":{"op":"changes","after":0}}
