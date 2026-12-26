@@ -160,7 +160,7 @@ From the repo root, with a Rust 2024 compiler on a Unix-like system, run the fol
 
 ```sh
 mkdir -p target
-rustc --edition 2024 --test -D warnings docs/examples/composition.rs -o target/composition-test
+rustc --edition 2024 --test -D warnings docs/planning/examples/composition.rs -o target/composition-test
 ./target/composition-test
 ```
 

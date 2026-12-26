@@ -6,7 +6,7 @@ This initial workspace provides a CLI and a shared runtime crate. The CLI suppor
 
 ## Design proposal
 
-Read the [runtime design](docs/design.md), [component architecture](docs/components.md), [mobile and web hub](docs/hub.md), [Session continuity](docs/continuity.md), [delivery plan](docs/delivery.md) and [upstream reuse map](docs/upstream.md). These describe proposed behavior.
+Start with the [Kaji planning index](docs/planning/README.md) for the architecture, delivery milestones, open decisions and design experiments.
 
 ## Run locally
 

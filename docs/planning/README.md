@@ -1,0 +1,30 @@
+# Kaji planning
+
+Kaji is a standalone Rust coding harness combining Pi's interactive sessions with Fabric's programmable execution and agent coordination. The goal is to start locally, delegate work across machines and continue the same session from a phone.
+
+These documents describe proposed behavior. The [repository README](../../README.md) describes what runs today.
+
+## Where to start
+
+| Question | Plan |
+|---|---|
+| How do the model, tools, actors and teams work together? | [Runtime design](design.md) |
+| How do we replace a model, driver or workspace without changing its consumers? | [Component architecture](components.md) |
+| How do we manage a workflow across a laptop, VPS and disposable workers? | [Mobile and web Hub](hub.md) |
+| How do we preserve conversation context, uncommitted changes and job ownership during a move? | [Session continuity](continuity.md) |
+| Which parts of Pi, Fabric, DSH and Jev can we reuse? | [Upstream reuse and licensing](upstream.md) |
+| What should we build first and how will we verify it? | [Delivery milestones and release gates](delivery.md) |
+
+## First milestone
+
+Answer a real repository question through a streaming model and a checked, read-only program. Show the evidence behind the answer, let the user interrupt and resume, and exercise the same driver from the terminal and headless client.
+
+The guest language, first live provider and first remote deployment still need validation. Checked TypeScript and an operator-controlled Linux VPS are candidates. Treat Codex Cloud as a hosted task integration until its adapter can demonstrate the capabilities required for a full session move.
+
+## Design experiments
+
+- [Rust component example](examples/composition.rs) tests binding lifetimes, failed replacement and permission revocation. See the [run instructions](components.md#run-the-small-ownership-experiment).
+- [Hub mockup](examples/hub.html) simulates choosing a destination and reviewing a handoff. Open the HTML locally to try it.
+- [Handoff fixture](examples/handoff_test.py) exercises Git workspace recovery and a SQLite ownership model. Run `python3 docs/planning/examples/handoff_test.py -v` from the repository root.
+
+These experiments run locally. Real provider calls, distributed recovery and mobile control still need end-to-end tests.
