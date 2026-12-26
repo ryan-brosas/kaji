@@ -2,6 +2,19 @@
 
 Start from `main`. Keep `feat/offline-replay` as an experiment. Its scripted provider can inspire fixtures. The JSON line filter cannot express Fabric orchestration and should not define the public API. Preserve the current CLI help, version and invalid-argument tests.
 
+## Local harness priorities
+
+Focus implementation on releases A and B. The first user is a developer in a repository with a terminal and one provider. The core should also be usable as a Rust library with a scripted provider, temporary workspace and local session store.
+
+1. Build one turn driver for interactive and headless callers. Stream typed events, accept cancellation and record a terminal outcome for each attempt.
+2. Exercise the read-only tool loop against the repository question below. Bound context and tool results. Let users inspect why a file or excerpt reached the model.
+3. Resume an interrupted turn from its durable record. Reconcile incomplete effects before continuing. Prove that restart cannot duplicate a completed action.
+4. Add a reviewed edit and test cycle. Show the diff, command decision, test evidence and final workspace state in the same session.
+
+Keep the local acceptance suite runnable with a fake provider and no daemon, network, remote account or external CLI. Use one opt-in real provider for live qualification under the [local credential gate](credentials.md#release-gates). Measure time to first useful output, tool calls, context bytes, correct file citations and recovery after cancellation.
+
+Reserve the remaining integration sections for later work. A new integration belongs behind an existing provider, tool, storage or event interface unless a local harness fixture demonstrates a missing capability.
+
 ## First milestone • ask a repository question
 
 From a fresh terminal, ask “Where does this CLI reject extra arguments, and which test covers it?” One real streaming provider chooses a checked program, searches the workspace, reads the relevant lines and returns a cited answer. The user can interrupt, inspect calls, and resume the session. A headless invocation exercises the same driver. No model credentials are needed to run the test suite.
@@ -15,7 +28,7 @@ From a fresh terminal, ask “Where does this CLI reject extra arguments, and wh
 | 5. Program execution | One real checked guest, scoped catalog, bounded concurrency and diagnostics. Read-only tools only | A loop and independent queries fit in one program. Bad types cause zero calls. Infinite loops terminate. A nested denied action stays denied. Compare direct and program results for the same inputs |
 | 6. Integration | Run the opening question with recorded streams in CI and an opt-in live provider locally | Publish the redacted trace, model-visible bytes, latency, call count, usage and observed failures. A mock-only pass is insufficient for the live milestone |
 
-Run the guest checker and process/remote compatibility experiments alongside the first fixtures. Each must produce a small reproducer and a decision before its dependent change. Prefer Tokio for scoped async work and bounded channels, Serde for wire records, SQLite for local transactions and a terminal renderer consuming events. These are candidates, not a package list to install upfront.
+Run the guest checker alongside the first fixtures. Defer remote compatibility experiments until a remote adapter is selected. Each must produce a small reproducer and a decision before its dependent change. Prefer Tokio for scoped async work and bounded channels, Serde for wire records, SQLite for local transactions and a terminal renderer consuming events. These are candidates, not a package list to install upfront.
 
 ## Incremental product releases
 
@@ -28,7 +41,7 @@ Run the guest checker and process/remote compatibility experiments alongside the
 | E. Run unattended | Start a durable actor on a resident host or an isolated disposable job. Reattach from another client and collect the patch | Kill the client after submission. Recover by ID. Simulate lost acknowledgments, expired leases, interrupted artifact export and failed teardown. Report every unconfirmed resource |
 | F. Extend | Register an MCP server, saved program, alternative model and optional Fovea/Contour components. Introduce rolling replacement only after restart-based profiles are stable | Removing a component removes its prompt and actions together. A saved program runs under current grants. A replacement cannot change an in-flight binding or override a revocation |
 
-The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
+The dependency order is intentional. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. Revisit the order of C through F after the local edit and test cycle passes.
 
 ## External client access
 

@@ -1,8 +1,14 @@
 # Kaji planning
 
-Kaji is a standalone Rust coding harness combining Pi's interactive sessions with Fabric's programmable execution and agent coordination. The goal is to start locally, delegate work across machines and continue the same session from a phone.
+Kaji is a standalone Rust coding harness combining Pi's interactive sessions with Fabric's programmable execution and agent coordination. The first goal is a dependable local loop that can inspect a repository, make a reviewed change, run tests and resume after interruption.
 
 These documents describe proposed behavior. The [repository README](../../README.md) describes what runs today.
+
+## Current focus
+
+Start with [the local harness milestones](delivery.md#local-harness-priorities). Read [the agent loop](providers.md), [tool execution](code-mode.md), [context](context.md) and [session storage](storage.md) together. The CLI and headless API should run one shared Rust driver.
+
+The remote worker, mobile Hub, external client and fleet plans below are optional integrations. Keep their dependencies out of the local execution path.
 
 ## Where to start
 
