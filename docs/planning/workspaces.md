@@ -101,6 +101,8 @@ Record publication intent before dispatch. After a lost push reply, query the ex
 
 ## Where Herdr fits
 
+See the [Herdr Core integration plan](herdr.md) for agent session recovery, worker attachment, TUI and mobile control.
+
 **Evaluate herdr-core as an optional terminal backend for trusted workspaces.** The main Herdr application contains the worktree implementation. Core supplies the persistent processes, terminal attachment and status surface. Kaji still owns workspace leases, Git decisions, actor identity and workflow completion.
 
 | Pinned reference | What to reuse |

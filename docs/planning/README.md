@@ -16,6 +16,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
 | What should each actor remember, share and retrieve within a prompt budget? | [Context engineering and memory](context.md) |
 | How do we benchmark agents, tools and workflows and catch regressions? | [Testing and evals](evals.md) |
+| How can the TUI and phone share persistent agent terminals? | [Herdr Core integration](herdr.md) |
 | How do agents edit in parallel and integrate changes across machines? | [Git, worktrees and patches](workspaces.md) |
 | How do we connect a VPS, provision disposable workers and verify cleanup? | [Remote execution and environments](environments.md) |
 | How do the CLI, TUI, mobile Hub and workers communicate? | [Daemon and protocols](daemon.md) |
@@ -37,6 +38,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [Herdr adapter exercise](herdr.md#run-the-adapter-exercise) checks framed reads, control handoffs and stale input rejection.
 - [Git workspace exercise](workspaces.md#run-the-git-exercise) tests parallel proposals, conflict isolation, patch transfer and stale ref updates.
 - [Rust environment lifecycle](environments.md#run-the-lifecycle-exercise) tests lost provisioning replies, placement, expiry, ownership and deletion confirmation.
 - [Rust protocol exercise](daemon.md#try-the-protocol) tests JSONL framing, repeated commands, reconnects and worker receipts.
