@@ -1,6 +1,6 @@
 # Managing agent profiles across environments
 
-[Planning index](README.md) · [Gateway](gateway.md) · [External actors](external-agents.md) · [Workers](environments.md) · [Offline exercise](#offline-exercise)
+[Planning index](README.md) · [Gateway](gateway.md) · [External actors](external-agents.md) · [Workers](environments.md) · [Offline exercise](#offline-exercise) · [Credentials](credentials.md)
 
 A developer adds a review skill on a laptop. They want it available to Claude Code locally, Codex on a VPS and OpenCode and Pi in disposable workspaces. The VPS already runs a personal MCP server. Pi has no permission to run custom hooks. On a phone the developer needs to see exactly which actors can review the next patch.
 

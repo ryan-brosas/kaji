@@ -1,6 +1,6 @@
 # Remote execution and environment management
 
-[Planning index](README.md) · [Worker protocol](daemon.md#worker-protocol) · [Session moves](continuity.md) · [Hub](hub.md) · [Rust lifecycle exercise](examples/environments.rs) · [Git workspaces](workspaces.md) · [Profile sync](profile-sync.md)
+[Planning index](README.md) · [Worker protocol](daemon.md#worker-protocol) · [Session moves](continuity.md) · [Hub](hub.md) · [Rust lifecycle exercise](examples/environments.rs) · [Git workspaces](workspaces.md) · [Profile sync](profile-sync.md) · [Credentials](credentials.md)
 
 **Give a task a destination without moving the conversation.** The project supervisor can stay on an always-on Hub while an actor edits on a VPS, a disposable box runs tests and the user reviews results from a phone. Moving the actor's driver is a separate operation with an ownership handoff.
 

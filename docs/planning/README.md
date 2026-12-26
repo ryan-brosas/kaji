@@ -18,6 +18,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | How do we benchmark agents, tools and workflows and catch regressions? | [Testing and evals](evals.md) |
 | How can external clients use Kaji through MCP, skills and hooks? | [Agent gateway](gateway.md) |
 | How do we keep client settings, MCP servers, skills and hooks in sync across machines? | [Profile sync](profile-sync.md) |
+| How do client logins and worker grants stay isolated? | [Credentials and secrets](credentials.md) |
 | How do external actors message peers, delegate tasks and share evidence across machines? | [Cross-environment mesh](mesh.md) |
 | How can Claude Code, Codex, OpenCode and Pi collaborate as actors? | [External agents through Herdr](external-agents.md) |
 | How can the TUI and phone share persistent agent terminals? | [Herdr Core integration](herdr.md) |
@@ -42,6 +43,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [Credential grant exercise](credentials.md#offline-exercise) checks scope, expiry, cancellation and handoff.
 - [Profile sync exercise](profile-sync.md#offline-exercise) checks ownership, local edits, shared skills and worker replacement.
 - [MCP stdio exercise](gateway.md#try-the-stdio-exercise) checks tool discovery, scoped reads and workflow retries against a synthetic server.
 - [SQLite mesh exercise](mesh.md#run-the-mesh-exercise) checks delegated offers, redelivery, worker changes and context revocation.
