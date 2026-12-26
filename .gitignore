@@ -1,0 +1,6 @@
+/target/
+.pi/
+.kaji/
+.env
+.env.*
+!.env.example
