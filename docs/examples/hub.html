@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kaji · Workflow preview</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6f0;color:#1e302e;font:15px/1.5 system-ui,sans-serif}header{background:#173834;color:white}header div,main{max-width:1060px;margin:auto;padding:20px 5%}header div,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}header b{font-size:22px;letter-spacing:-1px}header span{color:#bbe2d3;font-size:13px}main{padding-top:36px}small,dt{color:#526863;font:12px/1.6 ui-monospace,monospace;letter-spacing:.05em}h1{font-size:clamp(25px,4vw,38px);letter-spacing:-.04em;line-height:1.15;margin:10px 0}h2{font-size:18px;margin:0 0 14px}p{margin:6px 0 20px;color:#526863}.grid{display:grid;grid-template-columns:1.4fr 1fr;gap:20px;align-items:start}section{border:1px solid #d5ded7;border-radius:15px;background:white;padding:22px;min-width:0}article{padding:16px 0;border-top:1px solid #e6ebe7;display:flex;gap:14px;align-items:start}article div{flex:1;min-width:0;overflow-wrap:anywhere}article span{display:block;color:#526863;font-size:14px;margin-top:5px}i{font:normal 14px/30px monospace;flex:none;width:30px;text-align:center;border-radius:50%;background:#e1f2e8;color:#185e45}i.wait{background:#fff1d2;color:#855415}button,select,input{font:inherit;padding:12px;border:1px solid #bccbc6;border-radius:8px;background:#fff;color:inherit;width:100%;min-height:46px}button{cursor:pointer;font-weight:600}button:hover{filter:brightness(.95)}button.primary{color:#fff;background:#166454;border:none}label{display:block;margin-bottom:14px;font-size:14px}select,input{margin-top:5px;font-size:16px}aside{background:#edf4ef;padding:14px;border-radius:10px;margin:15px 0;font-size:14px}footer{margin:22px 0;display:flex;gap:12px;align-items:center;justify-content:space-between}footer button{width:auto;font-size:13px}dd{margin:0 0 12px;overflow-wrap:anywhere}#panel:focus{outline:none}pre{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;color:#185e45}button:disabled{cursor:default;opacity:.55}
+@media(max-width:720px){.grid{grid-template-columns:1fr}main{padding-top:22px}section{padding:17px}header div{padding-block:14px}article{padding:12px 0}footer{align-items:flex-start}}
+</style>
+<header><div><b>◈ Kaji</b><span>Interactive demo · Offline</span></div></header>
+<main>
+<small>KAJI / CLI &nbsp; · &nbsp; RUN 042</small>
+<h1>Fix duplicate reconnect events</h1>
+<p>Follow the patch across environments. Your working tree stays untouched.</p>
+<div class="grid">
+<section><h2>Workflow</h2><div id="steps" aria-live="polite"></div></section>
+<section id="panel" tabindex="-1"></section>
+</div>
+<footer><small>Simulated data · No remote access or charges</small><button id="reset">Reset demo</button></footer>
+</main>
+<script>
+const panel=document.querySelector('#panel'),steps=document.querySelector('#steps')
+const targets=[
+ {name:'VPS · eu-build-02',info:'Resident Kaji worker · 3 of 4 slots free',limits:'Separate worktree · 15 min · no network'},
+ {name:'Disposable Linux box',info:'Fresh sandbox · destroyed after export',limits:'2 CPU · 15 min · $0.50 maximum · no network'},
+ {name:'Codex Cloud · kaji-dev',info:'Hosted task · clean branch only',limits:'Provider controls billing and cancellation. No local patch upload.'}
+]
+let jobs,chosen,review
+function reset(){
+ jobs=[['Trace delivery','Lead · VPS eu-main-01','Found duplicate completion after retry.'],['Prepare regression fix','Builder · Disposable Linux box','Patch p17 · Base a61e902 · Sandbox released.']]
+ chosen=0;review=false;render()
+}
+function render(){
+ steps.replaceChildren()
+ jobs.forEach(([name,owner,outcome],index)=>{
+ const item=document.createElement('article')
+ item.innerHTML='<i>✓</i><div><b></b><span></span><span></span></div>'
+ item.querySelector('b').textContent=(index+1)+'. '+name
+ item.querySelector('span').textContent=owner
+ item.querySelector('span:last-child').textContent=outcome
+ steps.append(item)
+ })
+ if(review){
+ const t=targets[chosen],cloud=chosen===2
+ panel.innerHTML='<h2>Review handoff</h2><dl><dt>DESTINATION</dt><dd>'+t.name+'</dd><dt>INPUT</dt><dd>'+(cloud?'kaji / main · Expected a61e902 · No p17':'a61e902 + patch p17 · No local files')+'</dd><dt>AUTHORITY</dt><dd>'+t.limits+'</dd></dl><aside>'+(cloud?'Independent review of the base branch only. This cannot verify the pending patch.':'Run the reconnect tests in isolation. Return a report only.')+'</aside><div class="row"><button id="back">Back</button><button class="primary" id="approve">Simulate run</button></div>'
+ document.querySelector('#back').onclick=()=>{review=false;render()}
+ document.querySelector('#approve').onclick=()=>{
+ jobs.push(cloud?['Review original behavior',t.name,'Base reviewed · Patch remains untested by this step.']:['Verify patch p17',t.name,'12 tests passed · Report r'+jobs.length+' · Workspace released.'])
+ review=false;chosen=(chosen+1)%targets.length;render()
+ }
+ }else{
+ panel.innerHTML='<h2>Add a workflow step</h2><label>Run on<select id="target">'+targets.map((t,i)=>'<option value="'+i+'">'+t.name+'</option>').join('')+'</select></label><aside id="details"></aside><button class="primary" id="next">Review handoff →</button>'
+ const select=document.querySelector('#target')
+ select.value=chosen
+ select.onchange=()=>{chosen=Number(select.value);document.querySelector('#details').textContent=targets[chosen].info+' • '+(chosen===2?'Review original behavior':'Verify patch p17')}
+ select.onchange()
+ document.querySelector('#next').onclick=()=>{review=true;render()}
+ }
+}
+document.querySelector('#reset').onclick=reset
+reset()
+</script>
+</html>

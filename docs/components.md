@@ -1,6 +1,6 @@
 # Component architecture for Kaji
 
-Proposed Rust design · [System design](design.md) · [Runnable ownership example](examples/composition.rs)
+Proposed Rust design · [System design](design.md) · [Hub components](hub.md) · [Runnable ownership example](examples/composition.rs)
 
 **One host assembles components. One dispatcher executes actions.** The driver, model, session store, tools, agent scheduler, guest executor and terminal can each be selected by a profile. The part that stays fixed is the contract for resolving, constraining and disposing of them.
 
