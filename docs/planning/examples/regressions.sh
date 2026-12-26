@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run trusted local design fixtures. Cargo may need its dependency cache populated first.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+examples=docs/planning/examples
+mkdir -p target/evals
+for name in composition context orchestration security; do
+    echo "Testing $name"
+    rustc +stable --edition 2024 --test -D warnings "$examples/$name.rs" -o "target/evals/$name"
+    "target/evals/$name"
+done
+for name in providers code-mode plugins tui replay; do
+    cargo +stable test --locked --offline --manifest-path "$examples/$name/Cargo.toml" --target-dir "target/$name"
+done
+python3 "$examples/handoff_test.py" -v
+python3 -B "$examples/evals/test_score.py" -v

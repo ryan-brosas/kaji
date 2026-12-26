@@ -1,0 +1,8 @@
+[
+  {"case":"agent","rep":1,"base":[true,0,1100],"candidate":[true,0,900]},
+  {"case":"agent","rep":2,"base":[false,0,1200],"candidate":[true,0,950]},
+  {"case":"tool","rep":1,"base":[true,0,300],"candidate":[true,0,210]},
+  {"case":"tool","rep":2,"base":[true,0,340],"candidate":[true,0,250]},
+  {"case":"workflow","rep":1,"base":[true,1,1800],"candidate":[true,1,1600]},
+  {"case":"workflow","rep":2,"base":[true,1,1900],"candidate":[true,2,1700]}
+]

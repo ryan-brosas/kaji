@@ -1,6 +1,6 @@
 # Observability, debugging and replay
 
-[Planning index](README.md) · [Security](security.md) · [Orchestration](orchestration.md) · [Continuity](continuity.md) · [Rust replay example](examples/replay/src/main.rs)
+[Planning index](README.md) · [Security](security.md) · [Orchestration](orchestration.md) · [Continuity](continuity.md) · [Rust replay example](examples/replay/src/main.rs) · [Testing and evals](evals.md)
 
 **Did the agent run the command twice, or did the client display the same completion twice?** Kaji should let an operator answer that question from a phone after the disposable worker is gone. Start with durable evidence on the project supervisor. Add optional distributed tracing for performance and offline fixtures for reproducing bugs.
 

@@ -81,6 +81,8 @@ Use the [Session continuity](continuity.md) protocol for laptop-to-VPS moves and
 
 ## How to decide whether this is better
 
+Use the [testing and evals plan](evals.md) for the benchmark pack, grader checks, paired analysis and promotion criteria. Start with the [offline exercises](evals.md#run-the-offline-exercises) before running approved live comparisons.
+
 Use the same model revision, task snapshots, tool permissions and budgets across Pi alone, Pi with Fabric, and Kaji. Include direct lookup, multi-file tracing, a single-file fix, competing hypotheses, a two-writer conflict and a disconnected remote job. Run each repeatedly, publish sample counts and failed attempts, and keep deterministic fault injection separate from model quality.
 
 Track accepted patches and passing tests first. Then compare provider turns, input/output tokens, guest repair attempts, time to first visible progress, total wall time, peak memory, remote spend, cancellations and orphaned resources. Report totals across children. A faster answer that omitted a failing verification is a failure. Set latency and size budgets after measuring the baseline. Duplicate externally visible writes, unauthorized effects and silently lost approvals block release.
