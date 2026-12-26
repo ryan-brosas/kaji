@@ -4,7 +4,7 @@ Design proposal for the standalone product. Based on Kaji main at `bf64b56`. No 
 
 **Start with one useful coding agent. Let a user turn a conversation into a team and move work between machines without changing the way they give instructions.** A developer opens `kaji` in a repository. They can ask a question, interrupt a long search, inspect evidence, delegate a fix, and accept a patch. They should never need to write a workflow file to do that.
 
-[Component architecture](components.md) · [Mobile and web hub](hub.md) · [Delivery and tests](delivery.md) · [Upstream reuse and evidence](upstream.md)
+[Component architecture](components.md) · [Mobile and web hub](hub.md) · [Session continuity](continuity.md) · [Delivery and tests](delivery.md) · [Upstream reuse and evidence](upstream.md)
 
 ## The experience to design for
 
