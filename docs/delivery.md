@@ -1,0 +1,57 @@
+# Delivery plan and release gates
+
+Start from `main`. Keep `feat/offline-replay` as an experiment. Its scripted provider can inspire fixtures. The JSON line filter cannot express Fabric orchestration and should not define the public API. Preserve the current CLI help, version and invalid-argument tests.
+
+## First milestone • ask a repository question
+
+From a fresh terminal, ask “Where does this CLI reject extra arguments, and which test covers it?” One real streaming provider chooses a checked program, searches the workspace, reads the relevant lines and returns a cited answer. The user can interrupt, inspect calls, and resume the session. A headless invocation exercises the same driver. No model credentials are needed to run the test suite.
+
+| Change | Deliverable | Merge evidence |
+|---|---|---|
+| 1. Behavior fixtures | A tiny Git fixture with an answer, a distractor and a sentinel in unrelated content. Define versioned command, model, action and event records, plus a fake clock | Assert the answer refers to the actual file and test. Assert unrelated content is absent from the next model input. Avoid matching prose verbatim |
+| 2. Component hosting | Compiled factories, typed requirements, owned cleanup, validation, a readable composition report. Wire a scripted model, in-memory log and fake workspace | Missing dependency and cycle diagnostics name the path. Failed activation exposes no partial catalog or leaked task. Replace two services with configuration only |
+| 3. Read-only dispatch | Local workspace, read, find and grep, result caps and scoped audit records. Exercise a second workspace through a local stdio daemon or a protocol fake | No controller file access through remote tools. Denied paths, symlink changes, timeouts and malformed arguments have no unintended effect. Missing isolation fails closed |
+| 4. Conversation | Streaming driver, one real adapter, cancellation, steering, follow-up, journal, resume and terminal plus JSON consumers | Split tool arguments, interrupted streams, truncated calls, duplicate completions and provider errors have deterministic outcomes. Resume never runs an old call again |
+| 5. Program execution | One real checked guest, scoped catalog, bounded concurrency and diagnostics. Read-only tools only | A loop and independent queries fit in one program. Bad types cause zero calls. Infinite loops terminate. A nested denied action stays denied. Compare direct and program results for the same inputs |
+| 6. Integration | Run the opening question with recorded streams in CI and an opt-in live provider locally | Publish the redacted trace, model-visible bytes, latency, call count, usage and observed failures. A mock-only pass is insufficient for the live milestone |
+
+Run the guest checker and process/remote compatibility experiments alongside the first fixtures. Each must produce a small reproducer and a decision before its dependent change. Prefer Tokio for scoped async work and bounded channels, Serde for wire records, SQLite for local transactions and a terminal renderer consuming events. These are candidates, not a package list to install upfront.
+
+## Incremental product releases
+
+| Release | What the user can do | Release gate |
+|---|---|---|
+| A. Inspect | Use the first milestone locally | Same session semantics in terminal and JSON. No writes or shell enabled by default |
+| B. Fix | Request an edit in a worktree, approve a command, see a diff, run tests and accept or discard it. Add skills, context folding and branch navigation | Reproduce a failing test, fix it and show evidence. A concurrent edit invalidates the patch. Denied execution leaves the checkout untouched. Stopping a job collects descendants |
+| C. Delegate | Define a reviewer, invoke it by name, inspect its session, steer it and receive a single report. Add an SSH tools profile | Run the same fixture locally and on a configured VPS. Verify target identity and source digest. A dropped connection never triggers local execution or a duplicate submission |
+| D. Collaborate | Run a lead and two peers with dependencies, task claims, plan approval, direct messages, independent worktrees and a team view | Two peers race for one task and only one wins. A stale owner cannot complete it. A peer can reject a plan, revise and resubmit. A restarted lead receives one logical completion |
+| E. Run unattended | Start a durable actor on a resident host or an isolated disposable job. Reattach from another client and collect the patch | Kill the client after submission. Recover by ID. Simulate lost acknowledgments, expired leases, interrupted artifact export and failed teardown. Report every unconfirmed resource |
+| F. Extend | Register an MCP server, saved program, alternative model and optional Fovea/Contour components. Introduce rolling replacement only after restart-based profiles are stable | Removing a component removes its prompt and actions together. A saved program runs under current grants. A replacement cannot change an in-flight binding or override a revocation |
+
+The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
+
+## Scenarios that must fail safely
+
+| Injected fault | Expected observation |
+|---|---|
+| User cancels while approval is pending | Decision expires. A late “yes” has no effect |
+| Guest calls a hidden tool by computed name | Same catalog and scope checks as a direct call. No dynamic bypass |
+| A child requests another child after the shared budget is reserved | Refusal or bounded queue with a visible reason. No deadlock from a parent holding the last worker slot while waiting |
+| Provider accepts a job and the controller dies before storing the reply | Lookup by the already-durable key. No second submission while uncertain |
+| A teammate says “approved” in chat | Message remains ordinary content. Only the decision service can authorize an exact pending request |
+| Two agents edit the same lines | Both patches remain inspectable. The second requires reconciliation and another verification run |
+| Sandbox expires before export | Preserve known logs, mark artifacts incomplete and display the provider outcome separately from task success |
+| Project config names a new cloud target | No upload or spend until a trusted operator binds that destination and scope |
+
+## How to decide whether this is better
+
+Use the same model revision, task snapshots, tool permissions and budgets across Pi alone, Pi with Fabric, and Kaji. Include direct lookup, multi-file tracing, a single-file fix, competing hypotheses, a two-writer conflict and a disconnected remote job. Run each repeatedly, publish sample counts and failed attempts, and keep deterministic fault injection separate from model quality.
+
+Track accepted patches and passing tests first. Then compare provider turns, input/output tokens, guest repair attempts, time to first visible progress, total wall time, peak memory, remote spend, cancellations and orphaned resources. Report totals across children. A faster answer that omitted a failing verification is a failure. Set latency and size budgets after measuring the baseline. Duplicate externally visible writes, unauthorized effects and silently lost approvals block release.
+
+## Decisions to revisit with evidence
+
+- **Guest language and packaging.** Prefer familiar checked TypeScript if it can ship within startup, isolation and installation constraints. Measure against a smaller guest. Keep generated programs separate from trusted Rust components.
+- **First provider.** Pick one available tool-capable streaming API using recorded fixtures and one authorized live run. Delay broad protocol compatibility until tool IDs, usage, cancellation and errors are correct.
+- **First remote target.** Prefer an operator-controlled Linux SSH fixture for reproducibility. Evaluate a disposable provider against snapshot import, process supervision, spend controls, cancellation, patch export and verified deletion. No cloud vendor belongs in the driver.
+- **Compatibility scope.** Preserve behavior. Add importers for selected Markdown agent profiles, skills or saved programs only where a fixture demonstrates value. Reject unsupported grants explicitly. Binary compatibility with arbitrary Pi or DSH plugins is outside the plan.

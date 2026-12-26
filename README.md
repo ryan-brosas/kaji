@@ -4,6 +4,10 @@ Kaji aims to combine Pi's interactive coding agent with Fabric's multi-agent coo
 
 This initial workspace provides a CLI and a shared runtime crate. The CLI supports help and version reporting. Agent execution, model providers, and coordination are still planned.
 
+## Design proposal
+
+Read the [runtime design](docs/design.md), [delivery plan](docs/delivery.md) and [upstream reuse map](docs/upstream.md). These describe proposed behavior.
+
 ## Run locally
 
 Use stable Rust with Cargo, rustfmt, and Clippy.
