@@ -88,6 +88,8 @@ When an actor stalls, show its last confirmed activity, pending approval, provid
 
 ## Rust client design
 
+See the [plugin panel contract](plugins.md#tui-and-hub-contract) for custom evidence views, command ownership and fallback behavior.
+
 Use Crossterm for input and terminal lifecycle. Evaluate Ratatui for the production layout and cell diff against the small direct-render preview. Start with an alternate screen for interactive use. Keep redirected output and accessible line mode on the same read models. Preserve a useful command summary on exit with a resume identifier, excluding private content.
 
 ```text

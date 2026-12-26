@@ -15,6 +15,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | Where do GDP Wired, Bend 2 and Prism Forge fit? | [Policy verification and Rust builds](verification.md) |
 | How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
 | What should each actor remember, share and retrieve within a prompt budget? | [Context engineering and memory](context.md) |
+| How can a package add tools, actors, skills and terminal panels? | [Plugins, extensions and skills](plugins.md) |
 | How do we replace a model, driver or workspace without changing its consumers? | [Component architecture](components.md) |
 | How do we manage a workflow across a laptop, VPS and disposable workers? | [Mobile and web Hub](hub.md) |
 | How do we preserve conversation context, uncommitted changes and job ownership during a move? | [Session continuity](continuity.md) |
@@ -29,6 +30,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [Rust plugin example](plugins.md#try-the-trace-inspector) binds a user-only skill, trace tool, actor template and evidence panel in one package.
 - [Interactive Rust terminal preview](tui.md#try-the-terminal-preview) exercises actor drafts, a blocked review and competing decisions from the phone and terminal.
 - [Rust component example](examples/composition.rs) tests binding lifetimes, failed replacement and permission revocation. See the [run instructions](components.md#run-the-small-ownership-experiment).
 - [Orchestration model](examples/orchestration.rs) checks task claims, lost workers, inbox retries and parallel verification. See the [test instructions](orchestration.md#what-to-borrow-and-test).

@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "id": "example.replay",
+  "version": "1.0.0",
+  "tool": { "id": "duplicates", "factory": "trace.duplicates.v1" },
+  "actor": { "id": "inspector", "tool": "duplicates", "skill": "check-replay" },
+  "panel": { "slot": "task.evidence", "renderer": "duplicate-list.v1", "source": "duplicates" }
+}

@@ -30,6 +30,10 @@ Run the guest checker and process/remote compatibility experiments alongside the
 
 The dependency order is intentional. Remote filesystem parity can be tested in A. A real SSH job needs process supervision from B. Durable team recovery depends on the task store in D. If disposable execution is the first deployment priority, bring up a single isolated job immediately after B and defer peer coordination.
 
+## Plugin milestones
+
+Follow the [plugin delivery gates](plugins.md#delivery-gates). Begin with explicit skill loading and trusted compiled factories. Prove identical tool outcomes across clients, then test replacement with a live remote attempt before adding external executable packages.
+
 ## Terminal milestones
 
 Follow the [terminal walkthrough and release evidence](tui.md#release-evidence). Ship conversation and interrupt handling alongside the headless driver. Add roster and board navigation when task claims exist. Gate remote approvals on command reconciliation with a second client. Keep the offline preview separate from the CLI.
