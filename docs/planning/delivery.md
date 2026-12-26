@@ -34,6 +34,8 @@ The dependency order is intentional. Remote filesystem parity can be tested in A
 
 Follow the [gateway release gates](gateway.md#release-gates). Start with scoped MCP reads over stdio. Require durable mesh and workflow receipts before enabling delegation. Qualify each client with hooks disabled first.
 
+Qualify [profile sync](profile-sync.md#release-gates) on isolated targets before managing existing client installations. Include a shared Codex and Pi skill tree and an offline VPS in the rollout.
+
 ## Mesh milestones
 
 Use the [mesh delivery gates](mesh.md#delivery-gates) to qualify inbox transactions, adapter reconciliation and context filtering before multi-host fan-out. Test the four-agent workflow with a shared root budget.

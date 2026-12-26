@@ -1,6 +1,6 @@
 # Exposing Kaji to external agents through MCP, skills and hooks
 
-[Planning index](README.md) · [External actors](external-agents.md) · [Mesh](mesh.md) · [Plugin model](plugins.md) · [Runnable MCP exercise](#try-the-stdio-exercise)
+[Planning index](README.md) · [External actors](external-agents.md) · [Mesh](mesh.md) · [Plugin model](plugins.md) · [Runnable MCP exercise](#try-the-stdio-exercise) · [Profile sync](profile-sync.md)
 
 A developer already using Claude Code should be able to ask Pi for evidence, request a Codex implementation and start an independent OpenCode review without leaving the current session. Kaji should also support the reverse arrangement, where its supervisor launches and manages those actors.
 

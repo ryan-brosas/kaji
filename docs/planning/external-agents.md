@@ -1,6 +1,6 @@
 # Claude Code, Codex, OpenCode and Pi as Kaji actors
 
-[Planning index](README.md) · [Herdr Core](herdr.md) · [Actor model](orchestration.md) · [Workspaces](workspaces.md) · [Rust example](examples/external_actors.rs) · [Cross-environment mesh](mesh.md) · [Agent gateway](gateway.md)
+[Planning index](README.md) · [Herdr Core](herdr.md) · [Actor model](orchestration.md) · [Workspaces](workspaces.md) · [Rust example](examples/external_actors.rs) · [Cross-environment mesh](mesh.md) · [Agent gateway](gateway.md) · [Profile sync](profile-sync.md)
 
 **A team should be able to delegate to an existing coding agent by role, follow its work from a phone and accept its result against the same checks as a native Kaji actor.** The external agent runs its own loop. Herdr Core keeps the interactive process reachable. Kaji owns the task, permissions it can enforce, evidence and next decision.
 
