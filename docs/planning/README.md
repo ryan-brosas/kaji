@@ -16,6 +16,7 @@ These documents describe proposed behavior. The [repository README](../../README
 | How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
 | What should each actor remember, share and retrieve within a prompt budget? | [Context engineering and memory](context.md) |
 | How do we benchmark agents, tools and workflows and catch regressions? | [Testing and evals](evals.md) |
+| Where do sessions, events, artifacts and agent state live across machines? | [Storage and persistence](storage.md) |
 | How do we trace, debug and replay work across machines? | [Observability and replay](observability.md) |
 | Who can authorize actions, delegate access and run code on another machine? | [Security and permissions](security.md) |
 | How can a package add tools, actors, skills and terminal panels? | [Plugins, extensions and skills](plugins.md) |
@@ -33,6 +34,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [SQLite crash fixture](storage.md#run-the-crash-fixture) tests atomic commits, lost replies, stale owners and replica recovery.
 - [Offline test suite and paired scorer](evals.md#run-the-offline-exercises) run the design fixtures and expose a workflow failure hidden by aggregate scores.
 - [Rust replay example](observability.md#try-the-offline-replay) steps through a remote workflow, a phone approval and a local write receipt.
 - [Security decision model](security.md#run-the-decision-model) exercises scoped permissions, one-use approval races and revocation before dispatch.

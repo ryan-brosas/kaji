@@ -13,4 +13,5 @@ for name in providers code-mode plugins tui replay; do
     cargo +stable test --locked --offline --manifest-path "$examples/$name/Cargo.toml" --target-dir "target/$name"
 done
 python3 "$examples/handoff_test.py" -v
+python3 "$examples/storage_test.py" -v
 python3 -B "$examples/evals/test_score.py" -v
