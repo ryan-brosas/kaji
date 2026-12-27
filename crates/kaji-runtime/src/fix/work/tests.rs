@@ -113,26 +113,50 @@ async fn restart_at_each_child_boundary_keeps_one_edit_and_one_test_pair() {
         }
         panic!("did not reach the requested boundary");
     }
-    for mode in [author::EditMode::Single, author::EditMode::Batch] {
+    for mode in [EditScope::Single, EditScope::Batch, EditScope::Files] {
         restart_work(mode).await;
     }
 }
 
-async fn restart_work(mode: author::EditMode) {
-    let (tmp, repo) = workflow::tests::fixture();
+async fn restart_work(mode: EditScope) {
+    let (tmp, repo) = if mode == EditScope::Files {
+        workflow::tests::fixture_with_extra()
+    } else {
+        workflow::tests::fixture()
+    };
     let dir = tmp.path().join("work");
     let mut task = recorded();
-    if mode == author::EditMode::Batch {
-        let Models::Recorded { edit, .. } = &mut task.models else {
-            unreachable!()
-        };
+    let Models::Recorded {
+        lead,
+        edit,
+        reviewer,
+    } = &mut task.models
+    else {
+        unreachable!()
+    };
+    if mode == EditScope::Files {
+        task.files.push("extra".into());
+        task.editable = task.files.clone();
+        let code = r#"{ let a = kaji.file("file").await?; let b = kaji.file("extra").await?; Ok([kaji.read_at(a,1,1).await?,kaji.read_at(b,1,1).await?]) }"#;
+        lead[0].calls[0].2 = json!({"source":code}).to_string();
+        reviewer[0].calls = lead[0].calls.clone();
+        lead[1].text =
+            json!({"files":task.files,"change":"Correct both labels","review":"Check both."})
+                .to_string();
+        *edit = json!({"files":[[{"before":"wrong","after":"right"}],[{"before":"old","after":"new"}]]}).to_string();
+    } else if mode == EditScope::Batch {
         *edit = json!({"edits":[
             {"before":"wr","after":"ri"},
             {"before":"ong","after":"ght"}
         ]})
         .to_string();
     }
-    let work = plan_with_mode(&repo, &dir, task, mode).unwrap();
+    let work = if mode == EditScope::Files {
+        plan_files(&repo, &dir, task)
+    } else {
+        plan_with_mode(&repo, &dir, task, mode.mode())
+    }
+    .unwrap();
     let revoked = CancellationToken::new();
     revoked.cancel();
     assert!(
@@ -185,12 +209,9 @@ async fn restart_work(mode: author::EditMode) {
     assert!(pending.accepted_patch().is_err());
     assert!(pending.fix.unwrap().accepted_patch().is_ok());
     let accepted = accept(&dir, digest).unwrap();
-    assert!(
-        accepted
-            .accepted_patch()
-            .unwrap()
-            .ends_with("-wrong\n+right\n")
-    );
+    let patch = accepted.accepted_patch().unwrap();
+    assert!(patch.contains("-wrong\n+right\n"));
+    assert_eq!(patch.contains("-old\n+new\n"), mode == EditScope::Files);
     assert_eq!(accept(&dir, digest).unwrap().digest, accepted.digest);
     assert_eq!(accepted.events.len(), 9);
     let steps = accepted.fix.unwrap();

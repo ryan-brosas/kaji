@@ -889,13 +889,24 @@ pub(super) mod tests {
     }
 
     pub(in crate::fix) fn fixture() -> (tempfile::TempDir, PathBuf) {
+        fixture_files(&[("file", "wrong\n")])
+    }
+
+    #[cfg(feature = "deepseek")]
+    pub(in crate::fix) fn fixture_with_extra() -> (tempfile::TempDir, PathBuf) {
+        fixture_files(&[("file", "wrong\n"), ("extra", "old\n")])
+    }
+
+    fn fixture_files(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         fs::create_dir(&repo).unwrap();
-        fs::write(repo.join("file"), "wrong\n").unwrap();
+        for (name, text) in files {
+            fs::write(repo.join(name), text).unwrap();
+        }
         for args in [
             &["init", "-q"][..],
-            &["add", "file"],
+            &["add", "."],
             &[
                 "-c",
                 "user.name=test",

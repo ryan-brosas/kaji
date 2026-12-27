@@ -387,16 +387,22 @@ fn prepare_draft(
 impl Draft {
     /// Bound changed lines on the candidate side, excluding matching
     /// context in a long substitution. For deletions use the adjacent line.
-    pub(super) fn changed_lines(&self) -> Result<(usize, usize)> {
+    pub(super) fn changed_lines(&self) -> Result<Vec<(usize, usize)>> {
         let State::Received { edit, .. } = &self.outcome else {
             return Err(Error::other("no edit received"));
         };
-        if !self.plan.additional_files.is_empty() {
-            return Err(Error::other("work review requires exactly one file"));
-        }
-        let targets = self.plan.targets()?;
-        let original = &targets[0].1.text;
-        let candidate = git::edited_text(original, edit.group(0)?)?;
+        self.plan
+            .targets()?
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, target))| {
+                let candidate = git::edited_text(&target.text, edit.group(i)?)?;
+                Self::changed_range(&target.text, &candidate)
+            })
+            .collect()
+    }
+
+    fn changed_range(original: &str, candidate: &str) -> Result<(usize, usize)> {
         let old: Vec<_> = original.split_inclusive('\n').collect();
         let new: Vec<_> = candidate.split_inclusive('\n').collect();
         if new.is_empty() || old == new {
@@ -427,7 +433,7 @@ impl Draft {
 pub(super) fn recover_plan(
     root: &Path,
     dir: &Path,
-    file: &str,
+    files: &[&str],
     instruction: &str,
     argv: &[String],
     provider: Provider,
@@ -437,8 +443,7 @@ pub(super) fn recover_plan(
     let plan = &draft.plan;
     if !matches!(draft.outcome, State::Ready)
         || plan.source != root
-        || !plan.additional_files.is_empty()
-        || plan.file != file
+        || !plan.files().eq(files.iter().copied())
         || plan.instruction != instruction
         || plan.argv != argv
         || plan.mode != mode
@@ -450,14 +455,16 @@ pub(super) fn recover_plan(
 }
 
 impl Plan {
+    fn files(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.file.as_str()).chain(self.additional_files.iter().map(String::as_str))
+    }
+
     fn targets(&self) -> Result<Vec<(&str, git::EditTarget)>> {
         let meta = self.source.symlink_metadata()?;
         if meta.dev() != self.device || meta.ino() != self.inode {
             return Err(Error::other("checkout replaced"));
         }
-        let files: Vec<_> = std::iter::once(self.file.as_str())
-            .chain(self.additional_files.iter().map(String::as_str))
-            .collect();
+        let files: Vec<_> = self.files().collect();
         let targets = targets(&self.source, &files)?;
         if targets[0].1.base != self.base {
             return Err(Error::other("checkout changed"));
@@ -679,7 +686,7 @@ mod tests {
                 let reopened = recover_plan(
                     &repo,
                     &dir,
-                    "file",
+                    &["file"],
                     "fix",
                     &argv,
                     Provider::Recorded,
@@ -717,33 +724,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_committed_multi_file_reply_recovers_only_against_all_originals() {
-        let (tmp, repo) = workflow::tests::fixture();
+        let (tmp, repo) = workflow::tests::fixture_with_extra();
         let dir = tmp.path().join("draft");
         let second = repo.join("extra");
-        std::fs::write(&second, "old\n").unwrap();
-        for args in [
-            &["add", "extra"][..],
-            &[
-                "-c",
-                "user.name=test",
-                "-c",
-                "user.email=test@example.invalid",
-                "commit",
-                "-qm",
-                "extra",
-            ],
-        ] {
-            assert!(
-                std::process::Command::new("git")
-                    .env_clear()
-                    .current_dir(&repo)
-                    .args(args)
-                    .output()
-                    .unwrap()
-                    .status
-                    .success()
-            );
-        }
         let argv = vec!["/usr/bin/true".to_owned()];
         let plan = draft_files(
             &repo,
@@ -755,18 +738,22 @@ mod tests {
         )
         .unwrap();
         #[cfg(feature = "guest")]
-        assert!(
-            recover_plan(
+        for files in [&["file"][..], &["extra", "file"], &["file", "extra"]] {
+            let recovered = recover_plan(
                 &repo,
                 &dir,
-                "file",
+                files,
                 "fix",
                 &argv,
                 Provider::Recorded,
-                EditMode::Batch
-            )
-            .is_err()
-        );
+                EditMode::Batch,
+            );
+            if files == ["file", "extra"] {
+                assert_eq!(recovered.unwrap().digest, plan.digest);
+            } else {
+                assert!(recovered.is_err());
+            }
+        }
 
         let reply =
             r#"{"files":[[{"before":"wrong","after":"right"}],[{"before":"old","after":"new"}]]}"#;

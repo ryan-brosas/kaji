@@ -42,17 +42,63 @@ struct Plan {
     revisions: Vec<(String, String)>,
     binding: String,
     expires: u64,
-    #[serde(default, skip_serializing_if = "author::EditMode::is_single")]
-    edit_mode: author::EditMode,
+    #[serde(default, skip_serializing_if = "EditScope::is_single")]
+    edit_mode: EditScope,
     task: Task,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EditScope {
+    #[default]
+    Single,
+    Batch,
+    Files,
+}
+
+impl EditScope {
+    fn is_single(&self) -> bool {
+        *self == Self::Single
+    }
+
+    fn mode(self) -> author::EditMode {
+        match self {
+            Self::Single => author::EditMode::Single,
+            Self::Batch | Self::Files => author::EditMode::Batch,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Assignment {
-    file: String,
-    change: String,
-    review: String,
+#[serde(untagged, deny_unknown_fields)]
+enum Assignment {
+    One {
+        file: String,
+        change: String,
+        review: String,
+    },
+    Files {
+        files: Vec<String>,
+        change: String,
+        review: String,
+    },
+}
+
+impl Assignment {
+    fn parts(&self) -> (&[String], &str, &str) {
+        match self {
+            Self::One {
+                file,
+                change,
+                review,
+            } => (std::slice::from_ref(file), change, review),
+            Self::Files {
+                files,
+                change,
+                review,
+            } => (files, change, review),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -81,6 +127,8 @@ enum Event {
         digest: String,
         usage: Option<(u64, u64)>,
         lines: (usize, usize),
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        additional_lines: Vec<(usize, usize)>,
     },
     Verified {
         digest: String,
@@ -160,6 +208,23 @@ pub fn plan_with_mode(
     task: Task,
     edit_mode: author::EditMode,
 ) -> Result<Work> {
+    let scope = match edit_mode {
+        author::EditMode::Single => EditScope::Single,
+        author::EditMode::Batch => EditScope::Batch,
+    };
+    prepare_plan(root, dir, task, scope)
+}
+
+/// Authorize one proposal covering every editable file in the supplied order.
+pub fn plan_files(root: &Path, dir: &Path, task: Task) -> Result<Work> {
+    require(
+        (2..=4).contains(&task.editable.len()),
+        "expected two to four editable files",
+    )?;
+    prepare_plan(root, dir, task, EditScope::Files)
+}
+
+fn prepare_plan(root: &Path, dir: &Path, task: Task, edit_mode: EditScope) -> Result<Work> {
     let source = root.canonicalize()?;
     let parent = std::path::absolute(dir)?
         .parent()
@@ -312,7 +377,7 @@ pub fn cancel(dir: &Path, authorization: &str) -> Result<Work> {
     show(dir)
 }
 
-/// Investigate, propose one exact edit, test it, then ask a separate model
+/// Investigate, propose one patch, test it, then ask a separate model
 /// session to check the candidate. Reopening uses the same plan approval.
 pub async fn run(dir: &Path, authorization: &str) -> Result<Work> {
     run_with_revocation(
@@ -367,10 +432,16 @@ pub async fn run_with_revocation(
         plan.check()?;
         let event = match events.last() {
             None | Some(Event::Investigating { .. }) => {
-                let question = format!(
-                    "Investigate by reading the relevant granted source with tools. Select one editable file you read. Delegate a specific question to an independent reviewer. Task data: {}\nOnce you locate the defect, stop reading. Your entire final answer must be ONE JSON object with string fields file (exact path), change (specific fix), review (question for reviewer). No commentary or markdown.",
-                    serde_json::json!({"goal":task.goal,"files":task.files,"editable":task.editable})
-                );
+                let data = serde_json::json!({"goal":task.goal,"files":task.files,"editable":task.editable});
+                let question = if plan.edit_mode == EditScope::Files {
+                    format!(
+                        "Investigate by reading EVERY editable file with tools. Guest programs must return the read pages. Delegate a specific question to an independent reviewer. Task data: {data}\nYour entire final answer must be ONE JSON object with files (copy the editable array exactly in order), change (specific fix as a string), review (question as a string). No commentary or markdown."
+                    )
+                } else {
+                    format!(
+                        "Investigate by reading the relevant granted source with tools. Select one editable file you read. Delegate a specific question to an independent reviewer. Task data: {data}\nOnce you locate the defect, stop reading. Your entire final answer must be ONE JSON object with string fields file (exact path), change (specific fix), review (question for reviewer). No commentary or markdown."
+                    )
+                };
                 let expected = child_id(&events)?;
                 let lead = child::investigate(
                     &plan.source,
@@ -382,38 +453,62 @@ pub async fn run_with_revocation(
                     |id| writer.pin(expected, id, false),
                 )
                 .await?;
-                let assignment: Assignment = serde_json::from_str(&lead.answer)?;
                 require(
-                    task.editable.contains(&assignment.file)
-                        && lead.paths.contains(&assignment.file)
-                        && text(&assignment.change, 1024)
-                        && text(&assignment.review, 768),
+                    lead.answer.trim_start().starts_with('{'),
+                    "expected an assignment object",
+                )?;
+                let assignment: Assignment = serde_json::from_str(&lead.answer)?;
+                let (files, change, review) = assignment.parts();
+                let approved = match &assignment {
+                    Assignment::One { file, .. } => {
+                        plan.edit_mode != EditScope::Files && task.editable.contains(file)
+                    }
+                    Assignment::Files { .. } => {
+                        plan.edit_mode == EditScope::Files && files == task.editable
+                    }
+                };
+                require(
+                    approved
+                        && files.iter().all(|file| lead.paths.contains(file))
+                        && text(change, 1024)
+                        && text(review, 768),
                     "unsupported or uninspected assignment",
                 )?;
                 Event::Assigned { lead, assignment }
             }
             Some(Event::Assigned { assignment, .. }) => {
-                let instruction = format!("{}\nRequested change: {}", task.goal, assignment.change);
+                let (targets, change, _) = assignment.parts();
+                let files: Vec<_> = targets.iter().map(String::as_str).collect();
+                let instruction = format!("{}\nRequested change: {change}", task.goal);
                 let (provider, _) = task.models.author();
                 let prepared = if draft.try_exists()? {
                     author::recover_plan(
                         &plan.source,
                         &draft,
-                        &assignment.file,
+                        &files,
                         &instruction,
                         &task.argv,
                         provider,
-                        plan.edit_mode,
+                        plan.edit_mode.mode(),
+                    )?
+                } else if plan.edit_mode == EditScope::Files {
+                    author::draft_files(
+                        &plan.source,
+                        &draft,
+                        &files,
+                        &instruction,
+                        task.argv.clone(),
+                        provider,
                     )?
                 } else {
                     author::draft_with_mode(
                         &plan.source,
                         &draft,
-                        &assignment.file,
+                        files[0],
                         &instruction,
                         task.argv.clone(),
                         provider,
-                        plan.edit_mode,
+                        plan.edit_mode.mode(),
                     )?
                 };
                 Event::Drafted {
@@ -425,11 +520,16 @@ pub async fn run_with_revocation(
                 let proposal = author::generate(&draft, digest, provider, reply).await?;
                 proposal.check_pending(&fix)?;
                 let result = author::show(&draft)?;
+                let ranges = result.changed_lines()?;
+                let (&lines, rest) = ranges
+                    .split_first()
+                    .ok_or_else(|| Error::other("missing changed lines"))?;
                 Event::Proposed {
                     session: proposal.session,
                     digest: proposal.digest,
                     usage: result.usage(),
-                    lines: result.changed_lines()?,
+                    lines,
+                    additional_lines: rest.to_vec(),
                 }
             }
             Some(Event::Proposed {
@@ -464,18 +564,36 @@ pub async fn run_with_revocation(
                         _ => None,
                     })
                     .ok_or_else(|| Error::other("missing assignment"))?;
-                let lines = events
+                let (files, _, review) = assignment.parts();
+                let ranges = events
                     .iter()
                     .find_map(|e| match e {
-                        Event::Proposed { lines, .. } => Some(*lines),
+                        Event::Proposed {
+                            lines,
+                            additional_lines,
+                            ..
+                        } => Some(
+                            std::iter::once(*lines)
+                                .chain(additional_lines.iter().copied())
+                                .collect::<Vec<_>>(),
+                        ),
                         _ => None,
                     })
                     .ok_or_else(|| Error::other("missing changed lines"))?;
+                require(files.len() == ranges.len(), "wrong number of changed files")?;
                 let digest = verification(&events)?;
-                let question = format!(
-                    "Review this tested candidate independently. Task data: {}\nUse tools to read the changed line range (inclusive) with surrounding context. Guest programs must return the read pages covering every changed line. Check other files only if necessary. Stop once you can decide. Put all explanation inside reason. Your entire final answer must be ONE JSON object with fields approved (boolean) and reason (string). No other text or markdown.",
-                    serde_json::json!({"goal":task.goal,"changed":assignment.file,"lines":lines,"question":assignment.review,"files":task.files})
-                );
+                let question = if plan.edit_mode == EditScope::Files {
+                    let changed: Vec<_> = files.iter().zip(&ranges).collect();
+                    format!(
+                        "Review this tested candidate independently. Task data: {}\nEach changed entry gives a file and an inclusive line range. Use tools to read EVERY range in EVERY changed file. Guest programs must return the read pages covering every changed line. Put all explanation inside reason. Your entire final answer must be ONE JSON object with fields approved (boolean) and reason (string). No other text or markdown.",
+                        serde_json::json!({"goal":task.goal,"changed":changed,"question":review,"files":task.files})
+                    )
+                } else {
+                    format!(
+                        "Review this tested candidate independently. Task data: {}\nUse tools to read the changed line range (inclusive) with surrounding context. Guest programs must return the read pages covering every changed line. Check other files only if necessary. Stop once you can decide. Put all explanation inside reason. Your entire final answer must be ONE JSON object with fields approved (boolean) and reason (string). No other text or markdown.",
+                        serde_json::json!({"goal":task.goal,"changed":files[0],"lines":ranges[0],"question":review,"files":task.files})
+                    )
+                };
                 let expected = child_id(&events)?;
                 let reviewer = workflow::with_candidate(
                     &fix,
@@ -492,9 +610,11 @@ pub async fn run_with_revocation(
                 )
                 .await?;
                 require(
-                    (lines.0..=lines.1).all(|n| {
-                        reviewer.ranges.iter().any(|(file, first, last)| {
-                            file == &assignment.file && (*first..=*last).contains(&n)
+                    files.iter().zip(&ranges).all(|(path, &(start, end))| {
+                        (start..=end).all(|n| {
+                            reviewer.ranges.iter().any(|(file, first, last)| {
+                                file == path && (*first..=*last).contains(&n)
+                            })
                         })
                     }),
                     "reviewer did not return the changed lines",

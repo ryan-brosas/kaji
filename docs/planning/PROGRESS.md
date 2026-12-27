@@ -13,7 +13,7 @@ from the design experiments for each delivery milestone.
 | Release | Available | Still open |
 | --- | --- | --- |
 | A · Inspect | [Direct and guest sessions](../releases/inspect.md), explicit file grants, interruption and recovery. [Guest programs](guest-release-a.md#implemented-profile-limits) support bounded loops, named data, helpers, shared borrows and inline map/filter. | A7 captured stream replay, A9 acceptance, target storage performance and reconciliation of earlier live usage |
-| B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), withdrawal of pending plan and draft approvals, isolated tests, [accept or discard](../releases/work.md#accept-or-discard) and [local job stop](../releases/job.md#stop-a-local-job). [Skills](../releases/review.md#select-a-review-skill), [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-the-cli) and [question branches](../releases/inspect.md#branch-from-an-answer) | [Work batches](../releases/work.md#plan-several-edits-in-one-file) cover one disclosed file and require evidence across the whole changed range. [Multi-file drafts](../releases/author.md#review-edits-to-several-files) are standalone. Delegated multi-file review remains open. Branches share one authorized owner. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. |
+| B · Fix | [Model proposals](../releases/author.md), [delegated multi-file review](../releases/work.md#plan-edits-across-several-files), [private patch alternatives](../releases/fix.md), withdrawal of pending plan and draft approvals, isolated tests, [accept or discard](../releases/work.md#accept-or-discard) and [local job stop](../releases/job.md#stop-a-local-job). [Skills](../releases/review.md#select-a-review-skill), [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-the-cli) and [question branches](../releases/inspect.md#branch-from-an-answer) | Multi-file edits have recorded coverage only. The editor must change every disclosed target and each changed range must fit the review budget. Branches share one authorized owner. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. |
 | C · Delegate | [Work tasks](../releases/work.md) delegate candidate review. [Named reviewers](../releases/review.md) support narrowing, local assignment history, cancellation and one durable report. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
 | D · Collaborate | [Team board](../releases/team.md), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch, plus [local two-patch integration](../releases/fix.md#integrate-two-accepted-patches) | The host controls bindings and shares the diff and test reports with the assigned reviewer. [Shared approval limits](../releases/team.md#limit-team-verifications) cover board-authorized test pairs. Host-wide resource limits, model budgets and automatic conflict routing remain open. Cross-host deployment remains unqualified. |
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [lease recovery](../releases/leases.md) across unsettled jobs, with separate reporting for missing exports, unconfirmed cleanup and pending invoices | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
@@ -22,11 +22,13 @@ from the design experiments for each delivery milestone.
 ## Harness verification
 
 [Local work sessions](../releases/work.md) connect a model investigation,
-one selected file, a fixed test command and a delegated review. The
-[recorded CLI test](../../tests/work.rs) checks an unchanged checkout,
+one or more approved targets, a fixed test command and a delegated review.
+The [recorded CLI suite](../../tests/work.rs) checks both inspection modes,
+missing evidence for a second file, reordered disclosures, an unchanged checkout,
 a reviewer veto, stale evidence, repeatable export and discard after either
 verdict. The [restart tests](../../crates/kaji-runtime/src/fix/work/tests.rs)
-interrupt acceptance and the preceding workflow at eight points. They also
+interrupt acceptance and the preceding workflow at eight points for
+single edits, batches and multi-file proposals. They also
 interrupt discard after intent, child discard and cleanup. The broader [Fabric comparison](fabric-compatibility.md)
 tracks the differences that remain.
 

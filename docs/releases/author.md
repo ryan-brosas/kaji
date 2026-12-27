@@ -73,8 +73,9 @@ and 256 KiB patch limits. An invalid group prevents the whole preview.
 A changed target blocks generation. One verification covers both the
 original failure and the combined candidate. Acceptance exports one patch.
 
-The Rust entry point is `author::draft_files`. Delegated `work` sessions
-still select one file. Their approvals cannot authorize this disclosure.
+The Rust entry point is `author::draft_files`. For delegated review,
+authorize [work plan-files](work.md#plan-edits-across-several-files)
+separately. Single-file approvals cannot authorize this disclosure.
 Keep a current reader for drafts containing `additional_files`.
 
 ## Cancel or verify a draft

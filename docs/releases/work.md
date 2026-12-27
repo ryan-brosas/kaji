@@ -5,7 +5,7 @@ Build on [supported Linux hosts](fix.md#scope-and-recovery) with
 The default replay build has no `work` command.
 
 One parent journal tracks a lead investigator, a proposed patch, isolated
-tests and a separate reviewer. The lead chooses the file and the review
+tests and a separate reviewer. The lead investigates the targets and poses a review
 question. The reviewer gets the candidate and the question in a fresh
 session. Both sessions must return source excerpts. The reviewer must
 cover the changed lines. A verdict alone cannot release a patch.
@@ -93,6 +93,31 @@ must return evidence for the entire range from the first through the
 last changed line in the candidate, including intervening lines.
 Widely separated edits can exceed the reviewer's read budget.
 
+## Plan edits across several files
+
+For one combined patch, list **two to four distinct paths** in `editable`,
+in the order you want to disclose them. Each must also appear in `files`.
+The test command should check the combined change.
+
+```sh
+kaji work plan-files "$state" "$task"
+kaji work show "$state"
+```
+
+Check that `plan.edit_mode` is `files` and review the entire ordered list.
+This authorizes disclosure of every editable file in full. The lead must
+return source evidence for each one and repeat the exact list. The
+[editor](author.md#review-edits-to-several-files) gets one request and
+must change each file, with up to 16 replacements in total. One test pair
+covers the entire patch.
+
+In the `proposed` event, `lines` covers the first file and `additional_lines`
+covers the rest in order. Each range is inclusive. A fresh reviewer must
+return candidate excerpts covering every range. If the reads exceed the
+available budget, the review cannot authorize export. The final decision
+applies to the whole patch. Keep a current reader for these sessions.
+Existing `plan` and `plan-batch` approvals stay limited to one file.
+
 ## Run and recover
 
 ```sh
@@ -150,14 +175,15 @@ checkout untouched and makes no commit or network publication.
 ## Offline and Rust use
 
 [The CLI tests](../../tests/work.rs) demonstrate a recorded model with
-two response lists and one JSON edit string in either format. Run them without credentials
+two response lists and one JSON edit string in each supported format. Run them without credentials
 with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --features inspect,author --test work`.
 [Crash tests](../../crates/kaji-runtime/src/fix/work/tests.rs) interrupt
 the process between child and parent commits.
 
 Rust callers can use `kaji_runtime::fix::work` with `fix,guest,deepseek`.
 Use `plan` for one edit or `plan_with_mode` with `author::EditMode::Batch`
-for several. Both use `run`, `show`, `accept`, `discard` and
+for several edits in one file. Use `plan_files` for all editable files.
+All three use `run`, `show`, `accept`, `discard` and
 `Work::accepted_patch`.
 To revoke live requests, supply a fresh process-local cancellation token to
 `run_with_revocation` and keep a clone. Tokens do not survive serialization.
