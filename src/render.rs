@@ -47,6 +47,37 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn context(
+        &mut self,
+        view: kaji_runtime::session::ContextProjection,
+    ) -> io::Result<()> {
+        let bytes = view.input.len();
+        let input: Value = serde_json::from_slice(&view.input)?;
+        let mut line = format!("Context  {bytes} bytes");
+        let fold = if let Some(link) = view.fold {
+            line.push_str(&format!(
+                "  {} folded exchanges ({} calls)",
+                link.exchanges, link.calls
+            ));
+            // The private link contains 128-bit identifiers. Keep its exact
+            // JSON bytes intact through clients that parse numbers as floats.
+            json!({"exchanges":link.exchanges,"calls":link.calls,"link":serde_json::to_string(&link)?})
+        } else {
+            Value::Null
+        };
+        if !self.json {
+            line.push_str(&format!("  {input}"));
+        }
+        self.write_record(
+            "context",
+            None,
+            None,
+            json!({"bytes":bytes,"input":input,"fold":fold}),
+            &line,
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn history(&mut self, page: &HistoryPage, compact: bool) -> io::Result<()> {
         let mut pending = page.events.as_slice();
         while let Some((first, rest)) = pending.split_first() {

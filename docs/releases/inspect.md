@@ -159,6 +159,39 @@ Source citations, user actions, answers, failures, charges and reported
 token usage stay visible. The view never changes the journal or the
 prompt sent to a model.
 
+## Inspect a folded model context from the CLI
+
+Use `session context` from the original checkout with the original session
+ID, profile, mode and file grants. For a different scripted question pass
+`--case "$question"`. The command rebuilds the current turn from the private
+journal and rechecks source evidence. It never resumes the turn or sends a
+provider request. Its output can include prompts, model arguments and
+source text. Keep the report outside the checkout in a private directory.
+
+```bash
+private=$(mktemp -d)
+"$bin" session context "$id" --state-dir "$state" --profile scripted \
+  --mode direct --json > "$private/view.json"
+```
+
+The `context` record contains `payload.input`, the JSON projection before
+provider formatting, and `payload.bytes`, its original UTF-8 size. The
+default inspection limit is 6,912 bytes. Use `--max-bytes N` for a limit
+of 1–262,144 bytes. Changing this limit affects only this view.
+
+If `payload.fold` is an object, it reports the omitted exchange and call
+counts. Pass the saved JSON record to `--expand` on standard input with
+a larger limit. A null fold means the whole projection already fit.
+
+```bash
+"$bin" session context "$id" --state-dir "$state" --profile scripted \
+  --mode direct --json --max-bytes 65536 --expand < "$private/view.json"
+```
+
+Only the private link in the saved record is used. Kaji rebuilds the
+input from the journal. It refuses missing or stale links, changed grants,
+changed evidence, insufficient space and reports larger than 1 MiB.
+
 ## Inspect a folded model context from Rust
 
 Before each model call, Kaji keeps the current question, applied corrections

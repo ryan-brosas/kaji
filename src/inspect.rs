@@ -11,7 +11,9 @@ const OPENING: &str = "Where does this CLI reject extra arguments, and which tes
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
+       kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--max-bytes N] [--expand] [--json]
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
+Context --expand reads a private context JSON report from stdin.
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
 Use a separate private state directory per session, outside the checkout.
 Scripted and Zro asks support --pause-after-tool. Resume other recordings with --case QUESTION.
@@ -24,7 +26,14 @@ struct History {
     compact: bool,
 }
 
+#[derive(Default)]
+struct Context {
+    limit: Option<usize>,
+    expand: bool,
+}
+
 struct Args<'a> {
+    context: Option<Context>,
     history: Option<History>,
     state: PathBuf,
     files: Vec<String>,
@@ -41,11 +50,13 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut words = args.iter().map(|s| s.to_str());
     let command = words.next()??;
     let mut history = None;
+    let mut context = None;
     let id = match command {
         "ask" => None,
         "session" => {
             match words.next()?? {
                 "history" => history = Some(History::default()),
+                "context" => context = Some(Context::default()),
                 "show" => {}
                 _ => return None,
             }
@@ -54,26 +65,33 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "resume" => Some(words.next()??.parse().ok()?),
         _ => return None,
     };
+    let profiled = command != "session" || context.is_some();
     let (mut state, mut profile, mut case, mut mode, mut question) = (None, None, None, None, None);
     let mut files = Vec::new();
     let (mut json, mut pause) = (false, false);
     while let Some(word) = words.next() {
         match word? {
             "--state-dir" if state.is_none() => state = Some(PathBuf::from(words.next()??)),
-            "--file" if command != "session" && files.len() < 32 => {
-                files.push(words.next()??.to_owned())
-            }
+            "--file" if profiled && files.len() < 32 => files.push(words.next()??.to_owned()),
             "--json" if !json => json = true,
+            "--max-bytes" if context.as_ref()?.limit.is_none() => {
+                let limit = words.next()??.parse().ok()?;
+                if !(1..=262144).contains(&limit) {
+                    return None;
+                }
+                context.as_mut()?.limit = Some(limit);
+            }
+            "--expand" if !context.as_ref()?.expand => context.as_mut()?.expand = true,
             "--after" if history.as_ref()?.after.is_none() => {
                 history.as_mut()?.after = Some(words.next()??.parse().ok()?);
             }
             "--compact" if !history.as_ref()?.compact => history.as_mut()?.compact = true,
-            "--profile" if profile.is_none() && command != "session" => {
-                profile = Some(words.next()??)
-            }
-            "--mode" if mode.is_none() && command != "session" => mode = Some(words.next()??),
+            "--profile" if profile.is_none() && profiled => profile = Some(words.next()??),
+            "--mode" if mode.is_none() && profiled => mode = Some(words.next()??),
             "--pause-after-tool" if !pause && command == "ask" => pause = true,
-            "--case" if case.is_none() && command == "resume" => case = Some(words.next()??),
+            "--case" if case.is_none() && (command == "resume" || context.is_some()) => {
+                case = Some(words.next()??)
+            }
             q if !q.starts_with('-')
                 && command == "ask"
                 && question.is_none()
@@ -87,7 +105,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     if command == "ask" && question.is_none() {
         return None;
     }
-    if command != "session" && !matches!(profile, Some("scripted" | "deepseek" | "zro")) {
+    if profiled && !matches!(profile, Some("scripted" | "deepseek" | "zro")) {
         return None;
     }
     if (case.is_some() && profile != Some("scripted"))
@@ -107,6 +125,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         kaji_runtime::program::validate_files(&files).ok()?;
     }
     Some(Args {
+        context,
         history,
         state,
         files,
@@ -157,8 +176,35 @@ fn live_options(variable: &str, guest: bool) -> Result<DeepSeekOptions> {
     Ok(options)
 }
 
+fn read_fold() -> Result<ContextFold> {
+    use std::io::{self, IsTerminal, Read};
+    // Allow for terminal-safe escaping and the JSON envelope around the
+    // 256 KiB projection. Only the opaque link is submitted for validation.
+    const LIMIT: u64 = 1024 * 1024;
+    let input = io::stdin();
+    if input.is_terminal() {
+        return Err("redirect a context JSON report into --expand".into());
+    }
+    let mut bytes = Vec::new();
+    input.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("oversized context report".into());
+    }
+    let report: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid context report")?;
+    if report["v"] != 1 || report["kind"] != "context" {
+        return Err("expected a context report".into());
+    }
+    let link = report["payload"]["fold"]["link"]
+        .as_str()
+        .ok_or("no context fold")?;
+    serde_json::from_str(link).map_err(|_| "invalid context fold".into())
+}
+
 async fn execute(args: Args<'_>) -> Result<u8> {
-    if let Some(id) = args.id {
+    if let Some(id) = args.id
+        && args.context.is_none()
+    {
         if let Some(history) = args.history {
             let page = Session::history(args.state, id, history.after).await?;
             Renderer::new(output::stdout()?, args.json, id).history(&page, history.compact)?;
@@ -189,7 +235,7 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         Some("zro") => ModelProfile::Zro(live_options("KAJI_ZRO_PROFILE", args.guest)?),
         _ => return Err(Error::Denied.into()),
     };
-    let session = Session::open(OpenOptions {
+    let options = OpenOptions {
         root: env::current_dir()?,
         allow_directories: false,
         state_dir: args.state,
@@ -197,8 +243,15 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         target: args.id.map_or(Target::New, Target::Existing),
         profile,
         pause_after_tool: args.pause,
-    })
-    .await?;
+    };
+    if let Some(context) = args.context {
+        let id = args.id.ok_or(Error::Denied)?;
+        let expand = context.expand.then(read_fold).transpose()?;
+        let view = Session::context(options, context.limit.unwrap_or(6912), expand).await?;
+        Renderer::new(output::stdout()?, args.json, id).context(view)?;
+        return Ok(0);
+    }
+    let session = Session::open(options).await?;
     let result = drive(&session, args.json, args.question).await;
     session.shutdown().await?;
     result
