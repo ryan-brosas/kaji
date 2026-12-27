@@ -72,6 +72,18 @@ fn main() -> ExitCode {
     {
         return inspect::run(&args);
     }
+    #[cfg(all(feature = "inspect", target_os = "linux"))]
+    if args.first().is_some_and(|s| s == "review") {
+        return review::run(&args[1..]);
+    }
+    #[cfg(all(feature = "inspect", target_os = "linux"))]
+    if args.first().is_some_and(|s| s == "mcp") {
+        return mcp::run(&args[1..]);
+    }
+    #[cfg(feature = "inspect")]
+    if args.first().is_some_and(|s| s == "program") {
+        return program::run(&args[1..]);
+    }
     match args.as_slice() {
         [] => println!("{HELP}"),
         [arg] if arg == "-h" || arg == "--help" => println!("{HELP}"),
@@ -95,6 +107,15 @@ fn main() -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+#[cfg(all(feature = "inspect", target_os = "linux"))]
+mod review;
+
+#[cfg(all(feature = "inspect", target_os = "linux"))]
+mod mcp;
+
+#[cfg(feature = "inspect")]
+mod program;
 
 #[cfg(feature = "inspect")]
 mod render;

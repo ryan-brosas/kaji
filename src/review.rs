@@ -1,0 +1,61 @@
+use kaji_runtime::review::{self, Action};
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    path::Path,
+    process::ExitCode,
+};
+
+const HELP: &str = "Usage: kaji review start DIR CATALOG NAME --file RELATIVE [--file RELATIVE ...]
+       kaji review show DIR
+       kaji review steer DIR DIGEST --file RELATIVE [--file RELATIVE ...]
+       kaji review run DIR DIGEST
+       kaji review cancel DIR DIGEST
+
+Select NAME.kaji from a trusted external catalog. Steer by narrowing the input files.
+Run commits a single read-only report. Show retrieves its recorded contents.";
+
+pub fn run(args: &[OsString]) -> ExitCode {
+    if args.is_empty() || matches!(args,[a] if a=="--help" || a=="-h") {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    match command(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("kaji review failed {e:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn command(args: &[OsString]) -> io::Result<()> {
+    let usage = || io::Error::new(io::ErrorKind::InvalidInput, HELP);
+    let [op, dir, rest @ ..] = args else {
+        return Err(usage());
+    };
+    let dir = Path::new(dir);
+    let review = match (op.to_str(), rest) {
+        (Some("start"), [catalog, name, files @ ..]) => review::start(
+            dir,
+            &std::env::current_dir()?,
+            Path::new(catalog),
+            name.to_str().ok_or_else(usage)?,
+            super::program::files(files).ok_or_else(usage)?,
+        )?,
+        (Some("show"), []) => review::show(dir)?,
+        (Some(verb), [digest, files @ ..]) => {
+            let action = match verb {
+                "run" if files.is_empty() => Action::Run,
+                "cancel" if files.is_empty() => Action::Cancel,
+                "steer" => Action::Narrow(super::program::files(files).ok_or_else(usage)?),
+                _ => return Err(usage()),
+            };
+            review::decide(dir, digest.to_str().ok_or_else(usage)?, action)?
+        }
+        _ => return Err(usage()),
+    };
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, &review)?;
+    writeln!(out)
+}

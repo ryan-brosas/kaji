@@ -1,0 +1,201 @@
+//! A named, local read-only reviewer. Each session admits one report.
+//! Only the operator can choose a catalog, narrow the files or start work.
+use crate::{
+    journal::sqlite::Store,
+    program,
+    session::{SessionId, Target},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Error, ErrorKind, Result},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+const PROFILE: &str = "kaji/review/1";
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    pub reviewer: String,
+    pub program: PathBuf,
+    pub root: PathBuf,
+    root_id: (u64, u64),
+    pub fingerprint: String,
+    pub files: Vec<(String, String)>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields, tag = "status", rename_all = "snake_case")]
+pub enum Outcome {
+    Ready,
+    Cancelled,
+    Reported {
+        request: String,
+        result: std::result::Result<serde_json::Value, String>,
+        calls: usize,
+        bytes_read: usize,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct View {
+    pub session: String,
+    pub revision: u64,
+    pub assignment: Assignment,
+    pub outcome: Outcome,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Review {
+    pub digest: String,
+    pub view: View,
+}
+
+fn denied(msg: &'static str) -> Error {
+    Error::new(ErrorKind::PermissionDenied, msg)
+}
+
+fn decode(id: u128, rows: &[Vec<u8>]) -> Result<Review> {
+    let bytes = rows
+        .last()
+        .ok_or_else(|| denied("missing reviewer assignment"))?;
+    let view: View = serde_json::from_slice(bytes)?;
+    if view.session != id.to_string() || view.revision != rows.len() as u64 {
+        return Err(denied("inconsistent review journal"));
+    }
+    Ok(Review {
+        digest: blake3::hash(bytes).to_hex().to_string(),
+        view,
+    })
+}
+
+pub fn show(dir: &Path) -> Result<Review> {
+    let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+    decode(id, &rows)
+}
+
+fn commit(mut store: Store, view: View) -> Result<Review> {
+    let bytes = serde_json::to_vec(&view)?;
+    if bytes.len() > 512 * 1024 {
+        return Err(denied("review exceeds storage budget"));
+    }
+    store
+        .append(view.revision - 1, &bytes)
+        .map_err(Error::other)?;
+    decode(store.incarnation(), &store.load().map_err(Error::other)?)
+}
+
+pub fn start(
+    dir: &Path,
+    root: &Path,
+    catalog: &Path,
+    name: &str,
+    files: Vec<String>,
+) -> Result<Review> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(denied("invalid reviewer name"));
+    }
+    let root = root.canonicalize()?;
+    let path = catalog.canonicalize()?.join(format!("{name}.kaji"));
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    if dir.try_exists()?
+        || dir.file_name().is_none()
+        || parent.starts_with(&root)
+        || path.starts_with(&root)
+    {
+        return Err(denied(
+            "use an external catalog and new private state outside the workspace",
+        ));
+    }
+    let (source, fingerprint) = program::source(&path)?;
+    program::check(&source).map_err(Error::other)?;
+    let m = root.metadata()?;
+    let assignment = Assignment {
+        reviewer: name.into(),
+        program: path,
+        root_id: (m.dev(), m.ino()),
+        fingerprint,
+        files: program::revisions(&root, files).map_err(Error::other)?,
+        root,
+    };
+    let store = Store::acquire(dir, PROFILE, Some(Target::New)).map_err(Error::other)?;
+    let view = View {
+        session: store.incarnation().to_string(),
+        revision: 1,
+        assignment,
+        outcome: Outcome::Ready,
+    };
+    commit(store, view)
+}
+
+pub enum Action {
+    Narrow(Vec<String>),
+    Run,
+    Cancel,
+}
+
+impl Assignment {
+    fn current(&self) -> Result<String> {
+        let (text, fingerprint) = program::source(&self.program)?;
+        let m = self.root.metadata()?;
+        if (m.dev(), m.ino()) != self.root_id || fingerprint != self.fingerprint {
+            return Err(denied("reviewer or workspace replaced"));
+        }
+        Ok(text)
+    }
+}
+
+pub fn decide(dir: &Path, digest: &str, action: Action) -> Result<Review> {
+    let (id, _) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+    let store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
+        .map_err(Error::other)?;
+    let review = decode(id, &store.load().map_err(Error::other)?)?;
+    if matches!(action, Action::Run)
+        && matches!(&review.view.outcome,Outcome::Reported{request,..} if request==digest)
+    {
+        return Ok(review);
+    }
+    if review.digest != digest || !matches!(review.view.outcome, Outcome::Ready) {
+        return Err(denied("stale or final review"));
+    }
+    let mut view = review.view;
+    let a = &mut view.assignment;
+    match action {
+        Action::Cancel => view.outcome = Outcome::Cancelled,
+        Action::Narrow(files) => {
+            program::validate_files(&files).map_err(Error::other)?;
+            if files.len() >= a.files.len()
+                || !files
+                    .iter()
+                    .all(|f| a.files.iter().any(|(name, _)| f == name))
+            {
+                return Err(denied("steering may only narrow the file set"));
+            }
+            a.files.retain(|(path, _)| files.contains(path));
+        }
+        Action::Run => {
+            let text = a.current()?;
+            let report = program::run_pinned(&a.root, &a.files, &text).map_err(Error::other)?;
+            a.current()?;
+            view.outcome = Outcome::Reported {
+                request: digest.into(),
+                result: report.result,
+                calls: report.calls,
+                bytes_read: report.bytes_read,
+            };
+        }
+    }
+    view.revision += 1;
+    commit(store, view)
+}

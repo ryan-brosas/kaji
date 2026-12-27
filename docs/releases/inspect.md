@@ -117,8 +117,18 @@ same state directory, profile, and mode. For a different recording, set
 
 ## Read and disclosure limits
 
-The CLI grants only `src/main.rs` and `tests/cli.rs` under the working
-directory. Use regular UTF-8 files without NUL bytes, symlinks, or mount
+By default the CLI grants `src/main.rs` and `tests/cli.rs` under the working
+directory. To replace the defaults, repeat `--file RELATIVE` on `ask` and
+supply the same 1–32 exact files in the same order on `resume`. A changed grant set cannot
+advance a held session. Zro guest mode starts with a single bounded Rust
+listing, so grant only 1–8 files ending in `.rs` on that route. Scripted
+questions still expect their fixture contents. The state-only `session show`
+command displays recorded history without new file access.
+
+For offline custom queries, try [saved programs](program.md),
+[named reviewers](review.md) and the [read-only MCP server](mcp.md).
+
+Use regular UTF-8 files without NUL bytes, symlinks, or mount
 crossings. Each file can contain up to 1 MiB. The turn allows 16 MiB of
 file reads and up to 32 inspection operations. A search page contains
 up to 32 hits. A read returns up to 8 KiB. Treat partial results as

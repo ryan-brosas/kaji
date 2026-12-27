@@ -1,0 +1,83 @@
+# Serve a saved Kaji program over MCP
+
+The [inspect build](inspect.md#install-a-private-copy) exposes one read-only
+tool, `evidence_read`, over standard input and output. The operator chooses
+a [saved program](program.md), working directory and explicit files at launch.
+The client can run that program with no arguments. It cannot select a path,
+submit code, expand a handle or delegate work.
+
+## Try a local session
+
+With the inspect binary on your path, start in an empty directory on a
+supported Linux filesystem. These commands use synthetic data and need
+no provider, credentials or network.
+
+```sh
+printf '%s\n' 'fn load() {}' > lib.rs
+cat > review.kaji <<'PROGRAM'
+{
+    let hit = kaji.grep("fn load(").await?;
+    Ok(kaji.read(hit, 1).await?)
+}
+PROGRAM
+kaji program check review.kaji
+kaji mcp serve review.kaji --file lib.rs <<'RPC'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"demo","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"evidence_read","arguments":{}}}
+RPC
+```
+
+The server writes three JSON-RPC replies. The notification has no reply.
+Look for `fn load() {}` in the final reply's
+`result.structuredContent.result.text`. The text content block contains
+the same payload as serialized JSON. The server returns the program's
+result and its `calls` and `bytes_read` counters. Intermediate evidence
+pages stay local unless the saved program returns them. Treat returned
+file text as untrusted data and review what the program discloses before
+connecting a client.
+
+## Scope and revocation
+
+- Launch a separate process for each client. Anyone who controls its pipes
+  can request the full result. Client names and request IDs confer no
+  authority. This local transport has no listener, client authentication,
+  shared session store or durable operations.
+- Supply 1–32 distinct `--file RELATIVE` grants from the working directory.
+  Kaji checks the program before reading any granted file. All grants must
+  resolve to supported regular UTF-8 files, each at most 1 MiB. A complete
+  scan must fit the 16 MiB read budget. Missing files, directory grants
+  and links fail closed.
+- Kaji records the program's identity and bytes and each file revision.
+  It rechecks all inputs before and after each run. These extra scans
+  have separate read budgets and are excluded from the program counters.
+  If a check fails, Kaji withholds the result and revokes the tool for the
+  rest of the connection. Restoring the files cannot reactivate it.
+  Stop the process to disconnect. Review any changes before starting a new
+  binding. Previously returned data remains with the client.
+
+## Protocol and limits
+
+Kaji supports MCP `2025-11-25` and `2025-06-18`. It proposes `2025-11-25`
+for other versions. Complete the initialization exchange before listing
+or calling tools. `ping` is available throughout. Tool calls accept an
+omitted or empty `arguments` object. Optional `_meta` accepts only
+`progressToken`. Each request ID must be an integer or a string up to
+128 UTF-8 bytes.
+
+The server processes one newline-delimited JSON-RPC message at a time.
+A connection accepts 256 frames and 16 tool attempts. A frame can use
+16 KiB and a reply 64 KiB, including the newline. An oversized or
+unterminated frame ends the connection after an error. EOF closes it.
+Malformed requests, unknown methods and invalid arguments return
+protocol errors. Tool failures set `isError` and report a stable reason
+with a next step. The reasons are `scope_revoked`, `program_error`,
+`budget_exhausted` and `response_too_large`. Oversized results are
+withheld in full.
+
+Run the [pipe tests](../../tests/mcp.rs) from the repository root with
+`cargo +stable test --locked --offline -p kaji --features inspect --test mcp`.
+They exercise concurrent bindings, rejected handle reuse, revocation and
+limits. The wider [gateway plan](../planning/gateway.md) covers remote
+authorization, durable workflows and qualification of individual clients.

@@ -1,0 +1,133 @@
+#![cfg(all(feature = "inspect", target_os = "linux"))]
+
+use serde_json::Value;
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::Path,
+    process::{Command, Output},
+};
+
+const SOURCE: &str = r#"{
+    let hit = kaji.grep("target_function").await?;
+    Ok(kaji.read(hit, 1).await?)
+}"#;
+
+fn invoke(root: &Path, args: &[&str], status: i32) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(root)
+        .env_clear()
+        .arg("program")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(status), "{args:?} {output:?}");
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("UNGRANTED"));
+    }
+    output
+}
+
+fn report(root: &Path, args: &[&str], status: i32) -> Value {
+    let output = invoke(root, args, status);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["v"], 1);
+    assert_eq!(json["language"], "kaji-rust/1");
+    json
+}
+
+#[test]
+fn check_needs_only_the_source_and_reports_compiler_errors_before_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("review.kaji");
+    fs::write(&path, SOURCE).unwrap();
+    let check = report(root, &["check", "review.kaji"], 0);
+    assert_eq!(check["bounds"]["calls"], 2);
+    assert_eq!(check["bounds"]["page_bytes"], 8192);
+    assert!(check.get("evidence").is_none());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+
+    fs::write(&path, r#"{ let a="UNGRANTED"; Ok((a,a)) }"#).unwrap();
+    fs::create_dir(root.join("denied")).unwrap();
+    for args in [
+        vec!["check", "review.kaji"],
+        vec!["run", "review.kaji", "--file", "denied"],
+    ] {
+        let output = invoke(root, &args, 1);
+        assert!(output.stdout.is_empty());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("T004 at bytes"), "{diagnostic}");
+        assert!(diagnostic.contains("available owner"));
+    }
+    fs::write(&path, SOURCE).unwrap();
+    let alias = root.join("alias.kaji");
+    fs::hard_link(&path, &alias).unwrap();
+    invoke(root, &["check", "alias.kaji"], 1);
+    fs::remove_file(alias).unwrap();
+    fs::write(&path, " ".repeat(8193)).unwrap();
+    let output = invoke(root, &["check", "review.kaji"], 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("8192"));
+}
+
+#[test]
+fn every_run_uses_only_the_current_source_files_and_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), "target_function UNGRANTED").unwrap();
+    fs::write(root.join("a"), "target_function old").unwrap();
+    fs::write(root.join("b"), "other").unwrap();
+    fs::write(root.join("review.kaji"), SOURCE).unwrap();
+    let args = ["run", "review.kaji", "--file", "a", "--file", "b"];
+    let old = report(root, &args, 0);
+    assert_eq!(old["calls"], 2);
+    assert_eq!(old["result"]["Ok"]["text"], "target_function old");
+    assert_eq!(old["result"]["Ok"], old["evidence"][1]);
+    assert_eq!(old["evidence"][0]["items"][0]["path"], "a");
+
+    fs::write(root.join("a"), "target_function new").unwrap();
+    let new = report(root, &args, 0);
+    assert_eq!(new["result"]["Ok"]["text"], "target_function new");
+    assert_ne!(
+        new["evidence"][1]["items"][0]["revision"],
+        old["evidence"][1]["items"][0]["revision"]
+    );
+
+    let miss = report(root, &["run", "review.kaji", "--file", "b"], 1);
+    assert_eq!(miss["result"]["Err"], "missing_hit");
+    assert_eq!(miss["calls"], 1);
+    assert!(miss["evidence"][0]["items"].as_array().unwrap().is_empty());
+    fs::write(root.join("review.kaji"), "{ Ok(42) }").unwrap();
+    let changed = report(root, &args, 0);
+    assert_eq!(changed["result"]["Ok"], 42);
+    assert_eq!(changed["calls"], 0);
+    assert_eq!(changed["bytes_read"], 0);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 4);
+}
+
+#[test]
+fn missing_malformed_and_directory_grants_never_widen_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/main.rs"), "UNGRANTED").unwrap();
+    fs::write(root.join("review.kaji"), "{ Ok(true) }").unwrap();
+    symlink("src/main.rs", root.join("alias")).unwrap();
+    for args in [
+        vec!["run", "review.kaji"],
+        vec!["run", "review.kaji", "--file"],
+        vec!["run", "review.kaji", "--file", "../outside"],
+        vec!["run", "review.kaji", "--file", "a", "--file", "a"],
+        vec!["run", "review.kaji", "--profile", "scripted"],
+        vec!["check", "review.kaji", "--file", "a"],
+    ] {
+        assert!(invoke(root, &args, 2).stdout.is_empty());
+    }
+    for file in ["src", "alias", ".env"] {
+        let output = invoke(root, &["run", "review.kaji", "--file", file], 1);
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("file grants"));
+    }
+}

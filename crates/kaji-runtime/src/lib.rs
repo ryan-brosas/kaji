@@ -26,4 +26,10 @@ mod scope;
 mod context;
 
 #[cfg(feature = "guest")]
+pub mod program;
+
+#[cfg(all(feature = "guest", target_os = "linux"))]
+pub mod review;
+
+#[cfg(feature = "guest")]
 mod guest;

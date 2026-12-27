@@ -6,7 +6,7 @@ A developer already using Claude Code should be able to ask Pi for evidence, req
 
 **Use MCP to request operations, skills to teach procedures and hooks to observe local events.** Keep the authoritative records, permission checks and budgets in Kaji. A client that can only call MCP tools must still be able to finish a supported task.
 
-This is a proposed Rust gateway. The [Python example](examples/gateway/server.py) runs a real MCP stdio transport against synthetic in-memory state.
+The [opt-in Rust stdio gateway](../releases/mcp.md) provides scoped reads. The full gateway below remains a proposal. The [Python example](examples/gateway/server.py) runs a real MCP stdio transport against synthetic in-memory state.
 
 ## Two ways to join
 
@@ -98,7 +98,7 @@ In production, issue operation keys from an assignment or plan so another turn c
 - Bound polling with a suggested retry interval and maximum checks per turn. Prefer an inbox update or a Hub notification for slow work. Kaji must never create a new provider turn for every workflow log entry.
 ## Client integration profiles
 
-Qualify each client version independently. Capture the binary version, configuration dialect, trust mode, exposed tool names and capabilities observed during initialization. The following are **proposed registrations** for a future installed Rust binary. Kaji does not ship `mcp serve` yet. Apply only the selected profile after reviewing its scope.
+Qualify each client version independently. Capture the binary version, configuration dialect, trust mode, exposed tool names and capabilities observed during initialization. The following are **proposed registrations** for a future installed Rust binary. The shipped read-only form of `mcp serve` requires a saved program path and explicit file grants. Apply only the selected profile after reviewing its scope.
 
 ```sh
 claude mcp add --transport stdio kaji -- /opt/kaji/bin/kaji mcp serve

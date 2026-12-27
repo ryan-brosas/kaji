@@ -1,0 +1,315 @@
+//! Check and run saved kaji-rust/1 source without a model or a session.
+//! The host supplies fresh file grants for each invocation.
+use crate::{
+    actions::{Fault, Inspector, Page},
+    guest::{check::compile, execute, ir::Image},
+    session::Diagnostic,
+};
+use serde::Serialize;
+use std::{fmt, path::Path};
+
+/// Open a regular program with no symlink traversal at the final component.
+/// Bind the source bytes and identity for later revocation checks.
+#[cfg(target_os = "linux")]
+pub fn source(path: &Path) -> std::io::Result<(String, String)> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::{
+        fs,
+        io::{Error, Read},
+        os::unix::fs::MetadataExt,
+    };
+    let file = fs::File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    let m = file.metadata()?;
+    if !m.is_file() || m.nlink() != 1 {
+        return Err(Error::other("expected a regular program file"));
+    }
+    let mut text = String::new();
+    file.take(8193).read_to_string(&mut text)?;
+    if text.len() > 8192 {
+        return Err(Error::other("program exceeds 8192 bytes"));
+    }
+    let bytes = serde_json::to_vec(&(m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), &text))?;
+    Ok((text, blake3::hash(&bytes).to_hex().to_string()))
+}
+
+/// Static upper bounds for a single run. A branch may use less.
+#[derive(Debug, Serialize)]
+pub struct Bounds {
+    pub calls: usize,
+    pub parallel: usize,
+    pub pushes: usize,
+    pub page_bytes: usize,
+    pub fuel: usize,
+}
+
+/// Completed guest result and the successful tool receipts in request order.
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub result: Result<serde_json::Value, String>,
+    pub evidence: Vec<Page>,
+    pub calls: usize,
+    /// Physical file bytes, including evidence checks.
+    pub bytes_read: usize,
+}
+
+/// Admission or execution failures. A guest's own Err is part of its report.
+#[derive(Debug)]
+pub enum Error {
+    Compile(Diagnostic),
+    InvalidFiles,
+    Workspace(Fault),
+    Runtime(&'static str),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Compile(d) => write!(
+                f,
+                "{} at bytes {}..{}. Expected {}. {}",
+                d.code, d.start, d.end, d.expected, d.hint
+            ),
+            Self::InvalidFiles => f.write_str("expected 1–32 distinct relative file paths"),
+            Self::Workspace(fault) => write!(f, "cannot bind workspace file grants ({fault:?})"),
+            Self::Runtime(code) => f.write_str(code),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn checked_image(source: &str) -> Result<Image, Error> {
+    let image = compile(source).map_err(|d| {
+        Error::Compile(Diagnostic {
+            code: d.code.into(),
+            start: d.range.start,
+            end: d.range.end,
+            expected: d.expected.into(),
+            hint: d.hint.into(),
+        })
+    })?;
+    if !image.verify() {
+        return Err(Error::Runtime("invalid_image"));
+    }
+    Ok(image)
+}
+
+/// Check the entire program without opening a workspace or granting access.
+pub fn check(source: &str) -> Result<Bounds, Error> {
+    let cost = checked_image(source)?.cost;
+    Ok(Bounds {
+        calls: cost.children,
+        parallel: cost.parallel,
+        pushes: cost.pushes,
+        page_bytes: cost.page_bytes,
+        fuel: cost.fuel,
+    })
+}
+
+/// Check the shape of an explicit file list without touching the filesystem.
+/// The workspace still enforces its name policy and file kinds when opened.
+pub fn validate_files(files: &[String]) -> Result<(), Error> {
+    if !(1..=32).contains(&files.len())
+        || files.iter().enumerate().any(|(i, file)| {
+            file.len() >= 4096
+                || file.starts_with('-')
+                || file.contains('\\')
+                || file.chars().any(char::is_control)
+                || file.split('/').any(|p| matches!(p, "" | "." | ".."))
+                || files[..i].contains(file)
+        })
+    {
+        return Err(Error::InvalidFiles);
+    }
+    Ok(())
+}
+
+fn open_files(root: &Path, files: Vec<String>) -> Result<(Inspector, String), Error> {
+    validate_files(&files)?;
+    let mut digest = blake3::Hasher::new_derive_key("kaji-rust/1 local program v1");
+    let inspector =
+        Inspector::open_bound(root, files, None, false, &mut digest).map_err(Error::Workspace)?;
+    Ok((inspector, digest.finalize().to_hex().to_string()))
+}
+
+/// Read all granted files and return sorted (path, revision) pairs.
+/// A missing file or incomplete scan cannot establish a complete snapshot.
+pub fn revisions(root: &Path, files: Vec<String>) -> Result<Vec<(String, String)>, Error> {
+    let count = files.len();
+    let (mut inspector, _) = open_files(root, files)?;
+    let page = inspector
+        .execute("find", r#"{"glob":"**"}"#)
+        .map_err(Error::Workspace)?;
+    if !page.complete
+        || !page.partial.is_empty()
+        || page.next.is_some()
+        || page.items.len() != count
+    {
+        return Err(Error::Runtime("incomplete_file_set"));
+    }
+    let mut entries: Vec<_> = page
+        .items
+        .into_iter()
+        .map(|s| (s.path, s.revision))
+        .collect();
+    entries.sort_unstable();
+    Ok(entries)
+}
+
+/// Check a pinned file set before and after execution and check the
+/// revisions of the guest's successful reads against those same inputs.
+pub fn run_pinned(
+    root: &Path,
+    expected: &[(String, String)],
+    source: &str,
+) -> Result<Report, Error> {
+    let image = checked_image(source)?;
+    let files: Vec<_> = expected.iter().map(|(p, _)| p.clone()).collect();
+    let changed = || Error::Workspace(Fault::Stale);
+    if revisions(root, files.clone())? != expected {
+        return Err(changed());
+    }
+    let report = run_image(root, files.clone(), source, image)?;
+    if revisions(root, files)? != expected
+        || report.evidence.iter().flat_map(|p| &p.items).any(|s| {
+            !expected
+                .iter()
+                .any(|(path, rev)| path == &s.path && rev == &s.revision)
+        })
+    {
+        return Err(changed());
+    }
+    Ok(report)
+}
+
+/// Compile before opening the root. Run synchronously with file-only access
+/// and fresh handles, budgets and evidence. Use a blocking worker in async hosts.
+pub fn run(root: &Path, files: Vec<String>, source: &str) -> Result<Report, Error> {
+    run_image(root, files, source, checked_image(source)?)
+}
+
+fn run_image(root: &Path, files: Vec<String>, source: &str, image: Image) -> Result<Report, Error> {
+    let (mut inspector, scope) = open_files(root, files)?;
+    let raw = serde_json::json!({"source": source}).to_string();
+    let mut prior = None;
+    // Each request group suspends once for admission and once for settlement.
+    // Both lanes settle in one advance. Only the final frame is needed locally.
+    for _ in 0..=2 * image.cost.children {
+        let mut changes =
+            execute::advance(&mut inspector, &raw, &scope, prior.as_ref(), Some(&image))
+                .map_err(Error::Runtime)?;
+        let (change, _) = changes.pop().ok_or(Error::Runtime("missing_guest_step"))?;
+        match change {
+            execute::Advance::Suspend(progress) => prior = Some(progress),
+            execute::Advance::Finish(output, evidence) => {
+                let result = serde_json::from_str(&output)
+                    .map_err(|_| Error::Runtime("invalid_guest_output"))?;
+                return Ok(Report {
+                    result,
+                    evidence,
+                    calls: inspector.calls(),
+                    bytes_read: inspector.bytes_read(),
+                });
+            }
+        }
+    }
+    Err(Error::Runtime("guest_step_limit"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_source_fails_before_opening_any_root_or_binding_grants() {
+        let source = r#"{ let a = kaji.grep("x").await?; Ok((a, a)) }"#;
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+        for files in [vec![], vec!["file".into()]] {
+            let Error::Compile(d) = run(&missing, files, source).unwrap_err() else {
+                panic!("expected an ownership diagnostic")
+            };
+            assert_eq!(d.code, "T004");
+            assert_eq!(&source[d.start..d.end], "a");
+        }
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn explicit_file_lists_are_bounded_and_unambiguous() {
+        let mut files: Vec<String> = (0..32).map(|i| format!("src/{i}.rs")).collect();
+        validate_files(&files).unwrap();
+        files.push("src/extra.rs".into());
+        assert!(validate_files(&files).is_err());
+        assert!(validate_files(&[]).is_err());
+        assert!(validate_files(&["foo".into(), "foo".into()]).is_err());
+        for path in [
+            "",
+            "../dir",
+            "a/./b",
+            "a//b",
+            "/file",
+            "a/",
+            "bad\nname",
+            "--flag",
+            "a\\b",
+        ] {
+            assert!(validate_files(&[path.into()]).is_err(), "{path:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn file_revisions_require_complete_coverage_and_track_only_granted_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("a"), "first").unwrap();
+        let snapshot = || revisions(root, vec!["src/b".into(), "a".into()]);
+        assert!(snapshot().is_err());
+        std::fs::write(root.join("src/b"), "second").unwrap();
+        let initial = snapshot().unwrap();
+        assert_eq!(initial[0].0, "a");
+        assert_eq!(initial[1].0, "src/b");
+        std::fs::write(root.join("src/other"), "other").unwrap();
+        assert_eq!(initial, snapshot().unwrap());
+        std::fs::write(root.join("src/b"), "changed").unwrap();
+        assert_ne!(initial[1], snapshot().unwrap()[1]);
+        std::fs::write(root.join("src/b"), b"binary\0").unwrap();
+        assert!(snapshot().is_err());
+        assert!(revisions(root, vec!["src".into()]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn joined_reads_keep_request_order_and_include_real_usage() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("a"), "first").unwrap();
+        std::fs::write(root.path().join("b"), "second").unwrap();
+        let source = r#"{
+            let a = kaji.grep("first").await?;
+            let b = kaji.grep("second").await?;
+            let mut pages = kaji.collector(2)?;
+            for lane in kaji.join2(kaji.read(b,1), kaji.read(a,1)).await? {
+                match lane { Ok(p) => pages.push(p)?, Err(e) => return Err(e) }
+            }
+            Ok(pages)
+        }"#;
+        let bounds = check(source).unwrap();
+        assert_eq!((bounds.calls, bounds.parallel, bounds.pushes), (4, 2, 2));
+        let report = run(root.path(), vec!["a".into(), "b".into()], source).unwrap();
+        assert_eq!(report.calls, 4);
+        assert_eq!(report.evidence.len(), 4);
+        assert!(report.bytes_read >= 3 * "firstsecond".len());
+        assert_eq!(report.evidence[2].text.as_deref(), Some("second"));
+        assert_eq!(report.evidence[3].text.as_deref(), Some("first"));
+        assert_eq!(
+            report.result.unwrap(),
+            serde_json::json!(report.evidence[2..])
+        );
+    }
+}
