@@ -17,7 +17,7 @@ The `recovery` report groups operation keys by missing evidence. Keys in
 `unconfirmed_resources` still need authoritative confirmation of absence.
 Keys in `awaiting_invoice` are absent but retain the quote reservation.
 `incomplete_exports` lists claimed attempts that closed without acknowledging
-an artifact. An attempt can appear there even after its invoice settles.
+an artifact. Quarantine or a final invoice does not clear that warning.
 These are the last journal observations. Reading the report never polls a
 provider or advances a deadline.
 
