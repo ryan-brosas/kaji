@@ -103,8 +103,7 @@ impl Board {
         )?;
         if let Some(limits) = &verifications {
             require(
-                (1..=32).contains(&limits.total)
-                    && (1..=limits.total).contains(&limits.concurrent),
+                (1..=32).contains(&limits.total) && (1..=limits.total).contains(&limits.concurrent),
                 "invalid verification limits",
             )?;
         }

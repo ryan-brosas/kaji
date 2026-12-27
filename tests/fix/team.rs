@@ -93,13 +93,7 @@ fn verification_slots_survive_replay_and_release_until_the_fix_settles() {
         json!({"type":"release","task":"a","epoch":1}),
     ));
     denied(&approve(7, "b", 5));
-    let settle = |digest: &str| {
-        req(
-            "lee",
-            7,
-            json!({"type":"settle","plan":4,"digest":digest}),
-        )
-    };
+    let settle = |digest: &str| req("lee", 7, json!({"type":"settle","plan":4,"digest":digest}));
     let view = Review::show(left).unwrap();
     view.request_stop(left).unwrap();
     denied(&settle(&view.digest));
