@@ -6,6 +6,10 @@
 
 **A1 and A2 verified. A3 storage landed. The multi-step owner gate remains open.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. The disk path supports a single scripted session per private project directory. Revert the gated exports to roll back without affecting replay.
 
+### A4 workspace increment
+
+From `19f3a77`, all eight main harness `inspect::` tests passed. The new synchronous `actions::Inspector` matched the known test trace with two logical operations, 6,312 physical bytes including revalidation and zero sentinel bytes in the page. A single inspector found both citations in a temporary Git tree with shuffled source names. The injected workspace contained different data and had no controller root. All 16 focused tests passed, including actual mount crossing denial, changed hit, stale continuation, grant replacement, cancellation and nonregular files. Locked default, all-feature debug and release tests, formatting and strict Clippy passed. This requires supported Linux filesystems, openat2 and procfs. Disable local reads elsewhere. The next increment must route calls from the owner and revalidate evidence before projection.
+
 ### A3 storage increment
 
 From `7d4d9b6`, the gated `Session::scripted_at` owner and `inspect_scripted` reader support local Linux private storage. A bounded writer thread commits admissions, attempt reservations, outcomes and checkpoints. Restoring an unsettled reservation blocks further sends. A copied project directory cannot start an owner. Six process exits exercised the session itself and 14 exercised the SQLite store with the two-search fixture. Only the storage fixture currently handles two tool slots. Repeat those cuts through the production driver once the multi-call path is connected. No power-loss or provider delivery claim. Preserve the directory and use a compatible inspector for rollback.

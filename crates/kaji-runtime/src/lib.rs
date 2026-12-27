@@ -10,7 +10,7 @@ pub mod fabric;
 pub mod session;
 
 #[cfg(feature = "local")]
-mod actions;
+pub mod actions;
 #[cfg(feature = "local")]
 mod composition;
 #[cfg(feature = "local")]

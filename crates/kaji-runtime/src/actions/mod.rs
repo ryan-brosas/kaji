@@ -9,3 +9,102 @@ impl Workspace for Memory {
         "memory"
     }
 }
+mod workspace;
+
+mod dispatch;
+pub use dispatch::Inspector;
+use serde::{Deserialize, Serialize};
+pub use workspace::Fault;
+
+pub const VERSION: u8 = 1;
+pub const CATALOG: [&str; 3] = ["find", "grep", "read"];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Find {
+    glob: String,
+    after: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grep {
+    query: String,
+    file: Option<String>,
+    after: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    handle: String,
+    line: Option<usize>,
+    count: usize,
+}
+
+enum Action {
+    Find(Find),
+    Grep(Grep),
+    Read(Read),
+}
+impl Action {
+    fn parse(name: &str, raw: &str) -> Result<Self, Fault> {
+        if raw.len() > 1024 {
+            return Err(Fault::Limit);
+        }
+        let action = match name {
+            "find" => serde_json::from_str(raw).map(Self::Find),
+            "grep" => serde_json::from_str(raw).map(Self::Grep),
+            "read" => serde_json::from_str(raw).map(Self::Read),
+            _ => return Err(Fault::Denied),
+        }
+        .map_err(|_| Fault::Denied)?;
+        match &action {
+            Self::Find(a)
+                if a.glob.is_empty()
+                    || a.glob.len() > 128
+                    || a.glob.starts_with('/')
+                    || a.glob.contains("..") =>
+            {
+                Err(Fault::Denied)
+            }
+            Self::Grep(a)
+                if a.query.is_empty() || a.query.len() > 128 || a.query.contains(['\r', '\n']) =>
+            {
+                Err(Fault::Denied)
+            }
+            Self::Read(a) if !(1..=8).contains(&a.count) || a.line == Some(0) => Err(Fault::Denied),
+            _ => Ok(action),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Span {
+    pub handle: String,
+    pub path: String,
+    pub revision: String,
+    pub line: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub partial: Vec<Partial>,
+    pub items: Vec<Span>,
+    pub text: Option<String>,
+    pub complete: bool,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Partial {
+    Discovery,
+    SourceLimit,
+    UnsupportedSource,
+    PageLimit,
+}
+
+#[cfg(test)]
+mod workspace_tests;
