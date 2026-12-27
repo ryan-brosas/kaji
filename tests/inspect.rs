@@ -983,3 +983,155 @@ fn branching_rechecks_the_head_and_rereads_evidence_after_restart() {
         unchanged(&root);
     }
 }
+
+#[path = "../src/inspect/scripted.rs"]
+mod scripted;
+
+#[tokio::test]
+async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_resuming() {
+    use kaji_runtime::session::{
+        Change, Command as Input, CommandId, Feed, OpenOptions, Session, SessionHandle, Status,
+        Target,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    let state = dir.path().join("state");
+    let owner = Session::open(OpenOptions {
+        root: root.clone(),
+        allowed: vec!["src/main.rs".into(), "tests/cli.rs".into()],
+        allow_directories: false,
+        state_dir: state.clone(),
+        target: Target::New,
+        profile: scripted::recording(QUESTION, false).unwrap(),
+        pause_after_tool: true,
+    })
+    .await
+    .unwrap();
+    let id = owner.id();
+    let client = owner.handle();
+    let mut feed = client.subscribe(None);
+    let turn = client
+        .submit(
+            CommandId(1),
+            Input::Ask {
+                text: QUESTION.into(),
+            },
+        )
+        .await
+        .unwrap()
+        .turn
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !matches!(
+            feed.next().await.unwrap().unwrap().change,
+            Change::ToolSettled { .. }
+        ) {}
+    })
+    .await
+    .unwrap();
+    client
+        .submit(
+            CommandId(2),
+            Input::Steer {
+                turn,
+                text: MARKER.into(),
+            },
+        )
+        .await
+        .unwrap();
+    client
+        .submit(
+            CommandId(3),
+            Input::FollowUp {
+                text: MARKER.into(),
+            },
+        )
+        .await
+        .unwrap();
+    let active = owner.queued();
+    assert_eq!(
+        active,
+        Session::pending_inputs(state.clone(), id).await.unwrap()
+    );
+    client
+        .submit(CommandId(4), Input::Stop { turn })
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !matches!(feed.next().await.unwrap().unwrap().change, Change::Stopped) {}
+    })
+    .await
+    .unwrap();
+    owner.shutdown().await.unwrap();
+    let held = Session::inspect(state.clone(), id).await.unwrap();
+    let session = id.to_string();
+    let path = state.to_str().unwrap();
+    let queue = ["session", "queue", &session, "--state-dir", path, "--json"];
+    let mut current = rows(&run(&root, &queue)).remove(0);
+    assert_eq!(
+        current["payload"],
+        serde_json::json!({"steering":["2"],"follow_ups":["3"]})
+    );
+    // Occupy both IDs a revision-based resume would otherwise use.
+    let next = current["revision"].as_u64().unwrap() + 3;
+    let resume_id = next.to_string();
+    let stop_id = (next + 1).to_string();
+    for (command, request) in [("2", resume_id.as_str()), ("3", stop_id.as_str())] {
+        let revision = current["revision"].to_string();
+        let withdraw = [
+            "session",
+            "withdraw",
+            &session,
+            "--state-dir",
+            path,
+            "--profile",
+            "scripted",
+            "--command",
+            command,
+            "--request",
+            request,
+            "--expected",
+            &revision,
+            "--json",
+        ];
+        let updated = run(&root, &withdraw);
+        assert_eq!(updated, run(&root, &withdraw));
+        assert_eq!(updated, run(&root, &queue));
+        current = rows(&updated).remove(0);
+    }
+    assert_eq!(
+        current["payload"],
+        serde_json::json!({"steering":[],"follow_ups":[]})
+    );
+    let head = Session::inspect(state.clone(), id).await.unwrap();
+    assert_eq!(head.status, Status::Held(turn));
+    assert_eq!(&head.recent[..held.recent.len()], held.recent);
+    assert_eq!(head.recent.len(), held.recent.len() + 4);
+    assert_eq!(
+        head.recent
+            .iter()
+            .filter(|e| matches!(e.change, Change::Withdrawn(_)))
+            .count(),
+        2
+    );
+    let resumed = rows(&run(
+        &root,
+        &[
+            "resume",
+            &session,
+            "--state-dir",
+            path,
+            "--profile",
+            "scripted",
+            "--json",
+        ],
+    ));
+    assert_eq!(resumed.iter().filter(|r| r["kind"] == "answer").count(), 1);
+    assert!(
+        !resumed
+            .iter()
+            .any(|r| r["kind"] == "promoted" || r["kind"] == "steered")
+    );
+    unchanged(&root);
+}

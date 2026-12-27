@@ -10,6 +10,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OPENING: &str = "Where does this CLI reject extra arguments, and which test covers it?";
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
+       kaji session queue ID --state-dir DIR [--json]
+       kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand] [--json]
@@ -37,6 +39,8 @@ struct Context {
 struct Args<'a> {
     context: Option<Context>,
     branch: Option<(Cursor, Revision)>,
+    queue: bool,
+    withdraw: Option<(CommandId, CommandId, Revision)>,
     history: Option<History>,
     state: PathBuf,
     files: Vec<String>,
@@ -53,6 +57,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut words = args.iter().map(|s| s.to_str());
     let command = words.next()??;
     let mut branch = false;
+    let mut queue = false;
+    let mut withdraw = false;
+    let (mut queued, mut request) = (None, None);
     let (mut from, mut expected) = (None, None);
     let mut history = None;
     let mut context = None;
@@ -61,6 +68,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "session" => {
             match words.next()?? {
                 "branch" => branch = true,
+                "queue" => queue = true,
+                "withdraw" => withdraw = true,
                 "history" => history = Some(History::default()),
                 "context" => context = Some(Context::default()),
                 "show" => {}
@@ -71,7 +80,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "resume" => Some(words.next()??.parse().ok()?),
         _ => return None,
     };
-    let profiled = command != "session" || context.is_some() || branch;
+    let profiled = command != "session" || context.is_some() || branch || withdraw;
     let (mut state, mut profile, mut case, mut mode, mut question) = (None, None, None, None, None);
     let mut files = Vec::new();
     let (mut json, mut pause) = (false, false);
@@ -81,7 +90,13 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--file" if profiled && files.len() < 32 => files.push(words.next()??.to_owned()),
             "--json" if !json => json = true,
             "--from" if branch && from.is_none() => from = Some(words.next()??.parse().ok()?),
-            "--expected" if branch && expected.is_none() => {
+            "--command" if withdraw && queued.is_none() => {
+                queued = Some(words.next()??.parse().ok()?)
+            }
+            "--request" if withdraw && request.is_none() => {
+                request = Some(words.next()??.parse().ok()?)
+            }
+            "--expected" if (branch || withdraw) && expected.is_none() => {
                 expected = Some(words.next()??.parse().ok()?)
             }
             "--at" if context.as_ref()?.at.is_none() => {
@@ -102,7 +117,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--profile" if profile.is_none() && profiled => profile = Some(words.next()??),
             "--mode" if mode.is_none() && profiled => mode = Some(words.next()??),
             "--pause-after-tool" if !pause && command == "ask" => pause = true,
-            "--case" if case.is_none() && (command == "resume" || context.is_some()) => {
+            "--case"
+                if case.is_none() && (command == "resume" || context.is_some() || withdraw) =>
+            {
                 case = Some(words.next()??)
             }
             q if !q.starts_with('-')
@@ -138,6 +155,12 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         kaji_runtime::program::validate_files(&files).ok()?;
     }
     Some(Args {
+        queue,
+        withdraw: if withdraw {
+            Some((queued?, request?, expected?))
+        } else {
+            None
+        },
         branch: if branch {
             Some((from?, expected?))
         } else {
@@ -223,6 +246,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     if let Some(id) = args.id
         && args.context.is_none()
     {
+        if args.queue {
+            let queued = Session::pending_inputs(args.state, id).await?;
+            Renderer::new(output::stdout()?, args.json, id).queue(&queued)?;
+            return Ok(0);
+        }
         if let Some(history) = args.history {
             let page = Session::history(args.state, id, history.after).await?;
             Renderer::new(output::stdout()?, args.json, id).history(&page, history.compact)?;
@@ -231,6 +259,10 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         let view = Session::inspect(args.state.clone(), id).await?;
         if let Some((_, expected)) = &args.branch {
             if view.revision != *expected || !matches!(view.status, Status::Finished(_)) {
+                return Err(Error::Conflict.into());
+            }
+        } else if args.withdraw.is_some() {
+            if !matches!(view.status, Status::Held(_) | Status::Uncertain(_)) {
                 return Err(Error::Conflict.into());
             }
         } else if args.profile.is_none()
@@ -278,6 +310,18 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         return Ok(0);
     }
     let session = Session::open(options).await?;
+    if let Some((command, request, expected)) = args.withdraw {
+        let result = session
+            .handle()
+            .submit(request, Command::Withdraw { command, expected })
+            .await;
+        let queue = session.queued();
+        let id = session.id();
+        session.shutdown().await?;
+        result?;
+        Renderer::new(output::stdout()?, args.json, id).queue(&queue)?;
+        return Ok(0);
+    }
     let result = drive(&session, args.json, args.question, args.branch).await;
     session.shutdown().await?;
     result
@@ -323,7 +367,14 @@ async fn drive(
             }
         }
     }
-    let id = view.revision.to_string().parse::<u128>()? + 1;
+    // Host commands can use arbitrary IDs. The CLI owns the only writer
+    // here and must keep both this submission and its possible stop fresh.
+    let mut id = view.revision.to_string().parse::<u128>()? + 1;
+    while handle.receipt(CommandId(id)).await?.is_some()
+        || handle.receipt(CommandId(id + 1)).await?.is_some()
+    {
+        id += 2;
+    }
     let turn = handle
         .submit(CommandId(id), command)
         .await?

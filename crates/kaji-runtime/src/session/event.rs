@@ -18,6 +18,16 @@ impl std::str::FromStr for Cursor {
     }
 }
 
+/// Pending user input in delivery order. Text stays in private journal
+/// records. Supply this revision when withdrawing an item by command ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingInputs {
+    pub revision: Revision,
+    pub cursor: Cursor,
+    pub steering: Vec<CommandId>,
+    pub follow_ups: Vec<CommandId>,
+}
+
 /// An ordered, exclusive page of committed events from one journal read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPage {
@@ -78,6 +88,8 @@ pub enum Change {
         from: Cursor,
     },
     Steered(CommandId),
+    /// The original queued command, whose receipt remains available.
+    Withdrawn(CommandId),
     Resumed(CommandId),
     Reserved(u64),
     Prepared {

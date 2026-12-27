@@ -47,6 +47,31 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn queue(&mut self, queue: &kaji_runtime::session::PendingInputs) -> io::Result<()> {
+        let steering: Vec<_> = queue.steering.iter().map(ToString::to_string).collect();
+        let follow_ups: Vec<_> = queue.follow_ups.iter().map(ToString::to_string).collect();
+        let ids = |values: &[String]| {
+            if values.is_empty() {
+                "none".into()
+            } else {
+                values.join(", ")
+            }
+        };
+        self.write_record(
+            "queue",
+            None,
+            Some((queue.revision, &queue.cursor)),
+            json!({"steering":steering,"follow_ups":follow_ups}),
+            &format!(
+                "Revision {}  Steering {}  Follow-ups {}",
+                queue.revision,
+                ids(&steering),
+                ids(&follow_ups)
+            ),
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn context(
         &mut self,
         view: kaji_runtime::session::ContextProjection,
@@ -179,6 +204,11 @@ impl<W: Write> Renderer<W> {
                 "promoted",
                 json!({"command":id.to_string()}),
                 format!("Started queued command {id}"),
+            ),
+            Change::Withdrawn(id) => (
+                "withdrawn",
+                json!({"command":id.to_string()}),
+                format!("Withdrew queued command {id}"),
             ),
             Change::Steered(id) => (
                 "steered",

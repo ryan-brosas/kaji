@@ -131,6 +131,12 @@ impl Session {
     pub fn id(&self) -> SessionId {
         self.id
     }
+
+    /// Inspect the live owner's committed queue IDs and current revision.
+    pub fn queued(&self) -> crate::session::PendingInputs {
+        self.client.view.borrow().pending_inputs()
+    }
+
     pub fn handle(&self) -> impl SessionHandle + use<> {
         self.client.clone()
     }

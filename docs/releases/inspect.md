@@ -159,6 +159,37 @@ Source citations, user actions, answers, failures, charges and reported
 token usage stay visible. The view never changes the journal or the
 prompt sent to a model.
 
+## Inspect and withdraw queued input
+
+A Rust host can submit steering and follow-ups to an active turn. Use
+`session queue` to inspect the pending command IDs in delivery order,
+including while the owner is running. It returns the session revision,
+cursor and two ID lists without exposing any queued text.
+
+```sh
+"$bin" session queue "$id" --state-dir "$state" --json
+```
+
+If the session is held or uncertain and its owner has closed, withdraw
+one ID with the original profile and grants. Use the queue's revision
+and a fresh numeric request ID. Save those values for any retry.
+
+```sh
+"$bin" session withdraw "$id" --state-dir "$state" --profile scripted \
+  --command "$queued_id" --request "$request_id" --expected "$revision" --json
+```
+
+Check the returned queue. This does not resume the session or reconcile
+an uncertain provider request. The original admission receipt stays in
+the journal. An identical retry returns the current queue without another
+removal. A stale new request or delivery before withdrawal blocks removal.
+Keep the newer reader for journals containing a withdrawal.
+
+With a running Rust owner use `session.queued()`. Submit
+`Command::Withdraw { command, expected }` through its handle. After a
+restart, `Session::pending_inputs(dir, id)` reads the same private queue
+metadata without activating a model.
+
 ## Inspect a folded model context from the CLI
 
 Use `session context` from the original checkout with the original session
