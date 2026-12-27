@@ -6,8 +6,9 @@ Actor names record attribution. Anyone with access to the private board
 can act for any member and see its entire history, including messages.
 
 The board records coordination decisions. The operator starts each fix,
-runs verification and accepts or discards it separately. There is no
-background worker, timeout-based reassignment or automatic branch update.
+authorizes [foreground or detached verification](job.md) and accepts or
+discards it separately. Claims never expire on a timer. Completing a task
+leaves the source branch unchanged.
 
 ## Create a board
 

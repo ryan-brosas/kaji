@@ -7,7 +7,8 @@ use syn::{Expr, Lit, Pat, Stmt};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const SOURCE: &str = include_str!("../bytecode-guest.rs");
-const FILE: &str = include_str!("../../../../../tests/cli.rs");
+// The guest requests a fixed line in the recorded CLI fixture.
+const FILE: &str = include_str!("../../../../../tests/fixtures/inspect/repo/tests/cli.rs");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ty {
@@ -479,6 +480,7 @@ fn true_path_matches_rust_and_false_skips_read() {
         .block_on(async {
             let (page, trace) = run(SOURCE).await.unwrap();
             assert_eq!(page, reference(Sdk).await.unwrap());
+            assert_eq!(page, "fn rejects_extra_arguments() {");
             assert_eq!(trace, [0, 2, 5]);
             let (page, trace) = run(&SOURCE.replace("fn rejects_extra_arguments", "absent"))
                 .await

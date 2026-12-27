@@ -11,7 +11,39 @@ fn kaji(args: &[&str]) -> Output {
 fn shows_usage_by_default() {
     let output = kaji(&[]);
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: kaji"));
+    assert!(output.stderr.is_empty());
+    let help = kaji(&["--help"]);
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    assert_eq!(help.stdout, output.stdout);
+    let usage = String::from_utf8(help.stdout).unwrap();
+    if !cfg!(any(
+        feature = "inspect",
+        feature = "fix",
+        feature = "remote"
+    )) {
+        assert_eq!(usage, include_str!("fixtures/help.txt"));
+    }
+    assert!(usage.contains("Usage: kaji"));
+    let linux = cfg!(target_os = "linux");
+    let inspect = cfg!(feature = "inspect");
+    let remote = cfg!(feature = "remote");
+    let fix = cfg!(feature = "fix") && linux;
+    for (name, enabled) in [
+        ("run", true),
+        ("ask", inspect),
+        ("session", inspect),
+        ("resume", inspect),
+        ("review", linux && (inspect || remote)),
+        ("program", inspect || remote),
+        ("mcp", linux && inspect),
+        ("fix", fix),
+        ("job", fix),
+        ("team", fix),
+        ("remote", linux && remote),
+    ] {
+        assert_eq!(usage.contains(&format!("\n  {name} ")), enabled, "{name}");
+    }
 }
 
 #[test]
@@ -56,9 +88,7 @@ fn rejects_unknown_operations_and_fields() {
 #[test]
 fn replay_transcripts() {
     for (args, status, stdout, stderr) in [
-        (&[][..], 0, include_str!("fixtures/help.txt"), ""),
-        (&["--help"], 0, include_str!("fixtures/help.txt"), ""),
-        (&["--version"], 0, "kaji 0.1.0 (runtime 0.1.0)\n", ""),
+        (&["--version"][..], 0, "kaji 0.1.0 (runtime 0.1.0)\n", ""),
         (
             &["--help", "extra"],
             2,

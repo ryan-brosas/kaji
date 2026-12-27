@@ -8,9 +8,19 @@ on Linux x86-64. The scripted profile works on the bundled fixture.
 The [live Zro trial](docs/planning/PROGRESS.md#zro-live-trial-at-5bf8366)
 passed in both modes. Default enablement remains pending operator review.
 
-## Design proposal
+## Choose a build
 
-Start with the [Kaji planning index](docs/planning/README.md) for the architecture, delivery milestones, open decisions and design experiments.
+Use the default build for replay. Add one or more Cargo features on Linux.
+Run `kaji --help` to see the commands in your build.
+
+| Feature | Workflows |
+| --- | --- |
+| `inspect` | [Ask a question](docs/releases/inspect.md), [run a saved program](docs/releases/program.md), [review with a named program or skill](docs/releases/review.md), [serve a read-only MCP tool](docs/releases/mcp.md) |
+| `fix` | [Review and compare patches](docs/releases/fix.md), [coordinate a team](docs/releases/team.md), [collect a detached test job](docs/releases/job.md) |
+| `remote` | [Request a review over SSH](docs/releases/remote.md) or run local programs and reviewers without a model provider |
+
+See [delivery progress](docs/planning/PROGRESS.md) for current limits and the
+[planning index](docs/planning/README.md) for design proposals.
 
 ## Run locally
 
@@ -35,10 +45,6 @@ fixture, the supported questions, and recovery commands. Use
 arguments to replace them. Keep session data outside the
 checkout. Press Ctrl-C to request a stop, then use `session show` to check
 the result before `resume`.
-
-The same build also runs [saved programs](docs/releases/program.md),
-[named local reviewers](docs/releases/review.md) and an
-[MCP stdio server](docs/releases/mcp.md) offline.
 
 The paid `zro` profile selects DeepSeek V4.1 Flash 1214 on Zro. The
 `deepseek` profile connects to DeepSeek directly. Both can disclose the
@@ -75,11 +81,15 @@ lines with one decimal number. An empty selection counts as zero.
 
 Keep terminal interactions in [the CLI](src/main.rs) and reusable agent logic in [kaji-runtime](crates/kaji-runtime/src/lib.rs). Local Pi and Kaji state stays outside Git.
 
-Run the same checks as CI from the repository root.
+Run the core checks from the repository root. The combined test needs
+[Linux sandbox support](docs/releases/fix.md#scope-and-recovery) and an init
+or subreaper that collects [detached workers](docs/releases/job.md).
+[CI](.github/workflows/ci.yml) also checks each profile in isolation, runs
+offline evaluations and checks the release binary sizes.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
-KAJI_REQUIRE_SANDBOX=1 cargo test --workspace --locked --features fix
+KAJI_REQUIRE_SANDBOX=1 cargo test --workspace --locked --all-features
 ```

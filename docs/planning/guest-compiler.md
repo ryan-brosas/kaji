@@ -104,7 +104,7 @@ cargo +stable run --offline --locked --manifest-path "$manifest" --target-dir ta
 cargo +stable test --offline --locked --manifest-path "$manifest" --target-dir target/rust-guest
 ```
 
-At the current revision the program returns the body of `rejects_extra_arguments` from [the CLI tests](../../tests/cli.rs). The fixture reads the compiled-in file at a fixed line offset. It accepts up to four static `pi.read` calls with literal fields and one `return local.lines`. It uses a fixed catalog, a boolean grant, an in-memory receipt list and one fuel unit per instruction. No JavaScript engine participates.
+The program returns `rejects_extra_arguments` at lines 28–30 of the [recorded CLI fixture](../../tests/fixtures/inspect/repo/tests/cli.rs). The input stays fixed as the current CLI evolves. It accepts up to four static `pi.read` calls with literal fields and one `return local.lines`. It uses a fixed catalog, a boolean grant, an in-memory receipt list and one fuel unit per instruction. No JavaScript engine participates.
 
 Six tests cover selecting a page after two reads, a later type error preventing earlier dispatch, malformed or unsupported source, grant checks after compilation, malformed instructions and fuel exhaustion after a receipt. The fixture runs trusted inputs in process. It has no general TypeScript checker, live filesystem, async VM, durable continuation or OS sandbox.
 

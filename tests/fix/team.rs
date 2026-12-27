@@ -157,6 +157,8 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
             "{view:?}"
         );
     };
+    #[cfg(feature = "inspect")]
+    review_candidate(&f);
     let accepted = f.ok("accept", &[tested["digest"].as_str().unwrap()]);
     let completion = request(
         "done",
@@ -207,5 +209,47 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     assert_eq!(inbox(owner, "0")["entries"].as_array().unwrap().len(), 2);
     assert_eq!(inbox("lead", "6")["entries"], json!([receipt]));
     assert_eq!(inbox("lead", "9")["entries"], json!([]));
+    let exported = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .env_clear()
+        .args(["job", "collect", &f.state, launch["id"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(exported.status.success());
+    assert_eq!(exported.stdout, super::PATCH.as_bytes());
     f.original();
+}
+
+/// The reviewer only sees the candidate file selected by the operator.
+/// Verification alone cannot release the patch.
+#[cfg(feature = "inspect")]
+fn review_candidate(f: &Fixture) {
+    let catalog = f.root.with_file_name("catalog");
+    let state = f.root.with_file_name("review");
+    fs::create_dir(&catalog).unwrap();
+    fs::write(
+        catalog.join("answer.kaji"),
+        r#"{ let hit=kaji.grep("right").await?; Ok(kaji.read(hit,1).await?) }"#,
+    )
+    .unwrap();
+    let run = |op: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .current_dir(Path::new(&f.state).join("tree"))
+            .args(["review", op])
+            .arg(&state)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{op} {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let ready = run(
+        "start",
+        &[catalog.to_str().unwrap(), "answer", "--file", "answer"],
+    );
+    let report = run("run", &[ready["digest"].as_str().unwrap()]);
+    let result = &report["view"]["outcome"]["result"]["Ok"];
+    assert_eq!(result["text"].as_str().unwrap().trim(), "right");
+    assert_eq!(report, run("show", &[]));
+    assert!(!f.call("patch", &[]).status.success());
 }
