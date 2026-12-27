@@ -1,6 +1,6 @@
 # The syn interpreter for interactive Rust programs
 
-[Language comparison](native-code-mode.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Run the tests](#run-the-tests) · [Loops and parallel reads](kaji-rust-1.md) · [Rust bytecode](rust-bytecode.md) · [Loop bytecode](loop-bytecode.md) · [Unified guest VM](unified-vm.md) · [General Rust frontend](guest-frontend.md)
+[Language comparison](native-code-mode.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Run the tests](#run-the-tests) · [Loops and parallel reads](kaji-rust-1.md) · [Rust bytecode](rust-bytecode.md) · [Loop bytecode](loop-bytecode.md) · [Unified guest VM](unified-vm.md) · [General Rust frontend](guest-frontend.md) · [Guest type system](guest-types.md)
 
 **Give agents a small, versioned Rust block with explicit suspension points.** Parse it with `syn`, check every expression against the current catalog and interpret an owned plan. Tool execution belongs to the harness. A normal interactive turn needs no generated crate, Cargo invocation or native code loading.
 

@@ -1,6 +1,6 @@
 # One typed IR, bytecode VM and SQLite checkpoint protocol
 
-[Language](kaji-rust-1.md) · [Branch compiler](rust-bytecode.md) · [Loop VM](loop-bytecode.md) · [Session storage](storage.md) · [Run the crash matrix](#run-the-crash-matrix) · [General Rust frontend](guest-frontend.md)
+[Language](kaji-rust-1.md) · [Branch compiler](rust-bytecode.md) · [Loop VM](loop-bytecode.md) · [Session storage](storage.md) · [Run the crash matrix](#run-the-crash-matrix) · [General Rust frontend](guest-frontend.md) · [Guest type system](guest-types.md)
 
 **Use one register machine for every interactive Rust block.** A conditional read, a bounded loop and a suspended join should all resume through the same instruction pointer, ownership rules and operation ledger. The local Rust harness owns the journal. Each guest invocation belongs to one outer tool call in the [agent loop](agent-loop.md).
 
