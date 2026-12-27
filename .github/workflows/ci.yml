@@ -135,9 +135,9 @@ jobs:
           sudo unshare --net runuser -u "$(id -un)" -- env TMPDIR="$RUNNER_TEMP" \
             taskset -c "$cpu" python3 -B docs/planning/examples/evals/inspect_latency.py \
               "$RUNNER_TEMP/$BASELINE.bin" "$RUNNER_TEMP/$GITHUB_SHA.bin" > paired.jsonl
-      - uses: actions/upload-artifact@v4
+      - name: Retain paired samples in the run log
         if: always()
-        with:
-          name: inspect-latency
-          path: paired.jsonl
-          if-no-files-found: error
+        run: |
+          echo "::group::Raw measurements"
+          cat paired.jsonl
+          echo "::endgroup::"

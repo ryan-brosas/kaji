@@ -6,6 +6,25 @@
 
 **A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### A9 check of c2a041f
+
+[Hosted correctness CI](https://github.com/ryan-brosas/kaji/actions/runs/52078906142) and the local candidate matrix passed. The all-feature run included 141 runtime unit tests, seven CLI inspections, 50 guest crash exits and 14 direct exits. Clean release builds of both variants passed installed smoke checks. With five warmups and 30 trials each, showing 1,000 events took 22.307 ms p95 and recovery took 17.204 ms p95. The terminal drills passed in both modes, including Ctrl-C, competing writer exclusion, unchanged tree, resume, completed replay and unresolved simulated loss. Stalled output timed out. Scripted checks with connect denied made no INET calls. Inspection stays opt-in. A live profile and key were unavailable.
+
+The private archive `target/qualification/kaji-0.1.0-inspect-c2a041f-x86_64-unknown-linux-gnu.tar.gz` has SHA-256 `abd671fe47c51d8f4fa750e6385aa0a036499be32b29072d7a8124c3171699c2`. Its executable matches the local paired candidate `04178c26f6b5e03a2d28062b06f07cfd631465696a162bea6f8e9a31d9af79c8`.
+
+The [first fresh Linux job](https://github.com/ryan-brosas/kaji/actions/runs/52078907084/job/161030722388) passed the original three cases and two others. Ambiguous direct p95 exceeded the limit at 8.990 ms versus 4.223 ms. The GitHub artifact quota prevented upload of the samples. Subsequent manual runs retain the raw JSON in the job log. A [worker payload experiment](../releases/measurements/revalidation-preparation.jsonl) copied only pending calls for tool execution. Five of six comparisons missed the limit. Discarded.
+
+[Supplemental local diagnostic](../releases/measurements/revalidation-300.jsonl) used the same fixture, CPU, binaries, validator, five warmups and alternating order as below, with 300 measured pairs per case. Nearest-rank p95 is sample 285. All 3,600 measured processes passed the correctness checks. This diagnostic does not supersede any failed 30-pair comparison.
+
+| Case | Mode | A8 p95 ms | Candidate p95 ms | Change |
+|---|---|---:|---:|---:|
+| Independent | Direct | 22.193 | 17.607 | −20.7% |
+| Independent | Guest | 35.975 | 28.991 | −19.4% |
+| Dependent | Direct | 14.811 | 15.253 | +3.0% |
+| Dependent | Guest | 23.713 | 19.977 | −15.8% |
+| Ambiguous | Direct | 19.938 | 16.872 | −15.4% |
+| Ambiguous | Guest | 39.765 | 28.350 | −28.7% |
+
 ### A9 latency investigation after a3f5bc2
 
 Control `da30424` and candidates use locked release builds, explicit x86-64 Linux target, CPU 3, overlayfs, fixture tree `4b89ac3fb4c4cee71a577c82ebbeae8b2d0c2297`. Five warmups and 30 alternating pairs for each case and mode. See [procedure](qualification.md#repeat-the-paired-timing-check). No live calls. Keep inspection opt-in.
