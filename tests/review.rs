@@ -62,6 +62,12 @@ fn steering_and_replayed_delivery_produce_one_attributed_report() {
     fs::remove_file(root.join("catalog/lint.kaji")).unwrap();
     assert_eq!(done, run(root, "run", &[token], true));
     assert_eq!(done, run(root, "show", &[], true));
+    let history = run(root, "history", &[], true);
+    assert_eq!(history, serde_json::json!([ready, narrowed, done]));
+    assert!(!history.to_string().contains("target omitted"));
+    run(root, "history", &[first], false);
+    run(root, "run", &[first], false);
+    assert_eq!(done, run(root, "show", &[], true));
     run(root, "cancel", &[done["digest"].as_str().unwrap()], false);
 }
 
@@ -88,6 +94,8 @@ fn reviewer_replacement_or_input_changes_invalidate_unfinished_assignments() {
         assert_eq!(ready, run(root, "show", &[], true));
         let end = run(root, "cancel", &[token], true);
         assert_eq!(end["view"]["outcome"]["status"], "cancelled");
+        let history = run(root, "history", &[], true);
+        assert_eq!(history, serde_json::json!([ready, end]));
         run(root, "run", &[end["digest"].as_str().unwrap()], false);
     }
 }
