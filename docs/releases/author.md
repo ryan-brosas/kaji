@@ -57,8 +57,11 @@ account-wide view of spending.
 
 A draft expires after 15 minutes. Check `fix draft-show` after an interruption.
 An unchanged `ready` draft has no recorded dispatch. An `unconfirmed` send
-requires reconciliation. A rejected or interrupted response may still be
-billable. Recorded usage is an input/output token pair, not an invoice.
+requires reconciliation with the provider. This includes dropped connections
+and incomplete streams, even if Kaji received token counts before the stream
+ended. Older drafts with the rejection code `interrupted` also appear as
+`unconfirmed`. Both rejected and interrupted requests can be billable.
+Recorded usage is an input/output token pair. Check the provider for charges.
 Kaji will never resend an attempted draft. When the response is already
 `received`, repeating generation can recover its proposal or return the
 current review. A changed checkout or invalid substitution blocks a new
