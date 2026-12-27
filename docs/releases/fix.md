@@ -78,7 +78,9 @@ acceptance. Preserve the private directory exclusively for Kaji until done.
 
 The private checkout uses raw committed bytes, including when the source
 uses working-tree line-ending conversion. The source index may be split.
-Kaji reads index data in a private copy so Git can refresh it there.
+Kaji copies the index privately and makes Git recheck file contents
+when a same-size edit could share the index entry's timestamp. This
+leaves the source index untouched.
 
 Use conventional UTF-8 text patches with a/ and b/ paths and context
 hunks, up to 256 KiB. Input trees support 20,000 regular files, 16 MiB per

@@ -254,6 +254,27 @@ fn private_checkout_and_patch_compare_raw_committed_bytes() {
 }
 
 #[test]
+fn copied_index_rechecks_matching_stats_before_reporting_clean() {
+    let (_dir, repo) = source("--object-format=sha1");
+    let path = repo.root.join("src/file");
+    let timestamp = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let rewrite = |text| {
+        fs::write(&path, text).unwrap();
+        File::open(&path).unwrap().set_modified(timestamp).unwrap();
+    };
+    rewrite("old\n");
+    commit(&repo);
+    let index = fs::read(repo.admin.join("index")).unwrap();
+    rewrite("new\n");
+    let (_tmp, copied, head) = source_index(&repo.root).unwrap();
+    // Model a filesystem where the edit and the index entry share a clock tick.
+    fs::write(copied.admin.join("config"), "[core]\ntrustctime = false\n").unwrap();
+    let snapshot = status(&copied, head, None).unwrap();
+    assert_eq!(snapshot.dirty, [r#"unstaged M "src/file""#]);
+    assert_eq!(fs::read(repo.admin.join("index")).unwrap(), index);
+}
+
+#[test]
 fn split_index_keeps_staged_and_unstaged_changes_private() {
     for hash in ["--object-format=sha1", "--object-format=sha256"] {
         let (_src, repo) = source(hash);
