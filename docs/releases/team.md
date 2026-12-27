@@ -119,6 +119,49 @@ retains earlier decisions. Check the current revision before claiming.
 A successful claim consumes the offer. Use `release` for a claimed task.
 After release, claims are open unless the lead assigns the task again.
 
+## Share a model budget
+
+For a board that will fund [local work sessions](work.md), make this
+action the lead's **first** request at revision 1. This example allows
+two recorded sessions and no paid requests.
+
+```json
+{"type":"limit_models","budget":{"requests":34,"cost_microusd":0}}
+```
+
+The ceiling is fixed. Use the new board revision for subsequent claims.
+After a peer claims a task and before it submits a patch plan, the operator
+can bind a work plan to that claim. Use the combined `inspect,author` build.
+
+```sh
+kaji work plan "$state" "$task" --team "$board" parser
+kaji work show "$state"
+kaji team show "$board"
+```
+
+Check `plan.team` for the board, owner, epoch and maximum charge. Check
+`remaining_models` on the board. Planning spends nothing. The usual
+`work run` authorization reserves both limits before the first child.
+One claim can fund one work plan. Each recorded session reserves 17 request
+slots at zero cost. Live plans reserve the full configured cost in millionths
+of a US dollar and the bounded request count for both readers and one editor.
+Validate the price independently before allowing a live plan.
+
+A `reserve_models` receipt records the charge. Only the work runtime can
+create it. If another peer wins a race or a reply is lost, inspect the board
+and reopen the same work plan. An existing reservation is reused. Insufficient
+funds stop the run before any child starts. Release, cancellation, rejection
+and unknown usage never refund an admitted plan. The ledger tracks maximum
+exposure. Consult provider invoices for actual charges.
+
+The runtime checks the claim before each work stage and before beginning
+acceptance. Releasing a claim cannot recall an in-flight request. Wait for
+it to settle before reassigning the task. The budget applies only to plans
+bound with `--team`. It cannot meter standalone commands or other hosts.
+Work runs still require the operator's independent approval for the editor
+and isolated tests. The board's verification limits apply to board approvals
+separately. A model reservation grants no task completion or publication.
+
 ## Limit team verifications
 
 To cap approved test pairs independently of claims, add this optional
@@ -211,7 +254,8 @@ same claim. Use a new fix session if the old proposal was already tested.
   settlement, release and completion retain their own space. Retrying the
   same request returns its original receipt.
 - Each board permits 64 assignments including replacements. Withdrawing
-  an offer remains possible at that limit. The log holds up to 960 actions.
+  an offer remains possible at that limit. The log holds up to 993 actions
+  including one model limit and one reservation per claim.
   Existing boards reopen with their original revisions. Keep a compatible
   reader once a board uses assignments or exceeds an earlier history limit.
 - IDs and member names use 1–64 ASCII letters, digits, underscores, dots
@@ -222,8 +266,9 @@ same claim. Use a new fix session if the old proposal was already tested.
 Rust hosts can use `kaji_runtime::fix::team::{create, send, show}` with
 typed `Create` and `Request` inputs. These functions perform synchronous
 local I/O. Use a blocking worker from an async host. Update exhaustive
-`Action` matches for `Assign` and `Unassign`, and `Work` literals for
-`assignment`. Unassigned tasks omit this field from JSON.
+`Action` matches for `Assign`, `Unassign`, `LimitModels` and `ReserveModels`.
+Update `Work` literals for `assignment` and `Board` literals for
+`remaining_models`. Both fields are omitted from JSON when unset.
 
 ## Read an inbox after restarting
 

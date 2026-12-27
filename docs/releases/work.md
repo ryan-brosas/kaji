@@ -118,6 +118,14 @@ available budget, the review cannot authorize export. The final decision
 applies to the whole patch. Keep a current reader for these sessions.
 Existing `plan` and `plan-batch` approvals stay limited to one file.
 
+## Use an existing team claim
+
+Append `--team BOARD TASK` to any of the three planning commands to bind
+the work to the current peer and claim epoch. See the [shared model
+budget](team.md#share-a-model-budget) for setup, charges and recovery.
+The board must have a limit before any claims. Keep the board available
+through acceptance. Use a current reader for team-bound work journals.
+
 ## Run and recover
 
 ```sh
@@ -183,7 +191,8 @@ the process between child and parent commits.
 Rust callers can use `kaji_runtime::fix::work` with `fix,guest,deepseek`.
 Use `plan` for one edit or `plan_with_mode` with `author::EditMode::Batch`
 for several edits in one file. Use `plan_files` for all editable files.
-All three use `run`, `show`, `accept`, `discard` and
+For a team claim use `plan_for_team` with the corresponding `EditScope`.
+All plans use `run`, `show`, `accept`, `discard` and
 `Work::accepted_patch`.
 To revoke live requests, supply a fresh process-local cancellation token to
 `run_with_revocation` and keep a clone. Tokens do not survive serialization.

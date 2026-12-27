@@ -1,5 +1,7 @@
 //! Operator-driven local team board. Each accepted command is one journal row.
 //! The local operator chooses roles. Remote peers use a separate pinned binding.
+#[cfg(all(feature = "guest", feature = "deepseek"))]
+pub(super) mod budget;
 pub mod peer;
 mod state;
 #[cfg(test)]
@@ -29,7 +31,9 @@ const MAX_PLANS: usize = 64;
 // can end once. Each plan can be approved, settled, sent for review,
 // reviewed and rejected at most once. Reserve room for all of them.
 // Reserve a withdrawal for every assignment, even after the last offer.
-const MAX_LOG: usize = 3 * MAX_MESSAGES + 2 * MAX_ATTEMPTS + 6 * MAX_PLANS + 2 * MAX_ASSIGNMENTS;
+// Allow one model limit and at most one reservation per claim.
+const MAX_LOG: usize =
+    3 * MAX_MESSAGES + 3 * MAX_ATTEMPTS + 6 * MAX_PLANS + 2 * MAX_ASSIGNMENTS + 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +45,14 @@ pub struct Create {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verifications: Option<VerificationLimits>,
     pub tasks: Vec<Task>,
+}
+
+/// Worst-case model requests and cost in millionths of a US dollar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelBudget {
+    pub requests: u32,
+    pub cost_microusd: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -80,6 +92,15 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    LimitModels {
+        budget: ModelBudget,
+    },
+    /// Internal receipt for one authorized team work plan.
+    ReserveModels {
+        task: String,
+        epoch: u32,
+        budget: ModelBudget,
+    },
     Assign {
         task: String,
         peer: String,
@@ -182,6 +203,8 @@ pub struct Board {
     pub remaining: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verifications: Option<Verifications>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_models: Option<ModelBudget>,
     pub tasks: BTreeMap<String, Work>,
     pub log: Vec<Receipt>,
 }
@@ -374,6 +397,10 @@ impl Receipt {
 /// Submit one request. Retry an unconfirmed write with the original request
 /// ID and unchanged payload, including its original expected revision.
 pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
+    require(
+        !matches!(request.action, Action::ReserveModels { .. }),
+        "only a work plan can reserve model requests",
+    )?;
     submit(dir, request, |_| Ok(()), evidence)
 }
 

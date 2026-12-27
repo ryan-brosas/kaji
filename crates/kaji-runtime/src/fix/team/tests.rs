@@ -503,3 +503,74 @@ fn withdrawing_the_last_offer_leaves_room_to_claim_and_finish() {
     apply(&mut b, "bob", finish("build"), "5").unwrap();
     assert_eq!(b.tasks["build"].status, Status::Completed);
 }
+
+#[test]
+fn model_limits_require_a_first_lead_decision_and_work_owned_reservations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let init = create(&dir, graph()).unwrap();
+    assert!(
+        serde_json::to_value(&init)
+            .unwrap()
+            .get("remaining_models")
+            .is_none()
+    );
+    let limit = json!({"type":"limit_models","budget":{"requests":17,"cost_microusd":10}});
+    assert!(send(&dir, command(&init, "ada", limit.clone())).is_err());
+    send(&dir, command(&init, "lee", limit.clone())).unwrap();
+    let b = show(&dir).unwrap();
+    assert!(send(&dir, command(&b, "lee", limit)).is_err());
+    send(&dir, command(&b, "ada", claim("build"))).unwrap();
+    let reservation = json!({"type":"reserve_models","task":"build","epoch":1,"budget":{"requests":1,"cost_microusd":0}});
+    assert!(send(&dir, command(&show(&dir).unwrap(), "ada", reservation)).is_err());
+    assert_eq!(show(&dir).unwrap().revision, 3);
+}
+
+#[cfg(all(feature = "guest", feature = "deepseek"))]
+#[test]
+fn racing_work_claims_cannot_spend_the_same_model_allowance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("board");
+    let init = create(&path, graph()).unwrap();
+    let limit = json!({"type":"limit_models","budget":{"requests":34,"cost_microusd":100}});
+    send(&path, command(&init, "lee", limit)).unwrap();
+    let [a, b] = [("ada", "build"), ("bob", "test")].map(|(actor, task)| {
+        send(&path, command(&show(&path).unwrap(), actor, claim(task))).unwrap();
+        budget::Claim::pin(
+            &path,
+            task,
+            ModelBudget {
+                requests: 17,
+                cost_microusd: 60,
+            },
+            &tmp.path().join("repo"),
+        )
+        .unwrap()
+    });
+    let barrier = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|s| {
+        [(&a, "left"), (&b, "right")]
+            .map(|(bound, key)| {
+                let gate = &barrier;
+                s.spawn(move || {
+                    gate.wait();
+                    bound.admit(key, true).is_ok()
+                })
+            })
+            .map(|h| h.join().unwrap())
+    });
+    assert_ne!(results[0], results[1]);
+    for ((bound, key), won) in [(&a, "left"), (&b, "right")].into_iter().zip(results) {
+        assert_eq!(bound.admit(key, true).is_ok(), won);
+        assert_eq!(bound.admit(key, false).is_ok(), won);
+    }
+    let b = show(&path).unwrap();
+    assert_eq!(b.revision, 5);
+    assert_eq!(
+        b.remaining_models,
+        Some(ModelBudget {
+            requests: 17,
+            cost_microusd: 40
+        })
+    );
+}
