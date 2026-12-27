@@ -13,7 +13,6 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
-Zro guest navigation accepts only 1–8 Rust (.rs) files.
 Use a separate private state directory per session, outside the checkout.
 Scripted and Zro asks support --pause-after-tool. Resume other recordings with --case QUESTION.
 DeepSeek requires an approved KAJI_DEEPSEEK_PROFILE and KAJI_DEEPSEEK_API_KEY.
@@ -178,14 +177,6 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 },
             );
         }
-    }
-    // The Zro guest opening is a single unpaged Rust listing. A ninth
-    // file exceeds Find's guest bound before navigation can begin.
-    if args.profile == Some("zro")
-        && args.guest
-        && (args.files.len() > 8 || args.files.iter().any(|s| !s.ends_with(".rs")))
-    {
-        return Err("Zro guest navigation requires 1–8 Rust (.rs) files".into());
     }
     let profile = match args.profile {
         Some("scripted") => {

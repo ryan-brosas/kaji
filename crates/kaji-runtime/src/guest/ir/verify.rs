@@ -91,6 +91,12 @@ impl Slots {
             Call(d, ref requests) => {
                 for request in requests {
                     match *request {
+                        Request::File(_) => (),
+                        Request::ReadAt(file, line, count) => {
+                            self.take(file)?;
+                            self.take(line)?;
+                            self.take(count)?;
+                        }
                         Request::Find(r) | Request::Grep(r) | Request::Lookup(r) => self.take(r)?,
                         Request::GrepIn(a, b) | Request::LookupIn(a, b) | Request::Read(a, b) => {
                             self.take(a)?;

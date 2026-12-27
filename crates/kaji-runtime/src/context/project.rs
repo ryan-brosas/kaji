@@ -25,7 +25,7 @@ fn tools() -> [Value; 3] {
     };
     let handle = json!({"type":"string","minLength":1});
     let pattern = json!({"type":"string","minLength":1,"maxLength":128});
-    [
+    let mut catalog = [
         function("find", &["glob"], json!({"glob":pattern,"after":handle})),
         function(
             "grep",
@@ -40,7 +40,15 @@ fn tools() -> [Value; 3] {
                 "count":{"type":"integer","minimum":1,"maximum":8}
             }),
         ),
-    ]
+    ];
+    for (tool, description) in catalog.iter_mut().zip([
+        "List granted files by glob. Includes paths and handles. Use **/* across languages.",
+        "Literal search. Optionally restrict to a file handle from find.",
+        "Read 1–8 lines. Use a file handle and 1-based line, or a hit handle without line.",
+    ]) {
+        tool["function"]["description"] = json!(description);
+    }
+    catalog
 }
 
 #[derive(Serialize)]
@@ -175,31 +183,21 @@ pub(crate) fn project(
 }
 
 #[cfg(feature = "guest")]
-const GUEST_HELP: &str = r#"Pass one read-only kaji-rust/1 block as source. Use immutable locals, bounded for loops and a final Ok.
-Await each kaji request with .await? or join two independent requests of the same type with join2.
-Each handle is consumed once. grep needs one unique literal hit. lookup returns None on a complete miss.
-Use find(glob) for up to 8 files, then grep_in(file, query) or lookup_in(file, query).
-Read 1–8 lines per hit or file. Return pages for citations.
-CollectionsV1 supports if let and let-else on Option. Loop over lists or collectors with for x in xs.into_iter().skip(1).take(2).rev() using literal counts 1–32. Handle each join result.
-NamedV1 supports named-field structs, unit or single-value enum variants and pure typed fn helpers before statements. No recursion or tool calls inside helpers.
-SharedV1 lets helpers read &local or &record.field until return. Use h.line on &Hit, scalar record fields, *n on &u64 or &bool, and is_empty() on &String or &[T]. Finish the call before awaiting.
-ClosuresV1 adds inline loop adapters like hits.into_iter().filter(|h| h.line == target).map(|h| (h, 2)). Map owns each item, filter borrows it. Copy scalars or borrow through helpers. Keep tools outside callbacks.
-Limits are 128 UTF-8 bytes per query, 32 child calls per turn, one collector of 1–32 items, 8192 source bytes, 1024 tokens and nesting depth 32.
+const GUEST_HELP: &str = r#"Write one complete read-only Rust block in source, including braces. Use only this kaji-rust/1 SDK. End with Ok(value). Call each operation with .await? inside your block. Return read pages for citations. Seek further evidence if needed.
+kaji.find("**/*") lists granted files (at most 8 matches, narrow the glob if needed). Return the list to see paths and partial outlines. No variables or handles persist between programs.
+kaji.file("path") resolves one exact granted relative file. kaji.read_at(file, line, count) reads from a 1-based line. For outlines use path, line and count. kaji.grep("literal") needs one unique hit. kaji.grep_in(file, "literal") limits the search. lookup and lookup_in return Option on misses. kaji.read(hit, count) reads from a hit. Counts are 1..=8. Consume each handle once.
+Use let bindings, bounded for loops, typed helpers and one collector. Use .push(item)? on a collector. No imports, macros or indexing. Limit 32 child calls per turn.
 
 {
-    struct Snippet { hit: Hit, lines: u64 }
-    fn count(s: &Snippet) -> u64 { s.lines }
-    let Some(hit) = kaji.lookup("fn load(").await? else { return Err("missing"); };
-    let s = Snippet { hit, lines: 3 };
-    let n = count(&s);
-    Ok(kaji.read(s.hit, n).await?)
+    let f = kaji.file("lib.rs").await?;
+    Ok(kaji.read_at(f, 10, 3).await?)
 }
 
 {
-    let a = kaji.grep("fn load(").await?;
-    let b = kaji.grep("fn save(").await?;
+    let a = kaji.file("lib.rs").await?;
+    let b = kaji.file("docs.md").await?;
     let mut out = kaji.collector(2)?;
-    for lane in kaji.join2(kaji.read(a, 3), kaji.read(b, 3)).await? {
+    for lane in kaji.join2(kaji.read_at(a, 2, 4), kaji.read_at(b, 1, 2)).await? {
         match lane {
             Ok(page) => out.push(page)?,
             Err(e) => return Err(e),
@@ -226,7 +224,7 @@ static GUEST_TOOLS: LazyLock<[Value; 1]> = LazyLock::new(|| {
 });
 
 #[cfg(all(test, feature = "guest"))]
-fn guest_request(
+pub(crate) fn guest_request(
     prompt: &str,
     exchanges: &[Exchange],
     limit: usize,

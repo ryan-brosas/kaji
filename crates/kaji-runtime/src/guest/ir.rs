@@ -49,6 +49,17 @@ pub(crate) enum Request {
     GrepIn(Reg, Reg),
     LookupIn(Reg, Reg),
     Read(Reg, Reg),
+    File(String),
+    ReadAt(Reg, Reg, Reg),
+}
+
+// Keep the exact literal in the image so receipt projection can check it
+// again after a suspension without trusting a returned path.
+pub(super) fn exact_path(path: &str) -> bool {
+    !path.contains(['*', '?', '[', ']', '{', '}', '\\'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !part.is_empty() && part != ".")
+        && crate::actions::valid("find", &serde_json::json!({"glob":path}).to_string())
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,7 +110,7 @@ pub(crate) struct Cost {
     pub(crate) parallel: usize,
     pub(crate) pushes: usize,
     pub(crate) page_bytes: usize,
-    // Only ClosuresV1 includes expanded literal and label bytes on the wire.
+    // Starting with ClosuresV1, include expanded literal and label bytes.
     #[serde(default, skip_serializing_if = "Cost::zero")]
     pub(super) constant_bytes: usize,
     pub(crate) fuel: usize,
@@ -115,6 +126,7 @@ pub(super) enum Profile {
     NamedV1,
     SharedV1,
     ClosuresV1,
+    ExactV1,
 }
 
 impl Profile {
@@ -127,7 +139,11 @@ impl Profile {
     }
 
     fn shared(self) -> bool {
-        matches!(self, Self::SharedV1 | Self::ClosuresV1)
+        self == Self::SharedV1 || self.closures()
+    }
+
+    pub(super) fn closures(self) -> bool {
+        matches!(self, Self::ClosuresV1 | Self::ExactV1)
     }
 }
 
@@ -175,6 +191,7 @@ impl Image {
             Profile::NamedV1 => "kaji-rust/1 named-v1 compiler 3 image 3",
             Profile::SharedV1 => "kaji-rust/1 shared-v1 compiler 4 image 4",
             Profile::ClosuresV1 => "kaji-rust/1 closures-v1 compiler 5 image 5",
+            Profile::ExactV1 => "kaji-rust/1 exact-v1 compiler 6 image 6",
         });
         serde_json::to_writer(
             &mut hash,
@@ -211,7 +228,7 @@ impl Image {
             && cost.pushes <= 32
             && cost.page_bytes <= cost.children * 8192
             && (cost.constant_bytes == 0
-                || (self.profile == Profile::ClosuresV1 && cost.constant_bytes <= MAX_OWNED))
+                || (self.profile.closures() && cost.constant_bytes <= MAX_OWNED))
             && self
                 .code
                 .iter()
@@ -229,6 +246,13 @@ impl Op {
         match self {
             Self::Text(_, s) | Self::Wrap(_, Tag::Variant(s) | Tag::UnitVariant(s), _) => s.len(),
             Self::Record(_, fields) => fields.iter().map(|(name, _)| name.len()).sum(),
+            Self::Call(_, requests) => requests
+                .iter()
+                .map(|r| match r {
+                    Request::File(path) => path.len(),
+                    _ => 0,
+                })
+                .sum(),
             _ => 0,
         }
     }
@@ -242,7 +266,7 @@ impl Op {
             Bool(d, _) | Unit(d) | Drop(d) | Return(d) => d < n,
             Move(d, r) | Copy(d, r) | Try(d, r) | Push(d, r) => d < n && r < n,
             Append(d, r, flag) => {
-                profile == Profile::ClosuresV1 && d < n && r < n && flag.is_none_or(|f| f < n)
+                profile.closures() && d < n && r < n && flag.is_none_or(|f| f < n)
             }
             Require(ref regs) => {
                 profile.shared() && (1..=16).contains(&regs.len()) && regs.iter().all(|&r| r < n)
@@ -303,6 +327,10 @@ impl Op {
                 d < n
                     && (1..=2).contains(&requests.len())
                     && requests.iter().all(|req| match *req {
+                        Request::File(ref path) => profile == Profile::ExactV1 && exact_path(path),
+                        Request::ReadAt(a, b, c) => {
+                            profile == Profile::ExactV1 && a < n && b < n && c < n
+                        }
                         Request::Find(a) | Request::Grep(a) | Request::Lookup(a) => a < n,
                         Request::GrepIn(a, b) | Request::LookupIn(a, b) | Request::Read(a, b) => {
                             a < n && b < n
@@ -470,6 +498,30 @@ mod tests {
         for op in &mut invalid.code {
             if let Op::Append(_, item, Some(flag)) = op {
                 *flag = *item;
+            }
+        }
+        invalid.digest = invalid.checksum().unwrap();
+        assert!(!invalid.verify());
+    }
+
+    #[test]
+    fn exact_requests_reject_downgrades_and_wildcards_even_with_a_new_checksum() {
+        let image = crate::guest::check::compile(
+            r#"{ let f=kaji.file("demo").await?; Ok(kaji.read_at(f,1,1).await?) }"#,
+        )
+        .unwrap();
+        assert_eq!(image.profile, Profile::ExactV1);
+        assert!(image.verify());
+        let mut old = image.clone();
+        old.profile = Profile::ClosuresV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+        let mut invalid = image;
+        for op in &mut invalid.code {
+            if let Op::Call(_, requests) = op
+                && let Request::File(path) = &mut requests[0]
+            {
+                *path = "dem*".into();
             }
         }
         invalid.digest = invalid.checksum().unwrap();

@@ -1,6 +1,6 @@
 # Check and run a saved Kaji program
 
-The [opt-in inspect build](inspect.md) runs a saved `kaji-rust/1` block
+The [inspect](inspect.md) and [remote](remote.md) builds run a saved `kaji-rust/1` block
 offline. It needs no model, credentials, Git checkout or session directory.
 A program is UTF-8 source of at most 8,192 bytes. The
 [guest compiler and VM](../planning/guest-release-a.md) enforce the same
@@ -8,7 +8,7 @@ read-only language and budgets used by guest mode.
 
 ## Try it
 
-With the inspect binary on your path, start in an empty directory on a
+With either binary on your path, start in an empty directory on a
 [supported Linux filesystem](inspect.md#install-a-private-copy).
 
 ```sh
@@ -33,6 +33,37 @@ pushes, page bytes and VM fuel. This example reserves two calls and
 The example returns the line from `lib.rs`. Run it with only
 `--file other.rs` and the search returns `missing_hit`. Granting a
 program file as input to the CLI does not add it to the search.
+
+## Read a known location
+
+When a function name also appears in comments, select its file and line
+directly. This example reads the second line of `lib.rs`.
+
+```sh
+printf '%s\n' '// fn load() changed' 'fn load() {}' > lib.rs
+printf '%s\n' '// See fn load()' > other.rs
+cat > line.kaji <<'EOF'
+{
+    let file = kaji.file("lib.rs").await?;
+    Ok(kaji.read_at(file, 2, 1).await?)
+}
+EOF
+kaji program run line.kaji --file lib.rs --file other.rs
+```
+
+`file` accepts an exact relative string literal of up to 128 UTF-8 bytes.
+Glob syntax, backslashes, control characters, empty or single-dot path
+components and `..` are rejected. One `find` call must return a complete
+result with exactly that path. An absent or ungranted path returns
+`missing_file` without dispatching a read.
+
+`read_at(file, line, count)` consumes a `File` from `file` or `find` and
+returns a `Page` starting at the one-based line. Use a count from 1 to 8.
+The usual guest integer literals range from 1 to 65,535. Each read costs
+one child call and reserves 8,192 page bytes, including in `join2`.
+Kaji rechecks the granted revision on resume. Programs using either
+operation use the `ExactV1` image profile. Older programs retain their
+original image format and fingerprints.
 
 ## File access and output
 

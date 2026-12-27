@@ -69,6 +69,10 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
             "repeatable callback",
             "Pass owned data as the item. Copy a scalar or inspect an outer local through a shared helper.",
         ),
+        "T009" => (
+            "exact relative path",
+            "Use a string literal of at most 128 bytes without glob syntax or traversal.",
+        ),
         "V001" => (
             "valid instruction",
             "The emitted program could not be verified.",
@@ -328,7 +332,14 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(|op| matches!(op, Op::Append(..))) {
+    if b.code.iter().any(|op| match op {
+        Op::Call(_, requests) => requests
+            .iter()
+            .any(|r| matches!(r, Request::File(_) | Request::ReadAt(..))),
+        _ => false,
+    }) {
+        b.profile = ir::Profile::ExactV1;
+    } else if b.code.iter().any(|op| matches!(op, Op::Append(..))) {
         b.profile = ir::Profile::ClosuresV1;
     } else if shared {
         b.profile = ir::Profile::SharedV1;
@@ -353,7 +364,7 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
         }
     }
     b.emit(Op::Return(result));
-    if b.profile != ir::Profile::ClosuresV1 {
+    if !b.profile.closures() {
         b.cost.constant_bytes = 0;
     } else if b.cost.constant_bytes > ir::MAX_OWNED {
         return Err(b.err("T008"));

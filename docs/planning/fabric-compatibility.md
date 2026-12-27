@@ -1,0 +1,79 @@
+# Pi Fabric behavior in Kaji
+
+The upstream reference is [Pi Fabric `da33bf1`][pin]. Kaji coverage starts
+from [the initial audit at `91b6e0d`][base] and follows the linked tests.
+It compares source and test assertions. No side-by-side run is implied.
+**Match** covers only the named behavior. **Different** identifies a changed
+contract. **Unsupported** means a guest cannot request the operation.
+**Unverified** means the implementation still needs the indicated evidence.
+
+Kaji defaults to [offline text replay](../../crates/kaji-runtime/src/fabric.rs).
+With `inspect` enabled, a model can investigate a checkout using direct
+tools or a checked Rust program. The [team scenario](../../tests/fix/team.rs)
+joins a recorded proposal, peer claims, verification and review through
+separate CLI commands. The test driver makes those decisions. At this
+revision, one model session cannot drive that sequence.
+
+## Inside a model turn
+
+| Fabric behavior | Kaji evidence | Next comparison |
+| --- | --- | --- |
+| [Program inputs][args] and [repeat guard][repeat] | **Different.** [Guest input](../../crates/kaji-runtime/src/guest/execute.rs) accepts only `source`. The [driver](../../crates/kaji-runtime/src/driver/effects.rs) caps model attempts at eight per turn. | Replay identical code with reordered payload keys. Check warning at three and block at six, then change a value. |
+| [TypeScript][ts] and [Python][py] programs | **Unsupported.** [Saved programs](../../tests/program.rs) use the bounded [Rust language](guest-release-a.md). Both compatibility kernels are deferred. | Translate a typed example into Rust and compare its return value and host calls. |
+| [Type checking][type] before effects | **Match** for rejecting invalid source before dispatch. [Driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) reject recursion and invalid loop bounds before the first read. | Compare error spans and zero calls when the second request has a wrong argument type. |
+| [Model-authored tool calls][tools] | **Unverified** for independent composition on Zro. The [wire test](../../crates/kaji-runtime/src/model/deepseek/tests.rs) checks that the model receives the guest SDK and its program is preserved through the tool response. Earlier live results used named selections. | Capture provider and executed source on an unfamiliar repository. Require a new dependent program and compare file ranges with direct reads. |
+| [File tools][pi] | **Different.** [Three actions](../../crates/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) compare pages. No guest `ls`, image reads or hashline anchors. | The [exact read regression](../../tests/program.rs) covers duplicate text in comments. Compare paths, revisions and lines against upstream. |
+| [Parallel calls][pair] and [fan-out][fan] | **Match** for two results in input order after reverse completion. [VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs) exercise `join2` across restart. Arbitrary fan-out is unsupported. | Cancel one lane after the other commits. Compare receipts, ordering and charges. |
+| [Durable execution][journal] | **Different.** Fabric replays QuickJS calls. [Kaji](../../crates/kaji-runtime/src/guest/execute.rs) restores checked frames and revalidates evidence. [Uncertain model requests](../../tests/inspect.rs) cannot resend. | Interrupt before and after an effect receipt. Count real dispatches and compare recovery decisions. |
+| [Output limits][budget] and [compaction][fold] | **Different.** [Projection](../../crates/kaji-runtime/src/context/project.rs) omits whole earlier exchanges. [Expansion](../../crates/kaji-runtime/tests/context.rs) rechecks grants. No guest memory or compaction provider. | Preserve an unresolved error across a fold and withhold a revoked excerpt. |
+
+## Effects, delegation and extensions
+
+| Fabric behavior | Kaji evidence | Next comparison |
+| --- | --- | --- |
+| [Permissions and approvals][approval] | **Different.** The operator grants exact files. [Denied requests](../../crates/kaji-runtime/src/actions/workspace_tests.rs) consume call budget without reading bytes. [Fix approvals](../../tests/fix.rs) bind a specific proposal and command. | Revoke while approval is pending. Check that stale approval dispatches nothing. |
+| [Component activation][components] | **Different.** [Compiled factories](../../crates/kaji-runtime/src/composition.rs) bind the workspace and model at startup and unwind on cancellation. Changing the profile requires a new owner. | Fail activation after acquiring the first dependency. Compare visible tools and cleanup order. |
+| [Edit and write][edit] | **Unsupported** in guest code. The separate [author path](../../crates/kaji-runtime/src/fix/author.rs) proposes one substitution in one disclosed file. [Tests](../../tests/fix/author.rs) cover interruption and denied scope changes. | Compare exact bytes after approved creation, ambiguous edits, rejection and restart. |
+| [Bash and PowerShell][shell] | **Unsupported** in guest code. [Verification](../../crates/kaji-runtime/src/fix/runner/tests.rs) runs operator-approved commands on isolated copies. | Compare nonzero exit, clipped output, timeout and descendant cleanup. |
+| [Agent spawn, wait and handoff][agents] | **Unsupported** in guest code. A [reviewer](../../crates/kaji-runtime/src/review.rs) runs a named read-only program without a model. [Steering](../../tests/review.rs) narrows its files. | Let a parent delegate a bounded investigation, recover the child by ID and consume one report. |
+| [Mesh topics][mesh] and [actors][actors] | **Different.** [Team boards](../../crates/kaji-runtime/src/fix/team.rs) record tasks, claims and messages. [Peer tests](../../tests/peer.rs) cover recipient-specific cursors. No resident actor subscriptions. | Restart a recipient mid-page. Compare event order and delivery without duplicate completion. |
+| [Runner ownership][runner] | **Different.** [Detached jobs](../../tests/job.rs) recover a verification by ID. [SSH jobs](../../tests/remote_job.rs) require a prepared host. [Lease tests](../../crates/kaji-runtime/src/fix/lease/tests.rs) simulate a provider. | Lose a launch acknowledgement and prove only one worker starts. Live VPS qualification remains deferred. |
+| [Provider discovery][discovery] and [dynamic types][dynamic] | **Unsupported** in guest code. [MCP import](../../tests/import.rs) is an explicit local CLI operation. The [stdio server](../../tests/mcp.rs) publishes saved programs and prompts. | Remove a provider and compare discovery, declarations and dispatch under an existing binding. |
+| [Nested programs and extensions][extensions] | **Different.** The host selects [saved programs](../releases/program.md) and [review skills](../releases/review.md). General extension loading and nested guest runs are unsupported. | Replace a program during a run. Verify old receipts and refusal to use stale grants. |
+| [Optional Fovea and Contour adapters](upstream.md#first-imports-to-evaluate) | **Unverified** against the installed upstream tools. [Adapter tests](../../tests/adapter.rs) use fixtures on verified candidates. | Check real pinned tools against the same candidate and withhold reports after drift. |
+
+## Evidence for an integrated pass
+
+Run both implementations on the same synthetic tree with equivalent grants.
+Record source, ordered requests, approvals, receipts, file changes, final value
+and stop reason. Normalize generated IDs and timing only. Keep failures and
+unknown charges visible. Check a fresh model task separately. One session
+should own the investigation, delegated report, proposed change, approved
+test and final patch across a restart. Count provider sends and actual process
+launches to detect duplicates.
+
+[pin]: https://github.com/fabric-runtime/pi-fabric/tree/da33bf1852f9adc29e4a7c9436a2f0303f08d223
+[base]: https://github.com/ryan-brosas/kaji/tree/91b6e0de29373e8eb705aace96c5c8e12f5dff70
+[args]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/fabric-exec-arguments.ts#L50-L73
+[repeat]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/repeat-guard.ts#L3-L38
+[ts]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/architecture.md#L3-L14
+[py]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/monty-bridge.ts#L14-L37
+[type]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/type-checker.test.ts#L174-L181
+[tools]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/architecture.md#L84-L92
+[pi]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/providers/pi-tools-provider.ts#L93-L111
+[pair]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/quickjs-runtime.test.ts#L135-L160
+[fan]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/quickjs-runtime.test.ts#L213-L234
+[journal]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/exec-journal.ts#L25-L35
+[budget]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/output-budget.ts#L6-L24
+[fold]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/compaction-qa.test.ts#L152-L197
+[approval]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/approval-controller.test.ts#L37-L55
+[components]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/component-laws.test.ts#L53-L135
+[edit]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/pi-tools-provider.test.ts#L408-L470
+[shell]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/pi-tools-provider.test.ts#L280-L339
+[agents]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/agents.md#L23-L56
+[mesh]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/skillsets/typescript/fabric-exec/references/mesh.md#L15-L24
+[actors]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/architecture.md#L157-L166
+[runner]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/runner-adapters.test.ts#L216-L277
+[discovery]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/architecture.md#L50-L67
+[dynamic]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/dynamic-guest-types.ts#L209-L252
+[extensions]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/architecture.md#L13-L29
