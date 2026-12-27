@@ -8,6 +8,8 @@ use std::{ffi::OsString, path::Path, process::ExitCode};
 #[cfg(feature = "fix")]
 mod jobs;
 pub(crate) mod ssh;
+#[cfg(feature = "fix")]
+mod team;
 #[cfg(test)]
 mod tests;
 
@@ -23,7 +25,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         [arg] if arg == "--help" || arg == "-h" => {
             println!("{HELP}");
             #[cfg(feature = "fix")]
-            println!("{}", jobs::HELP);
+            println!("{}\n{}", jobs::HELP, team::HELP);
             return ExitCode::SUCCESS;
         }
         [arg] if arg == "helper" => Helper::Review.serve(helper),
@@ -36,6 +38,8 @@ pub fn run(args: &[OsString]) -> ExitCode {
         [arg] if arg == "job-helper" => Helper::Job.serve(jobs::helper),
         #[cfg(feature = "fix")]
         [cmd, rest @ ..] if cmd == "job" => return jobs::run(rest),
+        #[cfg(feature = "fix")]
+        [cmd, rest @ ..] if cmd == "team" => return team::run(rest),
         _ => {
             eprintln!("{HELP}");
             return 2.into();

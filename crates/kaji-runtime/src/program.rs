@@ -317,3 +317,8 @@ mod tests {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+mod catalog;
+#[cfg(target_os = "linux")]
+pub use catalog::{Catalog, Entry};

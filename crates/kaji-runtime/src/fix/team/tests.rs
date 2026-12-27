@@ -28,6 +28,19 @@ fn claim(task: &str) -> Value {
 }
 
 #[test]
+fn boards_without_reviewers_replay_and_serialize_as_before() {
+    let row = br#"{"id":"init","lead":"lee","peers":["ada"],"attempts":1,"tasks":[{"id":"a","requires":[]}]}"#;
+    let graph: Create = serde_json::from_slice(row).unwrap();
+    assert_eq!(bounded(&graph).unwrap(), row);
+    let board = replay(123, vec![row.to_vec()]).unwrap();
+    assert!(
+        serde_json::to_value(board).unwrap()["tasks"]["a"]
+            .get("reviewer")
+            .is_none()
+    );
+}
+
+#[test]
 fn invalid_inputs_do_not_create_a_board() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("board");
@@ -42,6 +55,9 @@ fn invalid_inputs_do_not_create_a_board() {
         json!({"tasks":[{"id":"a","requires":["b"]},{"id":"b","requires":["a"]}]}),
         json!({"tasks":[{"id":"a","requires":[]},{"id":"a","requires":[]}]}),
         json!({"tasks":[{"id":"a","requires":[]},{"id":"b","requires":["a","a"]}]}),
+        json!({"tasks":[{"id":"a","requires":[],"reviewer":"x"}]}),
+        json!({"tasks":[{"id":"a","requires":[],"reviewer":"lee"}]}),
+        json!({"peers":["ada"],"tasks":[{"id":"a","requires":[],"reviewer":"ada"}]}),
         json!({"id":"x".repeat(MAX_REQUEST)}),
     ] {
         let mut raw = serde_json::to_value(graph()).unwrap();
@@ -218,6 +234,78 @@ fn release_never_transfers_the_original_preview_to_another_claim() {
     )
     .unwrap();
     assert!(apply(&mut b, "ada", finish("build"), "8").is_err());
+}
+
+#[test]
+fn review_is_bound_to_the_current_plan_owner_epoch_and_exact_test_evidence() {
+    let mut spec = graph();
+    spec.tasks[1].reviewer = Some("bob".into());
+    spec.peers.push("eve".into());
+    let mut b = Board::new(spec).unwrap();
+    assert!(apply(&mut b, "bob", claim("build"), "").is_err());
+    assert_eq!(b.remaining, 4);
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    let approval = |epoch, plan| json!({"type":"approve","task":"build","epoch":epoch,"plan":plan});
+    let review = |kind: &str, epoch, plan| json!({"type":kind,"task":"build","epoch":epoch,"plan":plan,"digest":"b".repeat(64)});
+    apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+    let request = review("request_review", 1, 3);
+    assert!(apply(&mut b, "ada", request.clone(), "5").is_err());
+    apply(&mut b, "lee", approval(1, 3), "5").unwrap();
+    assert!(apply(&mut b, "ada", request.clone(), "6").is_err());
+    let req = command(&b, "ada", request.clone());
+    assert!(
+        b.apply(req, |_, _| Ok(Artifact {
+            proposal_hash: "d".repeat(64),
+            ..proof("5", true)
+        }))
+        .is_err()
+    );
+    apply(&mut b, "ada", request, "5").unwrap();
+    let accept = review("review", 1, 3);
+    for other in ["lee", "ada", "eve"] {
+        assert!(apply(&mut b, other, accept.clone(), "").is_err());
+    }
+    apply(&mut b, "bob", accept.clone(), "").unwrap();
+
+    // Matching the proposal alone is insufficient after review.
+    let mut changed = finish("build");
+    changed["digest"] = json!("c".repeat(64));
+    let req = command(&b, "ada", changed);
+    assert!(
+        b.apply(req, |_, _| Ok(Artifact {
+            digest: "c".repeat(64),
+            ..proof("5", true)
+        }))
+        .is_err()
+    );
+    let revoke = json!({"type":"reject","task":"build","epoch":1,"plan":3,"reason":"revise"});
+    assert!(apply(&mut b, "eve", revoke.clone(), "").is_err());
+    apply(&mut b, "bob", revoke, "").unwrap();
+    assert!(apply(&mut b, "ada", finish("build"), "5").is_err());
+    apply(&mut b, "ada", plan("build", 1), "6").unwrap();
+    apply(&mut b, "lee", approval(1, 8), "6").unwrap();
+    apply(&mut b, "ada", review("request_review", 1, 8), "6").unwrap();
+    assert!(apply(&mut b, "bob", accept, "").is_err());
+    assert!(apply(&mut b, "ada", finish("build"), "6").is_err());
+
+    apply(
+        &mut b,
+        "lee",
+        json!({"type":"release","task":"build","epoch":1}),
+        "",
+    )
+    .unwrap();
+    apply(&mut b, "eve", claim("build"), "").unwrap();
+    apply(&mut b, "eve", plan("build", 2), "7").unwrap();
+    apply(&mut b, "lee", approval(2, 13), "7").unwrap();
+    apply(&mut b, "eve", review("request_review", 2, 13), "7").unwrap();
+    assert!(apply(&mut b, "bob", review("review", 1, 13), "").is_err());
+    assert!(apply(&mut b, "bob", review("review", 1, 8), "").is_err());
+    apply(&mut b, "bob", review("review", 2, 13), "").unwrap();
+    assert!(apply(&mut b, "ada", finish("build"), "7").is_err());
+    let mut done = finish("build");
+    done["epoch"] = json!(2);
+    apply(&mut b, "eve", done, "7").unwrap();
 }
 
 #[test]

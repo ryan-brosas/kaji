@@ -1,5 +1,6 @@
 //! Operator-driven local team board. Each accepted command is one journal row.
-//! Names identify roles chosen by the trusted operator. They do not authenticate callers.
+//! The local operator chooses roles. Remote peers use a separate pinned binding.
+pub mod peer;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,8 @@ pub struct Create {
 pub struct Task {
     pub id: String,
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +78,18 @@ pub enum Action {
         epoch: u32,
         plan: u64,
     },
+    RequestReview {
+        task: String,
+        epoch: u32,
+        plan: u64,
+        digest: String,
+    },
+    Review {
+        task: String,
+        epoch: u32,
+        plan: u64,
+        digest: String,
+    },
     Complete {
         task: String,
         epoch: u32,
@@ -104,6 +119,8 @@ pub struct Receipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Artifact>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub completion: Option<Artifact>,
 }
 
@@ -123,6 +140,8 @@ pub struct Board {
 #[derive(Debug, Serialize)]
 pub struct Work {
     pub requires: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
     pub status: Status,
     pub owner: Option<String>,
     pub epoch: u32,
@@ -136,6 +155,8 @@ pub struct Plan {
     pub text: String,
     pub fix_dir: PathBuf,
     pub proposal: Artifact,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Artifact>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -146,6 +167,8 @@ pub enum Status {
     Claimed,
     Submitted,
     Approved,
+    AwaitingReview,
+    Reviewed,
     Completed,
 }
 
@@ -267,13 +290,25 @@ pub struct Inbox<'a> {
 
 impl Receipt {
     fn proof(&self) -> Option<&Artifact> {
-        self.completion.as_ref().or(self.proposal.as_ref())
+        self.completion
+            .as_ref()
+            .or(self.verified.as_ref())
+            .or(self.proposal.as_ref())
     }
 }
 
 /// Submit one request. Retry an unconfirmed write with the original request
 /// ID and unchanged payload, including its original expected revision.
 pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
+    submit(dir, request, |_| Ok(()), evidence)
+}
+
+fn submit(
+    dir: &Path,
+    request: Request,
+    authorize: impl FnOnce(&Board) -> Result<()>,
+    observe: impl FnOnce(&Path, bool) -> Result<Artifact>,
+) -> Result<Receipt> {
     let bytes = bounded(&request)?;
     let id = request
         .board
@@ -282,6 +317,7 @@ pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
     let mut store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
         .map_err(Error::other)?;
     let mut board = replay(id, store.load().map_err(Error::other)?)?;
+    authorize(&board)?;
     if let Some(prior) = board.log.iter().find(|r| r.request.id == request.id) {
         require(
             serde_json::to_vec(&prior.request)? == bytes,
@@ -289,7 +325,7 @@ pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
         )?;
         return Ok(prior.clone());
     }
-    let receipt = board.apply(request, evidence)?;
+    let receipt = board.apply(request, observe)?;
     let row = serde_json::to_vec(&(&receipt.request, receipt.proof()))?;
     store
         .append(receipt.request.expected, &row)

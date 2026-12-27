@@ -20,6 +20,8 @@ pub(crate) enum Helper {
     Review,
     #[cfg(feature = "fix")]
     Job,
+    #[cfg(feature = "fix")]
+    Team,
 }
 
 impl Helper {
@@ -28,6 +30,9 @@ impl Helper {
             Self::Review => "/usr/local/bin/kaji remote helper",
             #[cfg(feature = "fix")]
             Self::Job => "/usr/local/bin/kaji remote job-helper",
+            // The forced command adds the operator-selected binding path.
+            #[cfg(feature = "fix")]
+            Self::Team => "/usr/local/bin/kaji team peer-helper",
         }
     }
 
@@ -36,12 +41,16 @@ impl Helper {
             Self::Review => 512,
             #[cfg(feature = "fix")]
             Self::Job => 512,
+            #[cfg(feature = "fix")]
+            Self::Team => 20 * 1024,
         }
     }
 
     pub(super) fn response_limit(self) -> usize {
         match self {
             Self::Review => 512 * 1024,
+            #[cfg(feature = "fix")]
+            Self::Team => 512 * 1024,
             // A 256 KiB patch or four 64 KiB streams, including JSON escaping.
             #[cfg(feature = "fix")]
             Self::Job => 2 * 1024 * 1024,
@@ -61,15 +70,24 @@ impl Helper {
 
     /// One request per process. Bound input, dispatch and reply together.
     pub(crate) fn serve(self, handle: fn(&Value) -> Option<Value>) -> Option<()> {
+        self.serve_raw(move |bytes| {
+            let req = serde_json::from_slice(bytes).ok()?;
+            let mut reply = handle(&req)?;
+            reply.as_object_mut()?.insert("request".into(), req);
+            Some(reply)
+        })
+    }
+
+    pub(crate) fn serve_raw(
+        self,
+        handle: impl FnOnce(&[u8]) -> Option<Value> + Send + 'static,
+    ) -> Option<()> {
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .spawn(move || {
                 let result = (|| {
                     let bytes = read(io::stdin().lock(), self.request_limit())?;
-                    let req: Value = serde_json::from_slice(&bytes).ok()?;
-                    let mut reply = handle(&req)?;
-                    reply.as_object_mut()?.insert("request".into(), req);
-                    self.write(&reply)
+                    self.write(&handle(&bytes)?)
                 })();
                 let _ = tx.send(result);
             })
