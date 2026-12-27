@@ -46,6 +46,9 @@ fn check_needs_only_the_source_and_reports_compiler_errors_before_access() {
     let check = report(root, &["check", "review.kaji"], 0);
     assert_eq!(check["bounds"]["calls"], 2);
     assert_eq!(check["bounds"]["page_bytes"], 8192);
+    assert_eq!(check["profile"], "ReleaseA");
+    assert_eq!(check["operations"], serde_json::json!(["grep", "read"]));
+    assert!(!check.to_string().contains("target_function"));
     assert!(check.get("evidence").is_none());
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 
@@ -126,6 +129,13 @@ fn exact_read_ignores_comments_and_never_widens_the_grant() {
         }"#,
     )
     .unwrap();
+    let checked = report(root, &["check", "review.kaji"], 0);
+    assert_eq!(checked["profile"], "ExactV1");
+    assert_eq!(
+        checked["operations"],
+        serde_json::json!(["file", "read_at"])
+    );
+    assert!(!checked.to_string().contains("lib.rs"));
     let args = [
         "run",
         "review.kaji",
@@ -190,14 +200,114 @@ fn sequence_lengths_count_only_confirmed_matches() {
         Ok((hits.is_empty(), hits.len()))
     }"#;
     fs::write(root.join("count.kaji"), source).unwrap();
-    assert_eq!(
-        report(root, &["check", "count.kaji"], 0)["bounds"]["calls"],
-        2
-    );
+    let check = report(root, &["check", "count.kaji"], 0);
+    assert_eq!(check["bounds"]["calls"], 2);
+    assert_eq!(check["profile"], "LengthsV1");
+    assert_eq!(check["operations"], serde_json::json!(["lookup"]));
     for (text, n) in [("no match", 0), ("load", 1), ("load\nsave", 2)] {
         fs::write(root.join("a"), text).unwrap();
         let result = report(root, &["run", "count.kaji", "--file", "a"], 0);
         assert_eq!(result["result"]["Ok"], serde_json::json!([n == 0, n]));
         assert_eq!(result["calls"], 2);
+    }
+}
+
+#[test]
+fn planned_collection_program_reports_and_runs_its_reviewed_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = include_str!("../docs/planning/examples/native-guest/collection-guest.rs");
+    let fixture = include_str!("cli.rs");
+    fs::write(root.join("collection.kaji"), source).unwrap();
+    let checked = report(root, &["check", "collection.kaji"], 0);
+    assert_eq!(checked["profile"], "ReleaseA");
+    assert_eq!(checked["operations"], serde_json::json!(["lookup"]));
+    assert_eq!(checked["bounds"]["calls"], 4);
+    assert_eq!(checked["bounds"]["parallel"], 2);
+    let image = checked["image"].as_str().unwrap();
+    assert_eq!(image.len(), 64);
+    let run = [
+        "run",
+        "collection.kaji",
+        "--expect-image",
+        image,
+        "--file",
+        "cli.rs",
+    ];
+    fs::write(root.join("cli.rs"), fixture).unwrap();
+    let output = report(root, &run, 0);
+    assert_eq!(output["calls"], 4);
+    let evidence = output["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 4);
+    assert_eq!(evidence[2]["complete"], true);
+    assert_eq!(evidence[2]["items"], serde_json::json!([]));
+    let hits = output["result"]["Ok"].as_array().unwrap();
+    assert_eq!(hits.len(), 3);
+    for ((hit, i), name) in hits.iter().zip([0, 1, 3]).zip([
+        "shows_usage_by_default",
+        "reports_runtime_version",
+        "rejects_extra_arguments",
+    ]) {
+        assert_eq!(hit, &evidence[i]["items"][0]);
+        let start = hit["start"].as_u64().unwrap() as usize;
+        let end = hit["end"].as_u64().unwrap() as usize;
+        assert_eq!(&fixture[start..end], name);
+    }
+
+    // A valid program with identical operations and bounds still needs review.
+    fs::write(
+        root.join("collection.kaji"),
+        source.replace("missing_case", "another_case"),
+    )
+    .unwrap();
+    fs::remove_file(root.join("cli.rs")).unwrap();
+    let stale = invoke(root, &run, 1);
+    assert!(stale.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("image_mismatch"));
+    let mut malformed = run;
+    malformed[3] = "not-an-image";
+    assert!(invoke(root, &malformed, 2).stdout.is_empty());
+}
+
+#[test]
+fn async_planning_program_matches_the_granted_test_while_prototype_apis_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fixture = include_str!("cli.rs");
+    fs::write(root.join("cli.rs"), fixture).unwrap();
+    let program = root.join("case.kaji");
+    fs::write(
+        &program,
+        include_str!("../docs/planning/examples/native-guest/async-guest.rs"),
+    )
+    .unwrap();
+    let args = ["run", "case.kaji", "--file", "cli.rs"];
+    let report = report(root, &args, 0);
+    assert_eq!(report["calls"], 4);
+    let pages = &report["result"]["Ok"];
+    for (index, needle, count) in [(0, "fn rejects_extra_arguments", 3), (1, "Some(2)", 1)] {
+        let expected: String = fixture
+            .split_inclusive('\n')
+            .skip_while(|s| !s.contains(needle))
+            .take(count)
+            .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(pages[index]["text"], expected);
+        assert_eq!(pages[index], report["evidence"][index * 2 + 1]);
+    }
+    for (src, code) in [
+        (
+            include_str!("../docs/planning/examples/native-guest/guest.rs"),
+            "A001",
+        ),
+        (
+            include_str!("../docs/planning/examples/native-guest/bytecode-guest.rs"),
+            "S001",
+        ),
+    ] {
+        fs::write(&program, src).unwrap();
+        let rejected = invoke(root, &args, 1);
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(code));
     }
 }

@@ -121,7 +121,8 @@ pub(crate) struct Cost {
 // Old frames fingerprint the serialized image. Keep the original bytes
 // and checksum domain for blocks using only the release A vocabulary.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) enum Profile {
+#[non_exhaustive]
+pub enum Profile {
     #[default]
     ReleaseA,
     CollectionsV1,
@@ -171,6 +172,14 @@ pub(crate) struct Image {
 }
 
 impl Image {
+    pub(crate) fn profile(&self) -> Profile {
+        self.profile
+    }
+
+    pub(crate) fn id(&self) -> String {
+        blake3::Hash::from_bytes(self.digest).to_hex().to_string()
+    }
+
     pub(super) fn seal(
         source: &str,
         payloads: super::Payloads,

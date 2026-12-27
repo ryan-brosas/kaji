@@ -8,6 +8,18 @@
 
 The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
 
+### Saved program evidence
+
+[Program checks](../releases/program.md#require-a-reviewed-program) report
+the verified image profile, operations, identity and static bounds.
+[CLI tests](../../tests/program.rs) run the [async block](examples/native-guest/async-guest.rs)
+and [collection block](examples/native-guest/collection-guest.rs) unchanged
+against a copy of the CLI tests. Both use `ReleaseA`. The second checks a
+complete miss and three ordered hits against the original byte ranges.
+The [synchronous block](examples/native-guest/guest.rs) and
+[single-line bytecode fixture](examples/native-guest/bytecode-guest.rs)
+use prototype APIs. The CLI rejects them with `A001` and `S001` respectively.
+
 ## CollectionsV1
 
 Guest programs can select a bounded subset of files and skip a complete

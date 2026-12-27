@@ -1,9 +1,15 @@
 //! Check and run saved kaji-rust/1 source without a model or a session.
 //! The host supplies fresh file grants for each invocation.
+/// Versioned reader required for a compiled saved program.
+pub use crate::guest::ir::Profile as ImageProfile;
 pub use crate::model::stream::decode_object;
 use crate::{
     actions::{Fault, Inspector, Page},
-    guest::{check::compile, execute, ir::Image},
+    guest::{
+        check::compile,
+        execute,
+        ir::{Image, Op, Request},
+    },
     session::Diagnostic,
 };
 use serde::Serialize;
@@ -48,6 +54,17 @@ pub struct Bounds {
     pub pushes: usize,
     pub page_bytes: usize,
     pub fuel: usize,
+}
+
+/// Compiled requirements. Operations cover all emitted calls, including
+/// conditional paths. The image ID grants no access to files.
+#[derive(Debug, Serialize)]
+#[non_exhaustive]
+pub struct Requirements {
+    pub profile: ImageProfile,
+    pub operations: Vec<&'static str>,
+    pub image: String,
+    pub bounds: Bounds,
 }
 
 /// Completed guest result and the successful tool receipts in request order.
@@ -104,13 +121,46 @@ fn checked_image(source: &str) -> Result<Image, Error> {
 
 /// Check the entire program without opening a workspace or granting access.
 pub fn check(source: &str) -> Result<Bounds, Error> {
-    let cost = checked_image(source)?.cost;
-    Ok(Bounds {
+    Ok(bounds(&checked_image(source)?))
+}
+
+fn bounds(image: &Image) -> Bounds {
+    let cost = image.cost;
+    Bounds {
         calls: cost.children,
         parallel: cost.parallel,
         pushes: cost.pushes,
         page_bytes: cost.page_bytes,
         fuel: cost.fuel,
+    }
+}
+
+/// Inspect the verified image without opening a workspace. Literal text,
+/// paths and operation arguments stay out of this report.
+pub fn requirements(source: &str) -> Result<Requirements, Error> {
+    let image = checked_image(source)?;
+    let mut operations = Vec::new();
+    for op in &image.code {
+        if let Op::Call(_, requests) = op {
+            operations.extend(requests.iter().map(|request| match request {
+                Request::Find(_) => "find",
+                Request::Grep(_) => "grep",
+                Request::Lookup(_) => "lookup",
+                Request::GrepIn(..) => "grep_in",
+                Request::LookupIn(..) => "lookup_in",
+                Request::Read(..) => "read",
+                Request::File(_) => "file",
+                Request::ReadAt(..) => "read_at",
+            }));
+        }
+    }
+    operations.sort_unstable();
+    operations.dedup();
+    Ok(Requirements {
+        profile: image.profile(),
+        operations,
+        image: image.id(),
+        bounds: bounds(&image),
     })
 }
 
@@ -194,6 +244,21 @@ pub fn run_pinned(
 /// and fresh handles, budgets and evidence. Use a blocking worker in async hosts.
 pub fn run(root: &Path, files: Vec<String>, source: &str) -> Result<Report, Error> {
     run_image(root, files, source, checked_image(source)?)
+}
+
+/// Recompile the supplied source and require the reviewed image ID before
+/// opening any workspace. Files are always bound afresh for this run.
+pub fn run_checked(
+    root: &Path,
+    files: Vec<String>,
+    source: &str,
+    expected: &str,
+) -> Result<Report, Error> {
+    let image = checked_image(source)?;
+    if image.id() != expected {
+        return Err(Error::Runtime("image_mismatch"));
+    }
+    run_image(root, files, source, image)
 }
 
 fn run_image(root: &Path, files: Vec<String>, source: &str, image: Image) -> Result<Report, Error> {
