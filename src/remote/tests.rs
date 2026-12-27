@@ -1,7 +1,18 @@
 //! No test executes SSH or needs an identity. Intercept the constructed
 //! command before spawn and exercise pipe handling with local fixtures.
+use super::ssh::exchange;
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
+
+fn client(
+    path: &Path,
+    action: &str,
+    send: impl FnOnce(Command, &[u8]) -> Option<Vec<u8>>,
+) -> Option<Value> {
+    super::client(path, action, |endpoint, helper, req| {
+        endpoint.send_with(helper, req, send)
+    })
+}
 
 fn profile() -> (tempfile::TempDir, Value) {
     let dir = tempfile::tempdir().unwrap();
@@ -28,7 +39,13 @@ fn one_pinned_endpoint_one_fixed_command_and_no_remote_paths() {
         assert_eq!(cmd.get_current_dir(), Some(Path::new("/")));
         let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
         assert!(args.starts_with(&["-F", "/dev/null", "-T", "-a", "-x"]));
-        assert!(args.ends_with(&["-l", "reader", "--", "review.example.invalid", HELPER]));
+        assert!(args.ends_with(&[
+            "-l",
+            "reader",
+            "--",
+            "review.example.invalid",
+            "/usr/local/bin/kaji remote helper"
+        ]));
         for flag in [
             "-oBatchMode=yes",
             "-oStrictHostKeyChecking=yes",
@@ -111,7 +128,7 @@ fn dropped_malformed_and_wrong_identity_replies_never_retry_or_run_locally() {
         Some(extra),
         Some(wrong.to_string().into_bytes()),
         Some(stale.to_string().into_bytes()),
-        Some(vec![0; RESPONSE + 1]),
+        Some(vec![0; Helper::Review.response_limit() + 1]),
     ] {
         let mut count = 0;
         assert!(
@@ -127,15 +144,19 @@ fn dropped_malformed_and_wrong_identity_replies_never_retry_or_run_locally() {
 
 #[test]
 fn transport_bounds_exit_status_output_and_wall_time() {
+    const DEADLINE: Duration = Duration::from_secs(2);
+
     assert_eq!(
-        exchange(Command::new("/usr/bin/cat"), b"ok", DEADLINE).unwrap(),
+        exchange(Command::new("/usr/bin/cat"), b"ok", DEADLINE, 1024).unwrap(),
         b"ok"
     );
-    assert!(exchange(Command::new("/usr/bin/false"), b"x", DEADLINE).is_none());
-    assert!(exchange(Command::new("/usr/bin/yes"), b"x", DEADLINE).is_none());
+    assert!(exchange(Command::new("/usr/bin/false"), b"x", DEADLINE, 1024).is_none());
+    assert!(exchange(Command::new("/usr/bin/yes"), b"x", DEADLINE, 1024).is_none());
     let mut slow = Command::new("/usr/bin/sleep");
     slow.arg("30");
-    assert!(exchange(slow, b"x", Duration::from_millis(20)).is_none());
+    let started = std::time::Instant::now();
+    assert!(exchange(slow, &[0; 128 * 1024], Duration::from_millis(20), 1024).is_none());
+    assert!(started.elapsed() < DEADLINE);
 }
 
 #[test]
@@ -147,4 +168,71 @@ fn missing_or_indirect_local_profile_files_prevent_contact() {
     assert!(client(&path, "show", |_, _| panic!("missing pin")).is_none());
     std::os::unix::fs::symlink(dir.path().join("identity"), &pin).unwrap();
     assert!(client(&path, "review", |_, _| panic!("indirect pin")).is_none());
+}
+
+#[test]
+fn only_numeric_nonzero_ssh_ports_are_allowed() {
+    let (dir, mut config) = profile();
+    let path = dir.path().join("profile.json");
+    for invalid in [
+        json!(0),
+        json!(65536),
+        json!(-1),
+        json!("22 -X"),
+        Value::Null,
+    ] {
+        config["port"] = invalid;
+        fs::write(&path, config.to_string()).unwrap();
+        assert!(client(&path, "show", |_, _| panic!("invalid port")).is_none());
+    }
+}
+
+#[cfg(feature = "fix")]
+#[test]
+fn job_uses_fixed_helper_and_rejects_unconfirmed_or_misattributed_exports() {
+    let (dir, mut config) = profile();
+    config.as_object_mut().unwrap().remove("reviewer");
+    config["id"] = json!("37");
+    config["port"] = json!(2222);
+    let path = dir.path().join("job.json");
+    fs::write(&path, config.to_string()).unwrap();
+    let mut attempted = 0;
+    let dropped = jobs::client(&path, "start", |endpoint, helper, req| {
+        endpoint.send_with(helper, req, |cmd, bytes| {
+            attempted += 1;
+            let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+            assert!(args.ends_with(&[
+                "-p",
+                "2222",
+                "-l",
+                "reader",
+                "--",
+                "review.example.invalid",
+                "/usr/local/bin/kaji remote job-helper"
+            ]));
+            let wire: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(
+                wire,
+                json!({"protocol":"kaji-ssh-job/1","runtime":kaji_runtime::VERSION,"os":"linux",
+                "arch":"x86_64","action":"start","id":"37","digest":"a".repeat(64)})
+            );
+            None
+        })
+    });
+    assert!(dropped.is_none());
+    assert_eq!(attempted, 1);
+    for (id, status, accepted) in [
+        ("38", "accepted", false),
+        ("37", "awaiting_acceptance", false),
+        ("37", "accepted", true),
+    ] {
+        let reply = jobs::client(&path, "collect", |endpoint, helper, req| {
+            endpoint.send_with(helper, req, |_, _| {
+                serde_json::to_vec(&json!({"request":req,"id":id,"status":status,
+                 "digest":"b".repeat(64),"patch":"example"}))
+                .ok()
+            })
+        });
+        assert_eq!(reply.is_some(), accepted);
+    }
 }
