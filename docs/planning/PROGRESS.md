@@ -8,7 +8,9 @@
 
 At `9ba3e15`, the [coverage audit](ROADMAP.md#coverage-audit) groups 56 planning guides and two skill fixtures by the product boundary they exercise. All 985 relative Markdown references resolved. The existing workspace passed formatting, Clippy with warnings denied and 10 tests. The isolated [regression suite](examples/regressions.sh) passed 203 Rust and 34 Python checks. The production workspace still exposes synchronous replay only.
 
-The highest-risk gap is a lost response to a durable command. A retry must neither create a second effect nor skip events that shared the same revision. Next, settle identity, event position, stop and resume across A1–A3 and A8. Then close the workspace, provider, guest, dependency and packaging questions in the backlog.
+## Admission and reconnect
+
+After `afdd676`, the [session contract](session-admission.md) distinguishes an admission receipt, a revision guarding mutation and a cursor recording display progress. Seven [SQLite checks](examples/session_receipts_test.py) pass for lost acknowledgments, identity scope, races, fencing, reconnect and unresolved sends. Rustdoc verifies the handle signatures. These checks leave process-level lock enforcement and real billing transitions to A3 and A7. Next, settle the path from workspace evidence through a bounded provider stream.
 
 ## How to reproduce the offline baseline
 

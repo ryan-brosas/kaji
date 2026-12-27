@@ -6,14 +6,14 @@ Status describes the **design evidence**. Designed means a proposed contract exi
 
 | Priority and item | Status | Waits for | Finding, decision and evidence | Remaining question and next action |
 |---|---|---|---|---|
-| P0 A1 client contract | Prototyped | Replay baseline | [Rustdoc](rust-architecture.md#public-rust-interface) checks sendable signatures. D1 preserves existing calls | Define wire examples, cursor semantics and consumer failure cases |
-| P0 A2 supervision | Prototyped | A1 | [Composition](examples/composition.rs) demonstrates binding and revocation. D2 keeps factories compiled | Bound channels and specify the shutdown race |
-| P0 A3 durability | Prototyped | A2 | [Recovery](examples/harness/src/recovery.rs) covers restart. D3–D5 select one fenced writer | Test ambiguous admissions and multiple rows per revision |
+| P0 A1 client contract | Implementation-ready | Replay baseline | [Rustdoc](rust-architecture.md#public-rust-interface) checks sendable signatures. D1 preserves existing calls | Freeze the [versioned client cases](session-admission.md) first. Keep test IDs distinct from persisted production IDs |
+| P0 A2 supervision | Implementation-ready | A1 | [Composition](examples/composition.rs) demonstrates binding and revocation. D2 keeps factories compiled | Run the [supervision tests](session-admission.md) under pressure. Tune provisional capacity after measurement |
+| P0 A3 durability | Implementation-ready | A2 | [Recovery](examples/harness/src/recovery.rs) covers restart. D3–D5 select one fenced writer | Port the [receipt races](examples/session_receipts_test.py) and re-run under independent process crashes |
 | P0 A4 tools | Prototyped | A2 | [Tool fixture](core-tools.md#run-the-example) exercises scoped inputs. D9 requires Linux confinement | Pin traversal, drift and byte-limit failure cases |
 | P0 A5 conversation | Prototyped | A2 | [Assembler](examples/providers/src/lib.rs) buffers fragments. D5 forbids uncertain resends | Connect stream completion, stop, request budgets and projection |
 | P0 A6 minimum guest | Prototyped | A3, A4, A5 | [Compiler](guest-frontend.md) and [VM](unified-vm.md) run in isolation. D7 selects checked Rust | Identify the exact common subset and checkpoint tests |
 | P0 A7 HTTPS | Designed | A5 | [Transport graph](rust-architecture.md#what-the-dependency-experiment-established) compiled. D6 needs a qualified provider | Specify configuration, continuation, error classification and live test |
-| P0 A8 clients | Designed | A3–A7 | [CLI lifecycle](rust-architecture.md#what-a-caller-can-configure) shares one owner | Specify JSON records and how callers recover lost replies |
+| P0 A8 clients | Designed | A3–A7 | [CLI lifecycle](rust-architecture.md#what-a-caller-can-configure) shares one owner | Exercise the [reconnect protocol](session-admission.md) with the final workspace and provider contracts |
 | P0 A9 distribution | Designed | A8 | [Candidate matrix](release-a.md#candidate-checks) separates feature builds. D8 keeps the mode choice testable | Define an artifact, repeatable gates and rollback |
 | P1 full guest | Deferred | Minimum A6 | [Language](kaji-rust-1.md) describes broader constructs than the A trace | Expand only after profile versioning and rejected cases are fixed |
 | P2 local workflow | Deferred | A9 | [Worktree experiments](workspaces.md#run-the-git-exercise) demonstrate proposal isolation. D10 excludes writes from A | Prove edit preconditions, user changes and descendant cleanup for B |

@@ -111,6 +111,8 @@ pub struct Receipt {
 #[non_exhaustive]
 pub enum Change {
     Accepted(CommandId),
+    Resumed(CommandId),
+    StopRequested,
     ToolSettled { evidence: EvidenceId },
     Answer { text: String, cites: Vec<EvidenceId> },
     Failed { code: String },
@@ -135,6 +137,8 @@ pub trait SessionHandle: Clone + Send + Sync + 'static {
     type Previews: Feed<Preview>;
     fn submit(&self, id: CommandId, cmd: Command)
         -> impl Future<Output = Result<Receipt, Error>> + Send;
+    fn receipt(&self, id: CommandId)
+        -> impl Future<Output = Result<Option<Receipt>, Error>> + Send;
     fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
     fn subscribe(&self, after: Option<Cursor>) -> Self::Events;
     fn previews(&self) -> Self::Previews;
@@ -147,15 +151,21 @@ fn ask<H: SessionHandle>(handle: H, id: CommandId, text: String)
     async move { handle.submit(id, Command::Ask { text }).await }
 }
 
-// Resume only a held turn, using the revision that identified it.
-fn resume_held<H: SessionHandle>(handle: H, id: CommandId)
-    -> impl Future<Output = Result<Option<Receipt>, Error>> + Send + 'static
+// Prepare once with a fresh ID. Retain this value until admission is known.
+#[derive(Clone, Copy)]
+struct PendingResume { id: CommandId, turn: TurnId, expected: Revision }
+fn prepare_resume(view: &Snapshot, id: CommandId) -> Option<PendingResume> {
+    let Status::Held(turn) = view.status else { return None };
+    Some(PendingResume { id, turn, expected: view.revision })
+}
+
+// Both initial submission and retry use the original typed intent.
+fn resume_held<H: SessionHandle>(handle: H, pending: PendingResume)
+    -> impl Future<Output = Result<Receipt, Error>> + Send + 'static
 {
     async move {
-        let view = handle.snapshot().await?;
-        let Status::Held(turn) = view.status else { return Ok(None) };
-        let cmd = Command::Resume { turn, expected: view.revision };
-        handle.submit(id, cmd).await.map(Some)
+        let PendingResume { id, turn, expected } = pending;
+        handle.submit(id, Command::Resume { turn, expected }).await
     }
 }
 ```
@@ -163,6 +173,8 @@ fn resume_held<H: SessionHandle>(handle: H, id: CommandId)
 The [loop sketch](complete-loop.md#rust-interfaces-and-ownership) uses `async fn` as shorthand. The explicit `+ Send` above is a public guarantee. Keep library consumers generic over `SessionHandle`. It has associated feeds and opaque future types. The runtime can expose one concrete implementation without making every adapter part of the public interface.
 
 ### Client behavior
+
+Use the [admission and reconnect contract](session-admission.md) for receipt lookup, duplicate commands, branch revisions and missed events. A receipt lookup reads the caller's own scoped command record without scheduling work. After a lost reply, look up the original ID before interpreting a new snapshot. If resubmission is needed, send the original intent. Never prepare a replacement from the current head with an old command ID.
 
 1. Generate and retain a command ID before submission. Scope idempotency to the authorized caller, session and ID. An identical retry returns the recorded receipt. A different payload conflicts. If the send was interrupted, use the same ID to resolve the outcome.
 2. `Receipt` confirms durable admission. A queued follow-up can lack a turn ID until promotion. Consume committed events from the last **processed** cursor. An empty cursor starts at the retained beginning. A stale cursor requires a scoped snapshot and its cursor before catch-up. A head revision guards writes and cannot serve as the display cursor.

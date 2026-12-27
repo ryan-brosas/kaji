@@ -19,6 +19,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | Question | Plan |
 |---|---|
 | Which Rust package owns each interface and dependency? | [Crate architecture](rust-architecture.md) |
+| What happens if admission commits and the response is lost? | [Session admission and reconnect](session-admission.md) |
 | What can land in parallel, and how do we qualify the first usable release? | [Release A implementation sequence](release-a.md) |
 | How do the model, tools, actors and teams work together? | [Runtime design](design.md) |
 | How do I manage actors, teams and workflows in the terminal? | [Terminal experience](tui.md) |

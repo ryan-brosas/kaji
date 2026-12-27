@@ -8,7 +8,7 @@ This proposal covers release A, a read-only local session. The [current CLI](../
 
 ## What the developer sees
 
-Assume that the foreground owner exited along with the terminal. A new client first checks for a surviving owner. If one exists, attach at the last displayed cursor. Otherwise acquire exclusive ownership, open the journal, validate the selected branch and show the recovered state before starting new work.
+Assume that the foreground owner exited along with the terminal. A new client first checks for a surviving owner. In A, another process may inspect a read-only snapshot but must reject a competing writer. An in-process client with a handle can subscribe after its last processed cursor. Cross-process attachment comes later with the daemon. If no owner survives, acquire exclusive ownership, open the journal, validate the selected branch and show the recovered state before starting new work. Follow the [admission contract](session-admission.md) when a reply was lost.
 
 ```text
 Session 42    Inspect CLI arguments    Recovered at revision 4

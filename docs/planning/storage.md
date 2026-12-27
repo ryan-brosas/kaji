@@ -63,7 +63,7 @@ The authority stores the following records. Names are illustrative. Scope every 
 | `projects`, `sessions`, `branches` | Project incarnation and committed head. Sessions have stable IDs. Branches point to a selected entry and revision. Advance only against the expected leaf |
 | `entries` | Immutable entry ID, session, parent, kind, visible payload reference and creation sequence. A fork references an existing ancestor and obtains its own head |
 | `events` | Unique project sequence and event ID, schema version, entity ID and revision, causation links, sanitized facts and payload references. Append in the same transaction as the transition |
-| `commands`, `reports` | Unique caller plus command ID, or enrolled worker instance plus report ID. Store request digest, receipt and committed sequence range |
+| `commands`, `reports` | For [interactive commands](session-admission.md), use caller, session and command ID within the project incarnation. For reports use enrolled worker instance plus report ID. Store request digest, receipt and committed sequence range |
 | `actors`, `mailbox`, `deliveries` | Actor revision, active session and branch, template revision, owner epoch, wake policy, next wake time, mailbox sequence and delivery IDs |
 | `runs`, `steps`, `tasks`, `attempts` | Pinned graph version, dependencies, board task revision, input snapshot, lease, placement, deadline and provider locator. Steps reference board tasks |
 | `turns`, `calls`, `effects` | Provider attempt, stable invocation and nested call index, normalized input reference, effect ID, reservation, uncertainty and result receipt |

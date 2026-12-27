@@ -16,6 +16,7 @@ done
 python3 "$examples/handoff_test.py" -v
 python3 "$examples/worktrees_test.py" -v
 python3 "$examples/storage_test.py" -v
+python3 -B "$examples/session_receipts_test.py" -v
 python3 "$examples/mesh_test.py" -v
 python3 -B "$examples/gateway/test_gateway.py" -v
 python3 -B "$examples/evals/test_score.py" -v
