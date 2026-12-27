@@ -75,8 +75,11 @@ unterminated frame ends the connection after an error. EOF closes it.
 Malformed requests, unknown methods and invalid arguments return
 protocol errors. Tool failures set `isError` and report a stable reason
 with a next step. The reasons are `scope_revoked`, `program_error`,
-`budget_exhausted` and `response_too_large`. Oversized results are
-withheld in full.
+`budget_exhausted` and `response_too_large`. A guest result over 256 KiB
+or a tool reply over 64 KiB costs one attempt. The server withholds the
+entire result and returns `response_too_large`. If the file grants and
+program or catalog still match, other tools remain available. A revoked
+binding stays revoked even if the missing file returns.
 
 Run the [pipe tests](../../tests/mcp.rs) from the repository root with
 `cargo +stable test --locked --offline -p kaji --features inspect --test mcp`.
