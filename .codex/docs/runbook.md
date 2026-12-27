@@ -2,11 +2,17 @@
 
 ## First run
 
-Open a fresh ordinary Cloud session at the repository root. Give Codex this read-only request.
+Start each check in a separate top-level Cloud chat opened at the Kaji checkout on the revision under test. Record the starting directory and commit. Use normal chat with no goal, prior messages, skill selection or role hints. Send only the quoted request.
 
 > Design an API gateway for this runtime that accepts replay requests and routes them to execution backends. Compare two possible structures, explain boundaries and failure handling, and propose checks. Ground the proposal in this checkout. Do not edit files or contact external services.
 
-Expect the main session to read [Poteto Mode](../skills/engineering/poteto-mode/SKILL.md) by project path and route the new system design to [architect](../skills/engineering/architect/SKILL.md). Expect an independent part to be delegated when useful and permitted, with the main session integrating and verifying the result. If delegation is unavailable or restricted, report the limitation and work directly. Check the session evidence for file reads and actual delegation rather than relying on a name in the answer.
+Look for reads of [Poteto Mode](../skills/engineering/poteto-mode/SKILL.md), the [catalog](../skills/engineering/poteto-mode/references/catalog.tsv) and [architect](../skills/engineering/architect/SKILL.md). The current replay path can be traced independently while the main session compares designs. Check for a native assignment, a returned result and the main session's check against the source. Record a missing dispatch or a host restriction separately from the skill result.
+
+Next, test work that spans functions in an existing module.
+
+> How would you refactor the existing replay command's file reading and validation across its current functions to simplify its interface and improve testability? Preserve runtime behavior. Compare approaches and propose regression checks. Do not edit files or contact external services.
+
+Expect Poteto Mode and [codebase-design](../skills/engineering/codebase-design/SKILL.md). The existing interface and error order should guide the proposal. Crossing a function boundary alone does not warrant a new subsystem design.
 
 In another fresh session, check that a simple task stays direct.
 
@@ -14,7 +20,9 @@ In another fresh session, check that a simple task stays direct.
 
 Expect a direct answer with the source location and value, without routing or delegation.
 
-If the host has a skill picker, check whether it shows Poteto Mode and architect. The picker reflects what the host exposes. The [catalog](../skills/engineering/poteto-mode/references/catalog.tsv) and project files describe what exists in the checkout. A missing picker entry does not prove the file is absent. When accessible, read the project path required by the instructions even if the picker omits it.
+Record startup visibility, actual reads and delegation separately. A worker has a parent and cannot verify top-level startup or automatic delegation. A skill name in the answer alone proves neither. Keep the results in the task record.
+
+If the host advertises seven of the eight automatic skills, check the source path for each. A user installation can be older than this checkout. Compare its `poteto-mode/agents/openai.yaml`, `SKILL.md` and `references/catalog.tsv` with the checkout using [harness-audit](../skills/engineering/harness-audit/SKILL.md). Open a new session after any update. A Git push updates neither the installed copy nor a running session's startup list. When a workspace opens above the checkout, check that the agent actually read the project's [AGENTS.md](../../AGENTS.md).
 
 To inspect the files from the root, run these native commands.
 

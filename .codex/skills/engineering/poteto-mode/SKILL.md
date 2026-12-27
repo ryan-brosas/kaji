@@ -1,11 +1,11 @@
 ---
 name: poteto-mode
-description: Route substantial engineering, debugging, architecture and planning requests in ordinary Codex sessions and active goals. Select the narrowest relevant playbook and specialist.
+description: Start here for substantial engineering in ordinary chat or goals, including read-only design, refactoring, debugging and planning. Route new subsystems to architect and existing module changes to codebase-design. Skip simple lookups.
 ---
 
 # Poteto Mode
 
-Identify the requested outcome, boundaries and smallest observable check. Work directly on simple tasks. Use the current project instructions and Codex permissions throughout.
+Identify the requested outcome, boundaries and smallest observable check. Work directly on simple tasks. If the session started above the target checkout, locate its root and read its `AGENTS.md` before choosing a route. When using an installed copy, prefer the checkout's Poteto Mode instructions, catalog and specialist files if present. Switch to that copy once. Use the current project instructions and Codex permissions throughout.
 
 ## Pick one path
 
