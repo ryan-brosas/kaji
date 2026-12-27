@@ -526,6 +526,12 @@ async fn a_bad_second_lane_reports_its_argument_before_either_search_runs() {
 }
 
 #[tokio::test]
+async fn discarded_join_is_rejected_before_either_lane_runs() {
+    let source = r#"{ let _ = kaji.join2(kaji.grep("x"), kaji.grep("y")).await?; Ok(true) }"#;
+    rejected_before_find(source, "T003", "_").await;
+}
+
+#[tokio::test]
 async fn recursive_helper_is_rejected_before_find() {
     let source = r#"{ fn recurse(v:u64)->u64 {recurse(v)}
         let files=kaji.find("**/*.rs").await?; Ok(recurse(1)) }"#;

@@ -35,6 +35,13 @@ the first miss and checks that recovery never repeats the search.
   `.skip(n)` and `.take(n)` in source order. Counts must be unsuffixed
   integer literals from 1 through 32. Handle join results explicitly.
   The checker rejects slicing a collection of pending results.
+- The outer `?` on `join2` handles admission. Handle each settled lane
+  inside the loop with `?` or an exhaustive match. The [checker](../../crates/kaji-runtime/src/guest/check/tests.rs)
+  follows pending results through pairs, options, lists and collectors.
+  Discarding them, returning them inside a success value or using `break`
+  to skip pending lanes gives `T003`. A propagated error can still exit
+  the loop. The [session test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+  checks that a discarded join starts zero operations.
 - The checker bounds each step by its input length and the loop by its
   remaining length. The example reserves at most five operations and two
   pushes. The VM charges fuel for each step and transforms the owned queue

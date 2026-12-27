@@ -249,11 +249,17 @@ impl Ty {
 
     // A collector nested inside another value can also own pending results.
     fn may_hide_result(&self) -> bool {
+        self.contains_result(true)
+    }
+
+    fn contains_result(&self, collector_results: bool) -> bool {
+        let pending = |ty: &Self| ty.contains_result(collector_results);
         match self {
-            Self::Result(_) | Self::Collector => true,
-            Self::Option(t) | Self::List(t, _) => t.may_hide_result(),
-            Self::Named(_, fields) => fields.iter().any(Self::may_hide_result),
-            Self::Pair(a, b) => a.may_hide_result() || b.may_hide_result(),
+            Self::Result(_) => true,
+            Self::Collector => collector_results,
+            Self::Option(t) | Self::List(t, _) => pending(t),
+            Self::Named(_, fields) => fields.iter().any(pending),
+            Self::Pair(a, b) => pending(a) || pending(b),
             _ => false,
         }
     }
@@ -379,7 +385,7 @@ pub(super) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     let Ty::Result(output) = b.ty(result) else {
         return Err(b.err("T003"));
     };
-    if !explicit_result(&block) || matches!(**output, Ty::Result(_)) {
+    if !explicit_result(&block) || output.contains_result(b.collector_results()) {
         return Err(b.err("T003"));
     }
     if !output.concrete() {
@@ -442,6 +448,12 @@ fn simple(expr: &Expr) -> Option<String> {
 }
 
 impl Builder<'_> {
+    fn collector_results(&self) -> bool {
+        self.collector
+            .as_ref()
+            .is_some_and(|(_, ty)| ty.may_hide_result())
+    }
+
     fn verify_moves(&self) -> Result<Vec<bool>> {
         if self.code.len() > 4096
             || self.types.len() > 1024
@@ -450,11 +462,20 @@ impl Builder<'_> {
         {
             return Err(self.err("T008"));
         }
-        let must_handle = self
+        let collector_results = self.collector_results();
+        let mut must_handle = self
             .types
             .iter()
-            .map(|t| matches!(t, Ty::Result(_)))
+            .map(|ty| ty.contains_result(collector_results))
             .collect::<Vec<_>>();
+        // A for-loop owns a private cursor. Each Next transfers the
+        // obligation to the item. A successful early break is checked
+        // separately so an explicit Err can still leave the loop.
+        for op in &self.code {
+            if let Op::Next(_, list, _) = *op {
+                must_handle[list] = false;
+            }
+        }
         ir::ownership(&self.code, &must_handle)
             .map_err(|(pc, code)| error(code, self.origins[pc].clone()))?;
         Ok(must_handle)
@@ -514,9 +535,6 @@ impl Builder<'_> {
                     {
                         tail = Some(value);
                     } else {
-                        if matches!(self.ty(value), Ty::Result(_)) {
-                            return Err(self.err("T003"));
-                        }
                         self.emit(Op::Drop(value));
                     }
                 }
@@ -562,7 +580,10 @@ impl Builder<'_> {
                 };
                 self.bind_name(p, r, access, names)?;
             }
-            Pat::Wild(_) if !matches!(self.ty(r), Ty::Result(_)) => {
+            Pat::Wild(_) => {
+                if self.ty(r).contains_result(self.collector_results()) {
+                    return Err(error("T003", pat.span().byte_range()));
+                }
                 self.emit(Op::Drop(r));
             }
             Pat::Struct(p) => self.bind_record(p, r, names)?,
