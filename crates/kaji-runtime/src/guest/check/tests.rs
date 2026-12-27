@@ -340,6 +340,207 @@ fn nested_type_syntax_and_expanded_layouts_are_bounded() {
 }
 
 #[test]
+fn shared_arguments_require_every_owner_even_for_ignored_parameters() {
+    for body in [
+        "let moved = r; inspect(&r);",
+        "let moved = r.hit; inspect(&r);",
+        "if false { let moved = r.hit; } inspect(&r);",
+        "for n in [1,2] { inspect(&r); let moved = r.hit; continue; }",
+        "let moved = r; line(&r.hit);",
+    ] {
+        let source = format!(
+            r#"{{
+            struct R {{ hit: Hit, count: u64 }}
+            fn inspect(x: &R) -> bool {{ true }}
+            fn line(h: &Hit) -> u64 {{ h.line }}
+            let r = R {{ hit: kaji.grep("x").await?, count: 1 }};
+            {body}
+            Ok(true)
+        }}"#
+        );
+        let diag = compile(&source).unwrap_err();
+        assert_eq!(diag.code, "T004", "{source}");
+        assert!(matches!(&source[diag.range], "&r" | "&r.hit"));
+    }
+}
+
+#[test]
+fn a_pending_shared_argument_blocks_overlapping_moves_and_suspension() {
+    for body in [
+        "whole(&r, r.hit)",
+        "part(&r.hit, r)",
+        "same(&r.hit, r.hit)",
+        "same(&r.hit, if true { r.hit } else { r.hit })",
+        r#"same(&r.hit, kaji.grep("b").await?)"#,
+        r#"same(&r.hit, { line(&r.hit); kaji.grep("b").await? })"#,
+        r#"same(&r.hit, if false { kaji.grep("b").await? } else { r.hit })"#,
+    ] {
+        let source = format!(
+            r#"{{
+            struct R {{ hit: Hit, count: u64 }}
+            fn whole(a: &R, b: Hit) -> bool {{ true }}
+            fn part(a: &Hit, b: R) -> bool {{ true }}
+            fn same(a: &Hit, b: Hit) -> bool {{ true }}
+            fn line(h: &Hit) -> u64 {{ h.line }}
+            let r = R {{ hit: kaji.grep("a").await?, count: 1 }};
+            Ok({body})
+        }}"#
+        );
+        assert_eq!(compile(&source).unwrap_err().code, "T005", "{source}");
+    }
+}
+
+#[test]
+fn shared_inputs_cannot_escape_mutate_duplicate_owners_or_submit_tools() {
+    for source in [
+        "{ fn f(a:&u64)->u64 {a} Ok(1) }",
+        "{ fn f(a:&u64)->&u64 {a} Ok(1) }",
+        "{ fn f(a:&Hit)->Result<Hit,ToolError> {Ok(a)} Ok(1) }",
+        "{ fn f(a:&Hit)->Option<Hit> {Some(*a)} Ok(1) }",
+        "{ fn f<T>(a:&T)->T {*a} Ok(1) }",
+        "{ fn f(a:&[u64])->bool {let copy = *a; true} Ok(1) }",
+        "{ fn f(a:&[Hit])->bool {for item in a {} true} Ok(1) }",
+        "{ fn f(a:&Hit)->bool {let copy = [a,a]; true} Ok(1) }",
+        "{ fn f(a:&Hit)->Hit {consume(a)} fn consume(a:Hit)->Hit {a} Ok(1) }",
+        "{ struct R {hit:Hit} fn f(a:&R)->Hit {a.hit} Ok(1) }",
+        "{ struct R {x:&Hit} Ok(1) }",
+        "{ fn f(a:&mut u64)->u64 {*a} Ok(1) }",
+        "{ fn f(mut a:&u64)->u64 {*a} Ok(1) }",
+        "{ fn f(a:&&u64)->u64 {**a} Ok(1) }",
+        "{ fn f(a:&u64)->u64 {f(a)} Ok(1) }",
+        "{ fn f(a:&u64)->u64 {g(a)} fn g(a:&u64)->u64 {f(a)} Ok(1) }",
+        r#"{ fn f(a:&Hit)->Hit {kaji.grep("x").await?} Ok(1) }"#,
+        "{ fn f(a:&Hit)->bool {kaji.collector(2)?; true} Ok(1) }",
+        "{ fn f(a:&u64)->u64 {*a} Ok(f(&1)) }",
+        "{ fn f(a:&u64)->u64 {*a} let x=1; Ok(f(x)) }",
+        "{ fn f(a:&u64)->u64 {*a} let x=1; Ok(f(&mut x)) }",
+        "{ fn f(a:&bool)->bool {*a} let x=1; Ok(f(&x)) }",
+        "{ fn f(a:&u64)->u64 {*a} {let x=1;} Ok(f(&x)) }",
+        "{ fn f<T>(a:&T)->bool {true} let mut c=kaji.collector(1)?; c.push(1)?; Ok(f(&c)) }",
+        r#"{ fn f<T>(a:&[T])->bool {a.is_empty()} let rows=kaji.join2(kaji.grep("x"),kaji.grep("y")).await?; Ok(f(&rows)) }"#,
+        r#"{ let a=1; let b=&a; kaji.grep("x").await?; Ok(*b) }"#,
+        r#"{ fn f(a:&Hit)->u64 {a.line} let h=kaji.grep("x").await?; let n=f(&h); Ok(kaji.read(h,n).await?) }"#,
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn repeated_shared_reads_do_not_grant_an_extra_move() {
+    for (source, owner) in [
+        (
+            r#"{ fn f(h:&Hit)->u64 {h.line} let h=kaji.grep("x").await?; f(&h); f(&h); Ok((h,h)) }"#,
+            "h",
+        ),
+        (
+            "{ fn f<T>(a:&[T])->bool {a.is_empty()} let a=[1,2]; f(&a); f(&a); Ok((a,a)) }",
+            "a",
+        ),
+    ] {
+        let diag = compile(source).unwrap_err();
+        assert_eq!(diag.code, "T004");
+        assert_eq!(&source[diag.range], owner);
+    }
+}
+
+#[test]
+fn callbacks_are_synchronous_repeatable_and_cannot_escape() {
+    for (body, code) in [
+        ("map(|n| captured)", "T007"),
+        ("map(|n| if false {captured} else {\"new\"})", "T007"),
+        ("map(|n| (n, captured))", "T007"),
+        ("map(|n| {out.push(n)?; n})", "T006"),
+        ("map(|n| {return Err(\"outside\");})", "T006"),
+        ("map(|n| {break;})", "T006"),
+        ("filter(|n| {continue;})", "T006"),
+        ("map(|n| kaji.grep(\"x\").await?)", "T006"),
+        (
+            "map(|n| if false {kaji.grep(\"x\").await?} else {n})",
+            "T006",
+        ),
+        ("map(move |n| n)", "T006"),
+        ("map(async |n| n)", "T006"),
+        ("map(|n,m| n)", "T006"),
+        ("map(|n| &n)", "T005"),
+        ("map(|n| Some(Ok(n)))", "T003"),
+        ("map(|n| None)", "T001"),
+        ("filter(|n| n == 1)", "T005"),
+        ("filter(|n| *n)", "T002"),
+        ("filter(|mut n| true)", "T006"),
+    ] {
+        // Check even a callback whose input is statically empty.
+        let source = format!(
+            r#"{{ let captured="x"; let mut out=kaji.collector(1)?; out.push(1)?;
+            for x in [1].into_iter().skip(1).{body} {{}} Ok(out) }}"#
+        );
+        let diag = compile(&source).unwrap_err();
+        assert_eq!(diag.code, code, "{source}: {diag:?}");
+        assert!(!source[diag.range].is_empty());
+    }
+    for source in [
+        "{ let f=|n| n; Ok(f) }",
+        "{ Ok(Some(|n| n)) }",
+        "{ Ok([1].into_iter().map(|n| n)) }",
+        r#"{ for n in ["x"].into_iter().map(|x| (x,x)) {} Ok(1) }"#,
+        r#"{ for n in ["x"].into_iter().filter(|x| *x == "x") {} Ok(1) }"#,
+        r#"{ for n in [kaji.grep("x").await].into_iter().map(|_| 1) {} Ok(1) }"#,
+        r#"{ for n in kaji.join2(kaji.grep("x"),kaji.grep("y")).await?.into_iter().filter(|_|true) {} Ok(1) }"#,
+        r#"{ fn line(h:&Hit)->u64 {h.line} let h=kaji.grep("x").await?;
+            let moved=h; for n in [1].into_iter().map(|_| line(&h)) {} Ok(1) }"#,
+        r#"{ struct R {hit:Hit} let r=R{hit:kaji.grep("x").await?};
+            for n in [1].into_iter().map(|_| r.hit) {} Ok(1) }"#,
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn callback_fuel_and_downstream_effects_use_the_incoming_bound() {
+    let source = r#"{
+        let mut out=kaji.collector(2)?;
+        for q in ["x","y","z"].into_iter().map(|q| q).filter(|_| false).take(2) {
+            out.push(kaji.grep(q).await?)?;
+        }
+        Ok(out)
+    }"#;
+    let image = compile(source).unwrap();
+    assert_eq!(image.cost.children, 2);
+    assert_eq!(image.cost.pushes, 2);
+    assert_eq!(
+        compile(&source.replace("take(2)", "take(3)"))
+            .unwrap_err()
+            .code,
+        "T008"
+    );
+    let shorter = source.replace(
+        "map(|q| q).filter(|_| false).take(2)",
+        "take(2).map(|q| q).filter(|_| false)",
+    );
+    assert!(image.cost.fuel > compile(&shorter).unwrap().cost.fuel);
+
+    let input = format!("[{}]", "1,".repeat(32));
+    let costly = format!(
+        "{{for a in {input} {{for b in {input} {{for c in {input}.into_iter().map(|x|x) {{}}}}}} Ok(1)}}"
+    );
+    assert_eq!(compile(&costly).unwrap_err().code, "T008");
+}
+
+#[test]
+fn callback_expansion_checks_the_owned_byte_limit_before_any_tool() {
+    let input = format!("[{}]", "1,".repeat(32));
+    let program = |size| {
+        format!(
+            r#"{{for a in {input} {{for b in {input}.into_iter().map(|_| "{}") {{}}}} Ok(1)}}"#,
+            "x".repeat(size)
+        )
+    };
+    let full = compile(&program(1024)).unwrap();
+    assert_eq!(full.cost.constant_bytes, ir::MAX_OWNED);
+    assert!(full.verify());
+    assert_eq!(compile(&program(1025)).unwrap_err().code, "T008");
+}
+
+#[test]
 fn projections_keep_one_owner_for_each_nested_field() {
     let setup = r#"struct I { a:String, b:String } struct O { inner:I }
         let o=O{inner:I{a:"a",b:"b"}};"#;
@@ -353,5 +554,50 @@ fn projections_keep_one_owner_for_each_nested_field() {
                 .code,
             "T004"
         );
+    }
+}
+
+#[test]
+fn borrowing_a_nested_record_requires_and_protects_every_inner_owner() {
+    let prefix = r#"struct I { a:String,b:String } struct O { inner:I }
+        fn check(o:&O, s:String)->bool {true}
+        let o=O{inner:I{a:"a",b:"b"}};"#;
+    for (expr, code) in [
+        ("Ok(check(&o,o.inner.b))", "T005"),
+        ("let a=o.inner.a; Ok(check(&o,a))", "T004"),
+    ] {
+        assert_eq!(
+            compile(&format!("{{ {prefix} {expr} }}")).unwrap_err().code,
+            code
+        );
+    }
+}
+
+#[test]
+fn nested_loans_can_span_multiple_register_groups() {
+    let image = compile(
+        "{
+        struct I { a:bool,b:bool,c:bool,d:bool,e:bool,f:bool }
+        struct O { p:I,q:I,r:I }
+        fn row()->I { I{a:true,b:true,c:true,d:true,e:true,f:true} }
+        fn inspect(o:&O)->bool { o.r.f }
+        let o=O{p:row(),q:row(),r:row()}; Ok(inspect(&o))
+    }",
+    )
+    .unwrap();
+    assert!(image.verify());
+}
+
+#[test]
+fn a_shared_parameter_constrains_the_same_local_across_calls() {
+    let valid = "{ fn any<T>(v:&Option<T>)->bool{true}
+        fn forward(v:&Option<bool>)->bool{any(v)} let x=None; Ok(forward(&x)) }";
+    assert!(compile(valid).unwrap().verify());
+    for src in [
+        "{ fn b(v:&Option<bool>)->bool{true} fn n(v:&Option<u64>)->bool{true}
+           let x=None; Ok((b(&x),n(&x))) }",
+        "{ fn f(v:&Option<bool>,w:&Option<u64>)->bool{true} let x=None; Ok(f(&x,&x)) }",
+    ] {
+        assert_eq!(compile(src).unwrap_err().code, "T002");
     }
 }

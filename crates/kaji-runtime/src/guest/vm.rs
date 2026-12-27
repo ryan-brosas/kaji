@@ -4,14 +4,13 @@
 mod tests;
 mod values;
 
-use super::ir::{Image, Op, Reg, Tag};
+use super::ir::{Image, MAX_OWNED, Op, Reg, Tag};
 use crate::actions::Page;
 use serde::{Deserialize, Serialize};
 use values::Value;
 
 const QUANTUM: usize = 64;
 const MAX_FRAME: usize = 2 * 1024 * 1024;
-const MAX_OWNED: usize = 1024 * 1024;
 const MAX_OUTPUT: usize = 256 * 1024;
 type Check<T> = Result<T, &'static str>;
 type Receipt = Result<Page, String>;
@@ -324,15 +323,13 @@ impl Vm {
         for _ in 0..QUANTUM {
             self.fuel = self.fuel.checked_sub(1).ok_or("fuel_exhausted")?;
             let op = image.code.get(self.pc).ok_or("invalid_pc")?;
+            self.bytes_left = self
+                .bytes_left
+                .checked_sub(op.constant_bytes())
+                .ok_or("memory_limit")?;
             let mut next = self.pc + 1;
             let (dst, value) = match *op {
-                Text(dst, ref text) => {
-                    self.bytes_left = self
-                        .bytes_left
-                        .checked_sub(text.len())
-                        .ok_or("memory_limit")?;
-                    (dst, Value::Text(text.clone()))
-                }
+                Text(dst, ref text) => (dst, Value::Text(text.clone())),
                 Int(dst, n) => (dst, Value::Int(n)),
                 Bool(dst, b) => (dst, Value::Bool(b)),
                 Unit(dst) => (dst, Value::Unit),
@@ -341,6 +338,27 @@ impl Vm {
                     v @ (Value::Bool(_) | Value::Int(_)) => (dst, v.clone()),
                     _ => return Err("invalid_copy"),
                 },
+                Require(ref regs) => {
+                    for &r in regs {
+                        self.get(r)?;
+                    }
+                    self.pc = next;
+                    continue;
+                }
+                Line(dst, src) => {
+                    let Value::Handle(span) = self.get(src)? else {
+                        return Err("expected_handle");
+                    };
+                    (dst, Value::Int(span.line as u64))
+                }
+                IsEmpty(dst, src) => {
+                    let empty = match self.get(src)? {
+                        Value::Text(text) => text.is_empty(),
+                        Value::List(items) => items.is_empty(),
+                        _ => return Err("expected_sequence"),
+                    };
+                    (dst, Value::Bool(empty))
+                }
                 Drop(src) => {
                     self.registers
                         .get_mut(src)
@@ -356,10 +374,6 @@ impl Vm {
                 Record(dst, ref fields) => {
                     let mut record = Vec::with_capacity(fields.len());
                     for (name, r) in fields {
-                        self.bytes_left = self
-                            .bytes_left
-                            .checked_sub(name.len())
-                            .ok_or("memory_limit")?;
                         record.push((name.clone(), self.take(*r)?));
                     }
                     (dst, Value::Record(record))
@@ -421,21 +435,13 @@ impl Vm {
                     error @ Value::Tagged(Tag::Err, _) => return self.complete(error),
                     _ => return Err("expected_result"),
                 },
-                Wrap(dst, ref tag, src) => {
-                    if let Tag::Variant(name) | Tag::UnitVariant(name) = tag {
-                        self.bytes_left = self
-                            .bytes_left
-                            .checked_sub(name.len())
-                            .ok_or("memory_limit")?;
-                    }
-                    (
-                        dst,
-                        Value::Tagged(
-                            tag.clone(),
-                            src.map(|r| self.take(r).map(Box::new)).transpose()?,
-                        ),
-                    )
-                }
+                Wrap(dst, ref tag, src) => (
+                    dst,
+                    Value::Tagged(
+                        tag.clone(),
+                        src.map(|r| self.take(r).map(Box::new)).transpose()?,
+                    ),
+                ),
                 Test(src, ref tags, ref literal, mismatch) => {
                     if !self.get(src)?.matches(tags, literal.as_ref()) {
                         next = mismatch;
@@ -474,8 +480,17 @@ impl Vm {
                     (dst, Value::Collector(cap, Default::default()))
                 }
                 Collector(..) => return Err("capacity_limit"),
-                Push(dst, src) => {
+                Push(dst, src) | Append(dst, src, _) => {
                     let item = self.take(src)?;
+                    if let Append(_, _, Some(flag)) = *op {
+                        let Value::Bool(keep) = self.take(flag)? else {
+                            return Err("expected_bool");
+                        };
+                        if !keep {
+                            self.pc = next;
+                            continue;
+                        }
+                    }
                     let Some(Some(Value::Collector(cap, items))) = self.registers.get_mut(dst)
                     else {
                         return Err("expected_collector");

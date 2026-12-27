@@ -32,7 +32,7 @@ impl Builder<'_> {
             }
             if call.method == "push" {
                 let b = *self.names.get(&name).ok_or_else(|| self.err("N001"))?;
-                if !b.mutable || self.ty(b.reg) != &Ty::Collector {
+                if b.access != Access::Mutable || self.ty(b.reg) != &Ty::Collector {
                     return Err(self.err("T002"));
                 }
                 let item = self.expr(&call.args[0])?;
