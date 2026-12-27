@@ -53,7 +53,9 @@ EOF
 kaji program run line.kaji --file lib.rs --file other.rs
 ```
 
-`file` accepts an exact relative string literal of up to 128 UTF-8 bytes.
+`file` accepts an exact relative path of up to 128 UTF-8 bytes.
+Use a string literal in a saved program. A model request can also
+supply a [named input](#named-strings-in-a-guest-request).
 Glob syntax, backslashes, control characters, empty or single-dot path
 components and `..` are rejected. One `find` call must return a complete
 result with exactly that path. An absent or ungranted path returns
@@ -91,8 +93,22 @@ Kaji parses only `source` as code. Payloads may contain quotes, newlines
 and other text. Each use creates an owned `String` and counts against the
 guest memory budget. Tool limits still apply. For example, a multiline
 payload cannot be a grep query. A missing key or invalid argument rejects
-the program before its first tool call. `kaji.file` still requires a path
-literal in source.
+the program before its first tool call.
+
+For an exact path, `kaji.file` accepts a direct reference to a named string.
+The checker resolves the value before dispatch. Variables and computed
+keys are rejected. The path must pass the same checks as a literal and
+cannot expand the operator's file grants.
+
+```json
+{
+  "source": "{ let f = kaji.file(kaji.payload(\"file\")).await?; Ok(kaji.read_at(f, 1, 1).await?) }",
+  "payloads": {"file": "lib.rs"}
+}
+```
+
+A successful request uses one exact find and one read. Changing the
+payload on resume invalidates the pending invocation.
 
 Use at most 16 distinct keys of 1–64 ASCII letters, digits, underscores,
 periods or hyphens. Values together may contain up to 8,192 UTF-8 bytes.

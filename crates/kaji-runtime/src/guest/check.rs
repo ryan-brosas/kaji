@@ -72,7 +72,7 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         ),
         "T009" => (
             "exact relative path",
-            "Use a string literal of at most 128 bytes without glob syntax or traversal.",
+            "Use an exact literal or named payload up to 128 bytes without globs or traversal.",
         ),
         "T010" => (
             "named string payload",
@@ -580,6 +580,23 @@ impl Builder<'_> {
         Ok(())
     }
 
+    // Resolve only a literal key from this program's pinned input map.
+    fn payload(&self, call: &syn::ExprMethodCall) -> Result<(String, &str)> {
+        if simple(&call.receiver).as_deref() == Some("kaji")
+            && call.turbofish.is_none()
+            && call.args.len() == 1
+            && let Expr::Lit(lit) = &call.args[0]
+            && let Lit::Str(key) = &lit.lit
+            && key.suffix().is_empty()
+        {
+            let name = key.value();
+            if let Some(value) = self.payloads.get(&name) {
+                return Ok((name, value));
+            }
+        }
+        Err(error("T010", call.span().byte_range()))
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<Reg> {
         if self.expr_depth >= 32 || self.types.len() >= 1024 || self.code.len() >= 4096 {
             return Err(error("T008", expr.span().byte_range()));
@@ -755,22 +772,12 @@ impl Builder<'_> {
             Expr::Await(_) if !self.loans.is_empty() => Err(self.err("T005")),
             Expr::Await(a) => self.awaited(&a.base),
             Expr::Try(t) => self.propagate(&t.expr),
-            Expr::MethodCall(c)
-                if c.method == "payload" && simple(&c.receiver).as_deref() == Some("kaji") =>
-            {
-                if c.turbofish.is_none()
-                    && c.args.len() == 1
-                    && let Expr::Lit(lit) = &c.args[0]
-                    && let Lit::Str(key) = &lit.lit
-                    && key.suffix().is_empty()
-                {
-                    let name = key.value();
-                    let value = self.payloads.get(&name).ok_or_else(|| self.err("T010"))?;
-                    let dst = self.reg(Ty::text(value));
-                    self.emit(Op::Payload(dst, name));
-                    return Ok(dst);
-                }
-                Err(self.err("T010"))
+            Expr::MethodCall(c) if c.method == "payload" => {
+                let (name, value) = self.payload(c)?;
+                let ty = Ty::text(value);
+                let dst = self.reg(ty);
+                self.emit(Op::Payload(dst, name));
+                Ok(dst)
             }
             Expr::MethodCall(c)
                 if c.method == "is_empty" && c.args.is_empty() && c.turbofish.is_none() =>

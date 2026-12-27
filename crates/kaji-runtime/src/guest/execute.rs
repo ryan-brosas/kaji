@@ -196,6 +196,66 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_file_input_survives_restart_without_adding_a_grant() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sample"), "result").unwrap();
+        std::fs::write(root.path().join("other"), "private").unwrap();
+        let source = r#"{
+            // kaji.payload("inComment") is not an input.
+            let f = kaji.file(kaji.payload("file")).await?;
+            Ok(kaji.read_at(f, 1, 1).await?)
+        }"#;
+        for name in ["sample", "other"] {
+            let raw = json!({"source":source, "strings":{"file":name}}).to_string();
+            let image = crate::guest::validate(&raw).unwrap();
+            assert_eq!(image.cost.constant_bytes, name.len());
+            let open = || Inspector::open(root.path(), vec!["sample".into()]).unwrap();
+            let mut inspector = open();
+            let mut prior = None;
+            let mut intents = Vec::new();
+            let mut remaining = 5;
+            let output = loop {
+                assert!(remaining > 0, "guest failed to finish");
+                remaining -= 1;
+                let mut steps =
+                    advance(&mut inspector, &raw, "scope", prior.as_ref(), Some(&image)).unwrap();
+                let (step, ledger) = steps.pop().unwrap();
+                let saved = match step {
+                    Advance::Suspend(saved) => saved,
+                    Advance::Finish(output, _) => {
+                        break serde_json::from_str::<serde_json::Value>(&output).unwrap();
+                    }
+                };
+                if let Some(intent) = saved.waiting.first() {
+                    intents.push(intent.name.clone());
+                    if intent.name == "find" {
+                        let changed = json!({"source":source, "strings":{"file":"unknown"}});
+                        let changed = changed.to_string();
+                        assert_eq!(
+                            advance(&mut inspector, &changed, "scope", Some(&saved), Some(&image)),
+                            Err("guest_payload_mismatch")
+                        );
+                        assert_eq!(inspector.calls(), 0);
+                    }
+                }
+                let wire = serde_json::to_vec(&(saved, ledger)).unwrap();
+                let (saved, ledger) = serde_json::from_slice(&wire).unwrap();
+                inspector = open();
+                inspector.restore(ledger).unwrap();
+                prior = Some(saved);
+            };
+            if name == "sample" {
+                assert_eq!(intents, ["find", "read"]);
+                assert_eq!(output["Ok"]["text"], "result");
+            } else {
+                assert_eq!(intents, ["find"]);
+                assert_eq!(output, json!({"Err":"missing_file"}));
+            }
+            assert_eq!(inspector.calls(), intents.len());
+        }
+    }
+
+    #[test]
     fn resumed_exact_read_revalidates_the_granted_revision_before_dispatch() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("demo");
