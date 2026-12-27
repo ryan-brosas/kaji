@@ -39,6 +39,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         #[cfg(feature = "author")]
         println!(
             "
+  kaji fix draft-files DIR FILE FILE [FILE ...] --profile recorded|deepseek|zro TASK -- /absolute/test/program [ARG ...]
   kaji fix draft|draft-batch DIR FILE --profile recorded|deepseek|zro TASK -- /absolute/test/program [ARG ...]
   kaji fix draft-show DIR
   kaji fix draft-cancel DIR DIGEST
@@ -74,6 +75,24 @@ fn command(args: &[&str]) -> io::Result<()> {
     let argv = |words: &[&str]| words.iter().map(|s| (*s).to_owned()).collect();
     #[cfg(feature = "author")]
     match args {
+        ["draft-files", dir, rest @ ..] => {
+            let Some(at) = rest.iter().position(|s| *s == "--profile") else {
+                return Err(io::Error::other("expected --profile"));
+            };
+            let (files, options) = rest.split_at(at);
+            let ["--profile", profile, task, "--", test @ ..] = options else {
+                return Err(io::Error::other("expected profile, task and test"));
+            };
+            let draft = author::draft_files(
+                &std::env::current_dir()?,
+                Path::new(dir),
+                files,
+                task,
+                argv(test),
+                provider(profile)?,
+            )?;
+            return print_draft(&draft);
+        }
         [
             op @ ("draft" | "draft-batch"),
             dir,

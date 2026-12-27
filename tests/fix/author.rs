@@ -261,3 +261,120 @@ fn a_dropped_edit_connection_needs_reconciliation_and_cannot_be_resent() {
     assert!(!PathBuf::from(&f.state).join("fix").exists());
     f.original();
 }
+
+fn multi_fixture() -> Fixture {
+    let f = Fixture::new();
+    fs::write(f.root.join("second"), "old\n").unwrap();
+    f.git(&["add", "second"]);
+    f.git(&[
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "add second",
+        "--",
+        "second",
+    ]);
+    f
+}
+
+const MULTI: &[&str] = &[
+    "answer",
+    "second",
+    "--profile",
+    "recorded",
+    "Correct both",
+    "--",
+    "/usr/bin/python3",
+    "-c",
+    "from pathlib import Path; assert Path('answer').read_text() == 'right\\n' and Path('second').read_text() == 'new\\n'",
+];
+const PAIR: &str =
+    r#"{"files":[[{"before":"wrong","after":"right"}],[{"before":"old","after":"new"}]]}"#;
+
+#[test]
+fn one_multi_file_disclosure_requires_one_combined_verification() {
+    let mut f = multi_fixture();
+    let plan = f.ok("draft-files", MULTI);
+    let digest = plan["digest"].as_str().unwrap();
+    assert_eq!(
+        plan["plan"]["additional_files"],
+        serde_json::json!(["second"])
+    );
+    let body = plan["plan"]["request"]["body"].as_str().unwrap();
+    assert!(body.contains("wrong") && body.contains("old"));
+    for secret in ["test.py", "excluded", "unstaged", "/usr/bin"] {
+        assert!(!body.contains(secret));
+    }
+    fs::write(&f.patch, PAIR).unwrap();
+    let proposal = f.ok("generate", &[digest, "--reply", &f.patch]);
+    fs::write(&f.patch, "invalid").unwrap();
+    assert_eq!(proposal, f.ok("generate", &[digest, "--reply", &f.patch]));
+    f.state.push_str("/fix");
+    let patch = proposal["steps"][0]["proposal"]["patch"].as_str().unwrap();
+    assert_eq!(patch.matches("diff --git").count(), 2);
+    assert!(patch.contains("-wrong\n+right\n") && patch.contains("-old\n+new\n"));
+    assert!(!f.call("accept", &[digest]).status.success());
+    let tested = f.ok("verify", &[proposal["digest"].as_str().unwrap()]);
+    f.ok("accept", &[tested["digest"].as_str().unwrap()]);
+    let exported = f.call("patch", &[]);
+    assert!(exported.status.success());
+    assert_eq!(exported.stdout, patch.as_bytes());
+    f.original();
+    assert_eq!(fs::read(f.root.join("second")).unwrap(), b"old\n");
+}
+
+#[test]
+fn a_bad_second_edit_never_publishes_the_first_file() {
+    for reply in [
+        PAIR.replace("old", "missing"),
+        PAIR.replace("\"old\"", "\"old\",\"file\":\"other\""),
+        PAIR.replace("\"old\"", "\"old\",\"before\":\"old\""),
+        PAIR.replace(r#"[{"before":"old","after":"new"}]"#, "[]"),
+        r#"{"files":[[{"before":"wrong","after":"right"}]]}"#.into(),
+        r#"{"edits":[{"before":"wrong","after":"right"}]}"#.into(),
+        r#"{"files":[[{"before":"wrong","after":"right"}],[["old","new"]]]}"#.into(),
+    ] {
+        let f = multi_fixture();
+        let plan = f.ok("draft-files", MULTI);
+        let digest = plan["digest"].as_str().unwrap();
+        fs::write(&f.patch, reply).unwrap();
+        for _ in 0..2 {
+            assert!(
+                !f.call("generate", &[digest, "--reply", &f.patch])
+                    .status
+                    .success()
+            );
+            assert!(!PathBuf::from(&f.state).join("fix").exists());
+            fs::write(&f.patch, PAIR).unwrap();
+        }
+        f.original();
+    }
+}
+
+#[test]
+fn a_multi_file_draft_binds_every_disclosed_target_before_submission() {
+    let f = multi_fixture();
+    for bad in ["answer", "other", "private", "../second"] {
+        let mut args = MULTI.to_vec();
+        args[1] = bad;
+        assert!(!f.call("draft-files", &args).status.success());
+        assert!(!PathBuf::from(&f.state).exists());
+    }
+    let plan = f.ok("draft-files", MULTI);
+    fs::write(f.root.join("second"), "drift\n").unwrap();
+    fs::write(&f.patch, PAIR).unwrap();
+    assert!(
+        !f.call(
+            "generate",
+            &[plan["digest"].as_str().unwrap(), "--reply", &f.patch]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(plan, f.ok("draft-show", &[]));
+    assert!(!PathBuf::from(&f.state).join("fix").exists());
+    f.original();
+}
