@@ -4,11 +4,21 @@
 
 ## Release A implementation
 
-**A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+**A1–A6 and A8 scripted checks passed after review. The Zro live fixture passed in both modes. A9 remains opt-in pending operator review.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
 ### Zro opt-in profile
 
-The [Zro profile](../releases/inspect.md#zro-setup-for-a-future-live-trial) pins DeepSeek V4.1 Flash 1214 and has separate host credentials and session bindings. Offline tests exercise direct and guest tool continuation, the exact request digest, streamed usage, interrupted sends and rejection of cross-provider resume. The native DeepSeek route retains its dated revision and terminal-choice usage rules. No live inference, account approval or default change is included.
+The [Zro profile](../releases/inspect.md#zro-setup) pins DeepSeek V4.1 Flash 1214 and has separate host credentials and session bindings. Offline tests exercise direct and guest tool continuation, the exact request digest, streamed usage, interrupted sends and rejection of cross-provider resume. The native DeepSeek route retains its dated revision and terminal-choice usage rules. The operator-approved Zro trial used synthetic data only. It grants no approval for other accounts or runs.
+
+### Zro live trial at 5bf8366
+
+The [redacted record](../releases/measurements/5bf8366-zro.jsonl) covers 14 fresh sessions on one Linux x86-64 release binary. The first line identifies the source, synthetic tree and binary. Subsequent lines record attempts, rendered bytes, token usage, hashed call IDs and arguments, tool counts, observed ranges, timing and peak memory. IDs and argument digests are truncated SHA-256. Prepared body digests use the journal’s BLAKE3 values. A reservation records preparation and does not independently prove HTTP delivery.
+
+- Direct and guest both passed opening, dependent, ambiguous and mixed questions with exact spans. Interrupting after a settled operation returned 130. Resume gave one answer per session without repeating the settled operation.
+- SIGINT during the second attempt and SIGKILL during the first left four unknown charges. Each recovered session returned 3. Replaying all finished and uncertain sessions without credentials under a blocked network produced identical history, unchanged journals and zero connection attempts.
+- The 36 reservations bounded the final run at $1.44. The 32 known responses used 20,024 input and 2,554 output tokens. The estimate in the trace assumes cold rates of $0.30 and $1.10 per million respectively. It excludes unknown usage and is not an invoice.
+- Earlier trials encountered invalid guest programs, empty terminal responses, incomplete coverage and excessive context. The final run used named block selection, preserved the provider’s arguments and sent exact excerpts for synthesis. These are fixture results. Other questions and model outputs can still fail.
+- The isolated offline matrix, planning regressions, 190 all-features checks, separate 1,000-event recovery benchmark, installed PTY, competing writer, blocked stdout and offline replay checks passed. A repeat of the recovery benchmark measured 34.259 ms p95 for show and 216.609 ms for recovery. The manual hosted comparison below is historical. No default change or new paired timing qualification is implied.
 
 ### A9 hosted comparison at 3e4dc1c
 

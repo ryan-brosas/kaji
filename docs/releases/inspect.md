@@ -1,8 +1,7 @@
 # Install and try Kaji inspect
 
-This opt-in candidate supports a private, scripted trial. Replay remains
-the default build. The live provider check (A7) and release qualification
-and default approval (A9) remain open. See the
+This opt-in candidate supports private scripted and operator-approved live trials.
+Replay remains the default build pending operator review. See the
 [qualification plan](../planning/qualification.md) for the outstanding checks.
 
 ## Install a private copy
@@ -72,8 +71,9 @@ output ends early.
 ## Stop, inspect, and resume
 
 Run this example in a terminal. Wait for the first tool result, then
-press Ctrl-C. The scripted `--pause-after-tool` flag keeps the process
-waiting so you can interrupt it.
+press Ctrl-C. Use `--pause-after-tool` on a new scripted or Zro ask to wait
+after a committed tool result. Omit the flag on resume. Sending a stop
+during a live request can instead leave its charge unresolved.
 
 ```bash
 state="$trial/paused"
@@ -136,9 +136,18 @@ conversation history, and selected repository evidence to the chosen host.
 The trusted host injects only the selected key into the Kaji process
 environment. Use a secret manager. Keep keys out of chat, shell history,
 arguments, profile JSON, logs, and the repository. Rotate any exposed key.
-Neither route follows redirects, reads proxy settings, retries a send, or
-falls back to another profile. A held session requires its original
-profile, account, budget and mode to continue. Viewing history needs no key.
+Both routes ignore standard proxy variables and disable redirects, HTTP
+retries and provider fallback. Only Zro accepts an explicit
+`KAJI_ZRO_HTTPS_PROXY` for an HTTP CONNECT tunnel. Leave it unset for
+direct HTTPS. Supported hosts are `localhost`, `127.0.0.1`, `[::1]` or the
+managed `http://proxy:8080` endpoint. Use only a trusted proxy. Credentials,
+paths, queries and fragments are rejected. TLS hostname and certificate
+verification stay enabled.
+
+The Zro v2 session binding includes the selected tunnel. Resume with the
+same binary, profile, account, proxy, budget and mode. Keep the v1 inspector
+for older held sessions. Never recreate an unsettled request. Viewing history
+requires no key.
 
 Supply the selected profile as a JSON object in the corresponding host
 environment variable. The runtime accepts the same settings through
@@ -159,14 +168,32 @@ window reserves 6,912 input tokens, 1,024 output tokens, and a margin
 of 256. The rendered byte limit alone cannot certify the token count.
 No revision, price, or account is approved by this guide.
 
-### Zro setup for a future live trial
+### Zro setup
 
 The [Zro model](https://zro.moonmath.ai/docs/models/deepseek-v4.1-flash-1214)
 defaults to high reasoning effort. Kaji sends `reasoning_effort: "none"`,
 requests streaming usage and sets `X-Zro-Infra-Only: true` to restrict
 [Chat Completions](https://zro.moonmath.ai/docs/api) to Zro infrastructure.
-Only synthetic loopback responses have been tested. Live stream fields,
-usage, and tool continuation still need verification.
+The decoder accepts Zro’s null stream placeholders, a zero cache-creation
+counter, and nonnegative cost metadata. A charge above the configured
+request bound stops continuation. Reservations remain charged even if
+reported usage is missing or lower.
+
+On this route, a file listing can include a partial Rust outline for up to
+eight already granted files of at most 16 KiB each. This discloses selected
+function names and line ranges, process invocation hints and wildcard
+branch locations. The hints are heuristic. Comments and string literals do
+not supply function names. Inspect only files approved for this disclosure.
+
+For a named selection, the model chooses a block and optionally an excerpt
+length. Direct mode resolves the selection to the issued file handle and
+line range. Guest mode compiles a checked grep and read program. Two
+distinct selections can use a joined pair of reads. Repeating a name
+within that pair reads it once. Unlisted symbols may require a literal
+search. The runtime preserves the original provider arguments for the next
+turn and validates the concrete calls before dispatch. The answer request
+includes the exact excerpts and original question, with no further tools.
+Verify the citations against the source before relying on the answer.
 
 This example for `KAJI_ZRO_PROFILE` deliberately blocks sending. Replace the
 account alias and example limits with verified values. Set the approval

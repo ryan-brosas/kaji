@@ -5,7 +5,8 @@ Kaji aims to combine [Pi](https://pi.dev)'s interactive coding agent with [Fabri
 The default CLI replays a read-only program offline. The opt-in `inspect`
 candidate adds repository questions, source citations, and resumable sessions
 on Linux x86-64. The scripted profile works on the bundled fixture.
-Live DeepSeek qualification (A7) and default enablement (A9) remain open.
+The [live Zro trial](docs/planning/PROGRESS.md#zro-live-trial-at-5bf8366)
+passed in both modes. Default enablement remains pending operator review.
 
 ## Design proposal
 
@@ -36,7 +37,8 @@ the result before `resume`.
 
 The paid `zro` profile selects DeepSeek V4.1 Flash 1214 on Zro. The
 `deepseek` profile connects to DeepSeek directly. Both can disclose the
-question and source excerpts. Each needs its own approved host profile
+question and source excerpts. Zro can also receive a partial Rust outline.
+Each needs its own approved host profile
 and key. Read the [provider limits](docs/releases/inspect.md#live-provider-boundary)
 before use. Keep the matching inspector for existing sessions when
 switching back to replay.
