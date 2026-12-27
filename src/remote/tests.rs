@@ -236,3 +236,40 @@ fn job_uses_fixed_helper_and_rejects_unconfirmed_or_misattributed_exports() {
         assert_eq!(reply.is_some(), accepted);
     }
 }
+
+#[cfg(feature = "fix")]
+#[test]
+fn team_uses_the_fixed_helper_and_requires_matching_member_and_receipt() {
+    let (dir, _) = profile();
+    let path = dir.path().join("profile.json");
+    let request = dir.path().join("take.json");
+    let body = json!({"id":"take","expected":1,"action":{"type":"claim","task":"parser"}});
+    fs::write(&request, body.to_string()).unwrap();
+    fs::write(&path,json!({"host":"team.example.invalid","account":"team","member":"ada","board":"39","arch":"x86_64","port":6022}).to_string()).unwrap();
+    let args = [
+        "send".into(),
+        path.into_os_string(),
+        request.clone().into_os_string(),
+    ];
+    let send = |member: &str, id: &str, rev: u64| {
+        team::dispatch(&args, |endpoint, helper, req| {
+            endpoint.send_with(helper,req,|cmd,bytes|{
+            let wire:Value=serde_json::from_slice(bytes).unwrap();
+            assert_eq!(wire["body"]["action"],body["action"]);
+            assert_eq!(wire["board"],"39");
+            assert_eq!(wire["member"],"ada");
+            assert_eq!(cmd.get_args().last().unwrap(),"/usr/local/bin/kaji team peer-helper");
+            assert!(!String::from_utf8_lossy(bytes).contains("/tmp/"));
+            serde_json::to_vec(&json!({"request":wire,"result":{"member":member,"board":"39","id":id,"revision":rev}})).ok()
+        })
+        })
+    };
+    assert_eq!(send("ada", "take", 2).unwrap()["revision"], 2);
+    assert!(send("bob", "take", 2).is_none());
+    assert!(send("ada", "different", 2).is_none());
+    assert!(send("ada", "take", 3).is_none());
+    let mut forged = body;
+    forged["actor"] = json!("lee");
+    fs::write(request, forged.to_string()).unwrap();
+    assert!(team::dispatch(&args, |_, _, _| panic!("transmitted a forged actor")).is_none());
+}

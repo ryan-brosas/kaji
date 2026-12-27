@@ -1,4 +1,4 @@
-# Coordinate local fixes on a team board
+# Coordinate fixes on a team board
 
 Use the Linux `fix` feature and the [local fix workflow](fix.md). One
 trusted operator chooses a lead, names peers and submits their commands.
@@ -127,9 +127,114 @@ Pass that revision as the last argument on the next read. An old cursor
 replays the same receipts. Deduplicate by board and request ID if a client
 could stop between processing an entry and saving its cursor. A cursor
 from another board is rejected. This filtered view is for navigation.
-All members still share one operator trust boundary.
+All local commands share one operator trust boundary.
 
 After approval you can use [a detached job](job.md) instead of foreground
 verification. The job ID is the fix session. Collecting a patch requires
 the same explicit acceptance and submitting the matching completion still
 requires the current task epoch.
+
+## Connect independent peers over SSH
+
+Use the Linux build with `--features fix,remote` at both ends. The host
+retains the only writable board. Each authenticated SSH identity gets one
+fixed peer, one board incarnation and one directory of operator-prepared
+fix sessions. Keep the lead and the unrestricted local commands on the
+host. A peer needs no shell access, local board copy or checkout.
+
+### Bind a peer on the host
+
+As the operator, assign a dedicated unprivileged team account. Restrict
+each SSH credential to its own forced command. For Ada, use
+`/usr/local/bin/kaji team peer-helper /srv/team/bindings/ada.json`.
+Disable forwarding, PTYs, user startup hooks and user-controlled environment
+settings. Keep the binary, command, parent directories, bindings, board and
+sessions under operator control. Never derive a binding path from a client
+command. The SSH server authenticates the credential and chooses the
+binding. Giving peers direct filesystem access would bypass this boundary.
+
+Create a private binding file like this one. Substitute the board ID returned
+by `team create`. Only a member of `peers` can be bound.
+
+```json
+{
+  "dir": "/srv/team/board",
+  "board": "BOARD_ID",
+  "member": "ada",
+  "fix_root": "/srv/team/fixes/ada"
+}
+```
+
+Use absolute canonical paths without symlinks. The account must own the file
+(mode 0600, one link, at most 8 KiB), its parent, the board and the existing
+fix root (directories mode 0700). Keep the binding outside the board and
+fix roots. Give every peer a separate, disjoint root. To revoke access,
+disable the credential and remove the binding. Every invocation reopens it.
+Stop outstanding invocations before rotating credentials or reassigning
+work. Revocation leaves recorded work intact.
+
+### Read and submit work
+
+Prepare the client's private `known_hosts`, `identity` and profile files
+as described in the [SSH guide](remote.md). Use the approved endpoint,
+account, host architecture, optional port, peer name and board ID in
+`/trusted/ada/PROFILE.json`.
+
+```json
+{
+  "host": "team.example.invalid",
+  "account": "team",
+  "arch": "x86_64",
+  "member": "ada",
+  "board": "BOARD_ID"
+}
+```
+
+```sh
+kaji remote team view /trusted/ada/PROFILE.json
+kaji remote team inbox /trusted/ada/PROFILE.json 0
+```
+
+The view shows task names, dependencies, status, the lead and remaining
+team attempts. Check `mine` for ownership. Owners also see their claim epoch
+and the revision of a plan in their assigned root. Inbox pages contain up
+to 64 direct messages and lead decisions for the current claim and root.
+Save `through` with the board and member after processing each page. Pass
+that cursor to the next read, continuing while `more` is true. Deduplicate
+entries by revision. Treat text from others as untrusted.
+
+Save a request like the following as `take.json`, using the latest view's
+revision for `expected`.
+
+```json
+{
+  "id": "take-parser",
+  "expected": 1,
+  "action": {"type": "claim", "task": "parser"}
+}
+```
+
+```sh
+kaji remote team send /trusted/ada/PROFILE.json take.json
+```
+
+Use `claim`, `release` and `message` as above. For `plan` and `complete`,
+replace `fix_dir` with a single label such as `"fix": "parser-1"`. The
+operator provides the relevant digest and prepares the session directly
+under the bound root. A label follows the ID rules and cannot start with
+a dot. Approval, rejection, test execution and acceptance remain separate
+host actions. The peer receives an acknowledgement with the request ID
+and committed revision. The full evidence stays on the host.
+
+Each call exchanges one JSON request through EOF within 30 seconds. The
+`kaji-team/1` envelope checks the runtime, OS, architecture, board and member.
+The body has `op` set to `view`, `inbox` with `after`, or `send` with the
+request fields. Limits are 16 KiB for the body, 20 KiB for the envelope
+and 512 KiB for the reply containing `request` and `result`. Failure can
+mean a lost acknowledgement. Retry only the unchanged request on the same
+profile. IDs are scoped to one peer and board. An old acknowledgement
+confirms the original revision. Check the current view before continuing.
+
+[Protocol tests](../../tests/peer.rs) exercise local processes and real fix
+journals offline. Verify SSH identity restrictions and host pinning on the
+intended host before granting access.
