@@ -159,6 +159,13 @@ fn lost_acknowledgement_rejoins_one_worker_and_export_is_repeatable() {
     assert_eq!(result["review"]["steps"][3]["report"]["code"], 1);
     assert_eq!(result["review"]["steps"][6]["report"]["code"], 0);
     assert!(!job.collect().status.success());
+    // The worker still owns this lock while the final transaction
+    // is being read back. Acceptance must wait for the handoff.
+    let lock = File::open(job.dir.join(format!("job-{id}-{}", job.proposal.digest))).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(job.show()["status"], "running");
+    drop(lock);
+    assert_eq!(job.show()["status"], "awaiting_acceptance");
     let latest = result["review"]["digest"].as_str().unwrap();
     assert!(!job.cmd("start", latest).output().unwrap().status.success());
     let accepted = fix::decide(&job.dir, latest, Decision::Accept).unwrap();

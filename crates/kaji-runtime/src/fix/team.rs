@@ -192,13 +192,7 @@ fn evidence(dir: &Path, accepted: bool) -> Result<Artifact> {
             "fix verification failed",
         )?;
     } else {
-        require(
-            matches!(
-                review.steps(),
-                [Step::Preparing { .. }, Step::Proposed { .. }]
-            ),
-            "expected a pending fix proposal",
-        )?;
+        review.check_pending(dir)?;
     }
     let proposal_hash = blake3::hash(&serde_json::to_vec(review.proposal())?)
         .to_hex()

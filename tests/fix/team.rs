@@ -90,6 +90,23 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
         4,
         plan("Change answer and verify test.py before and after"),
     ));
+    let pending = show();
+    fs::write(f.root.join("answer"), "changed during review\n").unwrap();
+    let stale = request(
+        "stale",
+        "lead",
+        5,
+        json!({"type":"approve","task":"patch","epoch":1,"plan":5}),
+    );
+    assert!(
+        !cli(&dir, "send", Some(&stale))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(show(), pending);
+    fs::write(f.root.join("answer"), "wrong\n").unwrap();
     send(&request(
         "approve",
         "lead",

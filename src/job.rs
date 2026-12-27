@@ -183,9 +183,21 @@ impl Receipt {
             Err(TryLockError::WouldBlock) => true,
             Err(TryLockError::Error(e)) => return Err(e),
             Ok(()) => {
-                file.take(2048).read_to_end(&mut message)?;
+                (&file).take(2048).read_to_end(&mut message)?;
                 false
             }
+        };
+        // Do not expose an actionable handoff while the worker still
+        // owns the fix writer. Refresh after acquiring the receipt lock.
+        let fresh;
+        let review = if running {
+            review
+        } else {
+            fresh = inspect(dir)?;
+            if fresh.session != review.session {
+                return Err(deny("job session changed"));
+            }
+            &fresh
         };
         let message = str::from_utf8(&message).unwrap_or_default();
         let failure = message
@@ -201,13 +213,13 @@ impl Receipt {
             }
         }
         let status = match review.steps().last() {
+            _ if running => "running",
             Some(Step::Accepted) => "accepted",
             Some(Step::Cleaned) => "cleaned",
             Some(Step::Discarded) => "cleanup_pending",
             Some(Step::Failed { .. }) => "failed",
             Some(Step::Candidate { report }) if report.success => "awaiting_acceptance",
             Some(Step::Candidate { .. }) => "failed",
-            _ if running => "running",
             Some(Step::Proposed { .. }) if failure.is_some() => "start_failed",
             _ => "uncertain",
         };
