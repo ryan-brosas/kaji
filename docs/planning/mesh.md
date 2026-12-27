@@ -192,7 +192,10 @@ It uses synthetic identities, a fixed contact matrix, two slots and one project.
 The [local team board](../releases/team.md#read-an-inbox-after-restarting)
 reserves room for control records even at the message limit. The
 [recorded verification test](../../tests/fix/team.rs) reopens the board
-between sends and settles a reserved slot after a confirmed stop. Native
+between sends and settles a reserved slot after a confirmed stop.
+[Outstanding assignments](../releases/team.md#assign-future-work) restrict
+claims before dependencies resolve. The [peer test](../../tests/peer.rs)
+checks stale offers, reassignment and filtering across helper processes. Native
 submission, automatic wakeups and live worker migration remain separate
 gates.
 

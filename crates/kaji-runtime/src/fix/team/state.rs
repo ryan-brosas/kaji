@@ -136,6 +136,7 @@ impl Board {
                     requires,
                     reviewer,
                     status,
+                    assignment: None,
                     owner: None,
                     epoch: 0,
                     plan: None,
@@ -194,6 +195,14 @@ impl Board {
             .filter(|r| {
                 r.revision > after
                     && match &r.request.action {
+                        Action::Assign { task, peer } => {
+                            peer == actor
+                                && self
+                                    .tasks
+                                    .get(task)
+                                    .and_then(|work| work.assignment.as_ref())
+                                    .is_some_and(|a| a.revision == r.revision)
+                        }
                         Action::Message { to, .. } => to == actor,
                         Action::Plan { .. } | Action::Complete { .. } => self.lead == actor,
                         Action::RequestReview { task, .. } => self
@@ -292,6 +301,42 @@ impl Board {
                     require(!processed, "message already processed")?;
                 }
             }
+            Action::Assign { task, peer } => {
+                require(
+                    lead && self.peers.contains(peer),
+                    "lead and eligible peer required",
+                )?;
+                require(self.remaining > 0, "no remaining attempts")?;
+                let offers = self
+                    .log
+                    .iter()
+                    .filter(|r| matches!(r.request.action, Action::Assign { .. }))
+                    .count();
+                require(offers < MAX_ASSIGNMENTS, "team assignment limit reached")?;
+                let work = self.task(task)?;
+                require(
+                    matches!(work.status, Status::Ready | Status::Blocked),
+                    "task cannot be assigned",
+                )?;
+                require(
+                    work.reviewer.as_ref() != Some(peer),
+                    "reviewer cannot own task",
+                )?;
+                require(
+                    work.assignment.as_ref().is_none_or(|a| a.peer != *peer),
+                    "task already assigned to peer",
+                )?;
+                work.assignment = Some(Assignment {
+                    peer: peer.clone(),
+                    revision,
+                });
+            }
+            Action::Unassign { task } => {
+                require(lead, "only lead can withdraw an assignment")?;
+                let work = self.task(task)?;
+                require(work.assignment.is_some(), "no pending assignment")?;
+                work.assignment = None;
+            }
             Action::Claim { task } => {
                 require(
                     !lead && self.remaining > 0,
@@ -310,6 +355,11 @@ impl Board {
                     work.reviewer.as_ref() != Some(actor),
                     "reviewer cannot own task",
                 )?;
+                require(
+                    work.assignment.as_ref().is_none_or(|a| a.peer == *actor),
+                    "task assigned to another peer",
+                )?;
+                work.assignment = None;
                 work.owner = Some(actor.clone());
                 work.status = Status::Claimed;
                 work.epoch += 1;

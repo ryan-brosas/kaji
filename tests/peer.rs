@@ -603,3 +603,51 @@ fn only_the_assigned_peer_can_review_a_tested_fix_and_unblock_the_join() {
         accepted.digest
     );
 }
+
+#[test]
+fn only_the_current_assignment_reaches_a_peer_and_claims_still_require_readiness() {
+    let t = Team::setup(true);
+    let inbox = json!({"op":"inbox","after":0});
+    let view = json!({"op":"view"});
+    let offer = |task: &str, peer: &str| json!({"type":"assign","task":task,"peer":peer});
+    let take = |task: &str, rev| command("take", rev, json!({"type":"claim","task":task}));
+    t.deny("ada", command("assign", 1, offer("patch", "ada")));
+    t.lead(1, offer("next", "eve"));
+    let future = t.ok("eve", view.clone());
+    assert_eq!(future["tasks"]["next"]["assigned_to_me"], true);
+    assert_eq!(future["tasks"]["next"]["status"], "blocked");
+    assert_eq!(future["tasks"]["next"]["mine"], false);
+    assert_eq!(future["remaining"], 4);
+    t.deny("eve", take("next", 2));
+
+    t.lead(2, offer("patch", "eve"));
+    let first = t.ok("eve", inbox.clone());
+    assert_eq!(first["entries"].as_array().unwrap().len(), 2);
+    t.lead(3, offer("patch", "ada"));
+    assert_eq!(
+        t.ok("eve", inbox.clone())["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let current = t.ok("ada", inbox.clone());
+    assert_eq!(
+        current["entries"],
+        json!([{"from":"lee","revision":4,"action":offer("patch","ada")}])
+    );
+    assert_eq!(t.ok("bob", inbox.clone())["entries"], json!([]));
+    let other = t.ok("bob", view.clone());
+    assert_eq!(other["tasks"]["patch"]["assigned_to_me"], false);
+    assert!(!other.to_string().contains("ada"));
+    t.deny("eve", take("patch", 3));
+    t.deny("eve", take("patch", 4));
+    t.deny("bob", take("patch", 4));
+    let claim = t.ok("ada", take("patch", 4));
+    assert_eq!(claim, t.ok("ada", take("patch", 4)));
+    assert_eq!(t.ok("ada", inbox)["entries"], json!([]));
+    let claimed = t.ok("ada", view);
+    assert_eq!(claimed["remaining"], 3);
+    assert_eq!(claimed["tasks"]["patch"]["mine"], true);
+    assert!(claimed["tasks"]["patch"].get("assigned_to_me").is_none());
+}
