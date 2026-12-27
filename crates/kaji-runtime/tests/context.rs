@@ -62,6 +62,84 @@ async fn until(feed: &mut impl Feed<Committed>, done: impl Fn(&Change) -> bool) 
 }
 
 #[tokio::test]
+async fn completed_context_uses_the_preparation_budget_at_the_last_two_attempts() {
+    for requests in [7, 8] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir(dir.join("repo")).unwrap();
+        fs::write(dir.join("repo/report"), "nothing matches\n").unwrap();
+        let open = |target| {
+            let mut o = options(dir, target);
+            o.pause_after_tool = false;
+            o.profile = ModelProfile::Recorded(
+                (1..=requests)
+                    .map(|i| {
+                        let mut response = Response {
+                            text: String::new(),
+                            calls: vec![],
+                            usage: None,
+                            interrupted: false,
+                        };
+                        if i == requests {
+                            response.text = "No matches".into();
+                        } else {
+                            response.calls.push((
+                                format!("query-{i}"),
+                                "grep".into(),
+                                json!({"query":format!("query-{i}")}).to_string(),
+                            ));
+                        }
+                        response
+                    })
+                    .collect(),
+            );
+            o
+        };
+        let owner = Session::open(open(Target::New)).await.unwrap();
+        let id = owner.id();
+        let client = owner.handle();
+        let mut feed = client.subscribe(None);
+        client
+            .submit(
+                CommandId(1),
+                Command::Ask {
+                    text: "check".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+        let head = client.snapshot().await.unwrap();
+        owner.shutdown().await.unwrap();
+        let sent = head
+            .recent
+            .iter()
+            .rev()
+            .find_map(|event| match &event.change {
+                Change::Prepared { digest, .. } => Some(digest),
+                _ => None,
+            })
+            .unwrap();
+        let existing = || open(Target::Existing(id));
+        for context in [
+            Session::context_at(existing(), answer.cursor, 6912, None)
+                .await
+                .unwrap(),
+            Session::context(existing(), 6912, None).await.unwrap(),
+        ] {
+            assert_eq!(
+                *sent,
+                blake3::hash(&context.input).to_hex().to_string(),
+                "request {requests}"
+            );
+            let value: Value = serde_json::from_slice(&context.input).unwrap();
+            assert_eq!(value["tools"].as_array().unwrap().is_empty(), requests == 8);
+        }
+        assert_eq!(Session::inspect(dir.join("state"), id).await.unwrap(), head);
+    }
+}
+
+#[tokio::test]
 async fn a_fold_survives_restart_and_expands_only_with_fresh_authority() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
