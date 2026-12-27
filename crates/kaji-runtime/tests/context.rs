@@ -41,7 +41,7 @@ fn options(dir: &Path, target: Target) -> OpenOptions {
     }
 }
 
-async fn until(feed: &mut impl Feed<Committed>, done: impl Fn(&Change) -> bool) {
+async fn until(feed: &mut impl Feed<Committed>, done: impl Fn(&Change) -> bool) -> Committed {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let event = feed.next().await.unwrap().unwrap();
@@ -53,12 +53,90 @@ async fn until(feed: &mut impl Feed<Committed>, done: impl Fn(&Change) -> bool) 
                 "{event:?}"
             );
             if done(&event.change) {
-                break;
+                break event;
             }
         }
     })
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn completed_context_uses_the_preparation_budget_at_the_last_two_attempts() {
+    for requests in [7, 8] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir(dir.join("repo")).unwrap();
+        fs::write(dir.join("repo/report"), "nothing matches\n").unwrap();
+        let open = |target| {
+            let mut o = options(dir, target);
+            o.pause_after_tool = false;
+            o.profile = ModelProfile::Recorded(
+                (1..=requests)
+                    .map(|i| {
+                        let mut response = Response {
+                            text: String::new(),
+                            calls: vec![],
+                            usage: None,
+                            interrupted: false,
+                        };
+                        if i == requests {
+                            response.text = "No matches".into();
+                        } else {
+                            response.calls.push((
+                                format!("query-{i}"),
+                                "grep".into(),
+                                json!({"query":format!("query-{i}")}).to_string(),
+                            ));
+                        }
+                        response
+                    })
+                    .collect(),
+            );
+            o
+        };
+        let owner = Session::open(open(Target::New)).await.unwrap();
+        let id = owner.id();
+        let client = owner.handle();
+        let mut feed = client.subscribe(None);
+        client
+            .submit(
+                CommandId(1),
+                Command::Ask {
+                    text: "check".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+        let head = client.snapshot().await.unwrap();
+        owner.shutdown().await.unwrap();
+        let sent = head
+            .recent
+            .iter()
+            .rev()
+            .find_map(|event| match &event.change {
+                Change::Prepared { digest, .. } => Some(digest),
+                _ => None,
+            })
+            .unwrap();
+        let existing = || open(Target::Existing(id));
+        for context in [
+            Session::context_at(existing(), answer.cursor, 6912, None)
+                .await
+                .unwrap(),
+            Session::context(existing(), 6912, None).await.unwrap(),
+        ] {
+            assert_eq!(
+                *sent,
+                blake3::hash(&context.input).to_hex().to_string(),
+                "request {requests}"
+            );
+            let value: Value = serde_json::from_slice(&context.input).unwrap();
+            assert_eq!(value["tools"].as_array().unwrap().is_empty(), requests == 8);
+        }
+        assert_eq!(Session::inspect(dir.join("state"), id).await.unwrap(), head);
+    }
 }
 
 #[tokio::test]
@@ -115,7 +193,7 @@ async fn a_fold_survives_restart_and_expands_only_with_fresh_authority() {
         .submit(CommandId(4), Command::Resume { turn, expected })
         .await
         .unwrap();
-    until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+    let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
     let final_state = client.snapshot().await.unwrap();
     owner.shutdown().await.unwrap();
 
@@ -154,6 +232,10 @@ async fn a_fold_survives_restart_and_expands_only_with_fresh_authority() {
             blake3::hash(&view.input).to_hex().to_string()
         ))
     );
+    let selected = Session::context_at(existing(), answer.cursor, 6912, None)
+        .await
+        .unwrap();
+    assert!(selected == view);
     let replay = Session::context(existing(), 6912, None).await.unwrap();
     assert!(replay == view);
     // Under tighter framing pressure the link still identifies the same
@@ -306,4 +388,105 @@ async fn one_guest_exchange_preserves_all_joined_evidence_and_rechecks_hidden_re
         Session::context(open(target), 16000, Some(link)).await,
         Err(Error::Denied)
     ));
+}
+
+#[tokio::test]
+async fn selecting_the_answer_before_a_promotion_uses_only_its_original_evidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("repo")).unwrap();
+    let source = dir.join("repo/report");
+    fs::write(
+        &source,
+        format!("LOG {}\nsecond\nfinal\n", "x".repeat(4160)),
+    )
+    .unwrap();
+    let owner = Session::open(options(dir, Target::New)).await.unwrap();
+    let id = owner.id();
+    let existing = || options(dir, Target::Existing(id));
+    let client = owner.handle();
+    let mut feed = client.subscribe(None);
+    let turn = client
+        .submit(
+            CommandId(1),
+            Command::Ask {
+                text: "first question".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .turn
+        .unwrap();
+    until(&mut feed, |c| matches!(c, Change::ToolSettled { .. })).await;
+    client
+        .submit(
+            CommandId(2),
+            Command::FollowUp {
+                text: "LATER_SENTINEL".into(),
+            },
+        )
+        .await
+        .unwrap();
+    client
+        .submit(CommandId(3), Command::Stop { turn })
+        .await
+        .unwrap();
+    until(&mut feed, |c| matches!(c, Change::Stopped)).await;
+    let held = client.snapshot().await.unwrap();
+    owner.shutdown().await.unwrap();
+
+    let owner = Session::open(existing()).await.unwrap();
+    let client = owner.handle();
+    let mut feed = client.subscribe(Some(held.cursor));
+    client
+        .submit(
+            CommandId(4),
+            Command::Resume {
+                turn,
+                expected: held.revision,
+            },
+        )
+        .await
+        .unwrap();
+    let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+    let promoted = until(&mut feed, |c| matches!(c, Change::Promoted(_))).await;
+    assert_eq!(answer.revision, promoted.revision);
+    assert_ne!(answer.cursor, promoted.cursor);
+    let later = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+    let head = client.snapshot().await.unwrap();
+    owner.shutdown().await.unwrap();
+
+    let original = Session::context_at(existing(), answer.cursor.clone(), 6912, None)
+        .await
+        .unwrap();
+    let fold = original.fold.unwrap();
+    assert_eq!(fold.turn, turn);
+    let full = Session::context_at(existing(), answer.cursor.clone(), 32768, Some(fold.clone()))
+        .await
+        .unwrap();
+    let input = String::from_utf8(full.input).unwrap();
+    assert!(input.contains("first question"));
+    assert!(!input.contains("LATER_SENTINEL"));
+    let latest = Session::context(existing(), 32768, None).await.unwrap();
+    assert!(
+        String::from_utf8(latest.input)
+            .unwrap()
+            .contains("LATER_SENTINEL")
+    );
+    assert!(
+        Session::context_at(existing(), later.cursor, 32768, Some(fold))
+            .await
+            .is_err()
+    );
+    assert!(
+        Session::context_at(existing(), promoted.cursor, 6912, None)
+            .await
+            .is_err()
+    );
+    fs::write(source, "different").unwrap();
+    assert!(matches!(
+        Session::context_at(existing(), answer.cursor, 6912, None).await,
+        Err(Error::Denied)
+    ));
+    assert_eq!(Session::inspect(dir.join("state"), id).await.unwrap(), head);
 }

@@ -192,6 +192,24 @@ Only the private link in the saved record is used. Kaji rebuilds the
 input from the journal. It refuses missing or stale links, changed grants,
 changed evidence, insufficient space and reports larger than 1 MiB.
 
+### Revisit a completed answer
+
+Find the `cursor` on the desired `answer` record in the detailed
+[history](#page-through-a-session). Use that value for `--at` on both
+the initial request and any later `--expand`.
+
+```bash
+"$bin" session context "$id" --state-dir "$state" --profile scripted \
+  --mode direct --at "$answer_cursor" --json > "$private/earlier.json"
+```
+
+An answer and a queued follow-up can share a revision. Only the exact
+answer cursor selects its question, applied corrections and settled results.
+The next question stays out of the projection. A foreign cursor or a fold
+from a different turn fails. The command leaves the current head, charges
+and pending operations alone. In Rust use
+`Session::context_at(options(), answer.cursor, 6912, None)`.
+
 ## Inspect a folded model context from Rust
 
 Before each model call, Kaji keeps the current question, applied corrections
