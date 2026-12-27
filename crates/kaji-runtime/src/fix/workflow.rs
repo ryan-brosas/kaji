@@ -344,8 +344,11 @@ impl<'a> Writer<'a> {
                 && !report.truncated
                 && matches!(report.code, Some(1..=124))
                 && p.regression().is_none_or(|test| {
-                    report.stdout.contains(&test.expected_failure)
-                        || report.stderr.contains(&test.expected_failure)
+                    report
+                        .stdout
+                        .lines()
+                        .chain(report.stderr.lines())
+                        .any(|line| line == test.expected_failure)
                 })
         };
         let failed = match review.steps() {
@@ -675,6 +678,9 @@ pub struct Parent {
 pub fn fork(dir: &Path, expected: &str, child: &Path, patch: String) -> Result<Review> {
     let (_guard, review) = Writer::open(dir, expected)?;
     let p = review.proposal();
+    if p.regression().is_some() {
+        return Err(denied("pair a new fix with the original regression test"));
+    }
     if !matches!(
         review.steps.last(),
         Some(Step::Proposed { .. } | Step::Candidate { .. } | Step::Failed { .. } | Step::Accepted)
@@ -721,7 +727,7 @@ pub fn regression(
 ) -> Result<Review> {
     if expected_failure.trim().is_empty()
         || expected_failure.len() > 512
-        || expected_failure.contains('\0')
+        || expected_failure.contains(['\0', '\r', '\n'])
     {
         return Err(denied("expected a short failure message"));
     }
@@ -743,6 +749,9 @@ fn combine(
         let review = Review::show(dir)?;
         if review.digest != expected || parent.starts_with(dir.canonicalize()?) {
             return Err(denied("stale input or nested integration directory"));
+        }
+        if review.proposal().regression().is_some() {
+            return Err(denied("cannot drop an independent regression baseline"));
         }
         if failure.is_some() {
             review.check_pending(dir)?;
@@ -981,6 +990,47 @@ pub(super) mod tests {
                 serde_json::to_vec(&author::show(&dir).unwrap()).unwrap()
             );
             assert_eq!(fs::read(repo.join("file")).unwrap(), b"wrong\n");
+        }
+    }
+
+    #[test]
+    fn resume_rechecks_the_recorded_regression_diagnostic() {
+        let (tmp, repo) = fixture();
+        let left = tmp.path().join("fix");
+        let right = tmp.path().join("test");
+        let argv = ["/usr/bin/python3", "-B", "check.py"].map(String::from);
+        let patch = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-wrong\n+right\n";
+        let check = "--- /dev/null\n+++ b/check.py\n@@ -0,0 +1 @@\n+assert open('file').read().strip() == 'right', 'boundary'\n";
+        let a = propose(&repo, &left, patch.into(), argv.to_vec()).unwrap();
+        let b = propose(&repo, &right, check.into(), argv.to_vec()).unwrap();
+        for (name, reason, matches) in [
+            ("unexpected", "boundary", false),
+            ("matched", "AssertionError: boundary", true),
+        ] {
+            let dir = tmp.path().join(name);
+            regression((&left, &a.digest), (&right, &b.digest), &dir, reason).unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "fix::workflow::tests::interrupted_decision"])
+                .env("KAJI_FIX_TEST_DIR", &dir)
+                .env("KAJI_TEST_CUT", "after-4")
+                .output()
+                .unwrap();
+            let saved = Review::show(&dir).unwrap();
+            if matches!(saved.steps().last(), Some(Step::Failed { reason }) if reason == "sandbox unavailable")
+                && std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none()
+            {
+                return;
+            }
+            assert_eq!(out.status.code(), Some(71), "{saved:?} {out:?}");
+            assert_eq!(saved.revision, 4);
+            let resumed = decide(&dir, &saved.digest, Decision::Resume);
+            if matches {
+                assert_eq!(resumed.unwrap().revision, 7);
+            } else {
+                assert!(resumed.is_err());
+                assert_eq!(Review::show(&dir).unwrap().digest, saved.digest);
+                assert_eq!(fs::read(dir.join("tree/file")).unwrap(), b"wrong\n");
+            }
         }
     }
 

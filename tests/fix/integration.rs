@@ -126,7 +126,8 @@ fn an_independent_regression_must_fail_for_the_expected_reason_then_pass() {
         let review = Review::show(dir).unwrap();
         (review, checked.is_ok())
     };
-    let (failed, passed) = run(&f.root.with_file_name("bad"), "wrong error");
+    // A traceback may echo this string in the source. Require the diagnostic.
+    let (failed, passed) = run(&f.root.with_file_name("bad"), "expected right");
     assert!(!passed);
     if matches!(failed.steps().last(), Some(Step::Failed { reason }) if reason == "sandbox unavailable")
     {
@@ -145,6 +146,9 @@ fn an_independent_regression_must_fail_for_the_expected_reason_then_pass() {
     };
     assert!(report.success);
     assert!(verified.accepted_patch().is_err());
+    let fork = f.root.with_file_name("fork");
+    assert!(fix::fork(&combined, &verified.digest, &fork, OTHER.into()).is_err());
+    assert!(!fork.exists());
     let done = fix::decide(&combined, &verified.digest, Decision::Accept).unwrap();
     let patch = done.accepted_patch().unwrap();
     assert!(patch.contains("+right") && patch.contains("+++ b/regression.py"));
