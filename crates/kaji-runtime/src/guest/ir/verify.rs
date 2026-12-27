@@ -50,7 +50,7 @@ impl Slots {
                     self.require(r)?;
                 }
             }
-            Copy(d, r) | Line(d, r) | IsEmpty(d, r) => {
+            Copy(d, r) | Line(d, r) | IsEmpty(d, r) | Measure { dst: d, src: r, .. } => {
                 self.require(r)?;
                 self.put(d)?;
             }

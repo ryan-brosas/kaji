@@ -81,6 +81,7 @@ pub(crate) enum Op {
     Require(Vec<Reg>),
     Line(Reg, Reg),
     IsEmpty(Reg, Reg),
+    Measure { dst: Reg, src: Reg, empty: bool },
     Drop(Reg),
     Array(Reg, Vec<Reg>),
     Pair(Reg, Reg, Reg),
@@ -129,6 +130,7 @@ pub(super) enum Profile {
     ClosuresV1,
     ExactV1,
     InputsV1,
+    LengthsV1,
 }
 
 impl Profile {
@@ -149,7 +151,7 @@ impl Profile {
     }
 
     fn exact(self) -> bool {
-        matches!(self, Self::ExactV1 | Self::InputsV1)
+        matches!(self, Self::ExactV1 | Self::InputsV1 | Self::LengthsV1)
     }
 }
 
@@ -203,6 +205,7 @@ impl Image {
             Profile::ClosuresV1 => "kaji-rust/1 closures-v1 compiler 5 image 5",
             Profile::ExactV1 => "kaji-rust/1 exact-v1 compiler 6 image 6",
             Profile::InputsV1 => "kaji-rust/1 inputs-v1 compiler 7 image 7",
+            Profile::LengthsV1 => "kaji-rust/1 lengths-v1 compiler 8 image 8",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -228,7 +231,11 @@ impl Image {
         let n = self.must_handle.len();
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
-            && (self.profile == Profile::InputsV1) != self.payloads.is_empty()
+            && match self.profile {
+                Profile::LengthsV1 => self.code.iter().any(|op| matches!(op, Op::Measure { .. })),
+                Profile::InputsV1 => !self.payloads.is_empty(),
+                _ => self.payloads.is_empty(),
+            }
             && super::valid_payloads(&self.payloads)
             && (1..=1024).contains(&n)
             && (1..=4096).contains(&self.code.len())
@@ -297,6 +304,7 @@ impl Op {
                 profile.shared() && (1..=16).contains(&regs.len()) && regs.iter().all(|&r| r < n)
             }
             Line(d, r) | IsEmpty(d, r) => profile.shared() && d < n && r < n,
+            Measure { dst, src, .. } => profile == Profile::LengthsV1 && dst < n && src < n,
             Array(d, ref regs) => {
                 d < n && (1..=32).contains(&regs.len()) && regs.iter().all(|&r| r < n)
             }
@@ -545,6 +553,25 @@ mod tests {
                 && let Request::File(path) = &mut requests[0]
             {
                 *path = "dem*".into();
+            }
+        }
+        invalid.digest = invalid.checksum().unwrap();
+        assert!(!invalid.verify());
+    }
+
+    #[test]
+    fn sequence_lengths_require_their_own_reader_even_with_a_matching_digest() {
+        let image = crate::guest::check::compile("{ let xs=[1,2]; Ok(xs.len()) }").unwrap();
+        assert_eq!(image.profile, Profile::LengthsV1);
+        assert!(image.verify());
+        let mut old = image.clone();
+        old.profile = Profile::ExactV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+        let mut invalid = image;
+        for op in &mut invalid.code {
+            if let Op::Measure { src, .. } = op {
+                *src = invalid.must_handle.len();
             }
         }
         invalid.digest = invalid.checksum().unwrap();

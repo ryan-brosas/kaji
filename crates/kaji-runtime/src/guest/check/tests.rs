@@ -737,3 +737,36 @@ fn terminal_errors_can_propagate_with_a_second_join_pending() {
         assert!(compile(&source).unwrap().verify());
     }
 }
+
+#[test]
+fn sequence_lengths_preserve_ownership_and_positive_read_bounds() {
+    for (source, code) in [
+        (r#"{ let xs=[1,2]; let moved=xs; Ok(xs.len()) }"#, "T004"),
+        (
+            r#"{ let mut out=kaji.collector(1)?; out.push(1)?; for x in out {} Ok(out.is_empty()) }"#,
+            "T004",
+        ),
+        ("{ let x=true; Ok(x.len()) }", "T002"),
+        ("{ let x=[1,2]; Ok(x.len(1)) }", "A001"),
+        (
+            r#"{ let x=kaji.join2(kaji.grep("x"),kaji.grep("y")).await?; Ok(x.len()) }"#,
+            "T003",
+        ),
+        (
+            r#"{ let xs=[1,2]; let h=kaji.grep("x").await?; Ok(kaji.read(h,xs.len()).await?) }"#,
+            "T002",
+        ),
+        (
+            r#"{ fn size(s:&String)->u64 { s.len() } let x="";
+            let f=kaji.file("a").await?; Ok(kaji.read_at(f,size(&x),1).await?) }"#,
+            "T002",
+        ),
+        (
+            r#"{ let s=""; let n=if true {1} else {s.len()};
+            let f=kaji.file("a").await?; Ok(kaji.read_at(f,1,n).await?) }"#,
+            "T002",
+        ),
+    ] {
+        assert_eq!(compile(source).unwrap_err().code, code, "{source}");
+    }
+}

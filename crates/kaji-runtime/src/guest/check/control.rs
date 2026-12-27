@@ -442,7 +442,7 @@ impl Builder<'_> {
                     (Lit::Str(v), Ty::Text { .. }) if v.suffix().is_empty() => {
                         Literal::Text(v.value())
                     }
-                    (Lit::Int(v), Ty::Int(_)) if v.suffix().is_empty() => {
+                    (Lit::Int(v), Ty::Int(_) | Ty::Length) if v.suffix().is_empty() => {
                         let n = v.base10_parse().map_err(|_| self.err("T008"))?;
                         if !(1..=65535).contains(&n) {
                             return Err(self.err("T008"));

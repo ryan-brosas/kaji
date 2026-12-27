@@ -838,3 +838,54 @@ fn helpers_fill_unknown_arguments_and_nested_moves_preserve_siblings() {
         }
     }
 }
+
+#[test]
+fn sequence_lengths_survive_receipt_recovery_and_further_pushes() {
+    let image = compile(
+        r#"{
+        let mut out = kaji.collector(3)?;
+        let empty = out.is_empty();
+        let before = out.len();
+        out.push(1)?;
+        let first = out.len();
+        kaji.grep("x").await?;
+        out.push(2)?;
+        let stats = ((empty, before), (first, out.len()));
+        Ok((stats, out))
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(image.cost.pushes, 2);
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    assert_eq!(waiting(&mut vm, &image).len(), 1);
+    vm = restore(&vm, &image);
+    vm.settle(0, Ok(page("hit", None))).unwrap();
+    vm = restore(&vm, &image);
+    let complete = Step::Complete(Ok(json!([[[true, 0], [1, 2]], [1, 2]])));
+    assert_eq!(vm.run(&image).unwrap(), complete);
+    assert_eq!(restore(&vm, &image).run(&image).unwrap(), complete);
+    assert_eq!(vm.charged(), 1);
+}
+
+#[test]
+fn sequence_lengths_count_utf8_bytes_and_items_without_consuming_them() {
+    let image = crate::guest::check::compile_with_payloads(
+        r#"{
+        struct Query { text: String }
+        fn count<T>(xs:&[T])->u64 { xs.len() }
+        let query = Query { text: kaji.payload("needle") };
+        let bytes = query.text.len();
+        let names = [query.text, "x"];
+        let count = count(&names);
+        let two = match names.len() { 2 => true, _ => false };
+        Ok(((bytes, count), (two, names)))
+    }"#,
+        [("needle".into(), "三é".into())].into(),
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Ok(json!([[5, 2], [true, ["三é", "x"]]])))
+    );
+}

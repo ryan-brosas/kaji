@@ -179,6 +179,24 @@ Closure code and references never enter a frame. Programs with callbacks
 require a ClosuresV1 reader. Earlier image formats and fingerprints are
 unchanged.
 
+## LengthsV1
+
+Use `.len()` or `.is_empty()` on a local string, list, array or collector.
+The receiver stays available. A string length counts UTF-8 bytes. A
+collection length counts items currently present, including after a
+[resume](../../crates/kaji-runtime/src/guest/vm/tests.rs). A direct record
+field and a shared helper input support the same reads.
+
+A length is a copyable `u64` and can be zero. Use `.is_empty()` for the
+zero case. A length cannot stand in for a positive `read_at` line or a
+bounded read count, even through a helper or branch. Counting pending
+results still leaves each one to handle. The [CLI example](../releases/program.md#count-matches)
+checks zero, one and two matches with the same two lookups.
+
+The new instruction requires a LengthsV1 reader. Existing shared
+`is_empty()` calls keep their original instruction. The image can include
+pinned string payloads, and each measurement costs one instruction.
+
 ## What the agent sees
 
 Expose `fabric_exec` with one source string. Bind the language, source size, feature manifest, descriptors, evidence scope and remaining budget in the host. The model may request narrower limits. Reject unknown options and profiles. Never retry source as TypeScript, shell, Cargo input or a more permissive Rust dialect.
