@@ -101,6 +101,10 @@ keeps its staged, unstaged and untracked changes.
   A late invoice over the shared limit blocks a new dispatch after restart.
   A previously claimed worker can still export. The [supervisor report](../releases/leases.md#establish-a-budget)
   retains the first inventory conflict alongside the original allocation.
+- The [saved program comparison](guest-release-a.md#saved-program-evidence)
+  ties two planning examples to scoped production reads in both CLI builds.
+  An edited program with identical operations and budgets fails a pinned
+  image check before workspace access.
 - An independent Python MCP client exercised prompt and tool removal and
   republication over stdio. [Import tests](../../tests/import.rs) replay
   the Kaji wire format and reject a changed descriptor or conflicting

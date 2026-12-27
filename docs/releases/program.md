@@ -36,6 +36,29 @@ The example returns the line from `lib.rs`. Run it with only
 `--file other.rs` and the search returns `missing_hit`. Granting a
 program file as input to the CLI does not add it to the search.
 
+## Require a reviewed program
+
+`check` also reports the required image reader in `profile`, the sorted
+set of guest request names in `operations` and a 64-character `image` ID.
+For the example above the profile is `ReleaseA` and the operations are
+`grep` and `read`. The compiler includes calls from conditional paths.
+A loop can invoke the same operation several times. Use `bounds.calls`
+for its maximum work.
+
+Keep the ID from the reviewed check output. To run those exact instructions,
+pass it before the first grant.
+
+```sh
+kaji program run review.kaji --expect-image "$reviewed_id" --file lib.rs
+```
+
+Kaji compiles and verifies the program again. A different source, catalog
+or compiled image fails with `image_mismatch` before the workspace opens.
+The ID grants no permissions and does not pin file contents. The granted
+files are read in their current state. In Rust use
+`program::requirements(source)` and
+`program::run_checked(root, files, source, &reviewed.image)`.
+
 ## Count matches
 
 Save this as `count.kaji` and run `kaji program run count.kaji --file lib.rs`

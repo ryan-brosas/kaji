@@ -8,14 +8,15 @@ use std::{
 };
 
 const USAGE: &str = "Usage: kaji program check FILE
-       kaji program run FILE --file RELATIVE [--file RELATIVE ...]
+       kaji program run FILE [--expect-image ID] --file RELATIVE [--file RELATIVE ...]
 
 Check a kaji-rust/1 block or run it offline with up to 32 file grants.
+Use the image ID from check to require the same compiled program.
 Grants are relative to the working directory. Output is JSON.";
 
 enum Command {
     Check,
-    Run(Vec<String>),
+    Run(Vec<String>, Option<String>),
 }
 
 pub(super) fn files(rest: &[OsString]) -> Option<Vec<String>> {
@@ -37,7 +38,23 @@ fn parse(args: &[OsString]) -> Option<(&Path, Command)> {
     };
     let command = match verb.to_str()? {
         "check" if rest.is_empty() => Command::Check,
-        "run" => Command::Run(files(rest)?),
+        "run" => {
+            let (expected, rest) = match rest {
+                [flag, value, rest @ ..] if flag == "--expect-image" => {
+                    let id = value.to_str()?;
+                    if id.len() != 64
+                        || !id
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    {
+                        return None;
+                    }
+                    (Some(id.to_owned()), rest)
+                }
+                _ => (None, rest),
+            };
+            Command::Run(files(rest)?, expected)
+        }
         _ => return None,
     };
     Some((Path::new(path), command))
@@ -49,12 +66,17 @@ fn execute(path: &Path, command: Command) -> Result<ExitCode, Box<dyn std::error
     #[cfg(not(target_os = "linux"))]
     let source = super::read(path, 8192)?;
     let (output, success) = match command {
-        Command::Check => (
-            json!({"v": 1, "language": "kaji-rust/1", "bounds": program::check(&source)?}),
-            true,
-        ),
-        Command::Run(files) => {
-            let report = program::run(Path::new("."), files, &source)?;
+        Command::Check => {
+            let mut output = serde_json::to_value(program::requirements(&source)?)?;
+            output["v"] = json!(1);
+            output["language"] = json!("kaji-rust/1");
+            (output, true)
+        }
+        Command::Run(files, expected) => {
+            let report = match expected {
+                Some(id) => program::run_checked(Path::new("."), files, &source, &id)?,
+                None => program::run(Path::new("."), files, &source)?,
+            };
             let success = report.result.is_ok();
             let output = json!({
                 "v": 1,
