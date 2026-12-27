@@ -1,6 +1,6 @@
 # Storage, persistence and synchronization
 
-[Planning index](README.md) · [Session continuity](continuity.md) · [Hub](hub.md) · [Replay](observability.md) · [Crash fixture](examples/storage_test.py) · [Daemon protocol](daemon.md) · [Core harness](harness.md)
+[Planning index](README.md) · [Session continuity](continuity.md) · [Hub](hub.md) · [Replay](observability.md) · [Crash fixture](examples/storage_test.py) · [Daemon protocol](daemon.md) · [Core harness](harness.md) · [Unified guest VM](unified-vm.md)
 
 **One project has one authoritative writer. A session can have many readers and move between workers.** Start with SQLite on durable local storage and an adjacent immutable artifact store. A paired phone follows a filtered feed. A VPS can run an actor without owning the project database. A disposable machine can disappear after its results have been verified elsewhere.
 

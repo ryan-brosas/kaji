@@ -23,6 +23,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | Which Rust blocks can agents write, and how do async calls resume? | [The syn interpreter](syn-interpreter.md) |
 | How does syn lower to typed IR, verified bytecode and resumable execution? | [Rust bytecode](rust-bytecode.md) |
 | How do loop back edges preserve ownership and resume partially completed joins? | [Loop bytecode](loop-bytecode.md) |
+| How do the compiler and loop VM share one typed IR and recover from SQLite? | [Unified guest VM](unified-vm.md) |
 | How do loops, matching, collections, errors and parallel reads work together? | [kaji-rust/1 language](kaji-rust-1.md) |
 | How do we port the full Fabric code-mode pipeline to Rust? | [Rust port](rust-code-mode.md) |
 | Which Rust crates implement parsing, checking, compilation and execution? | [Guest compiler and runtime](guest-compiler.md) |
@@ -62,6 +63,7 @@ The guest language, first live provider and first remote deployment still need v
 - [Async interpreter tests](syn-interpreter.md#run-the-tests) compare checked Rust blocks with the SDK and restore pending tool calls.
 - [Bytecode tests](rust-bytecode.md#run-the-experiment) check branch ownership, instruction verification, suspension and the published trace.
 - [Loop VM tests](loop-bytecode.md#run-the-experiment) restore partial joins in a fresh process and check both completion orders.
+- [Unified VM crash matrix](unified-vm.md#run-the-crash-matrix) interrupts SQLite transitions before and after commit.
 - [Collection and join tests](kaji-rust-1.md#run-the-experiment) check bounded loops and ordered results under reversed completion.
 - [Rust guest compiler](guest-compiler.md#run-the-rust-example) parses and executes a checked read with Oxc and a Rust interpreter.
 - [Core tool tests](core-tools.md#run-the-example) run six Rust operations through fixed QuickJS programs and direct calls on Linux with Bash.

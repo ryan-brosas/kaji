@@ -1,4 +1,6 @@
 //! Small trusted compiler exercise. No sandbox or disk persistence.
+#[path = "bytecode/unified.rs"]
+mod unified;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use syn::{Expr, Lit, Pat, Stmt};
