@@ -181,8 +181,8 @@ Treat all tool output as untrusted.
 By default the CLI grants `src/main.rs` and `tests/cli.rs` under the working
 directory. To replace the defaults, repeat `--file RELATIVE` on `ask` and
 supply the same 1–32 exact files in the same order on `resume`. A changed grant set cannot
-advance a held session. Zro guest mode starts with a single bounded Rust
-listing, so grant only 1–8 files ending in `.rs` on that route. Scripted
+advance a held session. Each guest `find` accepts up to eight matches.
+Use narrower globs or exact files for larger grants. Scripted
 questions still expect their fixture contents. The state-only `session show`
 command displays recorded history without new file access.
 
@@ -229,9 +229,10 @@ managed `http://proxy:8080` endpoint. Use only a trusted proxy. Credentials,
 paths, queries and fragments are rejected. TLS hostname and certificate
 verification stay enabled.
 
-The Zro v2 session binding includes the selected tunnel. Resume with the
-same binary, profile, account, proxy, budget and mode. Keep the v1 inspector
-for older held sessions. Never recreate an unsettled request. Viewing history
+The inspection binding includes the program contract and the selected
+tunnel. Resume with the same binary, profile, account, proxy, budget and
+mode. Keep the original inspector for held sessions created before the
+program contract changed. Never recreate an unsettled request. Viewing history
 requires no key.
 
 Supply the selected profile as a JSON object in the corresponding host
@@ -266,19 +267,19 @@ reported usage is missing or lower.
 
 On this route, a file listing can include a partial Rust outline for up to
 eight already granted files of at most 16 KiB each. This discloses selected
-function names and line ranges, process invocation hints and wildcard
-branch locations. The hints are heuristic. Comments and string literals do
+top-level function names, line ranges and match fallback locations. The hints are heuristic. Comments and string literals do
 not supply function names. Inspect only files approved for this disclosure.
 
-For a named selection, the model chooses a block and optionally an excerpt
-length. Direct mode resolves the selection to the issued file handle and
-line range. Guest mode compiles a checked grep and read program. Two
-distinct selections can use a joined pair of reads. Repeating a name
-within that pair reads it once. Unlisted symbols may require a literal
-search. The runtime preserves the original provider arguments for the next
-turn and validates the concrete calls before dispatch. The answer request
-includes the exact excerpts and original question, with no further tools.
-Verify the citations against the source before relying on the answer.
+The model can search directly or use a listing for navigation. In direct
+mode it reads by issued handle. In guest mode it submits a complete
+[checked Rust program](program.md) to `fabric_exec`. Kaji preserves the
+submitted source. A block name or an extra `join` argument cannot substitute
+for a program. For a known file and line, use `kaji.file` and `kaji.read_at`.
+An unscoped literal search can match text in comments and strings.
+
+The model can request more evidence after reading a page. The session
+bounds all requests and child calls. Verify the citations against the
+source before relying on the answer.
 
 This example for `KAJI_ZRO_PROFILE` deliberately blocks sending. Replace the
 account alias and example limits with verified values. Set the approval

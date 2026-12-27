@@ -4,32 +4,11 @@ use crate::actions::Inspector;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use serde_json::{Value, json};
 
-// Reserve space for the Zro system prompt, tool descriptions and wire fields.
-pub(crate) const PROJECTION_LIMIT: usize = 5400;
+// Leave room for provider framing while retaining whole tool exchanges.
+pub(crate) const PROJECTION_LIMIT: usize = 6400;
 
-// Detect calls to a local launcher in shallow expressions (including
-// assertion arguments) without rendering literals or recursing arbitrarily.
-fn invokes(tokens: TokenStream, launchers: &[String], depth: u8) -> bool {
-    let mut iter = tokens.into_iter().peekable();
-    while let Some(token) = iter.next() {
-        match token {
-            TokenTree::Ident(id)
-                if launchers.iter().any(|name| id == name.as_str())
-                    && matches!(iter.peek(),Some(TokenTree::Group(g)) if g.delimiter()==Delimiter::Parenthesis) =>
-            {
-                return true;
-            }
-            TokenTree::Group(g) if depth > 0 && invokes(g.stream(), launchers, depth - 1) => {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-// Keep only requested functions and short CLI navigation points. Other
-// symbols are discoverable through ordinary searches. Hints never cite code.
+// Show top-level functions and match fallback positions without including
+// bodies, comments or literal values. The caller must still read the file.
 fn hints(source: &str, prompt: &str) -> Vec<Value> {
     let Ok(tokens) = source.parse::<TokenStream>() else {
         return Vec::new();
@@ -40,10 +19,9 @@ fn hints(source: &str, prompt: &str) -> Vec<Value> {
         .collect::<std::collections::BTreeSet<_>>();
     let mut out = Vec::new();
     let mut add = |name: &str, query: &str, line: usize, end: usize, kind: &str| {
-        if out.len() >= 16
-            || !lines
-                .get(line.saturating_sub(1))
-                .is_some_and(|s| s.contains(query))
+        if !lines
+            .get(line.saturating_sub(1))
+            .is_some_and(|s| s.contains(query))
         {
             return;
         }
@@ -54,7 +32,6 @@ fn hints(source: &str, prompt: &str) -> Vec<Value> {
         }
         out.push(hint);
     };
-    let mut launchers = Vec::new();
     let mut tokens = tokens.into_iter();
     while let Some(t) = tokens.next() {
         if !matches!(&t, TokenTree::Ident(i) if i=="fn") {
@@ -71,29 +48,13 @@ fn hints(source: &str, prompt: &str) -> Vec<Value> {
         };
         let name = name.to_string();
         if name.len() <= 64 && name.is_ascii() {
-            let body_tokens: Vec<_> = body.stream().into_iter().collect();
-            let launches = body_tokens.windows(5).any(|w| matches!(w,
-                [TokenTree::Ident(c), TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Ident(n), TokenTree::Group(g)]
-                if c=="Command" && a.as_char()==':' && b.as_char()==':' && n=="new" && g.delimiter()==Delimiter::Parenthesis));
-            let process = invokes(body.stream(), &launchers, 4);
-            if launches {
-                launchers.push(name.clone());
-            }
-            let line = t.span().start().line;
-            let end = body.span_close().end().line;
-            if requested.contains(name.as_str()) || (process && end - line < 8) {
-                add(
-                    &name,
-                    &format!("fn {name}("),
-                    line,
-                    end,
-                    if process {
-                        "process invocation"
-                    } else {
-                        "function"
-                    },
-                );
-            }
+            add(
+                &name,
+                "fn",
+                t.span().start().line,
+                body.span_close().end().line,
+                "function",
+            );
         }
         for token in body.stream() {
             let TokenTree::Group(block) = token else {
@@ -116,15 +77,19 @@ fn hints(source: &str, prompt: &str) -> Vec<Value> {
                     && branch.delimiter() == Delimiter::Brace
                 {
                     add(
-                        "wildcard_arm",
+                        &name,
                         "_ => {",
                         i.span().start().line,
                         branch.span_close().end().line,
-                        "catch-all match arm for unmatched input",
+                        "match fallback",
                     );
                 }
             }
         }
+    }
+    if out.len() > 16 {
+        out.sort_by_key(|entry| !requested.contains(entry["block"].as_str().unwrap_or_default()));
+        out.truncate(16);
     }
     out
 }
@@ -203,14 +168,14 @@ fn use_helper() { assert!(launch()); }
 fn unrelated() { let x = "launch()"; }"#,
             "",
         );
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0]["kind"], "process invocation");
-        assert_eq!(blocks[0]["block"], "use_helper");
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1]["kind"], "function");
+        assert_eq!(blocks[1]["block"], "use_helper");
         assert!(!json!(blocks).to_string().contains("sensitive"));
     }
 
     #[test]
-    fn only_real_symbols_within_a_page_or_named_are_included() {
+    fn only_real_symbols_and_positions_are_included() {
         let source = r##"/*
 fn hidden_comment() {
 */
@@ -236,14 +201,14 @@ fn longer() {
 }
 "##;
         let direct = hints(source, "Which block in start?");
-        assert_eq!(direct.len(), 2);
+        assert_eq!(direct.len(), 3);
         assert_eq!(
             direct[0],
             json!({"block":"start","line":7,"count":7,"kind":"function"})
         );
         assert_eq!(
             direct[1],
-            json!({"block":"wildcard_arm","line":9,"count":3,"kind":"catch-all match arm for unmatched input"})
+            json!({"block":"start","line":9,"count":3,"kind":"match fallback"})
         );
         let guest = hints(source, "Show start and longer()");
         assert_eq!(guest.len(), 3);
@@ -287,10 +252,12 @@ fn longer() {
 
 #[cfg(test)]
 #[test]
-fn cli_process_hints_cover_the_launcher_calls() {
-    let source = include_str!("../../../../tests/fixtures/inspect/repo/tests/cli.rs");
-    let blocks = hints(source, "Which test checks invalid input?");
-    assert!(blocks.iter().any(|b| b["line"] == 28), "{blocks:?}");
-    assert!(blocks.iter().any(|b| b["line"] == 40), "{blocks:?}");
-    assert!(!blocks.iter().any(|b| b["line"] == 47));
+fn requested_symbols_take_priority_within_the_outline_limit() {
+    let source = (0..20)
+        .map(|i| format!("fn step{i}() {{}}\n"))
+        .collect::<String>();
+    let blocks = hints(&source, "What does step19 do?");
+    assert_eq!(blocks.len(), 16);
+    assert_eq!(blocks[0]["block"], "step19");
+    assert_eq!(blocks[0]["line"], 20);
 }

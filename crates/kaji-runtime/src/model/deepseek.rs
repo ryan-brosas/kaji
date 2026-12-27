@@ -65,7 +65,9 @@ pub(crate) enum Route {
 
 impl Route {
     pub(crate) fn bind(self, options: DeepSeekOptions) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
-        let (binding, model) = self.connect(options)?;
+        let (mut binding, model) = self.connect(options)?;
+        // Pin the inspection contract separately from tool-free author drafts.
+        binding.extend_from_slice(b"\0programs-v1");
         Ok((binding, Arc::new(model)))
     }
 
@@ -260,9 +262,6 @@ impl DeepSeek {
         match self.route {
             Route::Native => wire["thinking"] = json!({"type":"disabled"}),
             Route::Zro => {
-                if wire.get("tools").is_some() {
-                    zro::guide(&mut wire, self.options.guest)?;
-                }
                 wire["temperature"] = json!(0);
                 wire["reasoning_effort"] = json!("none");
                 wire["stream_options"] = json!({"include_usage":true});
@@ -286,13 +285,9 @@ impl DeepSeek {
         }
         let mut request = request;
         let body = std::mem::take(&mut request.input);
-        let blocks = if self.route == Route::Zro {
-            zro::Blocks::from_wire(
-                &serde_json::from_slice(&body).map_err(|_| "invalid_projection")?,
-            )
-        } else {
-            zro::Blocks::default()
-        };
+        let tools =
+            serde_json::from_slice::<Value>(&body).map_err(|_| "invalid_projection")?["tools"]
+                .is_array();
         let key = credential()
             .filter(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()))
             .ok_or("missing_credential")?;
@@ -328,7 +323,7 @@ impl DeepSeek {
         };
         let usage = decoder.usage();
         received
-            .and_then(|()| self.finish(decoder, &blocks))
+            .and_then(|()| self.finish(decoder, tools))
             .map_err(|code| Failure { code, usage })
     }
 
@@ -383,15 +378,11 @@ impl DeepSeek {
         Ok(())
     }
 
-    fn finish(
-        &self,
-        decoder: sse::Decoder,
-        blocks: &zro::Blocks,
-    ) -> Result<Terminal, &'static str> {
+    fn finish(&self, decoder: sse::Decoder, tools: bool) -> Result<Terminal, &'static str> {
         let over_budget = decoder.exceeds_cost(self.options.request_bound_microusd);
         let cache = decoder.cache_split();
-        let mut terminal = decoder.finish(|name, args| {
-            self.options.guest == (name == "fabric_exec") && blocks.permits(name, args)
+        let terminal = decoder.finish(|name, args| {
+            tools && self.options.guest == (name == "fabric_exec") && actions::valid(name, args)
         })?;
         // Only a complete stream can settle a reservation, even over budget.
         if over_budget {
@@ -408,7 +399,6 @@ impl DeepSeek {
                 return Err("inconsistent_usage");
             }
         }
-        blocks.expand(&mut terminal)?;
         Ok(terminal)
     }
 }

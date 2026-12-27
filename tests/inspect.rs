@@ -786,29 +786,43 @@ fn explicit_files_replace_default_grants_before_opening_a_session() {
 }
 
 #[test]
-fn zro_guest_listing_must_fit_before_profile_or_credential_access() {
+fn zro_guest_accepts_non_rust_and_larger_grant_sets_before_credential_access() {
     let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
     for names in [
         vec!["file.txt".to_owned()],
         (0..9).map(|i| format!("{i}.rs")).collect(),
     ] {
+        let state = dir.path().join(format!("state-{}", names.len()));
+        let profile = serde_json::json!({"revision":"deepseek-v4.1-flash-1214","account":"test",
+            "max_cost_microusd":32000,"request_bound_microusd":4000,"guest":true,
+            "approved_non_thinking_tools":true});
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
-        cmd.env_clear().current_dir(dir.path()).args([
-            "ask",
-            QUESTION,
-            "--mode",
-            "guest",
-            "--profile",
-            "zro",
-            "--state-dir",
-            "state",
-        ]);
+        cmd.env_clear()
+            .env("KAJI_ZRO_PROFILE", profile.to_string())
+            .current_dir(&root)
+            .args([
+                "ask",
+                QUESTION,
+                "--json",
+                "--mode",
+                "guest",
+                "--profile",
+                "zro",
+                "--state-dir",
+            ])
+            .arg(&state);
         for name in names {
+            fs::write(root.join(&name), "content").unwrap();
             cmd.args(["--file", &name]);
         }
         let out = cmd.output().unwrap();
         assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("1–8 Rust"));
-        assert!(!dir.path().join("state").exists());
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("missing_credential"),
+            "{out:?}"
+        );
+        assert!(state.is_dir());
     }
 }

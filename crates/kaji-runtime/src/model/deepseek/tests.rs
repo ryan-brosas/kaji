@@ -564,16 +564,25 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
             assert_eq!(block["block"], "remote_only");
             assert_eq!(block["count"], 1);
             let (name, args) = if guest {
-                ("fabric_exec", json!({"source":"remote_only"}))
+                let schema = &wire["tools"][0]["function"]["parameters"]["properties"];
+                assert_eq!(schema["source"]["type"], "string");
+                assert!(schema["source"].get("enum").is_none());
+                assert!(schema.get("join").is_none());
+                let source = r#"{ let m = kaji.file("tests/cli.rs").await?; Ok(kaji.read_at(m,1,1).await?) }"#;
+                ("fabric_exec", json!({"source":source}))
             } else {
-                ("read", json!({"block":"remote_only"}))
+                (
+                    "read",
+                    json!({"handle":file["handle"],"line":block["line"],"count":1}),
+                )
             };
             let function = json!({"name":name,"arguments":args.to_string()});
             let read = json!({"index":0,"type":"function","id":"page-call","function":function});
             zro_reply(socket, "two", json!({"tool_calls":[read]}), "tool_calls");
             let (socket, final_body) = read_post(&second);
             let last: Value = serde_json::from_str(&final_body).unwrap();
-            assert!(last.get("tools").is_none());
+            // Reading a page does not force an answer. The model may still need more evidence.
+            assert_eq!(last["tools"], wire["tools"]);
             assert_eq!(last["messages"][4]["tool_calls"][0]["function"], function);
             assert_eq!(last["messages"][5]["tool_call_id"], "page-call");
             assert!(
@@ -642,70 +651,24 @@ fn zro_connect_proxy_is_explicit_and_credential_free() {
     }
 }
 
+#[cfg(feature = "guest")]
 #[test]
-fn zro_named_reads_keep_wire_arguments_and_reject_unoffered_choices() {
-    let file = json!({"handle":"r1","rust_outline":[
-        {"block":"load","line":9,"count":3},
-        {"block":"save","line":19,"count":5},
-        {"block":"duplicate","line":29,"count":1},
-        {"block":"duplicate","line":39,"count":1}
-    ]});
-    let wire = json!({"tools":[],"messages":[{"role":"tool","content":json!({"items":[file]}).to_string()}]});
-    let blocks = zro::Blocks::from_wire(&wire);
-    let select = |name: &str, args: Value| {
-        let text = args.to_string();
-        let mut terminal = Terminal {
-            text: String::new(),
-            usage: Some((120, 42)),
-            calls: vec![crate::model::stream::Call {
-                #[cfg(feature = "guest")]
-                image: None,
-                name: name.into(),
-                wire_id: "wire-1".into(),
-                arguments: text.clone(),
-                wire_arguments: None,
-            }],
-        };
-        blocks.expand(&mut terminal)?;
-        let call = terminal.calls.remove(0);
-        assert_eq!(call.wire_arguments, Some(text));
-        assert_eq!(call.wire_id, "wire-1");
-        Ok::<_, &'static str>(call.arguments)
-    };
-    let raw = select("read", json!({"block":"load"})).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&raw).unwrap(),
-        json!({"handle":"r1","line":9,"count":3})
-    );
-    for bad in [
-        json!({"block":"missing"}),
-        json!({"block":"duplicate"}),
-        json!({"block":"load","handle":"r2"}),
-        json!({"block":"save","lines":9}),
+fn zro_preserves_the_same_program_contract_across_questions() {
+    let (mut model, _listener) = local(Route::Zro);
+    model.options.guest = true;
+    for question in [
+        "Which test checks invalid input?",
+        "Explain the shipping zones in policy.toml",
     ] {
-        assert_eq!(select("read", bad), Err("invalid_call"));
+        let input = crate::context::guest_request(question, &[], 6912).unwrap();
+        let projected: Value = serde_json::from_slice(&input).unwrap();
+        let wire: Value = serde_json::from_slice(&model.prepare(1, input).unwrap()).unwrap();
+        assert_eq!(wire["tools"], projected["tools"]);
+        assert_eq!(wire["messages"], projected["messages"]);
+        let preset = json!({"source":"a","join":"b"}).to_string();
+        assert!(!actions::valid("fabric_exec", &preset));
+        assert!(crate::guest::validate(r#"{"source":"remote_only"}"#).is_err());
     }
-    #[cfg(feature = "guest")]
-    {
-        let args = select(
-            "fabric_exec",
-            json!({"source":"load","join":"save","lines":2}),
-        )
-        .unwrap();
-        let image = crate::guest::validate(&args).unwrap();
-        assert_eq!(image.cost.children, 4);
-        assert_eq!(image.cost.parallel, 2);
-        let repeated = select("fabric_exec", json!({"source":"load","join":"load"})).unwrap();
-        assert_eq!(crate::guest::validate(&repeated).unwrap().cost.children, 2);
-        for bad in [
-            json!({"source":"load","join":"absent"}),
-            json!({"source":"load","lines":0}),
-        ] {
-            assert_eq!(select("fabric_exec", bad), Err("invalid_call"));
-        }
-    }
-    let closed = zro::Blocks::from_wire(&json!({"messages":[]}));
-    assert!(!closed.permits("read", &raw));
 }
 
 #[cfg(all(feature = "fix", target_os = "linux"))]

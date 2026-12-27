@@ -30,8 +30,8 @@ pub(crate) struct Call {
     pub(crate) wire_id: String,
     pub(crate) name: String,
     pub(crate) arguments: String,
-    // When a provider selects a named read, replay its original arguments
-    // on the wire and execute only the separately checked concrete call.
+    // Older Zro journals can contain the original named selection. New
+    // programs always execute the same source the model submitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) wire_arguments: Option<String>,
 }

@@ -7,3 +7,6 @@ pub(crate) use project::project;
 
 #[cfg(feature = "deepseek")]
 pub(crate) mod outline;
+
+#[cfg(all(test, feature = "guest", feature = "deepseek"))]
+pub(crate) use project::guest_request;
