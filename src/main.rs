@@ -66,12 +66,11 @@ fn replay(path: &Path, input: &Path) -> Result<()> {
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(all(feature = "fix", target_os = "linux"))]
-    if args.first().is_some_and(|s| s == "team") {
-        return team::run(&args[1..]);
-    }
-    #[cfg(all(feature = "fix", target_os = "linux"))]
-    if args.first().is_some_and(|s| s == "fix") {
-        return fix::run(&args[1..]);
+    match args.first().and_then(|s| s.to_str()) {
+        Some("team") => return team::run(&args[1..]),
+        Some("job") => return job::run(&args[1..]),
+        Some("fix") => return fix::run(&args[1..]),
+        _ => (),
     }
     #[cfg(feature = "inspect")]
     if args
@@ -112,6 +111,9 @@ mod inspect;
 
 #[cfg(all(feature = "fix", target_os = "linux"))]
 mod fix;
+
+#[cfg(all(feature = "fix", target_os = "linux"))]
+mod job;
 
 #[cfg(all(feature = "fix", target_os = "linux"))]
 mod team;
