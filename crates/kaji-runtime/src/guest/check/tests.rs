@@ -166,6 +166,48 @@ fn limits_apply_through_locals_and_skipped_paths() {
 }
 
 #[test]
+fn nested_results_must_be_handled_on_every_success_path() {
+    let join = r#"kaji.join2(kaji.grep("x"), kaji.grep("y")).await?"#;
+    for program in [
+        format!("let _ = {join};"),
+        format!("let unused = {join};"),
+        format!("{join};"),
+        format!("let rows = {join}; if true {{ for row in rows {{ row?; }} }}"),
+        format!("for row in {join} {{ row?; break; }}"),
+        format!("for _ in {join} {{}}"),
+        r#"let _ = Some(kaji.grep("x").await);"#.into(),
+        r#"let unused = (true, [kaji.grep("x").await]);"#.into(),
+        r#"let mut out = kaji.collector(1)?; out.push(kaji.grep("x").await)?;"#.into(),
+    ] {
+        let source = format!("{{ {program} Ok(true) }}");
+        assert_eq!(compile(&source).unwrap_err().code, "T003", "{source}");
+    }
+    for source in [
+        format!("{{ Ok({join}) }}"),
+        format!(r#"{{ let unused = {join}; if true {{ Err("failure") }} else {{ Ok(true) }} }}"#),
+        r#"{ Ok(Some(kaji.grep("x").await)) }"#.into(),
+        r#"{ let mut out = kaji.collector(1)?; out.push(kaji.grep("x").await)?; Ok(out) }"#.into(),
+    ] {
+        assert_eq!(compile(&source).unwrap_err().code, "T003", "{source}");
+    }
+}
+
+#[test]
+fn explicit_handling_discharges_nested_results() {
+    for source in [
+        r#"{ let rows=kaji.join2(kaji.grep("x"),kaji.grep("y")).await?;
+            for row in rows.into_iter().rev() { row?; } Ok(true) }"#,
+        r#"{ let x=Some(kaji.grep("x").await);
+            match x { Some(row)=>{row?;}, None=>{} } Ok(true) }"#,
+        r#"{ let mut out=kaji.collector(1)?; out.push(kaji.grep("x").await)?;
+            for row in out { row?; } Ok(true) }"#,
+        r#"{ let mut out=kaji.collector(1)?; out.push(1)?; let _=out; Ok(true) }"#,
+    ] {
+        assert!(compile(source).unwrap().verify(), "{source}");
+    }
+}
+
+#[test]
 fn raw_results_and_nested_dispatched_join_arguments_are_rejected() {
     for source in [
         r#"{ kaji.grep("x").await }"#,
@@ -677,5 +719,21 @@ fn block_bodies_keep_original_spans_and_the_same_resource_checks() {
         "{Ok(1)} Ok(2)".into(),
     ] {
         assert!(compile(&invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn terminal_errors_can_propagate_with_a_second_join_pending() {
+    for handle in ["r?;", "match r { Ok(_) => {}, Err(e) => return Err(e) }"] {
+        let source = format!(
+            r#"{{
+            let a=kaji.join2(kaji.grep("a"),kaji.grep("b")).await?;
+            let b=kaji.join2(kaji.grep("c"),kaji.grep("d")).await?;
+            for r in a {{ {handle} }}
+            for r in b {{ r?; }}
+            Ok(true)
+        }}"#
+        );
+        assert!(compile(&source).unwrap().verify());
     }
 }

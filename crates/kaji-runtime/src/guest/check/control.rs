@@ -147,6 +147,9 @@ impl Builder<'_> {
             return Err(self.err("S001"));
         };
         let (first, header) = (context.first, context.header);
+        if exit && context.pending_results {
+            return Err(self.err("T003"));
+        }
         self.clean(first);
         let jump = self.emit(Op::Jump(header));
         if exit {
@@ -344,6 +347,7 @@ impl Builder<'_> {
         self.loops.push(Loop {
             header,
             first,
+            pending_results: self.ty(first).contains_result(self.collector_results()),
             breaks: vec![],
         });
         let names = self.names.clone();
@@ -483,6 +487,12 @@ impl Builder<'_> {
                 // Test or by exhaustiveness of the remaining alternatives.
                 self.emit(Op::Unwrap(next, value, tag, self.code.len()));
                 value = next;
+            }
+            if none && ty.may_hide_result() {
+                // The selected arm proves that this Option owns no payload.
+                let empty = self.reg(Ty::Option(Ty::Unknown.into()));
+                self.emit(Op::Move(empty, value));
+                value = empty;
             }
             if none || unit_variant || is_literal {
                 self.emit(Op::Drop(value));

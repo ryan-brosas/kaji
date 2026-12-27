@@ -1,32 +1,33 @@
 //! The incoming state is a union of possible vacancy and possible ownership.
 //! A read requires definite ownership, a write requires definite vacancy.
 //! Re-enqueue changed headers until every back edge agrees.
-use super::{Op, Reg, Request};
+use super::{Op, Reg, Request, Tag};
 use std::collections::VecDeque;
 
 const EMPTY: u8 = 1;
-const OWNED: u8 = 2;
+const VALUE: u8 = 2;
+const ERROR: u8 = 4;
+const OWNED: u8 = VALUE | ERROR;
 
 struct Slots(Vec<u8>);
 
 impl Slots {
     fn require(&self, reg: Reg) -> Result<(), &'static str> {
-        if self.0.get(reg) == Some(&OWNED) {
+        if self.0.get(reg).is_some_and(|s| s & EMPTY == 0) {
             Ok(())
         } else {
             Err("T004")
         }
     }
-    fn take(&mut self, reg: Reg) -> Result<(), &'static str> {
+    fn take(&mut self, reg: Reg) -> Result<u8, &'static str> {
         self.require(reg)?;
-        self.0[reg] = EMPTY;
-        Ok(())
+        Ok(std::mem::replace(&mut self.0[reg], EMPTY))
     }
     fn put(&mut self, reg: Reg) -> Result<(), &'static str> {
         if self.0.get(reg) != Some(&EMPTY) {
             return Err("V001");
         }
-        self.0[reg] = OWNED;
+        self.0[reg] = VALUE;
         Ok(())
     }
     fn step(&mut self, op: &Op) -> Result<(), &'static str> {
@@ -35,7 +36,12 @@ impl Slots {
             Text(d, _) | Payload(d, _) | Int(d, _) | Bool(d, _) | Unit(d) | Collector(d, _) => {
                 self.put(d)?
             }
-            Move(d, r) | Try(d, r) | Unwrap(d, r, _, _) | Transform(d, r, _) => {
+            Move(d, r) => {
+                let state = self.take(r)?;
+                self.put(d)?;
+                self.0[d] = state;
+            }
+            Try(d, r) | Unwrap(d, r, _, _) | Transform(d, r, _) => {
                 self.take(r)?;
                 self.put(d)?;
             }
@@ -78,17 +84,22 @@ impl Slots {
                 self.put(b)?;
             }
             Jump(_) => (),
-            Unless(r, _) | Return(r) => self.take(r)?,
+            Unless(r, _) | Return(r) => {
+                self.take(r)?;
+            }
             Next(d, r, _) => {
                 self.require(r)?;
                 self.put(d)?;
             }
             Test(r, ..) => self.require(r)?,
-            Wrap(d, _, r) => {
+            Wrap(d, ref tag, r) => {
                 if let Some(r) = r {
                     self.take(r)?;
                 }
                 self.put(d)?;
+                if *tag == Tag::Err {
+                    self.0[d] = ERROR;
+                }
             }
             Call(d, ref requests) => {
                 for request in requests {
@@ -99,7 +110,9 @@ impl Slots {
                             self.take(line)?;
                             self.take(count)?;
                         }
-                        Request::Find(r) | Request::Grep(r) | Request::Lookup(r) => self.take(r)?,
+                        Request::Find(r) | Request::Grep(r) | Request::Lookup(r) => {
+                            self.take(r)?;
+                        }
                         Request::GrepIn(a, b) | Request::LookupIn(a, b) | Request::Read(a, b) => {
                             self.take(a)?;
                             self.take(b)?;
@@ -159,8 +172,12 @@ pub(in crate::guest) fn ownership(
         {
             return Err((pc, "T003"));
         }
+        // Like a failed Try, a definite Err may terminate while other
+        // receipts are pending. A join with any success path still owes them.
+        let failed = matches!(op, Op::Return(r) if slots.0.get(*r) == Some(&ERROR));
         slots.step(op).map_err(|code| (pc, code))?;
-        if matches!(op, Op::Return(_))
+        if !failed
+            && matches!(op, Op::Return(_))
             && must_handle
                 .iter()
                 .zip(&slots.0)
