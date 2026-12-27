@@ -423,7 +423,7 @@ pub async fn run_with_revocation(
                     .ok_or_else(|| Error::other("missing changed lines"))?;
                 let digest = verification(&events)?;
                 let question = format!(
-                    "Review this tested candidate independently. Task data: {}\nUse tools to read the changed line range (inclusive) with surrounding context. Evidence is recorded automatically. Check other files only if necessary. Stop once you can decide. Put all explanation inside reason. Your entire final answer must be ONE JSON object with fields approved (boolean) and reason (string). No other text or markdown.",
+                    "Review this tested candidate independently. Task data: {}\nUse tools to read the changed line range (inclusive) with surrounding context. Guest programs must return the read pages covering every changed line. Check other files only if necessary. Stop once you can decide. Put all explanation inside reason. Your entire final answer must be ONE JSON object with fields approved (boolean) and reason (string). No other text or markdown.",
                     serde_json::json!({"goal":task.goal,"changed":assignment.file,"lines":lines,"question":assignment.review,"files":task.files})
                 );
                 let expected = child_id(&events)?;

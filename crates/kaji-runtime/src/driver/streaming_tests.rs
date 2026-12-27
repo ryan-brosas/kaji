@@ -591,3 +591,42 @@ async fn terminal_rejection_precedes_correction_in_either_sibling_order() {
         assert!(matches!(snapshot.status, Status::Held(_)));
     }
 }
+
+#[cfg(feature = "guest")]
+#[tokio::test]
+async fn large_model_reads_fit_a_followup_without_shortening_issued_evidence() {
+    for line in ["x".repeat(111), "π\"\\".repeat(25)] {
+        let content = format!("{line}\n").repeat(64);
+        let args = serde_json::json!({"source":r#"let f = kaji.file("rows.rs").await?; Ok(kaji.read_at(f, 1, 64).await?)"#}).to_string();
+        for mut replies in [
+            vec![
+                response("", &[("file", "find", r#"{"glob":"rows.rs"}"#)]),
+                response("", &[("lines", "read", r#"{"handle":"$last","count":64}"#)]),
+            ],
+            vec![response("", &[("lines", "fabric_exec", &args)])],
+        ] {
+            replies.push(response("Partial excerpt.", &[]));
+            let attempts = replies.len();
+            let (snapshot, turn, sent) =
+                run(&[("rows.rs", &content)], "Read the first rows.", replies).await;
+            assert_eq!(sent.len(), attempts);
+            citations(&snapshot, 1);
+            let page = turn.pages().last().unwrap();
+            let text = page.text.as_deref().unwrap();
+            assert!(content.starts_with(text) && text.ends_with('\n'));
+            assert!(!page.complete && page.next.is_some());
+            assert_eq!(page.items[0].end, text.len());
+            let input = sent.last().unwrap();
+            assert!(input.len() <= 6400);
+            let view: serde_json::Value = serde_json::from_slice(input).unwrap();
+            let raw = view["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap();
+            let result: serde_json::Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(
+                result.get("Ok").unwrap_or(&result),
+                &serde_json::to_value(page).unwrap()
+            );
+        }
+    }
+}

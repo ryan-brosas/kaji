@@ -212,11 +212,15 @@ For offline custom queries, try [saved programs](program.md),
 Use regular UTF-8 files without NUL bytes, symlinks, or mount
 crossings. Each file can contain up to 1 MiB. The turn allows 16 MiB of
 file reads and up to 32 inspection operations. A search page contains
-up to 32 hits. A read returns up to 64 lines or 8 KiB, whichever comes first.
+up to 32 hits. Reads request up to 64 lines. A model session returns
+whole lines that fit 2,560 bytes after JSON escaping. A single larger
+line fails with a limit error. Use focused ranges. Multiple results or a
+large prompt can still exceed the limit for the entire request.
+[Saved programs](program.md) retain their 8 KiB page limit.
+
 Direct requests use one-based lines. The model sees line numbers and
 handles. Byte offsets remain in private evidence and the host feed.
-Treat partial results as
-incomplete evidence.
+Treat partial results as incomplete evidence.
 
 Guest programs can use [CollectionsV1](../planning/guest-release-a.md#collectionsv1)
 to limit or reverse a list and handle missing lookup results. These operations

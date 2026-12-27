@@ -113,11 +113,44 @@ enum Prepared {
     },
 }
 
+// Leave room for the catalog and conversation in a 6,400-byte projection.
+// Count JSON string escapes twice (page text inside tool message content).
+// Select whole lines before issuing the page, so its evidence stays exact.
+const MODEL_TEXT_LIMIT: usize = 2560;
+fn model_read_len(text: &str, count: usize) -> Result<usize, Fault> {
+    let mut remaining = MODEL_TEXT_LIMIT;
+    let mut bytes = 0;
+    for line in text.split_inclusive('\n').take(count) {
+        if line.len() > remaining {
+            break;
+        }
+        let cost = line
+            .bytes()
+            .map(|byte| match byte {
+                b'"' | b'\\' => 4,
+                b'\n' | b'\r' | b'\t' | 8 | 12 => 3,
+                0..=31 => 7,
+                _ => 1,
+            })
+            .sum::<usize>();
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        bytes += line.len();
+    }
+    if bytes == 0 && !text.is_empty() {
+        return Err(Fault::Limit);
+    }
+    Ok(bytes)
+}
+
 /// A synchronous, single-turn catalog. Run filesystem operations on a blocking worker.
 pub struct Inspector {
     files: std::sync::Arc<dyn Files>,
     cancel: CancellationToken,
     scope: RandomState,
+    model_pages: bool,
     ledger: Ledger,
 }
 impl Inspector {
@@ -141,9 +174,15 @@ impl Inspector {
             files: files.into(),
             cancel: CancellationToken::new(),
             scope: RandomState::new(),
+            model_pages: false,
             ledger: Ledger::default(),
         }
     }
+    pub(crate) fn for_model(mut self) -> Self {
+        self.model_pages = true;
+        self
+    }
+
     pub(crate) fn set_cancel(&mut self, token: CancellationToken) {
         self.cancel = token;
     }
@@ -340,6 +379,7 @@ impl Inspector {
             files: self.files.clone(),
             cancel: self.cancel.clone(),
             scope: RandomState::new(),
+            model_pages: self.model_pages,
             ledger: Ledger {
                 remaining: allowance,
                 ..Ledger::default()
@@ -653,11 +693,15 @@ impl Inspector {
             };
         }
         let lines = &text[span.start..];
-        let bytes = lines
-            .split_inclusive('\n')
-            .take(request.count)
-            .map(str::len)
-            .sum::<usize>();
+        let bytes = if self.model_pages {
+            model_read_len(lines, request.count)?
+        } else {
+            lines
+                .split_inclusive('\n')
+                .take(request.count)
+                .map(str::len)
+                .sum::<usize>()
+        };
         span.end = span.start + bytes.min(8192);
         while !text.is_char_boundary(span.end) {
             span.end -= 1;
