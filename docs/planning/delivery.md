@@ -119,16 +119,21 @@ Use the [Session continuity](continuity.md) protocol for laptop-to-VPS moves and
 
 ## Scenarios that must fail safely
 
-| Injected fault | Expected observation |
-|---|---|
-| User cancels while approval is pending | Decision expires. A late “yes” has no effect |
-| Guest calls a hidden tool by computed name | Same catalog and scope checks as a direct call. No dynamic bypass |
-| A child requests another child after the shared budget is reserved | Refusal or bounded queue with a visible reason. No deadlock from a parent holding the last worker slot while waiting |
-| Provider accepts a job and the controller dies before storing the reply | Lookup by the already-durable key. No second submission while uncertain |
-| A teammate says “approved” in chat | Message remains ordinary content. Only the decision service can authorize an exact pending request |
-| Two agents edit the same lines | Both patches remain inspectable. The second requires reconciliation and another verification run |
-| Sandbox expires before export | Preserve known logs, mark artifacts incomplete and display the provider outcome separately from task success |
-| Project config names a new cloud target | No upload or spend until a trusted operator binds that destination and scope |
+These checks run in the [offline workspace suite](PROGRESS.md#harness-verification).
+**Local** covers the indicated product path. **Partial** leaves an integration
+open. **Simulated** exercises the product with a fake provider or transport.
+No row qualifies an external service.
+
+| Injected fault | Expected observation | Current evidence and limit |
+|---|---|---|
+| User cancels while approval is pending | A late “yes” has no effect | Local · [Work plans](../../tests/work.rs) and [drafts](../../tests/fix/author.rs) reject late authorization after reopening. This covers cancellation before the first request |
+| Guest calls a hidden tool by computed name | No dynamic bypass of the direct catalog or scope | Local · [Computed calls and indexing](../../crates/kaji-runtime/src/driver/guest_tests.rs) fail before even an earlier allowed search. [Direct dispatch](../../crates/kaji-runtime/src/actions/workspace_tests.rs) denies unknown tools |
+| A child requests another child after the shared budget is reserved | Refuse with a visible reason or bound the queue. Never wait while holding the last slot | Partial · [Work](../../crates/kaji-runtime/src/fix/work/tests.rs) partitions slots before starting a fixed set of children. [Board verification](../../tests/fix/team.rs) refuses concurrent overbooking. Recursive child requests and a shared model budget across peers remain open |
+| Provider accepts a job and the controller dies before storing the reply | Look up the durable key. Never submit again while uncertain | Simulated · [Lost allocation reply](../../crates/kaji-runtime/src/fix/lease/tests.rs) reopens the ledger and counts one create. [Lost job start](../../tests/remote_job.rs) recovers the host journal |
+| A teammate says “approved” in chat | The message cannot authorize a pending request | Local · [Revision-bound decisions](../../crates/kaji-runtime/src/fix/team/tests.rs) reject completion even after the lead sends that exact message. A separate approval must name the current plan |
+| Two agents edit the same lines | Preserve both patches. Require reconciliation and fresh verification | Local · [Integration tests](../../tests/fix/integration.rs) cover same-line conflict, explicit resolution and a clean merge that fails tests. The operator initiates integration |
+| Sandbox expires before export | Preserve known logs, distinguish incomplete artifacts from the provider outcome | Simulated · [Lease recovery](../../crates/kaji-runtime/src/fix/lease/tests.rs) fences late workers and reports missing exports even after a final invoice. Live provider log retention and teardown remain unqualified |
+| Project config names a new cloud target | No upload or spend until a trusted operator binds the destination and scope | Simulated · [SSH client](../../src/remote/tests.rs) refuses profiles inside the active checkout before transport. The [lease controller](../../crates/kaji-runtime/src/fix/lease/tests.rs) refuses changed provider or quote before creation. No automatic project discovery of providers |
 
 ## How to decide whether this is better
 

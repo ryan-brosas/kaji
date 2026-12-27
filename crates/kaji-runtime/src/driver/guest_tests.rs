@@ -546,6 +546,15 @@ async fn helper_returns_cannot_skip_pending_lanes() {
 }
 
 #[tokio::test]
+async fn computed_tool_names_are_rejected_before_any_read() {
+    let source =
+        r#"{ let f=kaji.find("**/*.rs").await?; let name="shell"; Ok(kaji.call(name).await?) }"#;
+    rejected_before_find(source, "S001", "call").await;
+    let indexed = source.replace("kaji.call(name)", "kaji[name]()");
+    rejected_before_find(&indexed, "S001", "kaji[name]().await").await;
+}
+
+#[tokio::test]
 async fn recursive_helper_is_rejected_before_find() {
     let source = r#"{ fn recurse(v:u64)->u64 {recurse(v)}
         let files=kaji.find("**/*.rs").await?; Ok(recurse(1)) }"#;
