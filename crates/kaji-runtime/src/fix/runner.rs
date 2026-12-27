@@ -54,19 +54,33 @@ pub(super) fn run(
         ));
     }
 
-    // Keep any copy left by a killed supervisor in the private session.
-    let staged = tempfile::Builder::new()
-        .prefix("test-copy-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(root.parent().ok_or_else(unsupported)?)?;
+    let staged = staging(root.parent().ok_or_else(unsupported)?)?;
     git::copy_inputs(root, staged.path())?;
     verify(staged.path())?;
+    let report = launch(staged.path(), argv, timeout, None)?;
+    staged.close()?;
+    Ok(report)
+}
 
+// Keep any copy left by a killed supervisor in the private session.
+pub(super) fn staging(dir: &Path) -> Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix("test-copy-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(dir)
+}
+
+pub(super) fn run_adapter(work: &Path, tools: &Path, argv: &[String]) -> Result<Report> {
+    launch(work, argv, MAX_WALL, Some(tools))
+}
+
+fn launch(work: &Path, argv: &[String], timeout: Duration, tools: Option<&Path>) -> Result<Report> {
     // Bubblewrap consumes fd 0 for its own status channel and closes it before
     // exec. Only a completed launch writes an exit record. A setup error must
     // never count as a reproduced test failure.
     let status = tempfile::tempfile_in("/tmp")?;
-    let mut child = Command::new("/usr/bin/bwrap")
+    let mut command = Command::new("/usr/bin/bwrap");
+    command
         .current_dir("/")
         .env_clear()
         .process_group(0)
@@ -90,11 +104,28 @@ pub(super) fn run(
         .args(["--dev-bind", "/dev/null", "/dev/null"])
         .args(["--size", "16777216", "--tmpfs", "/tmp"])
         .arg("--ro-bind")
-        .arg(staged.path())
-        .arg("/work")
+        .arg(work)
+        .arg("/work");
+    if let Some(tools) = tools {
+        command
+            .arg("--ro-bind")
+            .arg(tools)
+            .arg("/tool")
+            .args(["--setenv", "GIT_OPTIONAL_LOCKS", "0"])
+            .args(["--setenv", "GIT_TERMINAL_PROMPT", "0"])
+            .args(["--setenv", "GIT_ALLOW_PROTOCOL", ""]);
+    }
+    command
         .args(["--remount-ro", "/", "--chdir", "/work"])
-        .args(["--", "/usr/bin/prlimit", "--core=0", "--fsize=8388608"])
-        .args(["--as=268435456", "--nproc=32", "--nofile=128", "--cpu=15"])
+        .args(["--", "/usr/bin/prlimit", "--core=0", "--fsize=8388608"]);
+    if tools.is_some() {
+        // V8 reserves address space at startup, even in jitless mode.
+        command.args(["--as=1073741824", "--data=268435456"]);
+    } else {
+        command.arg("--as=268435456");
+    }
+    let mut child = command
+        .args(["--nproc=32", "--nofile=128", "--cpu=15"])
         // Keep a trusted PID 1 with a backstop if the supervisor dies.
         // Its exit forces the kernel to collect even detached descendants.
         .args([
@@ -108,11 +139,10 @@ pub(super) fn run(
         .spawn()
         .map_err(|_| unsupported())?;
 
-    let result = supervise(&mut child, &status, timeout);
+    let result = supervise(&mut child, &status, timeout, tools.is_some());
     if child.try_wait()?.is_none() {
         stop(&mut child, &status)?;
     }
-    staged.close()?;
     result
 }
 
@@ -166,7 +196,7 @@ fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>) -> Result<bool> {
     }
 }
 
-fn supervise(child: &mut Child, status: &File, timeout: Duration) -> Result<Report> {
+fn supervise(child: &mut Child, status: &File, timeout: Duration, strict: bool) -> Result<Report> {
     let start = Instant::now();
     let mut stdout = child.stdout.take().ok_or_else(unsupported)?;
     let mut stderr = child.stderr.take().ok_or_else(unsupported)?;
@@ -200,6 +230,9 @@ fn supervise(child: &mut Child, status: &File, timeout: Duration) -> Result<Repo
         thread::sleep(Duration::from_millis(2));
     };
 
+    if strict && str::from_utf8(&out).is_err() {
+        return Err(ErrorKind::InvalidData.into());
+    }
     let mut truncated = false;
     let mut text = |data: &[u8]| {
         let mut value = String::from_utf8_lossy(data).into_owned();

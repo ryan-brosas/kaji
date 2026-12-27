@@ -164,6 +164,21 @@ impl Review {
         check_window(expires)
     }
 
+    fn check_candidate(&self, dir: &Path) -> Result<&str> {
+        if !matches!(self.steps.last(), Some(Step::Candidate { report })
+            if report.success && !report.timed_out && !report.truncated && report.code == Some(0))
+        {
+            return Err(denied("expected a verified candidate awaiting acceptance"));
+        }
+        self.verify_workspace(dir)?;
+        let (tree, expires) = self.candidate()?;
+        let proposal = self.proposal();
+        proposal.verify_source()?;
+        git::verify_candidate(dir, &proposal.base.head, tree)?;
+        check_window(expires)?;
+        Ok(tree)
+    }
+
     fn candidate(&self) -> Result<(&str, u64)> {
         match self.steps.get(1) {
             Some(Step::Proposed { tree, expires, .. }) => Ok((tree, *expires)),
@@ -415,13 +430,23 @@ pub enum Decision {
     Discard,
 }
 
+// Hold the same writer lock as decisions. An observation never appends a
+// decision, and a changed source or expired window invalidates the output.
+pub(super) fn inspect_candidate<T>(
+    dir: &Path,
+    expected: &str,
+    inspect: impl FnOnce(&Review, &str) -> Result<T>,
+) -> Result<T> {
+    let (_writer, review) = Writer::open(dir, expected)?;
+    let result = inspect(&review, review.check_candidate(dir)?)?;
+    review.check_candidate(dir)?;
+    Ok(result)
+}
+
 pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> {
     let (mut w, review) = Writer::open(dir, expected)?;
     let last = review.steps.last();
     let p = review.proposal();
-    if matches!(decision, Decision::Accept | Decision::Resume) {
-        review.verify_workspace(dir)?;
-    }
     match decision {
         Decision::Verify if matches!(last, Some(Step::Proposed { .. })) => {
             let before = w.revision;
@@ -439,17 +464,14 @@ pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> 
             }
         }
         Decision::Resume if matches!(last, Some(Step::Applying)) => {
+            review.verify_workspace(dir)?;
             let (tree, expires) = review.candidate()?;
             p.verify_source()?;
             check_window(expires)?;
             w.apply(p, tree, expires)?;
         }
-        Decision::Accept if matches!(last,Some(Step::Candidate{report}) if report.success && !report.timed_out && report.code==Some(0)) =>
-        {
-            p.verify_source()?;
-            let (tree, expires) = review.candidate()?;
-            git::verify_candidate(dir, &p.base.head, tree)?;
-            check_window(expires)?;
+        Decision::Accept => {
+            review.check_candidate(dir)?;
             w.append(Step::Accepted)?;
         }
         Decision::Discard => w.discard(&review)?,

@@ -1,4 +1,5 @@
 //! Operator-approved local fixes. Only enabled through the fix feature.
+pub mod adapter;
 #[cfg(feature = "deepseek")]
 pub mod author;
 mod git;

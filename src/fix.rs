@@ -2,7 +2,7 @@
 //! select the command, state directory, or decision.
 #[cfg(feature = "author")]
 use kaji_runtime::fix::author::{self, Provider};
-use kaji_runtime::fix::{self, Decision, Review};
+use kaji_runtime::fix::{self, Decision, Review, adapter};
 use std::{
     ffi::OsString,
     fs::File,
@@ -19,6 +19,8 @@ const HELP: &str = "Review a local patch in a private checkout of committed HEAD
   kaji fix compare DIR OTHER_DIR
   kaji fix show DIR
   kaji fix verify DIR DIGEST
+  kaji fix adapter-pin /absolute/node /absolute/cli.mjs
+  kaji fix adapter DIR DIGEST fovea|contour /absolute/node /absolute/cli.mjs PIN
   kaji fix resume DIR DIGEST
   kaji fix accept DIR DIGEST
   kaji fix discard DIR DIGEST
@@ -93,6 +95,28 @@ fn command(args: &[&str]) -> io::Result<()> {
         _ => {}
     }
     let review = match args {
+        ["adapter-pin", node, script] => {
+            let pin = adapter::pin(Path::new(node), Path::new(script))?;
+            return writeln!(io::stdout().lock(), "{pin}");
+        }
+        ["adapter", dir, digest, name, node, script, pin] => {
+            let tool = match *name {
+                "fovea" => adapter::Tool::Fovea,
+                "contour" => adapter::Tool::Contour,
+                _ => return Err(io::Error::other("unknown adapter")),
+            };
+            let report = adapter::inspect(
+                Path::new(dir),
+                digest,
+                tool,
+                Path::new(node),
+                Path::new(script),
+                pin,
+            )?;
+            let mut out = io::stdout().lock();
+            serde_json::to_writer(&mut out, &report)?;
+            return writeln!(out);
+        }
         #[cfg(feature = "author")]
         ["generate", dir, digest, flag, value] => {
             let (model, reply) = match *flag {
