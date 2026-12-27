@@ -38,6 +38,13 @@ a separate peer approves its digest. Only then can the owner complete the
 task. A restarted lead observes one completion and the original checkout
 keeps its staged, unstaged and untracked changes.
 
+- [Pending plans](../../tests/work.rs) and [drafts](../../tests/fix/author.rs)
+  reject late approvals after withdrawal. Batch proposals require an explicit
+  draft mode. The [single-edit restart check](../../crates/kaji-runtime/src/fix/author.rs)
+  reopens a plan without a mode field and refuses to adopt a batch in its place.
+- [Peer inbox tests](../../tests/peer.rs) separate message storage, processing
+  and a reply. Each request goes through a fresh helper process. The original
+  sender receives both receipts. Other peers cannot claim or answer the message.
 - [Verification limits](../../tests/fix/team.rs) use two owners and one
   slot. Replaying an approval is free. Releasing the first claim still
   blocks the second approval until a terminal receipt settles the slot.
@@ -66,7 +73,9 @@ keeps its staged, unstaged and untracked changes.
   helper processes and a simulated client transport.
 - [Lease tests](../../crates/kaji-runtime/src/fix/lease/tests.rs) use
   SQLite and a simulated provider. A reappearing worker blocks later
-  claims, artifact admission and replacement across restarts.
+  claims, artifact admission and replacement across restarts. Another test
+  disconnects one inventory lookup while a second worker reaches its export
+  deadline. Cleanup continues and a missing export remains visible after billing.
 - An independent Python MCP client exercised prompt and tool removal and
   republication over stdio. [Import tests](../../tests/import.rs) replay
   the Kaji wire format and reject a changed descriptor or conflicting
