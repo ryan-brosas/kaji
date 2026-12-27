@@ -645,7 +645,23 @@ fn signal_after_grep_preserves_one_turn_across_processes() {
         let show = ["session", "show", &id, "--state-dir", state, "--json"];
         let held = rows(&run(&root, &show));
         assert_eq!(held.last().unwrap()["payload"]["status"], "held");
-        let mut resume = vec!["resume", &id];
+        let changed = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(["resume", &id, "--file", "tests/cli.rs"])
+            .args(opts)
+            .output()
+            .unwrap();
+        assert!(!changed.status.success());
+        assert_eq!(held, rows(&run(&root, &show)));
+        let mut resume = vec![
+            "resume",
+            &id,
+            "--file",
+            "src/main.rs",
+            "--file",
+            "tests/cli.rs",
+        ];
         resume.extend(opts);
         let resumed = rows(&run(&root, &resume));
         sources(&resumed);
@@ -656,5 +672,88 @@ fn signal_after_grep_preserves_one_turn_across_processes() {
         );
         assert_eq!(finished, rows(&run(&root, &resume)));
         unchanged(&root);
+    }
+}
+
+#[test]
+fn explicit_files_replace_default_grants_before_opening_a_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    checkout(&root);
+    let state = temp.path().join("state");
+    for files in [
+        &["--file", "src"][..],
+        &["--file", "src/main.rs", "--file", "src/main.rs"],
+        &["--file", "../outside"],
+        &["--file", "/tmp"],
+        &["--file"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(["ask", QUESTION, "--profile", "scripted", "--state-dir"])
+            .arg(&state)
+            .args(files)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(!state.exists());
+    }
+    // If the CLI still appended either default grant, this directory
+    // would prevent opening a session even for the single-file question.
+    fs::remove_file(root.join("src/main.rs")).unwrap();
+    fs::create_dir(root.join("src/main.rs")).unwrap();
+    for mode in ["direct", "guest"] {
+        let events = rows(&run(
+            &root,
+            &[
+                "ask",
+                "Does rejects_extra_arguments check stderr or only the exit code?",
+                "--file",
+                "tests/cli.rs",
+                "--mode",
+                mode,
+                "--profile",
+                "scripted",
+                "--state-dir",
+                temp.path().join(mode).to_str().unwrap(),
+                "--json",
+            ],
+        ));
+        assert!(events.iter().any(|r| r["kind"] == "answer"));
+        assert!(
+            events
+                .iter()
+                .filter(|r| r["kind"] == "source")
+                .all(|r| r["payload"]["path"] == "tests/cli.rs")
+        );
+    }
+}
+
+#[test]
+fn zro_guest_listing_must_fit_before_profile_or_credential_access() {
+    let dir = tempfile::tempdir().unwrap();
+    for names in [
+        vec!["file.txt".to_owned()],
+        (0..9).map(|i| format!("{i}.rs")).collect(),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        cmd.env_clear().current_dir(dir.path()).args([
+            "ask",
+            QUESTION,
+            "--mode",
+            "guest",
+            "--profile",
+            "zro",
+            "--state-dir",
+            "state",
+        ]);
+        for name in names {
+            cmd.args(["--file", &name]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("1–8 Rust"));
+        assert!(!dir.path().join("state").exists());
     }
 }

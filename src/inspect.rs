@@ -8,9 +8,11 @@ use std::{env, ffi::OsString, path::PathBuf, process::ExitCode};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OPENING: &str = "Where does this CLI reject extra arguments, and which test covers it?";
-const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--json] QUESTION
+const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
-       kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--json]
+       kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
+Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
+Zro guest navigation accepts only 1–8 Rust (.rs) files.
 Use a separate private state directory per session, outside the checkout.
 Scripted and Zro asks support --pause-after-tool. Resume other recordings with --case QUESTION.
 DeepSeek requires an approved KAJI_DEEPSEEK_PROFILE and KAJI_DEEPSEEK_API_KEY.
@@ -18,6 +20,7 @@ Zro requires an approved KAJI_ZRO_PROFILE and KAJI_ZRO_API_KEY.";
 
 struct Args<'a> {
     state: PathBuf,
+    files: Vec<String>,
     id: Option<SessionId>,
     question: Option<&'a str>,
     profile: Option<&'a str>,
@@ -37,10 +40,14 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         _ => return None,
     };
     let (mut state, mut profile, mut case, mut mode, mut question) = (None, None, None, None, None);
+    let mut files = Vec::new();
     let (mut json, mut pause) = (false, false);
     while let Some(word) = words.next() {
         match word? {
             "--state-dir" if state.is_none() => state = Some(PathBuf::from(words.next()??)),
+            "--file" if command != "session" && files.len() < 32 => {
+                files.push(words.next()??.to_owned())
+            }
             "--json" if !json => json = true,
             "--profile" if profile.is_none() && command != "session" => {
                 profile = Some(words.next()??)
@@ -75,8 +82,14 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         _ => return None,
     };
     let state = std::path::absolute(state?).ok()?;
+    if files.is_empty() {
+        files = vec!["src/main.rs".into(), "tests/cli.rs".into()];
+    } else {
+        kaji_runtime::program::validate_files(&files).ok()?;
+    }
     Some(Args {
         state,
+        files,
         id,
         question,
         profile,
@@ -140,6 +153,14 @@ async fn execute(args: Args<'_>) -> Result<u8> {
             );
         }
     }
+    // The Zro guest opening is a single unpaged Rust listing. A ninth
+    // file exceeds Find's guest bound before navigation can begin.
+    if args.profile == Some("zro")
+        && args.guest
+        && (args.files.len() > 8 || args.files.iter().any(|s| !s.ends_with(".rs")))
+    {
+        return Err("Zro guest navigation requires 1–8 Rust (.rs) files".into());
+    }
     let profile = match args.profile {
         Some("scripted") => {
             scripted::recording(args.question.or(args.case).unwrap_or(OPENING), args.guest)
@@ -155,7 +176,7 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         root: env::current_dir()?,
         allow_directories: false,
         state_dir: args.state,
-        allowed: vec!["src/main.rs".into(), "tests/cli.rs".into()],
+        allowed: args.files,
         target: args.id.map_or(Target::New, Target::Existing),
         profile,
         pause_after_tool: args.pause,

@@ -30,10 +30,15 @@ the second step in the example with `{"op":"count"}`.
 
 Follow [Install and try Kaji inspect](docs/releases/inspect.md) for a private
 fixture, the supported questions, and recovery commands. Use
-`--profile scripted` for offline runs. The CLI can read `src/main.rs` and
-`tests/cli.rs` under the current directory. Keep session data outside the
+`--profile scripted` for offline runs. The default grants are `src/main.rs` and
+`tests/cli.rs` under the current directory. Use repeated `--file RELATIVE`
+arguments to replace them. Keep session data outside the
 checkout. Press Ctrl-C to request a stop, then use `session show` to check
 the result before `resume`.
+
+The same build also runs [saved programs](docs/releases/program.md),
+[named local reviewers](docs/releases/review.md) and an
+[MCP stdio server](docs/releases/mcp.md) offline.
 
 The paid `zro` profile selects DeepSeek V4.1 Flash 1214 on Zro. The
 `deepseek` profile connects to DeepSeek directly. Both can disclose the
