@@ -6,6 +6,15 @@ use std::{
 };
 use tempfile::tempdir;
 
+fn run(
+    root: &Path,
+    argv: &[String],
+    timeout: Duration,
+    verify: impl FnOnce(&Path) -> Result<()>,
+) -> Result<Report> {
+    super::run(root, argv, timeout, verify, &|| false)?.ok_or_else(unsupported)
+}
+
 const WAIT: Duration = Duration::from_secs(5);
 
 // Probe namespace support independently so a launch regression cannot silently
@@ -167,6 +176,19 @@ fn lossy_utf8_cannot_exceed_the_evidence_budget_or_confirm_a_failure() {
     let report = run(root.path(), &argv, WAIT, |_| Ok(())).unwrap();
     assert!(report.truncated && !report.success && report.stdout.len() <= MAX_OUTPUT);
     assert_eq!(report.code, None);
+}
+
+#[test]
+fn launcher_exit_alone_cannot_confirm_sandbox_shutdown() {
+    let mut child = Command::new("/usr/bin/sleep")
+        .arg("10")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let status = tempfile::tempfile().unwrap();
+    let error = stop(&mut child, &status).unwrap_err();
+    assert_eq!(error.to_string(), "sandbox shutdown unconfirmed");
+    assert!(child.try_wait().unwrap().is_some());
 }
 
 #[test]

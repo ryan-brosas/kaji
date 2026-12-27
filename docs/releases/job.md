@@ -35,6 +35,8 @@ The JSON includes the latest fix `review`, worker `error`, any
 |---|---|
 | `submitted` | The launcher started the worker. Check `show` for progress. |
 | `running` | The worker holds its launch receipt lock. Check again later. |
+| `stopping` | A stop request exists while the worker still holds the receipt. Wait for a terminal outcome. |
+| `stopped` | The worker confirmed a stop. Discard the proposal with its current digest. A new attempt needs a fresh proposal. |
 | `uncertain` | There is no live lock or confirmed outcome. Check again if the worker is just starting. Inspect the last journal step before taking any action. |
 | `start_failed` | Launch or validation failed before the first test intent. Inspect `error`. |
 | `failed` | Review the failure and any test reports in `review.steps`. |
@@ -50,6 +52,27 @@ use [explicit recovery](fix.md#scope-and-recovery) with
 `kaji fix resume "$state" CURRENT_DIGEST`. An interrupted test has unknown
 effects. Inspect the session and any `test-copy-*` leftovers before using
 `kaji fix discard "$state" CURRENT_DIGEST`.
+
+## Stop a local job
+
+```sh
+kaji job stop "$state" ID
+kaji job show "$state" ID
+```
+
+The request persists beside the launch receipt. Repeat it with the same ID
+if the response is lost. The worker checks before launching either test and
+while supervising the sandbox. It reaps the sandbox and its descendants
+before recording `stopped`. The test copy is removed. The private proposal
+and prior evidence remain available for inspection and discard.
+
+A true `stop_requested` records a request only. A result that wins the race
+with cancellation stands. If the worker disappears, `uncertain` still needs
+reconciliation. An explicit resume at `baseline` or `applying` honors a
+pending stop. If the launcher exits without confirmation of sandbox shutdown,
+inspect the failure and preserved test copy. Check `cleanup_pending` before
+removing any private data.
+The SSH client can observe a host operator's stop. It cannot request one.
 
 ## Collect the patch
 

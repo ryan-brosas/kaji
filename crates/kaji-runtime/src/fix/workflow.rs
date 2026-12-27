@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Error, ErrorKind, Result},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -59,6 +59,7 @@ pub enum Step {
     Failed {
         reason: String,
     },
+    Stopped,
     Accepted,
     Discarded,
     Cleaned,
@@ -135,6 +136,48 @@ impl Review {
             return Err(denied("proposal has not been accepted"));
         }
         Ok(&self.proposal().patch)
+    }
+
+    fn stop_path(&self, dir: &Path) -> Result<PathBuf> {
+        let id = self.session.parse::<u128>().map_err(Error::other)?;
+        Ok(dir.join(format!("stop-{id}")))
+    }
+
+    /// Request a stop without taking the verifier's writer lock. A request
+    /// becomes a confirmed stop only when the writer commits Step::Stopped.
+    pub fn request_stop(&self, dir: &Path) -> Result<()> {
+        if matches!(
+            self.steps.last(),
+            Some(
+                Step::Proposed { .. }
+                    | Step::TestingBase
+                    | Step::Baseline { .. }
+                    | Step::Applying
+                    | Step::TestingCandidate
+            )
+        ) {
+            match fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(self.stop_path(dir)?)
+            {
+                Ok(file) => file.sync_all()?,
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e),
+            }
+            fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    }
+
+    /// A worker that lost its lease can leave a request unconfirmed.
+    pub fn stop_requested(&self, dir: &Path) -> Result<bool> {
+        match self.stop_path(dir)?.symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     fn verify_workspace(&self, dir: &Path) -> Result<()> {
@@ -244,7 +287,13 @@ impl<'a> Writer<'a> {
         )
     }
 
-    fn test(&self, proposal: &Proposal, expected: &str, expires: u64) -> Result<runner::Report> {
+    fn test(
+        &self,
+        proposal: &Proposal,
+        expected: &str,
+        expires: u64,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<runner::Report>> {
         let root = self.dir.join("tree");
         runner::run(
             &root,
@@ -254,10 +303,28 @@ impl<'a> Writer<'a> {
                 git::verify_copy(&root, copy, expected)?;
                 check_window(expires)
             },
+            stop,
         )
     }
 
-    fn verify(&mut self, review: &Review) -> Result<()> {
+    fn verify(&mut self, review: &Review, stop: &dyn Fn() -> bool) -> Result<()> {
+        let before = self.revision;
+        if let Err(e) = self.run_tests(review, stop) {
+            if self.revision > before {
+                self.append(Step::Failed {
+                    reason: if e.kind() == ErrorKind::Unsupported {
+                        "sandbox unavailable".into()
+                    } else {
+                        e.to_string()
+                    },
+                })?;
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn run_tests(&mut self, review: &Review, stop: &dyn Fn() -> bool) -> Result<()> {
         let p = review.proposal();
         let (tree, expires) = review.candidate()?;
         let reproduced = |report: &runner::Report| {
@@ -272,8 +339,13 @@ impl<'a> Writer<'a> {
             ] => reproduced(report),
             _ => {
                 review.check_pending(self.dir)?;
+                if stop() {
+                    return self.append(Step::Stopped);
+                }
                 self.append(Step::TestingBase)?;
-                let report = self.test(p, &p.base.head, expires)?;
+                let Some(report) = self.test(p, &p.base.head, expires, stop)? else {
+                    return self.append(Step::Stopped);
+                };
                 let failed = reproduced(&report);
                 self.append(Step::Baseline { report })?;
                 failed
@@ -283,18 +355,35 @@ impl<'a> Writer<'a> {
             return Err(denied("the original test did not reproduce a failure"));
         }
         review.check_base(self.dir)?;
+        if stop() {
+            return self.append(Step::Stopped);
+        }
         self.append(Step::Applying)?;
-        self.apply(p, tree, expires)
+        self.apply(p, tree, expires, stop)
     }
 
-    fn apply(&mut self, p: &Proposal, tree: &str, expires: u64) -> Result<()> {
+    fn apply(
+        &mut self,
+        p: &Proposal,
+        tree: &str,
+        expires: u64,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        if stop() {
+            return self.append(Step::Stopped);
+        }
         git::apply(self.dir, &p.base.head, p.patch.as_bytes(), tree)?;
         p.verify_source()?;
         git::verify_candidate(self.dir, &p.base.head, tree)?;
         self.append(Step::TestingCandidate)?;
-        let report = self.test(p, tree, expires)?;
+        let Some(report) = self.test(p, tree, expires, stop)? else {
+            return self.append(Step::Stopped);
+        };
         git::verify_candidate(self.dir, &p.base.head, tree)?;
         p.verify_source()?;
+        if stop() {
+            return self.append(Step::Stopped);
+        }
         let passed = report.success && !report.timed_out && report.code == Some(0);
         self.append(Step::Candidate { report })?;
         if !passed {
@@ -486,29 +575,18 @@ pub(super) fn decide_with(
     let (mut w, review) = Writer::open(dir, expected)?;
     let last = review.steps.last();
     let p = review.proposal();
+    let stop = || review.stop_requested(dir).unwrap_or(true);
     match (decision, last) {
         (Decision::Verify, Some(Step::Proposed { .. }))
         | (Decision::Resume, Some(Step::Baseline { .. })) => {
-            let before = w.revision;
-            if let Err(e) = w.verify(&review) {
-                if w.revision > before {
-                    w.append(Step::Failed {
-                        reason: if e.kind() == ErrorKind::Unsupported {
-                            "sandbox unavailable".into()
-                        } else {
-                            e.to_string()
-                        },
-                    })?;
-                }
-                return Err(e);
-            }
+            w.verify(&review, &stop)?;
         }
         (Decision::Resume, Some(Step::Applying)) => {
             review.verify_workspace(dir)?;
             let (tree, expires) = review.candidate()?;
             p.verify_source()?;
             check_window(expires)?;
-            w.apply(p, tree, expires)?;
+            w.apply(p, tree, expires, &stop)?;
         }
         (Decision::Accept, _) => {
             review.check_candidate(dir)?;
@@ -616,6 +694,7 @@ impl Review {
                     kind
                 }
                 Step::Failed { .. } => "failed",
+                Step::Stopped => "stopped",
                 Step::Accepted => "accepted",
                 Step::Discarded => "discarded",
                 Step::Cleaned => "cleaned",
@@ -764,6 +843,8 @@ pub(super) mod tests {
             (3, "right"),
             (4, "right"),
             (4, "wrong"),
+            (4, "stop"),
+            (5, "stop"),
             (5, "right"),
             (6, "right"),
         ] {
@@ -793,6 +874,14 @@ pub(super) mod tests {
             assert_eq!(view.revision, cut);
             assert!(decide(&dir, &plan.digest, Decision::Verify).is_err());
             assert!(decide(&dir, &plan.digest, Decision::Resume).is_err());
+            if pattern == "stop" {
+                view.request_stop(&dir).unwrap();
+                let stopped = decide(&dir, &view.digest, Decision::Resume).unwrap();
+                assert!(matches!(stopped.steps().last(), Some(Step::Stopped)));
+                assert_eq!(stopped.revision, cut + 1);
+                assert_eq!(fs::read(dir.join("tree/file")).unwrap(), b"wrong\n");
+                continue;
+            }
             if cut == 4 && pattern == "right" {
                 for path in [repo.join("extra"), dir.join("tree/extra")] {
                     fs::write(&path, "changed\n").unwrap();

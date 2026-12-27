@@ -11,7 +11,7 @@ These are the workflows available today. Replay is still the default.
 | Release | Available | Still open |
 | --- | --- | --- |
 | A · Inspect | [Direct and guest sessions](../releases/inspect.md), explicit file grants, interruption and recovery. [Guest programs](guest-release-a.md#implemented-profile-limits) support bounded loops, named data, helpers, shared borrows and inline map/filter. | A7 captured stream replay, A9 acceptance, target storage performance and reconciliation of earlier live usage |
-| B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), approval, isolated tests and [accept or discard](../releases/work.md#accept-or-discard). [Skills](../releases/review.md#select-a-review-skill) and [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-rust) | Authoring is limited to one disclosed file and one exact edit. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. Operator stop and descendant cleanup still need an end-to-end test. |
+| B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), approval, isolated tests, [accept or discard](../releases/work.md#accept-or-discard) and [local job stop](../releases/job.md#stop-a-local-job). [Skills](../releases/review.md#select-a-review-skill) and [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-rust) | Authoring is limited to one disclosed file and one exact edit. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. |
 | C · Delegate | [Work tasks](../releases/work.md) delegate candidate review. [Named reviewers](../releases/review.md) support narrowing, cancellation and one durable report. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
 | D · Collaborate | [Team board](../releases/team.md), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch | The host controls bindings and shares the diff and test reports with the assigned reviewer. The board counts claims. Shared execution limits and [overlapping patch reconciliation](workspaces.md#delivery-gates) remain open. Cross-host deployment remains unqualified. |
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and a [durable lease controller](../releases/leases.md) | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
@@ -38,6 +38,9 @@ a separate peer approves its digest. Only then can the owner complete the
 task. A restarted lead observes one completion and the original checkout
 keeps its staged, unstaged and untracked changes.
 
+- [Local job tests](../../tests/job.rs) stop a reserved job before launch,
+  then exercise both test phases. A detached process holds a lock on the
+  staged file. The lock must be free when the worker reports `stopped`.
 - [Authoring recovery](../../crates/kaji-runtime/src/fix/workflow.rs)
   interrupts the process after reserving a send, recording a reply and
   starting a preview. [Remote job tests](../../tests/remote_job.rs)

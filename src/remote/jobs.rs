@@ -104,6 +104,8 @@ pub(super) fn client(
         (
             op,
             "running"
+            | "stopping"
+            | "stopped"
             | "uncertain"
             | "accepted"
             | "cleaned"
