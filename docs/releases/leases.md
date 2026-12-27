@@ -18,8 +18,17 @@ The `recovery` report groups operation keys by missing evidence. Keys in
 Keys in `awaiting_invoice` are absent but retain the quote reservation.
 `incomplete_exports` lists claimed attempts that closed without acknowledging
 an artifact. Quarantine or a final invoice does not clear that warning.
-These are the last journal observations. Reading the report never polls a
-provider or advances a deadline.
+The `inventory_conflicts` map preserves the first recorded reason for
+quarantining each operation, even after a final invoice. A replacement
+under the same operation, plan and expiry includes the observed resource
+and generation if both labels are valid. Other mismatches retain only the
+reason. The original allocation remains the only identity eligible for
+verified deletion. Earlier journals may have a quarantine without a reason.
+
+Rust hosts can read the same ledger and conflict map together with
+`lease::inspect(dir)`. The existing `lease::show(dir)` still returns
+the ledger alone. Reading either view never polls a provider or advances
+a deadline.
 
 A writer holds the directory lock for its lifetime. Run provider calls on a blocking
 thread and impose timeouts in the adapter. After an unconfirmed journal
@@ -29,7 +38,11 @@ All attempts in a ledger share one ceiling, in millionths of a US dollar.
 The ledger admits up to 32 attempts. `committed_microusd()` adds outstanding
 quote reservations and final invoices. A quote must bound the entire
 allocation, including dependent resources, transfers and teardown. A final
-invoice above the ceiling remains visible and blocks new admissions.
+invoice that pushes the total above the ceiling blocks new reservations
+and worker dispatches, including claims on previously reserved slots.
+The quote is counted once. A total exactly at the ceiling permits a claim.
+A retry of an existing claim still returns `Ok(false)`. Export, cancellation
+and cleanup remain available for existing work under their usual rules.
 Do not start a fresh ledger to bypass a hold.
 
 ## Submit and recover

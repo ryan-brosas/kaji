@@ -101,6 +101,56 @@ pub struct Lease {
     pub invoice_microusd: Option<u64>,
 }
 
+/// First conflicting inventory observation for an operation. Only store
+/// bounded labels from the same operation and approved plan.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum InventoryConflict {
+    Reappeared,
+    WrongOperation,
+    WrongExpiry,
+    WrongPlan,
+    InvalidLabel,
+    Replaced {
+        resource: String,
+        generation: String,
+    },
+}
+
+impl Lease {
+    fn conflict(&self, observed: &Allocation) -> Option<InventoryConflict> {
+        use InventoryConflict::*;
+        if observed.operation != self.operation {
+            Some(WrongOperation)
+        } else if self.phase == Phase::AwaitingInvoice {
+            Some(Reappeared)
+        } else if observed.expires != self.plan.expires {
+            Some(WrongExpiry)
+        } else if observed.plan_digest != self.plan.digest {
+            Some(WrongPlan)
+        } else if !label(&observed.resource) || !label(&observed.generation) {
+            Some(InvalidLabel)
+        } else if self.allocation.as_ref().is_some_and(|old| old != observed) {
+            Some(Replaced {
+                resource: observed.resource.clone(),
+                generation: observed.generation.clone(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+// Keep ordinary rows byte-compatible with the original Lease encoding.
+// Evidence on the transition into quarantine never grants deletion rights.
+#[derive(Serialize, Deserialize)]
+struct Entry<T> {
+    #[serde(flatten)]
+    lease: T,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conflict: Option<InventoryConflict>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Ledger {
     pub id: String,
@@ -145,6 +195,10 @@ impl Ledger {
             .sum()
     }
 
+    fn within_budget(&self, additional: u64) -> bool {
+        self.committed_microusd() + u128::from(additional) <= u128::from(self.budget_microusd)
+    }
+
     // A previously absent allocation can reappear after its successor
     // has been reserved or claimed. Fence every later epoch in that task.
     fn predecessors_clear(&self, plan: &Plan) -> bool {
@@ -182,7 +236,7 @@ fn now() -> Result<u64> {
         .as_secs())
 }
 
-fn replay(id: u128, rows: &[Vec<u8>]) -> Result<Ledger> {
+fn replay(id: u128, rows: &[Vec<u8>]) -> Result<(Ledger, BTreeMap<String, InventoryConflict>)> {
     let (first, rest) = rows
         .split_first()
         .ok_or_else(|| Error::other("missing lease budget"))?;
@@ -193,16 +247,30 @@ fn replay(id: u128, rows: &[Vec<u8>]) -> Result<Ledger> {
         budget_microusd,
         leases: BTreeMap::new(),
     };
+    let mut conflicts = BTreeMap::new();
     for bytes in rest {
-        let lease: Lease = serde_json::from_slice(bytes)?;
+        let Entry { lease, conflict }: Entry<Lease> = serde_json::from_slice(bytes)?;
         require(lease.operation == ledger.key(&lease.plan), "foreign lease")?;
+        if let Some(observed) = conflict {
+            require(
+                lease.phase == Phase::Quarantined,
+                "unexpected inventory conflict",
+            )?;
+            conflicts.entry(lease.operation.clone()).or_insert(observed);
+        }
         ledger.leases.insert(lease.operation.clone(), lease);
     }
-    Ok(ledger)
+    Ok((ledger, conflicts))
 }
 
 /// Recover operation keys and outstanding costs without opening a provider.
 pub fn show(dir: &Path) -> Result<Ledger> {
+    Ok(inspect(dir)?.0)
+}
+
+/// Read the current ledger and the first recorded inventory conflict per
+/// operation from one snapshot, including issues followed by settlement.
+pub fn inspect(dir: &Path) -> Result<(Ledger, BTreeMap<String, InventoryConflict>)> {
     let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
     replay(id, &rows)
 }
@@ -225,7 +293,7 @@ impl Controller {
         let mut store = Store::acquire(dir, PROFILE, Some(Target::New)).map_err(Error::other)?;
         let first = serde_json::to_vec(&(profile, budget_microusd))?;
         store.append(0, &first).map_err(Error::other)?;
-        let ledger = replay(store.incarnation(), &[first])?;
+        let (ledger, _) = replay(store.incarnation(), &[first])?;
         Ok(Self {
             store,
             ledger,
@@ -239,7 +307,7 @@ impl Controller {
         let target = Target::Existing(id.parse::<SessionId>().map_err(Error::other)?);
         let store = Store::acquire(dir, PROFILE, Some(target)).map_err(Error::other)?;
         let rows = store.load().map_err(Error::other)?;
-        let ledger = replay(store.incarnation(), &rows)?;
+        let (ledger, _) = replay(store.incarnation(), &rows)?;
         Ok(Self {
             store,
             ledger,
@@ -261,11 +329,18 @@ impl Controller {
     }
 
     fn commit(&mut self, lease: Lease) -> Result<()> {
+        self.record(lease, None)
+    }
+
+    fn record(&mut self, lease: Lease, conflict: Option<InventoryConflict>) -> Result<()> {
         let revision = self
             .revision
             .ok_or_else(|| Error::other("reopen the lease controller"))?;
         if self.ledger.leases.get(&lease.operation) != Some(&lease) {
-            let bytes = serde_json::to_vec(&lease)?;
+            let bytes = serde_json::to_vec(&Entry {
+                lease: &lease,
+                conflict,
+            })?;
             // An uncertain commit must fence even an otherwise identical
             // deletion intent until the durable state has been reopened.
             self.revision = None;
@@ -319,8 +394,7 @@ impl Controller {
         )?;
         require(
             self.ledger.leases.len() < MAX_ATTEMPTS
-                && self.ledger.committed_microusd() + u128::from(plan.quote_microusd)
-                    <= u128::from(self.ledger.budget_microusd),
+                && self.ledger.within_budget(plan.quote_microusd),
             "lease budget exhausted",
         )?;
         self.check_quote(provider, &plan)?;
@@ -402,19 +476,9 @@ impl Controller {
             Inventory::Present(allocation) => {
                 // A resource reappearing after confirmed removal must also
                 // fence a replacement claim across supervisor restarts.
-                let matches = lease.phase != Phase::AwaitingInvoice
-                    && allocation.operation == key
-                    && allocation.expires == lease.plan.expires
-                    && allocation.plan_digest == lease.plan.digest
-                    && label(&allocation.resource)
-                    && label(&allocation.generation)
-                    && lease
-                        .allocation
-                        .as_ref()
-                        .is_none_or(|old| old == &allocation);
-                if !matches {
+                if let Some(conflict) = lease.conflict(&allocation) {
                     lease.phase = Phase::Quarantined;
-                    self.commit(lease)?;
+                    self.record(lease, Some(conflict))?;
                     return Err(Error::other("allocation identity mismatch"));
                 }
                 lease.allocation = Some(allocation.clone());
@@ -458,6 +522,9 @@ impl Controller {
                 && self.reconcile(provider, key)? == Phase::Ready,
             "lease unavailable",
         )?;
+        // Another invoice may have settled since reservation. The ready
+        // allocation's own hold is already included in the ledger.
+        require(self.ledger.within_budget(0), "lease budget exhausted")?;
         self.check_quote(provider, &lease.plan)?;
         lease.phase = Phase::Claimed;
         lease.worker = Some(worker.into());
