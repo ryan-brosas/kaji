@@ -11,6 +11,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
 
   kaji work plan DIR TASK.json
   kaji work plan-batch DIR TASK.json
+  kaji work plan-files DIR TASK.json
   kaji work run DIR AUTHORIZATION
   kaji work cancel DIR AUTHORIZATION
   kaji work show DIR
@@ -19,6 +20,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work patch DIR
 
 Use plan for one edit or plan-batch for up to 16 edits in one file.
+Use plan-files for up to 16 edits across all 2–4 editable files.
 Use a new DIR and a host task file outside the checkout. Review the plan
 before authorizing model requests and the isolated tests. Repeat run with
 the same authorization to resume. Review the verdict and patch before
@@ -44,7 +46,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
 
 fn command(args: &[&str]) -> io::Result<()> {
     let result = match args {
-        [op @ ("plan" | "plan-batch"), dir, name] => {
+        [op @ ("plan" | "plan-batch" | "plan-files"), dir, name] => {
             let root = std::env::current_dir()?.canonicalize()?;
             let path = Path::new(name).canonicalize()?;
             if path.starts_with(&root) || !path.is_file() {
@@ -53,12 +55,11 @@ fn command(args: &[&str]) -> io::Result<()> {
                 ));
             }
             let task = serde_json::from_str(&super::read(&path, 128 * 1024)?)?;
-            let mode = if *op == "plan-batch" {
-                EditMode::Batch
-            } else {
-                EditMode::Single
-            };
-            work::plan_with_mode(&root, Path::new(dir), task, mode)?
+            match *op {
+                "plan-files" => work::plan_files(&root, Path::new(dir), task)?,
+                "plan-batch" => work::plan_with_mode(&root, Path::new(dir), task, EditMode::Batch)?,
+                _ => work::plan(&root, Path::new(dir), task)?,
+            }
         }
         ["run", dir, authorization] => tokio::runtime::Builder::new_current_thread()
             .enable_all()

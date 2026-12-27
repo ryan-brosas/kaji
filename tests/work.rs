@@ -101,7 +101,9 @@ impl Repo {
         let path = self.home.path().join("task.json");
         fs::write(&path, task.to_string()).unwrap();
         let plan = self.ok(operation, &[path.to_str().unwrap()]);
-        if operation == "plan-batch" {
+        if operation == "plan-files" {
+            assert_eq!(plan["plan"]["edit_mode"], "files");
+        } else if operation == "plan-batch" {
             assert_eq!(plan["plan"]["edit_mode"], "batch");
         } else {
             assert!(plan["plan"].get("edit_mode").is_none());
@@ -391,4 +393,123 @@ fn a_discarded_candidate_cannot_record_an_acceptance_intent() {
     let digest = reviewed["digest"].as_str().unwrap();
     assert!(!repo.call("discard", &[digest]).status.success());
     assert_eq!(repo.ok("show", &[])["events"], reviewed["events"]);
+}
+
+fn multi_task(guest: bool) -> Value {
+    let mut t = task(true);
+    t["editable"] = json!([FILE, "README.md"]);
+    t["argv"] = json!([
+        "/usr/bin/python3",
+        "-B",
+        "-c",
+        "import check; from pathlib import Path; assert 'points >= 50' in Path('README.md').read_text()"
+    ]);
+    let both = |answer: Value| {
+        if guest {
+            let code = format!(
+                r#"{{
+              let a = kaji.file("{FILE}").await?;
+              let b = kaji.file("README.md").await?;
+              Ok([kaji.read_at(a,1,3).await?,kaji.read_at(b,1,1).await?])
+            }}"#
+            );
+            return json!([
+                {"text":"","calls":[["probe","fabric_exec",json!({"source":code}).to_string()]],"usage":[80,20],"interrupted":false},
+                {"text":answer.to_string(),"calls":[],"usage":[130,40],"interrupted":false}
+            ]);
+        }
+        json!([
+            {"text":"","calls":[["a","grep",r#"{"query":"def qualifies"}"#],["b","grep",r#"{"query":"The previous"}"#]],"usage":[80,20],"interrupted":false},
+            {"text":"","calls":[["c","read",r#"{"handle":"$hit:0","count":3}"#],["d","read",r#"{"handle":"$hit:1","count":1}"#]],"usage":[70,30],"interrupted":false},
+            {"text":answer.to_string(),"calls":[],"usage":[130,40],"interrupted":false}
+        ])
+    };
+    t["models"]["lead"] = both(
+        json!({"files":[FILE,"README.md"],"change":"Include the threshold in code and documentation.","review":"Check equality in both files."}),
+    );
+    t["models"]["reviewer"] = both(json!({"approved":true,"reason":"Both include equality."}));
+    let edit = json!({"before":"points > 50","after":"points >= 50"});
+    t["models"]["edit"] = json!({"files":[[edit],[edit]]}).to_string().into();
+    t
+}
+
+#[test]
+fn delegated_multi_file_review_requires_fresh_evidence_for_every_file_in_both_modes() {
+    for guest in [false, true] {
+        let repo = Repo::new();
+        let auth = repo.plan_as("plan-files", multi_task(guest));
+        let result = repo.ok("run", &[&auth]);
+        assert_eq!(result, repo.ok("run", &[&auth]));
+        let events = &result["events"];
+        assert_eq!(events[1]["assignment"]["files"], json!([FILE, "README.md"]));
+        assert_eq!(events[3]["lines"], json!([2, 2]));
+        assert_eq!(events[3]["additional_lines"], json!([[1, 1]]));
+        assert_eq!(events[6]["reviewer"]["paths"], json!(["README.md", FILE]));
+        assert!(!repo.call("patch", &[]).status.success());
+        repo.ok("accept", &[result["digest"].as_str().unwrap()]);
+        let patch = repo.call("patch", &[]);
+        assert!(patch.status.success());
+        assert_eq!(
+            String::from_utf8(patch.stdout)
+                .unwrap()
+                .matches("points >= 50")
+                .count(),
+            2
+        );
+        assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
+        assert!(
+            !fs::read_to_string(repo.root.join("README.md"))
+                .unwrap()
+                .contains("points >=")
+        );
+    }
+}
+
+#[test]
+fn delegated_edits_cannot_omit_or_reorder_disclosures_or_bypass_review() {
+    for scenario in ["narrow", "reordered", "lead", "reviewer"] {
+        let repo = Repo::new();
+        let mut t = multi_task(true);
+        match scenario {
+            "narrow" => t["models"]["lead"] = task(true)["models"]["lead"].clone(),
+            "reordered" => t["editable"] = json!(["README.md", FILE]),
+            "lead" => t["models"]["lead"][0] = task(true)["models"]["lead"][0].clone(),
+            "reviewer" => t["models"]["reviewer"] = task(true)["models"]["reviewer"].clone(),
+            _ => unreachable!(),
+        }
+        let auth = repo.plan_as("plan-files", t);
+        let result = repo.call("run", &[&auth]);
+        assert!(!result.status.success(), "{scenario}");
+        if scenario == "reviewer" {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("changed lines"));
+        } else {
+            assert!(!repo.home.path().join("state/draft").exists());
+        }
+        assert!(!repo.call("patch", &[]).status.success());
+    }
+    let repo = Repo::new();
+    let auth = repo.plan_as("plan-batch", multi_task(true));
+    assert!(!repo.call("run", &[&auth]).status.success());
+    assert!(!repo.home.path().join("state/draft").exists());
+}
+
+#[test]
+fn file_count_is_checked_before_authorizing_multi_file_work() {
+    let repo = Repo::new();
+    let path = repo.home.path().join("task.json");
+    for files in [
+        json!([FILE]),
+        json!([FILE, FILE]),
+        json!([FILE, "README.md", "a", "b", "c"]),
+    ] {
+        let mut input = multi_task(false);
+        input["editable"] = files;
+        fs::write(&path, input.to_string()).unwrap();
+        let out = repo.call("plan-files", &[path.to_str().unwrap()]);
+        assert!(!out.status.success());
+        if input["editable"].as_array().unwrap().len() != 2 {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("two to four"));
+        }
+        assert!(!repo.home.path().join("state").exists());
+    }
 }
