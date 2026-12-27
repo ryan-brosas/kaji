@@ -65,6 +65,10 @@ fn replay(path: &Path, input: &Path) -> Result<()> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(all(feature = "fix", target_os = "linux"))]
+    if args.first().is_some_and(|s| s == "fix") {
+        return fix::run(&args[1..]);
+    }
     #[cfg(feature = "inspect")]
     if args
         .first()
@@ -101,3 +105,6 @@ mod render;
 
 #[cfg(feature = "inspect")]
 mod inspect;
+
+#[cfg(all(feature = "fix", target_os = "linux"))]
+mod fix;

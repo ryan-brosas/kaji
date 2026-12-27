@@ -25,6 +25,7 @@ kaji-runtime = { path = "crates/kaji-runtime" }
 workspace = true
 
 [features]
+fix = ["kaji-runtime/fix"]
 inspect = ["kaji-runtime/guest", "kaji-runtime/deepseek", "dep:tokio"]
 
 [dependencies.tokio]

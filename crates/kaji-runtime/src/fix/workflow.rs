@@ -1,0 +1,508 @@
+//! A reviewed local fix has one durable writer. The original workspace is
+//! an input only. Each step that can have an effect starts with a commit.
+use super::{git, runner};
+use crate::{
+    journal::sqlite::Store,
+    session::{SessionId, Target},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Error, ErrorKind, Result},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const PROFILE: &str = "kaji/fix/1";
+const TIMEOUT: u64 = 30;
+pub const MAX_PATCH: usize = 256 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proposal {
+    pub source: PathBuf,
+    device: u64,
+    inode: u64,
+    pub base: git::Snapshot,
+    pub patch: String,
+    pub argv: Vec<String>,
+    pub timeout_seconds: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "step", deny_unknown_fields)]
+pub enum Step {
+    Preparing {
+        proposal: Box<Proposal>,
+    },
+    Proposed {
+        tree: String,
+        expires: u64,
+        device: u64,
+        inode: u64,
+    },
+    TestingBase,
+    Baseline {
+        report: runner::Report,
+    },
+    Applying,
+    TestingCandidate,
+    Candidate {
+        report: runner::Report,
+    },
+    Failed {
+        reason: String,
+    },
+    Accepted,
+    Discarded,
+    Cleaned,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Review {
+    pub session: String,
+    pub revision: u64,
+    /// Binds a decision to the exact proposal and all observed evidence.
+    pub digest: String,
+    steps: Vec<Step>,
+}
+
+fn denied(message: &'static str) -> Error {
+    Error::new(ErrorKind::PermissionDenied, message)
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(Error::other)?
+        .as_secs())
+}
+
+fn check_window(expires: u64) -> Result<()> {
+    if now()? >= expires {
+        return Err(denied("approval window expired"));
+    }
+    Ok(())
+}
+
+fn decode(id: u128, rows: Vec<Vec<u8>>) -> Result<Review> {
+    let mut hash = blake3::Hasher::new_derive_key("kaji/fix/1 decision");
+    hash.update(&id.to_be_bytes());
+    let mut steps = Vec::new();
+    for row in rows {
+        hash.update(&(row.len() as u64).to_be_bytes());
+        hash.update(&row);
+        steps.push(serde_json::from_slice(&row)?);
+    }
+    if !matches!(steps.first(), Some(Step::Preparing { .. })) {
+        return Err(denied("incomplete fix session"));
+    }
+    Ok(Review {
+        session: id.to_string(),
+        revision: steps.len() as u64,
+        digest: hash.finalize().to_hex().to_string(),
+        steps,
+    })
+}
+
+impl Review {
+    pub fn show(dir: &Path) -> Result<Self> {
+        let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+        decode(id, rows)
+    }
+
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    pub fn proposal(&self) -> &Proposal {
+        let Step::Preparing { proposal } = &self.steps[0] else {
+            unreachable!("validated fix journal")
+        };
+        proposal
+    }
+
+    /// Export only the exact patch that was accepted. This never writes
+    /// to the caller's checkout or publishes a Git ref.
+    pub fn accepted_patch(&self) -> Result<&str> {
+        if !matches!(self.steps.last(), Some(Step::Accepted)) {
+            return Err(denied("proposal has not been accepted"));
+        }
+        Ok(&self.proposal().patch)
+    }
+
+    fn verify_workspace(&self, dir: &Path) -> Result<()> {
+        let Some(Step::Proposed { device, inode, .. }) = self.steps.get(1) else {
+            return Err(denied("unconfirmed workspace, preserve for inspection"));
+        };
+        let m = dir.join("tree").symlink_metadata()?;
+        if !m.is_dir() || (m.dev(), m.ino()) != (*device, *inode) {
+            return Err(denied("workspace replaced, preserve for inspection"));
+        }
+        Ok(())
+    }
+
+    fn candidate(&self) -> Result<(&str, u64)> {
+        match self.steps.get(1) {
+            Some(Step::Proposed { tree, expires, .. }) => Ok((tree, *expires)),
+            _ => Err(denied("proposal is incomplete")),
+        }
+    }
+}
+
+impl Proposal {
+    fn verify_source(&self) -> Result<()> {
+        let m = fs::metadata(&self.source)?;
+        if m.dev() != self.device
+            || m.ino() != self.inode
+            || git::snapshot(&self.source)? != self.base
+        {
+            return Err(denied("source changed since preview"));
+        }
+        Ok(())
+    }
+}
+
+struct Writer<'a> {
+    dir: &'a Path,
+    store: Store,
+    revision: u64,
+}
+
+impl<'a> Writer<'a> {
+    fn open(dir: &'a Path, expected: &str) -> Result<(Self, Review)> {
+        let (id, _) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+        let store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
+            .map_err(Error::other)?;
+        let review = decode(id, store.load().map_err(Error::other)?)?;
+        if review.digest != expected {
+            return Err(denied("stale decision, inspect the current fix session"));
+        }
+        Ok((
+            Self {
+                dir,
+                store,
+                revision: review.revision,
+            },
+            review,
+        ))
+    }
+
+    fn append(&mut self, event: Step) -> Result<()> {
+        self.store
+            .append(self.revision, &serde_json::to_vec(&event)?)
+            .map_err(Error::other)?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Review> {
+        decode(
+            self.store.incarnation(),
+            self.store.load().map_err(Error::other)?,
+        )
+    }
+
+    fn test(&self, proposal: &Proposal, expected: &str, expires: u64) -> Result<runner::Report> {
+        let root = self.dir.join("tree");
+        runner::run(
+            &root,
+            &proposal.argv,
+            Duration::from_secs(proposal.timeout_seconds),
+            |copy| {
+                git::verify_copy(&root, copy, expected)?;
+                check_window(expires)
+            },
+        )
+    }
+
+    fn verify(&mut self, review: &Review) -> Result<()> {
+        let p = review.proposal();
+        let (tree, expires) = review.candidate()?;
+        check_window(expires)?;
+        p.verify_source()?;
+        git::verify_base(self.dir, &p.base.head)?;
+        self.append(Step::TestingBase)?;
+        let report = self.test(p, &p.base.head, expires)?;
+        let reproduced =
+            !report.success && !report.timed_out && matches!(report.code, Some(1..=124));
+        self.append(Step::Baseline { report })?;
+        if !reproduced {
+            return Err(denied("the original test did not reproduce a failure"));
+        }
+        p.verify_source()?;
+        git::verify_base(self.dir, &p.base.head)?;
+        check_window(expires)?;
+        self.append(Step::Applying)?;
+        self.apply(p, tree, expires)
+    }
+
+    fn apply(&mut self, p: &Proposal, tree: &str, expires: u64) -> Result<()> {
+        git::apply(self.dir, &p.base.head, p.patch.as_bytes(), tree)?;
+        p.verify_source()?;
+        git::verify_candidate(self.dir, &p.base.head, tree)?;
+        self.append(Step::TestingCandidate)?;
+        let report = self.test(p, tree, expires)?;
+        git::verify_candidate(self.dir, &p.base.head, tree)?;
+        p.verify_source()?;
+        let passed = report.success && !report.timed_out && report.code == Some(0);
+        self.append(Step::Candidate { report })?;
+        if !passed {
+            return Err(denied("candidate test failed, inspect the recorded output"));
+        }
+        Ok(())
+    }
+
+    fn discard(&mut self, review: &Review) -> Result<()> {
+        match review.steps.last() {
+            Some(Step::Accepted | Step::Cleaned) => return Err(denied("decision already final")),
+            Some(Step::Discarded) => (),
+            _ => self.append(Step::Discarded)?,
+        }
+        for entry in fs::read_dir(self.dir)? {
+            if entry?
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b"test-copy-")
+            {
+                return Err(denied(
+                    "interrupted test copy in session, inspect before cleanup",
+                ));
+            }
+        }
+        let tree = self.dir.join("tree");
+        match fs::symlink_metadata(&tree) {
+            Ok(m) if m.is_dir() => {
+                review.verify_workspace(self.dir)?;
+                let base = &review.proposal().base.head;
+                let (candidate, _) = review.candidate()?;
+                git::verify_base(self.dir, base)
+                    .or_else(|_| git::verify_candidate(self.dir, base, candidate))
+                    .map_err(|_| denied("workspace changed, preserve for inspection"))?;
+                review.verify_workspace(self.dir)?;
+                fs::remove_dir_all(tree)?;
+            }
+            Ok(_) => return Err(denied("unexpected workspace type")),
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        self.append(Step::Cleaned)
+    }
+}
+
+/// Create a fresh private workspace from committed content. The preview
+/// includes excluded files, the patch and the exact command for both runs.
+pub fn propose(source: &Path, dir: &Path, patch: String, argv: Vec<String>) -> Result<Review> {
+    if patch.is_empty()
+        || patch.len() > MAX_PATCH
+        || patch.contains('\0')
+        || argv.is_empty()
+        || argv.len() > 64
+        || !Path::new(&argv[0]).is_absolute()
+        || argv.iter().any(|s| s.len() > 4096 || s.contains('\0'))
+        || argv.iter().map(String::len).sum::<usize>() > 16_384
+    {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "invalid patch or argument list",
+        ));
+    }
+    let source = source.canonicalize()?;
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    if parent.starts_with(&source) || dir.file_name().is_none() || dir.try_exists()? {
+        return Err(denied(
+            "choose a fresh state directory outside the repository",
+        ));
+    }
+    let m = source.metadata()?;
+    let base = git::snapshot(&source)?;
+    let p = Proposal {
+        source,
+        device: m.dev(),
+        inode: m.ino(),
+        base,
+        patch,
+        argv,
+        timeout_seconds: TIMEOUT,
+    };
+    let store = Store::acquire(dir, PROFILE, Some(Target::New)).map_err(Error::other)?;
+    let mut w = Writer {
+        dir,
+        store,
+        revision: 0,
+    };
+    w.append(Step::Preparing {
+        proposal: Box::new(p.clone()),
+    })?;
+    git::create(&p.source, &p.base.head, dir)?;
+    let tree = git::preview(dir, &p.base.head, p.patch.as_bytes())?;
+    git::verify_base(dir, &p.base.head)?;
+    p.verify_source()?;
+    let workspace = dir.join("tree").symlink_metadata()?;
+    w.append(Step::Proposed {
+        tree,
+        device: workspace.dev(),
+        inode: workspace.ino(),
+        expires: now()? + 900,
+    })?;
+    w.finish()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Decision {
+    Verify,
+    Resume,
+    Accept,
+    Discard,
+}
+
+pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> {
+    let (mut w, review) = Writer::open(dir, expected)?;
+    let last = review.steps.last();
+    let p = review.proposal();
+    if !matches!(decision, Decision::Discard) {
+        review.verify_workspace(dir)?;
+    }
+    match decision {
+        Decision::Verify if matches!(last, Some(Step::Proposed { .. })) => {
+            let before = w.revision;
+            if let Err(e) = w.verify(&review) {
+                if w.revision > before {
+                    w.append(Step::Failed {
+                        reason: if e.kind() == ErrorKind::Unsupported {
+                            "sandbox unavailable".into()
+                        } else {
+                            e.to_string()
+                        },
+                    })?;
+                }
+                return Err(e);
+            }
+        }
+        Decision::Resume if matches!(last, Some(Step::Applying)) => {
+            let (tree, expires) = review.candidate()?;
+            p.verify_source()?;
+            check_window(expires)?;
+            w.apply(p, tree, expires)?;
+        }
+        Decision::Accept if matches!(last,Some(Step::Candidate{report}) if report.success && !report.timed_out && report.code==Some(0)) =>
+        {
+            p.verify_source()?;
+            let (tree, expires) = review.candidate()?;
+            git::verify_candidate(dir, &p.base.head, tree)?;
+            check_window(expires)?;
+            w.append(Step::Accepted)?;
+        }
+        Decision::Discard => w.discard(&review)?,
+        _ => {
+            return Err(denied(
+                "decision unavailable, inspect the session before taking further action",
+            ));
+        }
+    }
+    w.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn expired_approval_prevents_dispatch() {
+        assert_eq!(
+            check_window(now().unwrap()).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        check_window(now().unwrap() + 60).unwrap();
+    }
+
+    #[test]
+    fn interrupted_decision() {
+        let Some(path) = std::env::var_os("KAJI_FIX_TEST_DIR") else {
+            return;
+        };
+        let dir = Path::new(&path);
+        let view = Review::show(dir).unwrap();
+        let _ = decide(dir, &view.digest, Decision::Verify);
+    }
+
+    #[test]
+    fn only_an_interrupted_edit_can_be_recovered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("file"), "wrong\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "file"],
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "test",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .env_clear()
+                    .args(args)
+                    .current_dir(&repo)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let patch = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-wrong\n+right\n";
+        for cut in [3, 5, 6] {
+            let dir = tmp.path().join(format!("state-{cut}"));
+            let plan = propose(
+                &repo,
+                &dir,
+                patch.into(),
+                ["/usr/bin/grep", "-q", "right", "file"]
+                    .map(String::from)
+                    .into(),
+            )
+            .unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "fix::workflow::tests::interrupted_decision"])
+                .env("KAJI_FIX_TEST_DIR", &dir)
+                .env("KAJI_TEST_CUT", format!("after-{cut}"))
+                .output()
+                .unwrap();
+            let view = Review::show(&dir).unwrap();
+            if matches!(view.steps().last(), Some(Step::Failed { reason }) if reason=="sandbox unavailable")
+                && std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none()
+            {
+                return;
+            }
+            assert_eq!(child.status.code(), Some(71), "{view:?} {child:?}");
+            assert_eq!(view.revision, cut);
+            assert!(decide(&dir, &plan.digest, Decision::Verify).is_err());
+            let result = decide(&dir, &view.digest, Decision::Resume);
+            if cut == 5 {
+                let recovered = result.unwrap();
+                assert!(
+                    matches!(recovered.steps().last(), Some(Step::Candidate { report }) if report.success)
+                );
+                assert!(decide(&dir, &view.digest, Decision::Resume).is_err());
+                assert_eq!(recovered.revision, 7);
+            } else {
+                assert!(result.is_err());
+                assert!(decide(&dir, &view.digest, Decision::Verify).is_err());
+                assert_eq!(Review::show(&dir).unwrap().digest, view.digest);
+                decide(&dir, &view.digest, Decision::Discard).unwrap();
+            }
+            assert_eq!(fs::read(repo.join("file")).unwrap(), b"wrong\n");
+        }
+    }
+}
