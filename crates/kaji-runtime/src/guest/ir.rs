@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 pub(crate) type Reg = usize;
-pub(crate) const FIND_LIMIT: usize = 8;
+pub(crate) const HANDLE_LIST_LIMIT: usize = 8;
 pub(super) const MAX_OWNED: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub(crate) enum Literal {
 pub(crate) enum Request {
     Find(Reg),
     Grep(Reg),
+    GrepAll(Reg),
+    GrepAllIn(Reg, Reg),
     Lookup(Reg),
     GrepIn(Reg, Reg),
     LookupIn(Reg, Reg),
@@ -132,6 +134,7 @@ pub enum Profile {
     ExactV1,
     InputsV1,
     LengthsV1,
+    MatchesV1,
 }
 
 impl Profile {
@@ -152,7 +155,11 @@ impl Profile {
     }
 
     fn exact(self) -> bool {
-        matches!(self, Self::ExactV1 | Self::InputsV1 | Self::LengthsV1)
+        matches!(self, Self::ExactV1 | Self::InputsV1) || self.lengths()
+    }
+
+    fn lengths(self) -> bool {
+        matches!(self, Self::LengthsV1 | Self::MatchesV1)
     }
 }
 
@@ -215,6 +222,7 @@ impl Image {
             Profile::ExactV1 => "kaji-rust/1 exact-v1 compiler 6 image 6",
             Profile::InputsV1 => "kaji-rust/1 inputs-v1 compiler 7 image 7",
             Profile::LengthsV1 => "kaji-rust/1 lengths-v1 compiler 8 image 8",
+            Profile::MatchesV1 => "kaji-rust/1 matches-v1 compiler 9 image 9",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -241,6 +249,7 @@ impl Image {
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
             && match self.profile {
+                Profile::MatchesV1 => self.code.iter().any(Op::lists_hits),
                 Profile::LengthsV1 => self.code.iter().any(|op| matches!(op, Op::Measure { .. })),
                 Profile::InputsV1 => !self.payloads.is_empty(),
                 _ => self.payloads.is_empty(),
@@ -272,6 +281,10 @@ impl Image {
 }
 
 impl Op {
+    pub(super) fn lists_hits(&self) -> bool {
+        matches!(self, Self::Call(_, requests) if requests.iter().any(|r| matches!(r, Request::GrepAll(_) | Request::GrepAllIn(..))))
+    }
+
     // Both admission and the VM charge bytes when guest constants are copied
     // into owned values. Data-dependent receipts incur a separate runtime charge.
     pub(super) fn constant_bytes(&self, payloads: &super::Payloads) -> usize {
@@ -313,7 +326,7 @@ impl Op {
                 profile.shared() && (1..=16).contains(&regs.len()) && regs.iter().all(|&r| r < n)
             }
             Line(d, r) | IsEmpty(d, r) => profile.shared() && d < n && r < n,
-            Measure { dst, src, .. } => profile == Profile::LengthsV1 && dst < n && src < n,
+            Measure { dst, src, .. } => profile.lengths() && dst < n && src < n,
             Array(d, ref regs) => {
                 d < n && (1..=32).contains(&regs.len()) && regs.iter().all(|&r| r < n)
             }
@@ -371,6 +384,10 @@ impl Op {
                     && requests.iter().all(|req| match *req {
                         Request::File(ref path) => profile.exact() && exact_path(path),
                         Request::ReadAt(a, b, c) => profile.exact() && a < n && b < n && c < n,
+                        Request::GrepAll(q) => profile == Profile::MatchesV1 && q < n,
+                        Request::GrepAllIn(file, q) => {
+                            profile == Profile::MatchesV1 && file < n && q < n
+                        }
                         Request::Find(a) | Request::Grep(a) | Request::Lookup(a) => a < n,
                         Request::GrepIn(a, b) | Request::LookupIn(a, b) | Request::Read(a, b) => {
                             a < n && b < n
@@ -566,6 +583,19 @@ mod tests {
         }
         invalid.digest = invalid.checksum().unwrap();
         assert!(!invalid.verify());
+    }
+
+    #[test]
+    fn match_lists_require_their_own_reader_even_with_a_matching_digest() {
+        let mut image = crate::guest::check::compile(
+            r#"{ let hits=kaji.grep_all("call").await?; Ok(hits.len()) }"#,
+        )
+        .unwrap();
+        assert_eq!(image.profile, Profile::MatchesV1);
+        assert!(image.verify());
+        image.profile = Profile::LengthsV1;
+        image.digest = image.checksum().unwrap();
+        assert!(!image.verify());
     }
 
     #[test]

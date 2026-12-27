@@ -715,3 +715,10 @@ async fn repeats_across_exchanges_warn_then_reject_the_whole_sixth_batch() {
     }
     session.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn match_list_scope_requires_a_file_before_running_the_first_query() {
+    let source =
+        r#"{ let hits=kaji.grep_all("value").await?; Ok(kaji.grep_all_in(hits,"second").await?) }"#;
+    rejected_before_find(source, "T002", "hits").await;
+}

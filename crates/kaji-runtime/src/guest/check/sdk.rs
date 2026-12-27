@@ -122,7 +122,9 @@ impl Builder<'_> {
         let name = call.method.to_string();
         let args = &call.args;
         let out = || {
-            if name.starts_with("lookup") {
+            if matches!(name.as_str(), "grep_all" | "grep_all_in") {
+                Ty::List(Ty::Hit.into(), ir::HANDLE_LIST_LIMIT)
+            } else if name.starts_with("lookup") {
                 Ty::Option(Ty::Hit.into())
             } else {
                 Ty::Hit
@@ -147,25 +149,29 @@ impl Builder<'_> {
                 }
                 Ok((Request::File(path), Ty::File))
             }
-            ("find" | "grep" | "lookup", 1) => {
+            ("find" | "grep" | "grep_all" | "lookup", 1) => {
                 let r = self.query(&args[0], name == "find")?;
                 Ok(match name.as_str() {
-                    "find" => (Request::Find(r), Ty::List(Ty::File.into(), ir::FIND_LIMIT)),
+                    "find" => (
+                        Request::Find(r),
+                        Ty::List(Ty::File.into(), ir::HANDLE_LIST_LIMIT),
+                    ),
                     "grep" => (Request::Grep(r), out()),
+                    "grep_all" => (Request::GrepAll(r), out()),
                     _ => (Request::Lookup(r), out()),
                 })
             }
-            ("grep_in" | "lookup_in", 2) => {
+            ("grep_in" | "grep_all_in" | "lookup_in", 2) => {
                 let file = self.expr(&args[0])?;
                 if self.ty(file) != &Ty::File {
                     return Err(error("T002", args[0].span().byte_range()));
                 }
                 let q = self.query(&args[1], false)?;
                 Ok((
-                    if name == "grep_in" {
-                        Request::GrepIn(file, q)
-                    } else {
-                        Request::LookupIn(file, q)
+                    match name.as_str() {
+                        "grep_in" => Request::GrepIn(file, q),
+                        "grep_all_in" => Request::GrepAllIn(file, q),
+                        _ => Request::LookupIn(file, q),
                     },
                     out(),
                 ))

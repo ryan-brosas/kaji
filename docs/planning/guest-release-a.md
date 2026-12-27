@@ -209,6 +209,24 @@ The new instruction requires a LengthsV1 reader. Existing shared
 `is_empty()` calls keep their original instruction. The image can include
 pinned string payloads, and each measurement costs one instruction.
 
+## MatchesV1
+
+The [multi-match operations](../releases/program.md#read-several-matches)
+return an owned list of zero to eight hits from one complete Grep.
+`grep_all_in` consumes a granted file handle. The unscoped version searches
+only the current grants. A ninth result fails the operation. Incomplete
+coverage always fails, even if no hits appeared on the current page.
+Existing unique searches still reject ambiguity.
+
+The [CLI comparison](../../tests/program.rs) checks the paths, revisions,
+line numbers, byte ranges and returned text against direct dispatch. The
+[VM test](../../crates/kaji-runtime/src/guest/vm/tests.rs) restores each
+read from a saved list without repeating the search. The checker budgets
+the loop for eight hits even when a particular query returns fewer. The
+[image verifier](../../crates/kaji-runtime/src/guest/ir.rs) requires
+MatchesV1 for either new operation. Programs using only earlier operations
+keep their existing profiles.
+
 ## What the agent sees
 
 Expose `fabric_exec` with one source string. Bind the language, source size, feature manifest, descriptors, evidence scope and remaining budget in the host. The model may request narrower limits. Reject unknown options and profiles. Never retry source as TypeScript, shell, Cargo input or a more permissive Rust dialect.

@@ -139,9 +139,16 @@ impl Value {
                 _ => Err("ambiguous_file"),
             };
         }
-        if matches!(request, Request::Find(_)) {
-            if page.items.len() > crate::guest::ir::FIND_LIMIT {
-                return Err("find_limit");
+        if matches!(
+            request,
+            Request::Find(_) | Request::GrepAll(_) | Request::GrepAllIn(..)
+        ) {
+            if page.items.len() > crate::guest::ir::HANDLE_LIST_LIMIT {
+                return Err(if matches!(request, Request::Find(_)) {
+                    "find_limit"
+                } else {
+                    "match_limit"
+                });
             }
             return Ok(Self::List(
                 page.items.iter().cloned().map(Self::Handle).collect(),
@@ -163,13 +170,15 @@ impl Vm {
         let (name, args) = match *request {
             Request::File(ref path) => ("find", json!({"glob":path})),
             Request::Find(glob) => ("find", json!({"glob":self.take(glob)?.text()?})),
-            Request::Grep(q) | Request::Lookup(q) => {
+            Request::Grep(q) | Request::GrepAll(q) | Request::Lookup(q) => {
                 ("grep", json!({"query":self.take(q)?.text()?}))
             }
-            Request::GrepIn(file, q) | Request::LookupIn(file, q) => (
-                "grep",
-                json!({"file":self.take(file)?.handle()?,"query":self.take(q)?.text()?}),
-            ),
+            Request::GrepIn(file, q) | Request::GrepAllIn(file, q) | Request::LookupIn(file, q) => {
+                (
+                    "grep",
+                    json!({"file":self.take(file)?.handle()?,"query":self.take(q)?.text()?}),
+                )
+            }
             Request::Read(reference, count) | Request::ReadAt(reference, _, count) => {
                 let handle = self.take(reference)?.handle()?;
                 let Value::Int(count) = self.take(count)? else {

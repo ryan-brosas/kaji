@@ -78,6 +78,33 @@ so the result contains `[false, 1]`. A failed search propagates its error.
 The [length methods](../planning/guest-release-a.md#lengthsv1) leave the
 collector available for more pushes or for returning the hits.
 
+## Read several matches
+
+When a name appears in both a comment and a definition, use
+`kaji.grep_all("load")` to keep every hit under the current grants.
+To search a single file, use `kaji.grep_all_in(file, "load")` as below.
+Save this block as `matches.kaji` and run
+`kaji program run matches.kaji --file lib.rs`.
+
+```rust
+{
+    let file = kaji.file("lib.rs").await?;
+    let hits = kaji.grep_all_in(file, "load").await?;
+    let mut out = kaji.collector(8)?;
+    for hit in hits {
+        out.push(kaji.read(hit, 1).await?)?;
+    }
+    Ok(out)
+}
+```
+
+A complete miss returns an empty list. Up to eight literal matches are
+returned in dispatcher order, including repeated occurrences on one line.
+If more than eight match, narrow the query or file scope. A complete
+oversized result returns `match_limit`. A paged or partial search returns
+`incomplete_search`. Neither returns a shortened list. Use `grep` or
+`lookup` when more than one hit should fail.
+
 ## Read a known location
 
 When a function name also appears in comments, select its file and line
