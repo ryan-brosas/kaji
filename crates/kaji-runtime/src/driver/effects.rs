@@ -149,7 +149,7 @@ impl Session {
                     .map_err(|_| Error::Denied)?;
                 for_turn(
                     (id, turn),
-                    &journal.turn,
+                    &journal.input_turn(),
                     prompt,
                     guest,
                     max_bytes,
