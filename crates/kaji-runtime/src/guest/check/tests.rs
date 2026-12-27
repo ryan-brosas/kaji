@@ -53,6 +53,26 @@ fn exact_reads_check_paths_ranges_types_and_ownership() {
 }
 
 #[test]
+fn guest_request_type_errors_point_to_the_offending_input() {
+    for (call, input) in [
+        ("kaji.read(true, 2)", "true"),
+        ("kaji.read_at(f, false, 1)", "false"),
+        ("kaji.read_at(f, 1, 65)", "65"),
+        ("kaji.lookup_in(f, 123)", "123"),
+        (r#"kaji.grep_in("path", "text")"#, r#""path""#),
+        (
+            r#"kaji.join2(kaji.grep("x"), kaji.lookup("y"))"#,
+            r#"kaji.lookup("y")"#,
+        ),
+    ] {
+        let source = format!(r#"{{ let f=kaji.file("a").await?; {call}.await?; Ok(true) }}"#);
+        let error = compile(&source).unwrap_err();
+        assert_eq!(error.code, "T002", "{source}");
+        assert_eq!(&source[error.range], input, "{source}");
+    }
+}
+
+#[test]
 fn branches_charge_the_maximum_and_check_skipped_bodies() {
     let source = r#"{ let hit = if true { kaji.grep("a").await? } else { kaji.grep("b").await? }; Ok(kaji.read(hit, 1).await?) }"#;
     let image = compile(source).unwrap();

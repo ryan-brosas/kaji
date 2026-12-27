@@ -520,6 +520,12 @@ async fn invalid_collection_bound_rejects_the_whole_block_before_find() {
 }
 
 #[tokio::test]
+async fn a_bad_second_lane_reports_its_argument_before_either_search_runs() {
+    let source = MIXED.replace("kaji.read(test, 3)", "kaji.read(test, \"三\")");
+    rejected_before_find(&source, "T002", "\"三\"").await;
+}
+
+#[tokio::test]
 async fn recursive_helper_is_rejected_before_find() {
     let source = r#"{ fn recurse(v:u64)->u64 {recurse(v)}
         let files=kaji.find("**/*.rs").await?; Ok(recurse(1)) }"#;
