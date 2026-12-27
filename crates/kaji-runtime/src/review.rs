@@ -1,5 +1,8 @@
 //! A named, local read-only reviewer. Each session admits one report.
-//! Only the operator can choose a catalog, narrow the files or start work.
+//! Only the operator can choose a catalog or skill, narrow the files or start work.
+mod skill;
+pub use skill::{Preview, Skill, SkillOrigin, skill};
+
 use crate::{
     journal::sqlite::Store,
     program,
@@ -23,6 +26,8 @@ pub struct Assignment {
     root_id: (u64, u64),
     pub fingerprint: String,
     pub files: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillOrigin>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -102,8 +107,34 @@ pub fn start(
     {
         return Err(denied("invalid reviewer name"));
     }
+    admit(dir, root, catalog, Selection::Catalog(name), files)
+}
+
+/// Select the exact external package inspected by the operator.
+pub fn start_skill(
+    dir: &Path,
+    root: &Path,
+    package: &Path,
+    digest: &str,
+    files: Vec<String>,
+) -> Result<Review> {
+    admit(dir, root, package, Selection::Skill(digest), files)
+}
+
+enum Selection<'a> {
+    Catalog(&'a str),
+    Skill(&'a str),
+}
+
+fn admit(
+    dir: &Path,
+    root: &Path,
+    external: &Path,
+    selection: Selection<'_>,
+    files: Vec<String>,
+) -> Result<Review> {
     let root = root.canonicalize()?;
-    let path = catalog.canonicalize()?.join(format!("{name}.kaji"));
+    let catalog = external.canonicalize()?;
     let parent = dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -112,23 +143,46 @@ pub fn start(
     if dir.try_exists()?
         || dir.file_name().is_none()
         || parent.starts_with(&root)
-        || path.starts_with(&root)
+        || catalog.starts_with(&root)
+        || (matches!(selection, Selection::Skill(_)) && parent.starts_with(&catalog))
     {
         return Err(denied(
             "use an external catalog and new private state outside the workspace",
         ));
     }
-    let (source, fingerprint) = program::source(&path)?;
-    program::check(&source).map_err(Error::other)?;
+    let (reviewer, path, fingerprint, skill) = match selection {
+        Selection::Catalog(name) => {
+            let path = catalog.join(format!("{name}.kaji"));
+            let (source, fingerprint) = program::source(&path)?;
+            program::check(&source).map_err(Error::other)?;
+            (name.into(), path, fingerprint, None)
+        }
+        Selection::Skill(digest) => {
+            let skill = skill(external)?.skill;
+            if skill.origin.directory != catalog || skill.origin.digest != digest {
+                return Err(denied("skill changed since inspection"));
+            }
+            (
+                skill.origin.name.clone(),
+                catalog.join(skill::PROGRAM),
+                skill.fingerprint,
+                Some(skill.origin),
+            )
+        }
+    };
     let m = root.metadata()?;
     let assignment = Assignment {
-        reviewer: name.into(),
+        reviewer,
         program: path,
         root_id: (m.dev(), m.ino()),
         fingerprint,
         files: program::revisions(&root, files).map_err(Error::other)?,
         root,
+        skill,
     };
+    if assignment.skill.is_some() {
+        assignment.current()?;
+    }
     let store = Store::acquire(dir, PROFILE, Some(Target::New)).map_err(Error::other)?;
     let view = View {
         session: store.incarnation().to_string(),
@@ -147,7 +201,19 @@ pub enum Action {
 
 impl Assignment {
     fn current(&self) -> Result<String> {
-        let (text, fingerprint) = program::source(&self.program)?;
+        let (text, fingerprint) = match &self.skill {
+            Some(pin) => {
+                let skill = Skill::load(&pin.directory)?;
+                if &skill.origin != pin
+                    || pin.name != self.reviewer
+                    || self.program != pin.directory.join(skill::PROGRAM)
+                {
+                    return Err(denied("assigned skill changed"));
+                }
+                (skill.program, skill.fingerprint)
+            }
+            None => program::source(&self.program)?,
+        };
         let m = self.root.metadata()?;
         if (m.dev(), m.ino()) != self.root_id || fingerprint != self.fingerprint {
             return Err(denied("reviewer or workspace replaced"));

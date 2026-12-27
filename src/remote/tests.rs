@@ -1,0 +1,150 @@
+//! No test executes SSH or needs an identity. Intercept the constructed
+//! command before spawn and exercise pipe handling with local fixtures.
+use super::*;
+use std::{fs, os::unix::fs::PermissionsExt};
+
+fn profile() -> (tempfile::TempDir, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["identity", "known_hosts"] {
+        let path = dir.path().join(name);
+        fs::write(&path, b"fixture only").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let profile = json!({
+        "host":"review.example.invalid", "account":"reader", "arch":"x86_64",
+        "reviewer":"coverage", "digest":"a".repeat(64)
+    });
+    fs::write(dir.path().join("profile.json"), profile.to_string()).unwrap();
+    (dir, profile)
+}
+
+#[test]
+fn one_pinned_endpoint_one_fixed_command_and_no_remote_paths() {
+    let (dir, _) = profile();
+    let path = dir.path().join("profile.json");
+    let actual = client(&path, "review", |cmd, bytes| {
+        assert_eq!(cmd.get_program(), "/usr/bin/ssh");
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("/")));
+        let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert!(args.starts_with(&["-F", "/dev/null", "-T", "-a", "-x"]));
+        assert!(args.ends_with(&["-l", "reader", "--", "review.example.invalid", HELPER]));
+        for flag in [
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oUpdateHostKeys=no",
+            "-oIdentityAgent=none",
+            "-oClearAllForwardings=yes",
+            "-oConnectionAttempts=1",
+        ] {
+            assert!(args.contains(&flag));
+        }
+        let dir = dir.path().display();
+        assert!(args.contains(&format!("-oUserKnownHostsFile={dir}/known_hosts").as_str()));
+        assert!(args.contains(&format!("-oIdentityFile={dir}/identity").as_str()));
+        let req: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(
+            req,
+            request("review", "coverage", &"a".repeat(64), "x86_64")
+        );
+        let reported = json!({
+            "request": req, "session": "91", "receipt": "b".repeat(64),
+            "outcome": {
+                "status": "reported", "request": "a".repeat(64),
+                "result": {"Ok": true}, "calls": 1, "bytes_read": 42
+            }
+        });
+        serde_json::to_vec(&reported).ok()
+    })
+    .unwrap();
+    assert_eq!(actual["host"], "review.example.invalid");
+    assert_eq!(actual["outcome"]["result"]["Ok"], true);
+}
+
+#[test]
+fn invalid_profiles_never_reach_the_transport() {
+    let (dir, original) = profile();
+    let path = dir.path().join("profile.json");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(client(&path, "review", |_, _| panic!("public profile")).is_none());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    for (key, value) in [
+        ("host", "-oProxyCommand=x"),
+        ("host", "user@host"),
+        ("host", "host ; text"),
+        ("account", "reader\narg"),
+        ("reviewer", "../outside"),
+        ("digest", "not-pinned"),
+        ("command", "unexpected"),
+        ("identity", "/tmp/x"),
+        ("root", "/"),
+        ("ssh", "/tmp/ssh"),
+    ] {
+        let mut profile = original.clone();
+        profile[key] = json!(value);
+        fs::write(&path, profile.to_string()).unwrap();
+        assert!(client(&path, "review", |_, _| panic!("launched {key}")).is_none());
+    }
+}
+
+#[test]
+fn dropped_malformed_and_wrong_identity_replies_never_retry_or_run_locally() {
+    let (dir, _) = profile();
+    let path = dir.path().join("profile.json");
+    let req = request("review", "coverage", &"a".repeat(64), "x86_64");
+    let reply = json!({
+        "request": req, "receipt": "b".repeat(64), "session": "91",
+        "outcome": {
+            "status": "reported", "request": "a".repeat(64),
+            "result": {"Ok": true}, "calls": 1, "bytes_read": 42
+        }
+    });
+    let mut wrong = reply.clone();
+    wrong["request"]["reviewer"] = json!("other");
+    let mut stale = reply.clone();
+    stale["outcome"]["request"] = json!("c".repeat(64));
+    let mut extra = reply.to_string().into_bytes();
+    extra.extend(b"{}");
+    for fake in [
+        None,
+        Some(b"{".to_vec()),
+        Some(extra),
+        Some(wrong.to_string().into_bytes()),
+        Some(stale.to_string().into_bytes()),
+        Some(vec![0; RESPONSE + 1]),
+    ] {
+        let mut count = 0;
+        assert!(
+            client(&path, "review", |_, _| {
+                count += 1;
+                fake
+            })
+            .is_none()
+        );
+        assert_eq!(count, 1);
+    }
+}
+
+#[test]
+fn transport_bounds_exit_status_output_and_wall_time() {
+    assert_eq!(
+        exchange(Command::new("/usr/bin/cat"), b"ok", DEADLINE).unwrap(),
+        b"ok"
+    );
+    assert!(exchange(Command::new("/usr/bin/false"), b"x", DEADLINE).is_none());
+    assert!(exchange(Command::new("/usr/bin/yes"), b"x", DEADLINE).is_none());
+    let mut slow = Command::new("/usr/bin/sleep");
+    slow.arg("30");
+    assert!(exchange(slow, b"x", Duration::from_millis(20)).is_none());
+}
+
+#[test]
+fn missing_or_indirect_local_profile_files_prevent_contact() {
+    let (dir, _) = profile();
+    let path = dir.path().join("profile.json");
+    let pin = dir.path().join("known_hosts");
+    fs::remove_file(&pin).unwrap();
+    assert!(client(&path, "show", |_, _| panic!("missing pin")).is_none());
+    std::os::unix::fs::symlink(dir.path().join("identity"), &pin).unwrap();
+    assert!(client(&path, "review", |_, _| panic!("indirect pin")).is_none());
+}

@@ -7,12 +7,15 @@ use std::{
 };
 
 const HELP: &str = "Usage: kaji review start DIR CATALOG NAME --file RELATIVE [--file RELATIVE ...]
+       kaji review skill SKILL_DIR
+       kaji review start-skill DIR SKILL_DIR SKILL_DIGEST --file RELATIVE [--file RELATIVE ...]
        kaji review show DIR
        kaji review steer DIR DIGEST --file RELATIVE [--file RELATIVE ...]
        kaji review run DIR DIGEST
        kaji review cancel DIR DIGEST
 
-Select NAME.kaji from a trusted external catalog. Steer by narrowing the input files.
+Select NAME.kaji from a trusted external catalog or inspect a skill before selecting it.
+The skill digest pins both files. Use the session digest for steering, running or cancelling.
 Run commits a single read-only report. Show retrieves its recorded contents.";
 
 pub fn run(args: &[OsString]) -> ExitCode {
@@ -35,12 +38,25 @@ fn command(args: &[OsString]) -> io::Result<()> {
         return Err(usage());
     };
     let dir = Path::new(dir);
+    if op == "skill" && rest.is_empty() {
+        let preview = review::skill(dir)?;
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(&mut out, &preview)?;
+        return writeln!(out);
+    }
     let review = match (op.to_str(), rest) {
         (Some("start"), [catalog, name, files @ ..]) => review::start(
             dir,
             &std::env::current_dir()?,
             Path::new(catalog),
             name.to_str().ok_or_else(usage)?,
+            super::program::files(files).ok_or_else(usage)?,
+        )?,
+        (Some("start-skill"), [skill, digest, files @ ..]) => review::start_skill(
+            dir,
+            &std::env::current_dir()?,
+            Path::new(skill),
+            digest.to_str().ok_or_else(usage)?,
             super::program::files(files).ok_or_else(usage)?,
         )?,
         (Some("show"), []) => review::show(dir)?,

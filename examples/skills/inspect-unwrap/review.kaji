@@ -1,0 +1,8 @@
+{
+    let found = kaji.lookup(".unwrap()").await?;
+    if let Some(hit) = found {
+        Ok(Some(kaji.read(hit, 3).await?))
+    } else {
+        Ok(None)
+    }
+}
