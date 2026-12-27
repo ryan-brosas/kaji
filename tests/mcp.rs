@@ -719,4 +719,167 @@ mod team_reader {
         );
         c.close();
     }
+
+    fn deadline() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 300
+    }
+
+    impl Board {
+        fn grant(&self, member: &str, to: &str, at: u64, until: u64) -> Command {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
+            cmd.env_clear()
+                .args(["mcp", "message"])
+                .arg(self.home.path().join(format!("{member}.json")))
+                .args([
+                    "--to",
+                    to,
+                    "--key",
+                    "update-1",
+                    "--at",
+                    &at.to_string(),
+                    "--until",
+                    &until.to_string(),
+                ]);
+            cmd
+        }
+
+        fn messenger(&self, member: &str, to: &str, at: u64) -> Client {
+            let mut c = Client::start(&mut self.grant(member, to, at, deadline()));
+            c.ready();
+            c
+        }
+    }
+
+    #[test]
+    fn lost_message_reply_recovers_one_receipt_after_board_progress() {
+        let b = Board::new();
+        let mut c = b.messenger("ada", "lee", 1);
+        let list = c.request("tools/list", json!({}));
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], "mesh_send");
+        assert_eq!(tools[0]["annotations"]["readOnlyHint"], false);
+        assert_eq!(tools[1]["name"], "receipt_get");
+        assert_eq!(call(&mut c, "receipt_get", json!({}))["state"], "absent");
+        // Close the reply pipe before admission. The process fails to report its commit.
+        drop(c.output);
+        let frame = json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"mesh_send","arguments":{"text":"done"}}});
+        writeln!(c.child.stdin.take().unwrap(), "{frame}").unwrap();
+        let output = c.child.wait_with_output().unwrap();
+        assert!(!output.status.success() && output.stderr.is_empty());
+        assert_eq!(team::show(&b.dir).unwrap().revision, 2);
+        b.send(json!({"type":"message","to":"bob","text":"UNGRANTED"}));
+        let mut c = b.messenger("ada", "lee", 1);
+        let receipt = json!({"request_key":"update-1","state":"committed","revision":2});
+        assert_eq!(call(&mut c, "receipt_get", json!({})), receipt);
+        assert_eq!(call(&mut c, "mesh_send", json!({"text":"done"})), receipt);
+        assert_eq!(
+            call(&mut c, "mesh_send", json!({"text":"different"}))["error"],
+            "request_conflict"
+        );
+        let mut other = b.messenger("bob", "lee", 1);
+        assert_eq!(
+            call(&mut other, "receipt_get", json!({}))["state"],
+            "absent"
+        );
+        assert_eq!(
+            call(&mut other, "mesh_send", json!({"text":"done"}))["error"],
+            "stale_revision"
+        );
+        other.close();
+        let mut changed = b.messenger("ada", "bob", 1);
+        assert_eq!(
+            call(&mut changed, "receipt_get", json!({}))["error"],
+            "request_conflict"
+        );
+        assert_eq!(
+            call(&mut changed, "mesh_send", json!({"text":"done"}))["error"],
+            "request_conflict"
+        );
+        changed.close();
+        c.close();
+        let board = team::show(&b.dir).unwrap();
+        assert_eq!(board.revision, 3);
+        assert_eq!(
+            board.inbox("lee", &board.board, 0).unwrap().entries.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn message_grant_rejects_forged_fields_expiry_and_replacement() {
+        let b = Board::new();
+        for mut cmd in [
+            b.grant("ada", "lee", 1, 1),
+            b.grant("ada", "lee", 1, deadline() + 3600),
+            b.grant("ada", "lee", 2, deadline()),
+            b.grant("ada", "ada", 1, deadline()),
+            b.grant("ada", "missing", 1, deadline()),
+        ] {
+            let out = cmd.output().unwrap();
+            assert!(
+                !out.status.success()
+                    && out.stdout.is_empty()
+                    && !String::from_utf8_lossy(&out.stderr).contains("ada")
+            );
+        }
+        let mut c = b.messenger("ada", "lee", 1);
+        for args in [
+            json!({"text":"ok","to":"bob"}),
+            json!({"text":"ok","request_key":"other"}),
+            json!({"text":"x".repeat(2049)}),
+            json!({"text":"   "}),
+            json!({}),
+        ] {
+            let reply = c.request("tools/call", json!({"name":"mesh_send","arguments":args}));
+            assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        }
+        let path = b.home.path().join("ada.json");
+        let new = b.home.path().join("new");
+        fs::copy(&path, &new).unwrap();
+        fs::rename(new, path).unwrap();
+        assert_eq!(
+            call(&mut c, "mesh_send", json!({"text":"done"}))["error"],
+            "scope_revoked"
+        );
+        assert_eq!(
+            c.request("tools/list", json!({}))["result"]["tools"],
+            json!([])
+        );
+        c.close();
+        assert_eq!(team::show(&b.dir).unwrap().revision, 1);
+    }
+
+    #[test]
+    fn concurrent_messengers_commit_once_and_recover_the_same_revision() {
+        let b = Board::new();
+        let mut left = b.messenger("ada", "lee", 1);
+        let mut right = b.messenger("ada", "lee", 1);
+        let args = json!({"text":"one message"});
+        let frame = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"mesh_send","arguments":args}});
+        left.send(&format!("{frame}\n"));
+        right.send(&format!("{frame}\n"));
+        let replies = [left.read(), right.read()];
+        assert!(
+            replies
+                .iter()
+                .any(|v| v["result"]["structuredContent"]["revision"] == 2)
+        );
+        for reply in replies {
+            let body = &reply["result"]["structuredContent"];
+            assert!(
+                body["revision"] == 2 || body["error"] == "outcome_unknown",
+                "{reply}"
+            );
+        }
+        for mut c in [left, right] {
+            assert_eq!(call(&mut c, "mesh_send", args.clone())["revision"], 2);
+            c.close();
+        }
+        assert_eq!(team::show(&b.dir).unwrap().revision, 2);
+    }
 }

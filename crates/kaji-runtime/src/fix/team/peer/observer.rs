@@ -5,7 +5,7 @@ use std::io::{Error, ErrorKind};
 
 pub struct Observer {
     path: PathBuf,
-    stamp: blake3::Hash,
+    pub(super) stamp: blake3::Hash,
 }
 
 impl Observer {
@@ -19,13 +19,13 @@ impl Observer {
         })
     }
 
-    fn current(&self) -> Result<Binding> {
+    pub(super) fn current(&self) -> Result<Binding> {
         let (binding, stamp) = Binding::load(&self.path)?;
         require(stamp == self.stamp, "peer binding changed")?;
         Ok(binding)
     }
 
-    fn snapshot(&self) -> Result<(Binding, Board)> {
+    pub(super) fn snapshot(&self) -> Result<(Binding, Board)> {
         let binding = self.current()?;
         let board = show(&binding.dir)?;
         binding.authorize(&board)?;

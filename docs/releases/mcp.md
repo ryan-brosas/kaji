@@ -1,4 +1,4 @@
-# Serve read-only tools over MCP
+# Serve local tools over MCP
 
 The [inspect build](inspect.md#install-a-private-copy) exposes one read-only
 tool, `evidence_read`, over standard input and output. The operator chooses
@@ -177,3 +177,45 @@ The Rust entry point is `kaji_runtime::fix::team::peer::Observer`. The
 [stdio tests](../../tests/mcp.rs) use synthetic boards, concurrent clients,
 reassignment, replacement and restart. External client installations and
 network transports have separate qualification gates.
+
+## Authorize one local message
+
+With `inspect,fix`, a trusted operator can start a **separate** server
+for one message to a named member on that same board. Use the current
+revision from `assignment_get` and a fresh request key. For example, to
+allow Ada to send one update to Lee at board revision 7 for five minutes,
+run the following command in the trusted launcher.
+
+```sh
+kaji mcp message /trusted/ada.json --to lee --key progress-1 --at 7 --until "$(( $(date +%s) + 300 ))"
+```
+
+Only use a client cleared to disclose the message to that recipient.
+The operator controls the command, binding and local clock. Keep the
+binding private. Access to the launching account can confer broader
+authority. No provider, external messenger or network service is involved.
+
+After initialization there are two calls.
+
+- `mesh_send` takes only `{"text":"The patch is ready for review."}`.
+  Use 1–2,048 UTF-8 bytes with some non-whitespace text. The only allowed
+  control characters are tab and newline. The board appends one message
+  and its receipt together. The recipient still has to process the message.
+- `receipt_get` takes `{}`. Expect `{"state":"absent","request_key":"progress-1"}`
+  before commitment and `{"state":"committed","request_key":"progress-1","revision":8}`
+  after. The reply omits the message body and other receipts.
+
+Use a key of 1–64 ASCII letters, digits, dots, hyphens or underscores.
+The Unix deadline must be in the next hour. Kaji rechecks it on access
+and under the board writer lock. After disconnect or `outcome_unknown`,
+reopen the same binding with the original destination, key and revision.
+Check the receipt first. If absent, retry with identical text. An operator
+may renew the deadline. Changed text, destination or revision on a committed
+key yields `request_conflict`. A new send against an advanced board gets
+`stale_revision`. Inspect the latest board before authorizing another send.
+
+Removing or replacing the binding revokes access. Replacing even an identical
+file starts a separate key namespace. If the old connection lost its reply,
+the operator must reconcile the board before issuing a new grant. Expiry
+or revocation cannot retract a committed message. This mode has no inbox,
+task, workflow or approval tools.

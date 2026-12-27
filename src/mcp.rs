@@ -1,9 +1,9 @@
-//! One connection owns its operator-selected, read-only bindings.
+//! One connection owns its operator-selected bindings.
 mod profile;
 #[cfg(feature = "fix")]
 mod team;
 #[cfg(feature = "fix")]
-use kaji_runtime::fix::team::peer::Observer;
+use kaji_runtime::fix::team::peer::{MessageGrant, Observer};
 use kaji_runtime::program;
 use profile::Profile;
 use serde_json::{Value, json};
@@ -126,6 +126,8 @@ enum Bindings {
     Registered(Option<Profile>),
     #[cfg(feature = "fix")]
     Team(Option<Observer>),
+    #[cfg(feature = "fix")]
+    Message(Option<MessageGrant>),
 }
 
 struct Server {
@@ -269,6 +271,13 @@ impl Server {
             {
                 self.bindings = Bindings::Team(None);
             }
+            #[cfg(feature = "fix")]
+            if let Bindings::Message(Some(grant)) = &self.bindings
+                && !exhausted
+                && grant.check().is_err()
+            {
+                self.bindings = Bindings::Message(None);
+            }
             let entries = match &self.bindings {
                 Bindings::Single(Some(_)) if !exhausted => vec![descriptor(
                     TOOL,
@@ -277,6 +286,8 @@ impl Server {
                 Bindings::Registered(Some(profile)) if !exhausted => profile.list(prompts),
                 #[cfg(feature = "fix")]
                 Bindings::Team(Some(_)) if !exhausted => team::tools(),
+                #[cfg(feature = "fix")]
+                Bindings::Message(Some(_)) if !exhausted => team::message_tools(),
                 _ => Vec::new(),
             };
             return Ok(if prompts {
@@ -308,6 +319,8 @@ impl Server {
         let result = match &mut self.bindings {
             #[cfg(feature = "fix")]
             Bindings::Team(reader) => return team::call(reader, name, params),
+            #[cfg(feature = "fix")]
+            Bindings::Message(grant) => return team::message(grant, name, params),
             _ if !empty => return Err(PARAMS),
             Bindings::Single(binding) => {
                 if name != TOOL {
@@ -397,10 +410,40 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         };
         return serve(Bindings::Team(Some(reader)));
     }
+    #[cfg(feature = "fix")]
+    if let [
+        op,
+        path,
+        to_flag,
+        to,
+        key_flag,
+        key,
+        at_flag,
+        at,
+        until_flag,
+        until,
+    ] = args
+        && op == "message"
+        && to_flag == "--to"
+        && key_flag == "--key"
+        && at_flag == "--at"
+        && until_flag == "--until"
+        && let (Some(to), Some(key)) = (to.to_str(), key.to_str())
+        && let Some(at) = at.to_str().and_then(|s| s.parse().ok())
+        && let Some(until) = until.to_str().and_then(|s| s.parse().ok())
+    {
+        let Ok(grant) = MessageGrant::open(Path::new(path), to, key, at, until) else {
+            eprintln!("kaji: cannot bind the message grant");
+            return ExitCode::FAILURE;
+        };
+        return serve(Bindings::Message(Some(grant)));
+    }
     let Some((path, files)) = parse(args) else {
         eprintln!("{USAGE}");
         #[cfg(feature = "fix")]
-        eprintln!("       kaji mcp team ABSOLUTE_BINDING");
+        eprintln!(
+            "       kaji mcp team ABSOLUTE_BINDING\n       kaji mcp message ABSOLUTE_BINDING --to MEMBER --key KEY --at REVISION --until UNIX_SECONDS"
+        );
         return if matches!(args, [flag] if flag == "-h" || flag == "--help") {
             ExitCode::SUCCESS
         } else {
