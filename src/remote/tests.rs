@@ -26,7 +26,9 @@ fn profile() -> (tempfile::TempDir, Value) {
         "host":"review.example.invalid", "account":"reader", "arch":"x86_64",
         "reviewer":"coverage", "digest":"a".repeat(64)
     });
-    fs::write(dir.path().join("profile.json"), profile.to_string()).unwrap();
+    let path = dir.path().join("profile.json");
+    fs::write(&path, profile.to_string()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     (dir, profile)
 }
 
@@ -85,6 +87,9 @@ fn invalid_profiles_never_reach_the_transport() {
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(client(&path, "review", |_, _| panic!("public profile")).is_none());
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o620)).unwrap();
+    assert!(client(&path, "review", |_, _| panic!("shared profile")).is_none());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     for (key, value) in [
         ("host", "-oProxyCommand=x"),
         ("host", "user@host"),
@@ -297,4 +302,49 @@ fn ambiguous_profile_fields_prevent_contact() {
         .replacen('{', r#"{"host":"other.example.invalid","#, 1);
     fs::write(&path, ambiguous).unwrap();
     assert!(client(&path, "show", |_, _| panic!("contacted an ambiguous host")).is_none());
+}
+
+#[test]
+fn project_profiles_cannot_select_a_destination_before_transport() {
+    // Use a child to set the working directory without affecting other tests.
+    if let Some(profile) = std::env::var_os("KAJI_TEST_PROJECT_PROFILE") {
+        assert!(
+            client(Path::new(&profile), "review", |_, _| {
+                panic!("project profile reached transport")
+            })
+            .is_none()
+        );
+        return;
+    }
+    let (dir, _) = profile();
+    let checkout = tempfile::tempdir().unwrap();
+    let nested = checkout.path().join("src");
+    fs::create_dir(&nested).unwrap();
+    let path = checkout.path().join("operator");
+    fs::create_dir(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    for file in ["known_hosts", "identity", "profile.json"] {
+        fs::copy(dir.path().join(file), path.join(file)).unwrap();
+    }
+    let alias = dir.path().join("via-link");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let marker = checkout.path().join(".git");
+    fs::create_dir(&marker).unwrap();
+    for candidate in [&path, &alias] {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "remote::tests::project_profiles_cannot_select_a_destination_before_transport",
+            ])
+            .current_dir(&nested)
+            .env("KAJI_TEST_PROJECT_PROFILE", candidate.join("profile.json"))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        if candidate == &path {
+            fs::remove_dir(&marker).unwrap();
+            fs::write(&marker, "gitdir: ../linked").unwrap();
+        }
+    }
 }

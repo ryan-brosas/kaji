@@ -9,6 +9,9 @@ These are the workflows available today. Replay is still the default.
 **Inspect stays opt-in pending operator review.**
 The [gate audit](ROADMAP.md#delivery-gate-evidence) separates tested paths
 from the design experiments for each delivery milestone.
+The [eight failure scenarios](delivery.md#scenarios-that-must-fail-safely)
+link to the corresponding Rust tests and identify which still use a
+simulated provider or transport.
 
 | Release | Available | Still open |
 | --- | --- | --- |

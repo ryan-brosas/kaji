@@ -17,7 +17,7 @@ const HELP: &str = "Usage: kaji remote review /trusted/PROFILE.json
        kaji remote show /trusted/PROFILE.json
 
 Run one named review on an existing SSH host. Show retrieves status only.
-Use a private profile directory with known_hosts and identity files.";
+Use a private profile directory outside the checkout with known_hosts and identity files.";
 const ASSIGNMENT: &str = ".kaji-remote-review";
 
 pub fn run(args: &[OsString]) -> ExitCode {

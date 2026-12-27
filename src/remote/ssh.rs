@@ -124,7 +124,19 @@ impl Endpoint {
         if !path.is_absolute() || parent.metadata().ok()?.mode() & 0o077 != 0 {
             return None;
         }
-        let parent = parent.canonicalize().ok()?;
+        // A private directory inside the active checkout can still contain
+        // project-selected endpoints. Check the supplied and resolved paths,
+        // including nested worktrees, without invoking Git or project hooks.
+        let supplied = parent;
+        let parent = supplied.canonicalize().ok()?;
+        for ancestor in std::env::current_dir().ok()?.ancestors() {
+            if (supplied.starts_with(ancestor) || parent.starts_with(ancestor))
+                && ancestor.join(".git").try_exists().ok()?
+            {
+                return None;
+            }
+        }
+        let path = parent.join(path.file_name()?);
         let dir = parent.to_str()?;
         if !dir
             .bytes()
@@ -145,7 +157,11 @@ impl Endpoint {
                 return None;
             }
         }
-        let profile: Value = program::decode_object(program::source(path).ok()?.0.as_bytes())?;
+        let meta = path.symlink_metadata().ok()?;
+        if meta.uid() != owner || meta.mode() & 0o022 != 0 {
+            return None;
+        }
+        let profile: Value = program::decode_object(program::source(&path).ok()?.0.as_bytes())?;
         let host = profile["host"].as_str()?;
         let account = profile["account"].as_str()?;
         let arch = profile["arch"].as_str()?;

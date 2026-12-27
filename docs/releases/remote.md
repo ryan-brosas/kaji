@@ -35,8 +35,12 @@ local reviewer's revision checks and budgets. Only the review journal changes.
 ## Request and recover a report
 
 Use an absolute profile path in a trusted private directory (mode 0700)
-outside the project. Keep directory names to ASCII letters, digits, dots,
-underscores and hyphens. In that directory supply a `known_hosts` file
+outside the project. Review, job and team commands reject profiles inside
+the active Git checkout, including a linked worktree. Both the supplied
+directory and its resolved location must be external. The JSON file must
+belong to the directory owner and must not be writable by group or others.
+Outside a Git checkout, verify the project boundary yourself. Keep directory
+names to ASCII letters, digits, dots, underscores and hyphens. In that directory supply a `known_hosts` file
 with an independently verified host key and a dedicated noninteractive
 SSH identity named `identity`. Both files must be regular, private (mode 0600),
 owned by the directory owner and free of symlinks and hard links. SSH configuration, agent use, forwarding
