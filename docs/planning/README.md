@@ -6,6 +6,8 @@ These documents describe proposed behavior. The [repository README](../../README
 
 ## Current focus
 
+**Planning handoff.** Read the [implementation-readiness assessment](PROGRESS.md#implementation-readiness) for the first coding task and evidence limits. The [qualification guide](qualification.md) separates the working replay control from the future interactive candidate.
+
 Use the [roadmap](ROADMAP.md) to locate each subsystem, the [backlog](BACKLOG.md) to choose work, the [decision register](DECISIONS.md) to resolve overlapping proposals and the [progress checkpoint](PROGRESS.md) to resume verification.
 
 Start with the [Rust crate architecture](rust-architecture.md) and [release A implementation sequence](release-a.md). They map the first usable local harness to the existing CLI and library, their public interfaces, Cargo features and nine independently verifiable changes.

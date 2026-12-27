@@ -109,6 +109,8 @@ Use the [A6 language and VM contract](guest-release-a.md). Its mixed grep, join 
 
 ## A9 — Qualify and enable inspect
 
+Use the [qualification and rollback guide](qualification.md) for the clean build, installed artifact tests, evidence record and deployment limits. The replay control runs today. The interactive candidate still depends on A1–A8.
+
 - [ ] **Depends on** A8 and operator acceptance of the CLI and public library. Close the gates below before changing the default.
 - [ ] **Files** — `.github/workflows/ci.yml`, `tests/inspect.rs`, root `Cargo.toml`, `README.md` and release notes. Enable `inspect` by default after the candidate passes. Keep the replay-only build.
 - [ ] **Change** — qualify one Linux build with a locked toolchain report, documented provider setup, recovery guidance, limitations and a default tool surface selected from paired results. Keep direct mode as the conservative tie-breaker. Both routes must pass.
