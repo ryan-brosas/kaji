@@ -16,7 +16,10 @@ fn replacements_use_original_byte_ranges_and_preserve_untouched_bytes() {
         [edit("α", "ββ"), edit("β", "x"), edit("end", "done")],
         [edit("end", "done"), edit("β", "x"), edit("α", "ββ")],
     ] {
-        assert_eq!(edited_text(original, &edits).unwrap(), "\u{feff}ββx\r\ndone");
+        assert_eq!(
+            edited_text(original, &edits).unwrap(),
+            "\u{feff}ββx\r\ndone"
+        );
     }
     for edits in [
         vec![],

@@ -369,8 +369,25 @@ impl Plan {
     }
 }
 
+// Serde also accepts positional arrays for structs. Require JSON objects,
+// then decode the original bytes below so duplicate keys remain errors.
+fn object_reply(text: &str, mode: EditMode) -> bool {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(text) else {
+        return false;
+    };
+    match mode {
+        EditMode::Single => true,
+        EditMode::Batch => matches!(
+            fields.get("edits"),
+            Some(serde_json::Value::Array(edits))
+                if (1..=16).contains(&edits.len()) && edits.iter().all(serde_json::Value::is_object)
+        ),
+    }
+}
+
 fn parse(text: &str, usage: Option<(u64, u64)>, mode: EditMode) -> State {
     if text.len() <= 16384
+        && object_reply(text, mode)
         && let Ok(edit) = serde_json::from_str::<Edit>(text)
         && edit.mode() == mode
     {
@@ -505,6 +522,54 @@ pub async fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_replies_require_named_fields_without_duplicates() {
+        for text in [
+            r#"{"edits":[["wrong","right"]]}"#,
+            r#"[[{"before":"wrong","after":"right"}]]"#,
+            r#"{"edits":[{"before":"wrong","before":"same","after":"right"}]}"#,
+            r#"{"edits":[{"before":"wrong","after":"right"}],"file":"other"}"#,
+        ] {
+            assert!(matches!(
+                parse(text, None, EditMode::Batch),
+                State::Rejected { .. }
+            ));
+        }
+        assert!(matches!(
+            parse(r#"["wrong","right"]"#, None, EditMode::Single),
+            State::Rejected { .. }
+        ));
+    }
+
+    #[cfg(feature = "guest")]
+    #[test]
+    fn work_only_recovers_the_original_single_edit_format() {
+        let (tmp, repo) = workflow::tests::fixture();
+        let argv = vec!["/usr/bin/true".to_owned()];
+        for (name, mode) in [("old", EditMode::Single), ("new", EditMode::Batch)] {
+            let dir = tmp.path().join(name);
+            let original = draft_with_mode(
+                &repo,
+                &dir,
+                "file",
+                "fix",
+                argv.clone(),
+                Provider::Recorded,
+                mode,
+            )
+            .unwrap();
+            let reopened = recover_plan(&repo, &dir, "file", "fix", &argv, Provider::Recorded);
+            if mode.is_single() {
+                let (_, rows) = Store::inspect(&dir, PROFILE).unwrap();
+                let plan: serde_json::Value = serde_json::from_slice(&rows[0]).unwrap();
+                assert!(plan.get("mode").is_none());
+                assert_eq!(original.digest, reopened.unwrap().digest);
+            } else {
+                assert!(reopened.is_err());
+            }
+        }
+    }
 
     #[test]
     fn interrupted_usage_survives_replay_of_old_and_new_journals() {

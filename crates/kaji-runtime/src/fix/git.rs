@@ -392,7 +392,10 @@ pub(super) fn edited_text(text: &str, edits: &[Replacement]) -> Result<String> {
         changes.push((start..start + before.len(), after));
     }
     changes.sort_unstable_by_key(|(range, _)| range.start);
-    if changes.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
+    if changes
+        .windows(2)
+        .any(|pair| pair[0].0.end > pair[1].0.start)
+    {
         return Err(Error::other("overlapping replacements"));
     }
     let mut updated = text.to_owned();
@@ -436,11 +439,7 @@ pub(super) fn target(source: &Path, name: &str) -> Result<EditTarget> {
 }
 
 impl EditTarget {
-    pub(super) fn replace(
-        self,
-        name: &str,
-        edits: &[Replacement],
-    ) -> Result<(Snapshot, String)> {
+    pub(super) fn replace(self, name: &str, edits: &[Replacement]) -> Result<(Snapshot, String)> {
         let Self {
             scratch,
             mut repo,
