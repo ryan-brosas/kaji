@@ -826,3 +826,79 @@ fn zro_guest_accepts_non_rust_and_larger_grant_sets_before_credential_access() {
         assert!(state.is_dir());
     }
 }
+
+#[test]
+fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    for mode in ["direct", "guest"] {
+        let state = dir.path().join(mode);
+        let state = state.to_str().unwrap();
+        let profile = [
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+            "--state-dir",
+            state,
+            "--json",
+        ];
+        let ask = rows(&run(&root, &[&["ask", QUESTION][..], &profile].concat()));
+        let id = ask[0]["session"].as_str().unwrap();
+        let show = ["session", "show", id, "--state-dir", state, "--json"];
+        let before = run(&root, &show);
+        let context = [&["session", "context", id][..], &profile].concat();
+        let full = rows(&run(&root, &context)).remove(0);
+        assert_eq!(full["kind"], "context");
+        let payload = &full["payload"];
+        assert!(payload["fold"].is_null());
+        assert!(payload["input"].to_string().contains(QUESTION));
+        let limit = (payload["bytes"].as_u64().unwrap() - 1).to_string();
+        let small = [&context[..], &["--max-bytes", limit.as_str()]].concat();
+        if mode == "direct" {
+            let folded = run(&root, &small);
+            let record = rows(&folded).remove(0);
+            assert_eq!(record["payload"]["fold"]["exchanges"], 1);
+            let expand = |source: &str, args: &[&str]| {
+                let file = dir.path().join("context.json");
+                fs::write(&file, source).unwrap();
+                Command::new(env!("CARGO_BIN_EXE_kaji"))
+                    .env_clear()
+                    .current_dir(&root)
+                    .args(args)
+                    .arg("--expand")
+                    .stdin(Stdio::from(fs::File::open(file).unwrap()))
+                    .output()
+                    .unwrap()
+            };
+            let expanded = expand(&folded, &context);
+            assert!(expanded.status.success(), "{expanded:?}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&expanded.stdout).unwrap(),
+                full
+            );
+            let bad = folded.replace("digest", "bogus");
+            let narrowed = [&context[..], &["--file", "src/main.rs"]].concat();
+            let oversized = format!("{folded}{}", " ".repeat(1024 * 1024));
+            for out in [
+                expand(&bad, &context),
+                expand(&folded, &small),
+                expand("{}", &context),
+                expand(&folded, &narrowed),
+                expand(&oversized, &context),
+            ] {
+                assert!(!out.status.success());
+                assert!(out.stdout.is_empty());
+            }
+            fs::write(root.join("src/main.rs"), "different").unwrap();
+            let stale = expand(&folded, &context);
+            assert!(!stale.status.success());
+            assert!(stale.stdout.is_empty());
+            fs::write(root.join("src/main.rs"), FILES[0].1).unwrap();
+        }
+        assert_eq!(run(&root, &show), before);
+        unchanged(&root);
+    }
+}
