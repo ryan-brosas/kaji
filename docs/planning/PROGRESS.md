@@ -4,7 +4,21 @@
 
 ## Release A implementation
 
-**A1–A6 scripted checks passed on Linux. A7 still needs an approved live profile.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. The disk path supports a single scripted session per private project directory. Revert the gated exports to roll back without affecting replay.
+**A1–A6 and A8 scripted checks passed on Linux. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+
+### A8 opt-in clients
+
+Parent `a350607`, rustc 1.101.0 Linux x86-64. Locked all-feature workspace tests passed (129 runtime unit tests, external API, 4 renderer, 8 replay and 5 inspect CLI cases), formatting and strict Clippy passed. A review found grant widening, stalled output and false scripted answers. Bound grants to opened root and kind, bounded output waits, and verified exact projected excerpts before the final scripted response. Both modes rejected edited fixture code. Missing credential produced a held failure. Uncertain resume returned 3 and made no replacement reservation.
+
+Used a controlling PTY in the A1 fixture Git tree `4b89ac3fb4c4cee71a577c82ebbeae8b2d0c2297`. For each mode ran `ask --state-dir ../state --profile scripted --pause-after-tool` with the opening question, rejected a competing resume, typed Ctrl-C after grep (130), inspected held, resumed JSON, then replayed finished. Exactly one answer cited src/main.rs 84–87 and tests/cli.rs 28–30. Three direct versus two guest reservations. No checkout changes. A full pipe timed out. Network syscall tracing of show found only a local socket pair. New journal records are v2. Old v1 file bindings retain their positions. An intermediate uncommitted build emitted Source records marked v1 and its disposable state was rejected. Start fresh for old untyped directory grants. For rollback keep a matching reader and disable new inspection admissions.
+
+Replay `run examples/members.json Cargo.toml` on CPU 3, five warmups then 30 launches, parent no-default versus inspect. Median and p95 in milliseconds below (limit 5.970 ms). `KAJI_BENCH_CLI=$PWD/target/release/kaji cargo test --release --offline --locked -p kaji-runtime --features local recover_thousand_events -- --ignored --nocapture` measured show median 8.276 ms and p95 25.415 ms against 500 ms. Writer recovery p95 8.095 ms versus A3 11.196 ms. Default tree unchanged.
+
+```
+parent 1.7745425 3.308699 [1.83715, 1.909908, 1.918981, 1.620439, 1.97232, 1.866724, 11.567548, 2.655927, 1.491378, 1.589443, 1.307406, 1.41876, 1.386624, 1.292354, 1.416327, 2.454184, 1.741398, 1.657684, 1.335498, 1.865592, 1.767838, 1.781247, 1.679777, 1.497617, 3.256852, 2.194249, 2.587872, 3.308699, 2.972221, 1.527742]
+candidate 2.0329655 3.589986 [1.974123, 2.138957, 2.303531, 2.026, 1.879062, 2.698576, 2.25585, 3.116735, 2.229581, 2.098407, 1.731563, 2.072719, 2.003126, 1.994774, 3.589986, 10.164856, 2.374035, 2.110625, 2.253286, 1.860314, 1.923118, 2.039931, 2.170774, 1.914225, 1.91109, 1.905912, 1.9448, 1.864881, 1.812985, 1.905231]
+show microseconds [7329, 10178, 9190, 7274, 7026, 7096, 6576, 9059, 9779, 8016, 8335, 6664, 6988, 7589, 7574, 8302, 7681, 9494, 8399, 7921, 10263, 25415, 9341, 9407, 10138, 8250, 45833, 8361, 7532, 7962]
+```
 
 ### A7 offline transport
 

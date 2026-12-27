@@ -178,6 +178,42 @@ async fn compare(root: &Path, mixed: bool) {
             matches!(&change,Change::Answer{cites,..} if cites.len()==children/2),
             "{change:?}"
         );
+        let Change::Answer { cites, .. } = change else {
+            unreachable!()
+        };
+        let snapshot = session.client.snapshot().await.unwrap();
+        let sources: Vec<_> = snapshot
+            .recent
+            .iter()
+            .filter_map(|event| match &event.change {
+                Change::Source {
+                    evidence,
+                    path,
+                    first,
+                    last,
+                    start,
+                    end,
+                    revision,
+                } => Some((*evidence, path, *first, *last, *start, *end, revision)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources.len(), cites.len());
+        for ((id, path, first, last, start, end, revision), (expected, page)) in
+            sources.into_iter().zip(
+                cites
+                    .into_iter()
+                    .zip(evidence(&session.client).into_iter().skip(children / 2)),
+            )
+        {
+            let span = &page.items[0];
+            assert_eq!(id, expected);
+            assert_eq!((path, revision), (&span.path, &span.revision));
+            assert_eq!((first, last), (span.line, span.line + 2));
+            assert_eq!((start, end), (span.start, span.end));
+            let file = fs::read_to_string(root.join("repo").join(path)).unwrap();
+            assert_eq!(&file[start..end], page.text.as_deref().unwrap());
+        }
         assert_eq!(operations(&session.client), children);
         assert_eq!(session.client.view.borrow().turn.attempts, sends);
     }

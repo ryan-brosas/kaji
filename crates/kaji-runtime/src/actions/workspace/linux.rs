@@ -148,6 +148,59 @@ impl Local {
         Ok(local)
     }
 
+    /// Bind the same descriptor and grant kinds used for actual reads.
+    /// A path replacement between open and canonicalization must fail closed.
+    pub(crate) fn bind(
+        &self,
+        root: &Path,
+        state: Option<&Path>,
+        allow_directories: bool,
+        digest: &mut blake3::Hasher,
+    ) -> Result<(), Fault> {
+        let opened = self.root.metadata().map_err(|_| Fault::Denied)?;
+        let same_root = |meta: &Metadata| (meta.dev(), meta.ino()) == (opened.dev(), opened.ino());
+        let canonical = root.canonicalize().map_err(|_| Fault::Denied)?;
+        if !same_root(&canonical.symlink_metadata().map_err(|_| Fault::Denied)?) {
+            return Err(Fault::Stale);
+        }
+        if let Some(dir) = state {
+            // The state directory may not exist yet. Check both the parent
+            // and any existing directory, including aliases of the root.
+            let parent = dir.parent().ok_or(Fault::Denied)?;
+            for path in [
+                Some(parent),
+                dir.try_exists().map_err(|_| Fault::Denied)?.then_some(dir),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let path = path.canonicalize().map_err(|_| Fault::Denied)?;
+                if path.starts_with(&canonical)
+                    || same_root(&path.metadata().map_err(|_| Fault::Denied)?)
+                {
+                    return Err(Fault::Denied);
+                }
+            }
+        }
+        digest.update(canonical.as_os_str().as_encoded_bytes());
+        digest.update(&opened.dev().to_le_bytes());
+        digest.update(&opened.ino().to_le_bytes());
+        let paths: Vec<_> = self.allowed.iter().map(|g| &g.path).collect();
+        digest.update(&serde_json::to_vec(&paths).map_err(|_| Fault::Denied)?);
+        // Keep the original file-only binding. A directory permission must
+        // never be inferred from an older, untyped path on recovery.
+        if self.allowed.iter().any(|g| g.directory) {
+            if !allow_directories {
+                return Err(Fault::Denied);
+            }
+            digest.update(b"\0grant-kinds-v1\0");
+            for grant in &self.allowed {
+                digest.update(&[u8::from(grant.directory)]);
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_fd(&self, path: &str, flags: OFlags) -> rustix::io::Result<File> {
         openat2(
             &self.root,
@@ -315,6 +368,30 @@ impl Local {
         }
         Ok(())
     }
+}
+
+#[test]
+fn binding_uses_the_opened_root_even_if_the_name_is_replaced() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let local = Local::open(&root, vec!["main.rs".into()]).unwrap();
+    let mut digest = blake3::Hasher::new();
+    local.bind(&root, None, true, &mut digest).unwrap();
+    let meta = root.metadata().unwrap();
+    let mut legacy = blake3::Hasher::new();
+    legacy.update(root.canonicalize().unwrap().as_os_str().as_encoded_bytes());
+    legacy.update(&meta.dev().to_le_bytes());
+    legacy.update(&meta.ino().to_le_bytes());
+    legacy.update(br#"["main.rs"]"#);
+    assert_eq!(digest.finalize(), legacy.finalize());
+
+    std::fs::rename(&root, temp.path().join("old")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    assert_eq!(
+        local.bind(&root, None, true, &mut digest),
+        Err(Fault::Stale)
+    );
 }
 
 #[cfg(test)]

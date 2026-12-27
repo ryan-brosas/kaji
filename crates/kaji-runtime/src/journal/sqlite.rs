@@ -4,7 +4,7 @@ mod directory;
 #[cfg(test)]
 mod tests;
 
-use crate::session::Error;
+use crate::session::{Error, SessionId, Target};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::{fs::File, path::Path, time::Duration};
 
@@ -178,11 +178,26 @@ fn upgrade(db: &mut Connection, dir: &Path, binding: &str) -> Result<(), Error> 
 }
 
 impl Store {
+    #[cfg(test)]
     pub(crate) fn open(dir: &Path, binding: &str) -> Result<Self, Error> {
+        Self::acquire(dir, binding, None)
+    }
+
+    pub(crate) fn acquire(
+        dir: &Path,
+        binding: &str,
+        target: Option<Target>,
+    ) -> Result<Self, Error> {
+        if matches!(target, Some(Target::Existing(_))) && !dir.is_dir() {
+            return Err(Error::Denied);
+        }
         let lock = directory::open(dir, true)?;
         let binding = &*lock.binding(binding)?;
         let path = dir.join(DATABASE);
         let new = !path.try_exists().map_err(|_| Error::Denied)?;
+        if target.is_some_and(|t| matches!(t, Target::New) != new) {
+            return Err(Error::Conflict);
+        }
         if new {
             if dir.read_dir().map_err(|_| Error::Denied)?.next().is_some() {
                 return Err(Error::Denied);
@@ -194,7 +209,10 @@ impl Store {
             if !matches!(version(&preflight)?, 1 | 2) {
                 return Err(Error::Denied);
             }
-            identity(&preflight, binding)?;
+            let id = identity(&preflight, binding)?;
+            if matches!(target,Some(Target::Existing(expected)) if expected.0!=id) {
+                return Err(Error::Denied);
+            }
         }
         let mut db = connect(&path, true)?;
         if new {
@@ -248,8 +266,15 @@ impl Store {
     }
 
     pub(crate) fn inspect(dir: &Path, binding: &str) -> Result<(u128, Vec<Vec<u8>>), Error> {
+        Self::view(dir, Some(binding), None)
+    }
+
+    pub(crate) fn view(
+        dir: &Path,
+        profile: Option<&str>,
+        expected: Option<SessionId>,
+    ) -> Result<(u128, Vec<Vec<u8>>), Error> {
         let guard = directory::open(dir, false)?;
-        let binding = &*guard.binding(binding)?;
         if dir.join("state.sqlite3-wal").exists() && !dir.join("state.sqlite3-shm").exists() {
             return Err(Error::Denied);
         }
@@ -258,7 +283,16 @@ impl Store {
         if version(&tx)? != 2 {
             return Err(Error::Denied);
         }
-        Ok((identity(&tx, binding)?, read_rows(&tx, 2)?))
+        let binding: String =
+            tx.query_row("SELECT binding FROM project WHERE id=1", [], |r| r.get(0))?;
+        let Some(suffix) = binding.strip_prefix(&guard.binding("")?) else {
+            return Err(Error::Denied);
+        };
+        let id = identity(&tx, &binding)?;
+        if profile.is_some_and(|p| p != suffix) || expected.is_some_and(|e| e.0 != id) {
+            return Err(Error::Denied);
+        }
+        Ok((id, read_rows(&tx, 2)?))
     }
 
     pub(crate) fn append(&mut self, expected: u64, bytes: &[u8]) -> Result<(), Error> {

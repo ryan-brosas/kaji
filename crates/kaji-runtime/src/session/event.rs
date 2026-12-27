@@ -69,6 +69,17 @@ pub enum Change {
     ToolSettled {
         evidence: EvidenceId,
     },
+    /// Authorized read location, with one-based inclusive lines and a
+    /// half-open UTF-8 byte range in the named source revision.
+    Source {
+        evidence: EvidenceId,
+        path: String,
+        first: usize,
+        last: usize,
+        start: usize,
+        end: usize,
+        revision: String,
+    },
     Answer {
         text: String,
         cites: Vec<EvidenceId>,

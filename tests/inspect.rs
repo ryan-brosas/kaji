@@ -1,0 +1,344 @@
+//! Drive each CLI command in a fresh process on a copy of the A1 Git tree.
+#![cfg(all(feature = "inspect", target_os = "linux"))]
+
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+
+const QUESTION: &str = "Where does this CLI reject extra arguments, and which test covers it?";
+const MARKER: &str = include_str!("fixtures/inspect/repo/notes/unrelated.txt");
+const FILES: [(&str, &str); 4] = [
+    (
+        "src/main.rs",
+        include_str!("fixtures/inspect/repo/src/main.rs"),
+    ),
+    (
+        "tests/cli.rs",
+        include_str!("fixtures/inspect/repo/tests/cli.rs"),
+    ),
+    (
+        "notes/cli.rs.md",
+        include_str!("fixtures/inspect/repo/notes/cli.rs.md"),
+    ),
+    ("notes/unrelated.txt", MARKER),
+];
+
+fn checkout(root: &Path) {
+    for (path, contents) in FILES {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, contents).unwrap();
+    }
+    for args in [["init", "-q"], ["add", "."]] {
+        assert!(
+            Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+fn unchanged(root: &Path) {
+    for (path, contents) in FILES {
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), contents);
+    }
+    let extra = Command::new("git")
+        .current_dir(root)
+        .args(["ls-files", "--others"])
+        .output()
+        .unwrap();
+    assert!(extra.status.success());
+    assert!(extra.stdout.is_empty(), "{extra:?}");
+}
+
+fn run(root: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(root)
+        .env_clear()
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains(MARKER.trim()));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(MARKER.trim()));
+    text
+}
+
+fn rows(output: &str) -> Vec<Value> {
+    output
+        .lines()
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(row["v"], 1);
+            assert!(row["session"].is_string());
+            assert!(row["payload"].is_object());
+            row
+        })
+        .collect()
+}
+
+fn history(events: &[Value]) -> Vec<&Value> {
+    events
+        .iter()
+        .filter(|row| row["cursor"].is_string() && row["kind"] != "status")
+        .collect()
+}
+
+fn sources(events: &[Value]) -> Vec<Value> {
+    let mut spans: Vec<_> = events
+        .iter()
+        .filter(|r| r["kind"] == "source")
+        .map(|r| r["payload"].clone())
+        .collect();
+    spans.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    assert_eq!(spans.len(), 2);
+    let answers: Vec<_> = events.iter().filter(|r| r["kind"] == "answer").collect();
+    assert_eq!(answers.len(), 1);
+    let cites = answers[0]["payload"]["cites"].as_array().unwrap();
+    assert_eq!(cites.len(), 2);
+    for (span, ((name, source), first, last)) in spans
+        .iter_mut()
+        .zip([(FILES[0], 84, 87), (FILES[1], 28, 30)])
+    {
+        assert_eq!(span["path"], name);
+        assert_eq!(span["first"], first);
+        assert_eq!(span["last"], last);
+        let offsets: Vec<_> = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(idx, _)| idx + 1))
+            .collect();
+        assert_eq!(span["start"], offsets[first - 1]);
+        assert_eq!(span["end"], offsets[last]);
+        assert!(!span["revision"].as_str().unwrap().is_empty());
+        assert!(cites.contains(&span["evidence"]));
+        // Evidence IDs are local to one history. All other provenance matches.
+        span.as_object_mut().unwrap().remove("evidence");
+    }
+    spans
+}
+
+#[test]
+fn scripted_sessions_replay_the_same_two_sources_without_resending() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    let mut direct = None;
+    for mode in ["direct", "guest"] {
+        let state = dir.path().join(mode);
+        let state = state.to_str().unwrap();
+        let ask = rows(&run(
+            &root,
+            &[
+                "ask",
+                "--profile",
+                "scripted",
+                "--mode",
+                mode,
+                "--state-dir",
+                state,
+                "--json",
+                QUESTION,
+            ],
+        ));
+        assert_eq!(ask[0]["kind"], "opened");
+        let id = ask[0]["session"].as_str().unwrap();
+        assert!(!id.is_empty());
+        assert!(ask.iter().all(|r| r["session"] == id));
+        let spans = sources(&ask);
+        if let Some(previous) = &direct {
+            assert_eq!(&spans, previous)
+        } else {
+            direct = Some(spans)
+        }
+        let show = ["session", "show", id, "--state-dir", state, "--json"];
+        let before = rows(&run(&root, &show));
+        assert_eq!(history(&before), history(&ask));
+        let head = before.last().unwrap();
+        assert_eq!(head["kind"], "status");
+        assert_eq!(head["payload"]["status"], "finished");
+        assert_eq!(head["cursor"], history(&ask).last().unwrap()["cursor"]);
+        let terminal = run(&root, &show[..5]);
+        for fragment in ["src/main.rs:84-87", "tests/cli.rs:28-30", "finished", id] {
+            assert!(terminal.contains(fragment), "{terminal}");
+        }
+        let answer = ask.iter().find(|r| r["kind"] == "answer").unwrap();
+        assert!(terminal.contains(answer["payload"]["text"].as_str().unwrap()));
+        let replay = rows(&run(
+            &root,
+            &[
+                "resume",
+                id,
+                "--state-dir",
+                state,
+                "--profile",
+                "scripted",
+                "--mode",
+                mode,
+                "--json",
+            ],
+        ));
+        assert_eq!(history(&replay), history(&before));
+        assert!(replay.iter().all(|r| r["kind"] != "preview"));
+        assert_eq!(rows(&run(&root, &show)), before);
+        unchanged(&root);
+    }
+}
+
+#[test]
+fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    checkout(&root);
+    for mode in ["direct", "guest"] {
+        let state = temp.path().join(mode);
+        let state = state.to_str().unwrap();
+        let attempt = |cmd, arg: &str| {
+            let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(&root)
+                .env_clear()
+                .args([
+                    cmd,
+                    arg,
+                    "--profile",
+                    "scripted",
+                    "--mode",
+                    mode,
+                    "--state-dir",
+                    state,
+                    "--json",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(3), "{output:?}");
+            let records = rows(&String::from_utf8(output.stdout).unwrap());
+            assert_eq!(records.last().unwrap()["payload"]["status"], "uncertain");
+            assert_eq!(
+                records.iter().filter(|r| r["kind"] == "reserved").count(),
+                1
+            );
+            assert!(!records.iter().any(|r| matches!(
+                r["kind"].as_str(),
+                Some("answer" | "tool_settled" | "guest_waiting")
+            )));
+            records
+        };
+        let ask = attempt("ask", "Simulate a lost response.");
+        let id = ask[0]["session"].as_str().unwrap();
+        let before = run(
+            &root,
+            &["session", "show", id, "--state-dir", state, "--json"],
+        );
+        let resume = attempt("resume", id);
+        assert_eq!(resume, rows(&before));
+        assert_eq!(
+            run(
+                &root,
+                &["session", "show", id, "--state-dir", state, "--json"]
+            ),
+            before
+        );
+    }
+    unchanged(&root);
+}
+
+#[test]
+fn approved_shape_without_a_key_holds_and_never_falls_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    checkout(&root);
+    let state = temp.path().join("state");
+    let profile = serde_json::json!({"revision":"deepseek-fixture-20260228","account":"test","max_cost_microusd":100,"request_bound_microusd":40,"guest":false,"approved_non_thinking_tools":true});
+    let result = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(&root)
+        .env_clear()
+        .env("KAJI_DEEPSEEK_PROFILE", profile.to_string())
+        .args([
+            "ask",
+            QUESTION,
+            "--json",
+            "--profile",
+            "deepseek",
+            "--state-dir",
+        ])
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains("missing_credential"), "{text}");
+    let events = rows(&text);
+    assert_eq!(events.last().unwrap()["payload"]["status"], "held");
+    assert!(!events.iter().any(|e| e["kind"] == "answer"));
+    let id = events[0]["session"].as_str().unwrap();
+    let show = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(temp.path())
+        .env_clear()
+        .env("KAJI_DEEPSEEK_API_KEY", "SYNTHETIC_PRIVATE_SENTINEL")
+        .args(["session", "show", id, "--json", "--state-dir"])
+        .arg(state)
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    assert!(!String::from_utf8_lossy(&show.stderr).contains("SYNTHETIC_PRIVATE_SENTINEL"));
+    let view = String::from_utf8(show.stdout).unwrap();
+    assert!(!view.contains("SYNTHETIC_PRIVATE_SENTINEL"));
+    assert_eq!(history(&events), history(&rows(&view)));
+    unchanged(&root);
+}
+
+#[test]
+fn altered_excerpts_cannot_trigger_the_recorded_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    checkout(&root);
+    fs::write(
+        root.join("tests/cli.rs"),
+        FILES[1].1.replace("Some(2)", "Some(9)"),
+    )
+    .unwrap();
+    for mode in ["direct", "guest"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args([
+                "ask",
+                QUESTION,
+                "--json",
+                "--mode",
+                mode,
+                "--profile",
+                "scripted",
+                "--state-dir",
+            ])
+            .arg(temp.path().join(mode))
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(text.contains("fixture_mismatch"), "{text}");
+        assert!(
+            !rows(&text)
+                .iter()
+                .any(|r| matches!(r["kind"].as_str(), Some("answer" | "preview")))
+        );
+    }
+}
+
+#[test]
+fn the_cli_never_turns_a_filename_into_a_subtree_grant() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    fs::create_dir_all(root.join("src/main.rs")).unwrap();
+    let state = temp.path().join("state");
+    let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(&root)
+        .env_clear()
+        .args(["ask", QUESTION, "--profile", "scripted", "--state-dir"])
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!state.exists());
+}

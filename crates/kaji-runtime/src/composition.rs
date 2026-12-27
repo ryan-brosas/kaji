@@ -16,6 +16,7 @@ type ModelFactory = Box<dyn FnOnce(&dyn Workspace) -> Setup<dyn Model> + Send>;
 // The model is bound to the selected workspace target before it can start.
 // A workspace requiring a model therefore closes a dependency cycle.
 pub(crate) struct Profile {
+    pub(crate) pause_after_tool: bool,
     workspace: Option<Setup<dyn Workspace>>,
     workspace_requires_model: bool,
     model: Option<ModelFactory>,
@@ -25,6 +26,7 @@ pub(crate) struct Profile {
 // Rust drops fields in declaration order. Signal cancellation first, then
 // release the consumer before the workspace it depends on.
 pub(crate) struct Services {
+    pub(crate) pause_after_tool: bool,
     scope: Scope,
     pub(crate) model: Arc<dyn Model>,
     pub(crate) workspace: Arc<dyn Workspace>,
@@ -39,6 +41,7 @@ impl Services {
 impl Profile {
     pub(crate) fn new(workspace: Arc<dyn Workspace>, model: Arc<dyn Model>) -> Self {
         Self {
+            pause_after_tool: false,
             workspace: Some(Box::pin(async move { Ok(workspace) })),
             workspace_requires_model: false,
             writer: |id| Ok(Journal::new(id)),
@@ -74,6 +77,7 @@ impl Profile {
         let model = scope.acquire(model(workspace.as_ref())).await?;
         scope.check_active()?;
         Ok(Services {
+            pause_after_tool: self.pause_after_tool,
             scope,
             model,
             workspace,

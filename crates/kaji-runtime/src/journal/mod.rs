@@ -19,6 +19,7 @@ pub(crate) struct Journal {
     pub(crate) turn: Turn,
     pub(crate) attempt: u64,
     reserved: bool,
+    commit_version: u8,
     session: SessionId,
     issuer: Option<RandomState>,
     events: Vec<Committed>,
@@ -38,6 +39,7 @@ impl Journal {
             issuer: Some(RandomState::new()),
             attempt: 0,
             reserved: false,
+            commit_version: 2,
             events: Vec::new(),
             commands: HashMap::new(),
             status: Status::Idle,
@@ -144,6 +146,10 @@ impl Journal {
     }
 
     fn append(&mut self, revision: Revision, turn: Option<TurnId>, change: Change) {
+        // Preserve pre-citation feed positions and derived evidence IDs on replay.
+        if self.commit_version == 1 && matches!(change, Change::Source { .. }) {
+            return;
+        }
         self.events.push(Committed {
             cursor: self.cursor(self.events.len() + 1),
             revision,

@@ -123,11 +123,36 @@ impl Journal {
         }
         Ok(())
     }
+    // Search hits settle too, but only a read has a citable excerpt. Keep
+    // excerpt bytes and capability handles out of the public session feed.
+    fn settle_page(&mut self, turn: TurnId, revision: Revision, page: Page) -> (EvidenceId, Page) {
+        let evidence = EvidenceId(self.events.len() as u128 + 1);
+        self.append(revision, Some(turn), Change::ToolSettled { evidence });
+        if let (Some(text), [span]) = (&page.text, page.items.as_slice()) {
+            self.append(
+                revision,
+                Some(turn),
+                Change::Source {
+                    evidence,
+                    path: span.path.clone(),
+                    first: span.line,
+                    last: span.line + text.lines().count().saturating_sub(1),
+                    start: span.start,
+                    end: span.end,
+                    revision: span.revision.clone(),
+                },
+            );
+        }
+        (evidence, page)
+    }
+
     pub(super) fn tool(&mut self, turn: TurnId, page: Page, ledger: Ledger) -> Result<(), Error> {
         if self.status != Status::Running(turn) || self.turn.pending().is_none() {
             return Err(Error::Conflict);
         }
-        let evidence = EvidenceId(self.events.len() as u128 + 1);
+        let revision = Revision(self.head().0 + 1);
+        let content = serde_json::to_string(&page).map_err(|_| Error::Conflict)?;
+        let settled = self.settle_page(turn, revision, page);
         self.turn.ledger = ledger;
         self.turn
             .batches
@@ -135,11 +160,9 @@ impl Journal {
             .ok_or(Error::Conflict)?
             .results
             .push(Outcome {
-                content: serde_json::to_string(&page).map_err(|_| Error::Conflict)?,
-                pages: vec![(evidence, page)],
+                content,
+                pages: vec![settled],
             });
-        let revision = Revision(self.head().0 + 1);
-        self.append(revision, Some(turn), Change::ToolSettled { evidence });
         if self.turn.pending().is_none() {
             self.apply_steering(revision, turn);
         }
@@ -177,9 +200,7 @@ impl Journal {
             Advance::Finish(content, pages) => {
                 let mut evidence = Vec::new();
                 for page in pages {
-                    let id = EvidenceId(self.events.len() as u128 + 1);
-                    self.append(revision, Some(turn), Change::ToolSettled { evidence: id });
-                    evidence.push((id, page));
+                    evidence.push(self.settle_page(turn, revision, page));
                 }
                 self.turn.guest = None;
                 self.turn

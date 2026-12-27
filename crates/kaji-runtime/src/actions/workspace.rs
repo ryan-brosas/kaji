@@ -30,6 +30,15 @@ impl Local {
     pub(crate) fn open(_: &Path, _: Vec<String>) -> Result<Self, Fault> {
         Err(Fault::Unsupported)
     }
+    pub(crate) fn bind(
+        &self,
+        _: &Path,
+        _: Option<&Path>,
+        _: bool,
+        _: &mut blake3::Hasher,
+    ) -> Result<(), Fault> {
+        Err(Fault::Unsupported)
+    }
     pub(crate) fn files(&self, _: &CancellationToken) -> Result<(Vec<String>, bool), Fault> {
         Err(Fault::Unsupported)
     }

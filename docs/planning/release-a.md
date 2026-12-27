@@ -101,11 +101,11 @@ Use the [A6 language and VM contract](guest-release-a.md). Its mixed grep, join 
 ## A8 — Ship the opt-in client surface for review
 
 - [ ] **Depends on** A3–A7. Keep the root default empty here.
-- [ ] **Files** — `rt/src/{lib.rs,session/,composition.rs}`, `rt/tests/client.rs`, `src/{main.rs,replay.rs,inspect.rs,render/}`, `tests/inspect.rs`, root manifest and lockfile. Add the root `inspect` feature forwarding both runtime capabilities and CLI Tokio features.
-- [ ] **Change** — make [open, inspect, handle and shutdown](rust-architecture.md#public-rust-interface) usable through the library. Add `ask`, `session show` and `resume` to the CLI. Keep runtime construction, signal handling and terminal formatting in the binary. Provide a deterministic scripted profile for the integration suite.
-- [ ] **Unit** — drive the public API as an external crate. Compare terminal and JSON projections of the same committed history. Test a lagging viewer, expired cursor, duplicate submission, denied state directory, unsupported profile, lost receipt, missing credential and a second writer.
-- [ ] **Live** — use the built binary on the A1 Git tree in a terminal. Ask the opening question, interrupt during a known safe pause, inspect by ID from a fresh process and resume in JSON. Check both cited spans, unchanged checkout, preserved charge counts and exactly one final answer after the held turn resumes. Repeat with a completed session and require zero sends.
-- [ ] **Performance** — compare with main replay startup and the A3 recovery baseline. Fail if replay p95 exceeds main × 1.20 plus 2 ms, or if showing the same 1,000-event session takes over 500 ms p95. Fail on any provider connection from view-only mode.
+- [x] **Files** — `rt/src/{lib.rs,session/,composition.rs}`, `rt/tests/client.rs`, `src/{main.rs,replay.rs,inspect.rs,render/}`, `tests/inspect.rs`, root manifest and lockfile. Add the root `inspect` feature forwarding both runtime capabilities and CLI Tokio features.
+- [x] **Change** — make [open, inspect, handle and shutdown](rust-architecture.md#public-rust-interface) usable through the library. Add `ask`, `session show` and `resume` to the CLI. Keep runtime construction, signal handling and terminal formatting in the binary. Provide a deterministic scripted profile for the integration suite.
+- [x] **Unit** — drive the public API as an external crate. Compare terminal and JSON projections of the same committed history. Test a lagging viewer, expired cursor, duplicate submission, denied state directory, unsupported profile, lost receipt, missing credential and a second writer.
+- [x] **Live** — use the built binary on the A1 Git tree in a terminal. Ask the opening question, interrupt during a known safe pause, inspect by ID from a fresh process and resume in JSON. Check both cited spans, unchanged checkout, preserved charge counts and exactly one final answer after the held turn resumes. Repeat with a completed session and require zero sends.
+- [x] **Performance** — compare with main replay startup and the A3 recovery baseline. Fail if replay p95 exceeds main × 1.20 plus 2 ms, or if showing the same 1,000-event session takes over 500 ms p95. Fail on any provider connection from view-only mode.
 
 ## A9 — Qualify and enable inspect
 

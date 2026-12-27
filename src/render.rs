@@ -1,0 +1,265 @@
+//! The public CLI projection is versioned independently of the journal.
+use kaji_runtime::session::{
+    Change, Committed, Cursor, Preview, Revision, SessionId, Snapshot, Status, TurnId,
+};
+use serde_json::{Value, json};
+use std::io::{self, Write};
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) struct Renderer<W: Write> {
+    writer: W,
+    json: bool,
+    session: SessionId,
+    in_sources: bool,
+}
+
+impl<W: Write> Renderer<W> {
+    pub(crate) fn new(writer: W, json: bool, session: SessionId) -> Self {
+        Self {
+            writer,
+            json,
+            session,
+            in_sources: false,
+        }
+    }
+
+    pub(crate) fn opened(&mut self) -> io::Result<()> {
+        self.emit(
+            "opened",
+            None,
+            None,
+            json!({}),
+            &format!("Session {}", self.session),
+        )
+    }
+
+    pub(crate) fn preview(&mut self, p: &Preview) -> io::Result<()> {
+        self.emit(
+            "preview",
+            Some(p.turn),
+            None,
+            json!({"attempt":p.attempt.to_string(),"text":p.text}),
+            &format!("Draft {}  {}", p.attempt, p.text),
+        )
+    }
+
+    pub(crate) fn snapshot(&mut self, s: &Snapshot) -> io::Result<()> {
+        for event in &s.recent {
+            self.event(event)?;
+        }
+        let (status, turn) = match s.status {
+            Status::Idle => ("idle", None),
+            Status::Running(id) => ("running", Some(id)),
+            Status::Held(id) => ("held", Some(id)),
+            Status::Uncertain(id) => ("uncertain", Some(id)),
+            Status::Finished(id) => ("finished", Some(id)),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        let target = turn.map(|id| format!("  Turn {id}")).unwrap_or_default();
+        self.emit(
+            "status",
+            turn,
+            Some((s.revision, &s.cursor)),
+            json!({"status":status}),
+            &format!(
+                "Session {}{target}  {status}  revision {}  cursor {}",
+                self.session,
+                s.revision,
+                s.cursor.as_str()
+            ),
+        )
+    }
+
+    pub(crate) fn event(&mut self, e: &Committed) -> io::Result<()> {
+        // An explicit allowlist keeps internal diagnostics and future private
+        // event fields out of both output formats.
+        let (kind, payload, line) = match &e.change {
+            Change::Accepted(id) => (
+                "accepted",
+                json!({"command":id.to_string()}),
+                format!("Accepted command {id}"),
+            ),
+            Change::Promoted(id) => (
+                "promoted",
+                json!({"command":id.to_string()}),
+                format!("Started queued command {id}"),
+            ),
+            Change::Steered(id) => (
+                "steered",
+                json!({"command":id.to_string()}),
+                format!("Applied instruction {id}"),
+            ),
+            Change::Resumed(id) => (
+                "resumed",
+                json!({"command":id.to_string()}),
+                format!("Resumed with command {id}"),
+            ),
+            Change::Reserved(attempt) => (
+                "reserved",
+                json!({"attempt":attempt.to_string()}),
+                format!("Reserved attempt {attempt}"),
+            ),
+            Change::Prepared { bytes, .. } => (
+                "prepared",
+                json!({"bytes":bytes}),
+                format!("Prepared {bytes} input bytes"),
+            ),
+            Change::CallsAccepted { count } => (
+                "calls_accepted",
+                json!({"count":count}),
+                format!("Tool calls accepted  {count}"),
+            ),
+            Change::Usage { input, output } => (
+                "usage",
+                json!({"input":input,"output":output}),
+                format!("Tokens  {input} in, {output} out"),
+            ),
+            Change::GuestWaiting { charged } => (
+                "guest_waiting",
+                json!({"charged":charged}),
+                format!("Guest operations charged  {charged}"),
+            ),
+            Change::GuestSettled { ordinal } => (
+                "guest_settled",
+                json!({"ordinal":ordinal}),
+                format!("Guest operation {ordinal} settled"),
+            ),
+            Change::GuestComplete => ("guest_complete", json!({}), "Guest complete".into()),
+            Change::StopRequested => ("stop_requested", json!({}), "Stop requested".into()),
+            Change::ToolSettled { evidence } => (
+                "tool_settled",
+                json!({"evidence":evidence.to_string()}),
+                format!("Saved evidence [{evidence}]"),
+            ),
+            Change::Source {
+                evidence,
+                path,
+                first,
+                last,
+                start,
+                end,
+                revision,
+            } => (
+                "source",
+                json!({"evidence":evidence.to_string(),"path":path,"first":first,"last":last,"start":start,"end":end,"revision":revision}),
+                format!("  [{evidence}] {path}:{first}-{last}  bytes {start}..{end}"),
+            ),
+            Change::Answer { text, cites } => {
+                let cites: Vec<_> = cites.iter().map(ToString::to_string).collect();
+                let mut line = format!("Answer  {text}");
+                for id in &cites {
+                    line.push_str(&format!(" [{id}]"))
+                }
+                ("answer", json!({"text":text,"cites":cites}), line)
+            }
+            Change::Failed { code } => {
+                let code = public_failure(code);
+                ("failed", json!({"code":code}), format!("Failed  {code}"))
+            }
+            Change::Stopped => (
+                "stopped",
+                json!({}),
+                format!("Stopped  Resume with kaji resume {}", self.session),
+            ),
+            Change::ReconciliationRequired => (
+                "reconciliation_required",
+                json!({}),
+                "Uncertain outcome. Check the previous attempt before retrying.".into(),
+            ),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        self.emit(kind, e.turn, Some((e.revision, &e.cursor)), payload, &line)
+    }
+
+    fn emit(
+        &mut self,
+        kind: &str,
+        turn: Option<TurnId>,
+        position: Option<(Revision, &Cursor)>,
+        payload: Value,
+        line: &str,
+    ) -> io::Result<()> {
+        if self.json {
+            let mut record = json!({"v":1,"kind":kind,"session":self.session.to_string(),"turn":turn.map(|id|id.to_string()),"payload":payload});
+            if let Some((revision, cursor)) = position {
+                record["revision"] = json!(revision);
+                record["cursor"] = json!(cursor.as_str());
+            }
+            writeln!(self.writer, "{}", safe_line(&record.to_string(), true))?;
+        } else {
+            if kind == "source" && !self.in_sources {
+                writeln!(self.writer, "Sources")?;
+            }
+            self.in_sources = kind == "source";
+            writeln!(self.writer, "{}", safe_line(line, false))?;
+        }
+        // The caller acknowledges an event only after its bytes reach the sink.
+        self.writer.flush()
+    }
+}
+
+// Avoid untrusted terminal escapes, line injection and bidi overrides. JSON
+// already quotes C0 controls, but leaves C1 and Unicode format controls raw.
+fn safe_line(line: &str, json: bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        if c.is_control()
+            || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        {
+            if json {
+                write!(out, "\\u{:04x}", c as u32).expect("writing to String");
+            } else {
+                out.extend(c.escape_default());
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn public_failure(code: &str) -> &str {
+    match code {
+        "context_limit"
+        | "cost_limit"
+        | "usage_limit"
+        | "inconsistent_usage"
+        | "invalid_projection"
+        | "missing_credential"
+        | "credential_rejected"
+        | "redirect_rejected"
+        | "binding_revoked"
+        | "already_submitted"
+        | "invalid_request"
+        | "attempt_limit"
+        | "operation_limit"
+        | "invalid_call"
+        | "invalid_exchange"
+        | "invalid_evidence"
+        | "evidence_revoked"
+        | "guest_evidence_revoked"
+        | "guest_budget"
+        | "invalid_frame"
+        | "stale_frame"
+        | "invalid_program"
+        | "invalid_image"
+        | "invalid_guest_output"
+        | "invalid_usage"
+        | "empty_terminal"
+        | "missing_terminal"
+        | "incomplete_call"
+        | "workspace_Denied"
+        | "workspace_Stale"
+        | "workspace_Limit"
+        | "workspace_Cancelled"
+        | "workspace_Unsupported"
+        | "workspace_unavailable"
+        | "fixture_mismatch"
+        | "recording_exhausted"
+        | "model_task_lost" => code,
+        _ => "runtime_failure",
+    }
+}

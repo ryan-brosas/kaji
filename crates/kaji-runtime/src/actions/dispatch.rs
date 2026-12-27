@@ -109,6 +109,18 @@ impl Inspector {
     pub fn open(root: &Path, allowed: Vec<String>) -> Result<Self, Fault> {
         Ok(Self::new(Box::new(Local::open(root, allowed)?)))
     }
+    pub(crate) fn open_bound(
+        root: &Path,
+        allowed: Vec<String>,
+        state: Option<&Path>,
+        allow_directories: bool,
+        digest: &mut blake3::Hasher,
+    ) -> Result<Self, Fault> {
+        let local = Local::open(root, allowed)?;
+        local.bind(root, state, allow_directories, digest)?;
+        Ok(Self::new(Box::new(local)))
+    }
+
     pub(super) fn new(files: Box<dyn Files>) -> Self {
         Self {
             files: files.into(),

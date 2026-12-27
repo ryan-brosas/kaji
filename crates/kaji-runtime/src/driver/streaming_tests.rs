@@ -122,6 +122,17 @@ fn citations(snapshot: &Snapshot, reads: usize) {
         panic!("{snapshot:?}")
     };
     assert_eq!(cites, &ids[reads..]);
+    let mut issued = Vec::new();
+    for (index, event) in snapshot.recent.iter().enumerate() {
+        if let Change::Source { evidence, .. } = event.change {
+            let settled = &snapshot.recent[index - 1];
+            assert_eq!(settled.change, Change::ToolSettled { evidence });
+            assert_eq!(settled.revision, event.revision);
+            assert_ne!(settled.cursor, event.cursor);
+            issued.push(evidence);
+        }
+    }
+    assert_eq!(&issued, cites);
 }
 
 #[tokio::test]
@@ -171,6 +182,51 @@ async fn dependent_read_uses_three_bounded_requests_and_two_operations() {
         pages.len(),
         sent.iter().map(Vec::len).collect::<Vec<_>>()
     );
+}
+
+#[tokio::test]
+async fn source_events_preserve_utf8_offsets_without_disclosing_text() {
+    let body = "π
+line one
+line two";
+    let (snapshot, turn, _) = run(
+        &[("src/unicode.rs", body)],
+        "Read the last two lines",
+        vec![
+            response("", &[("hit", "grep", r#"{"query":"line one"}"#)]),
+            response(
+                "",
+                &[("excerpt", "read", r#"{"handle":"$last","count":2}"#)],
+            ),
+            response("Two lines found.", &[]),
+        ],
+    )
+    .await;
+    citations(&snapshot, 1);
+    let page = turn.pages().last().unwrap();
+    let span = &page.items[0];
+    let source = snapshot
+        .recent
+        .iter()
+        .find(|row| matches!(row.change, Change::Source { .. }))
+        .unwrap();
+    assert_eq!(
+        source.change,
+        Change::Source {
+            evidence: turn.citations()[0],
+            path: "src/unicode.rs".into(),
+            first: 2,
+            last: 3,
+            start: "π
+"
+            .len(),
+            end: body.len(),
+            revision: span.revision.clone(),
+        }
+    );
+    let rendered = serde_json::to_string(source).unwrap();
+    assert!(!rendered.contains("line one"));
+    assert!(!rendered.contains(&span.handle));
 }
 
 #[tokio::test]

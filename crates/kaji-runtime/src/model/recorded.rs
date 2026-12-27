@@ -16,7 +16,34 @@ pub struct Response {
     pub interrupted: bool,
 }
 
-pub(crate) struct Recorded(pub Vec<Response>);
+pub(crate) struct Recorded(pub Vec<Response>, pub Vec<(String, usize, String)>);
+
+fn excerpts(input: &[u8], guest: bool) -> Option<Vec<(String, usize, String)>> {
+    let request: Value = serde_json::from_slice(input).ok()?;
+    let messages = request["messages"].as_array()?;
+    let offset = messages.iter().rposition(|m| m["role"] != "tool")? + 1;
+    let mut pages = Vec::new();
+    for message in &messages[offset..] {
+        let mut page: Value = serde_json::from_str(message["content"].as_str()?).ok()?;
+        if guest {
+            page = page.get_mut("Ok")?.take();
+        }
+        match page {
+            Value::Array(items) if guest => pages.extend(items),
+            other => pages.push(other),
+        }
+    }
+    pages
+        .into_iter()
+        .map(|value| {
+            let page: actions::Page = serde_json::from_value(value).ok()?;
+            let [span] = page.items.as_slice() else {
+                return None;
+            };
+            Some((span.path.clone(), span.line, page.text?))
+        })
+        .collect()
+}
 
 // Only use handles visible in the most recent projected exchange. A recording
 // has no access to the workspace or to results omitted from the request.
@@ -67,6 +94,12 @@ impl Model for Recorded {
     fn run(&self, request: Request) -> Running<'_> {
         Box::pin(async move {
             let response = self.0.get(request.exchange).ok_or("recording_exhausted")?;
+            if response.calls.is_empty()
+                && !self.1.is_empty()
+                && excerpts(&request.input, self.guest()).as_ref() != Some(&self.1)
+            {
+                return Err("fixture_mismatch".into());
+            }
             let attempt = request.attempt;
             let mut stream = Assembler::new(attempt);
             for bytes in response
@@ -120,12 +153,15 @@ mod tests {
     #[tokio::test]
     async fn preview_precedes_terminal_and_interrupted_calls_never_escape() {
         for interrupted in [false, true] {
-            let recording = Recorded(vec![Response {
-                text: "a界b".into(),
-                calls: vec![("c1".into(), "grep".into(), r#"{"query":"abc"}"#.into())],
-                usage: Some((12, 5)),
-                interrupted,
-            }]);
+            let recording = Recorded(
+                vec![Response {
+                    text: "a界b".into(),
+                    calls: vec![("c1".into(), "grep".into(), r#"{"query":"abc"}"#.into())],
+                    usage: Some((12, 5)),
+                    interrupted,
+                }],
+                Vec::new(),
+            );
             let (previews, mut reader) = tokio::sync::broadcast::channel(4);
             let mut task = recording.run(Request {
                 turn: crate::session::TurnId(1),

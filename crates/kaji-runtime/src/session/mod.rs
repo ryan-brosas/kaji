@@ -60,3 +60,36 @@ pub use crate::driver::Session;
 #[cfg(feature = "deepseek")]
 pub use crate::model::deepseek::DeepSeekOptions;
 pub use crate::model::recorded::Response;
+
+/// Select a fresh directory or require an exact, existing incarnation.
+#[derive(Clone, Copy)]
+pub enum Target {
+    New,
+    Existing(SessionId),
+}
+
+pub enum ModelProfile {
+    Recorded(Vec<Response>),
+    /// Permit the recorded final answer only if the last exchange returned
+    /// these exact excerpts (path, first line, contents), in order.
+    Fixture {
+        responses: Vec<Response>,
+        excerpts: Vec<(String, usize, String)>,
+    },
+    #[cfg(feature = "deepseek")]
+    DeepSeek(DeepSeekOptions),
+}
+
+/// Host-owned grants and configuration. Never load these from the checkout.
+pub struct OpenOptions {
+    pub root: std::path::PathBuf,
+    pub allowed: Vec<String>,
+    /// If false, reject any grant that resolves to a directory.
+    pub allow_directories: bool,
+    pub state_dir: std::path::PathBuf,
+    pub target: Target,
+    pub profile: ModelProfile,
+    /// Leave the next operation unscheduled until Stop. For supervised
+    /// interruption drills on a fresh scripted session only.
+    pub pause_after_tool: bool,
+}

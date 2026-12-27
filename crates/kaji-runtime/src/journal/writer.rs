@@ -112,7 +112,7 @@ impl Mutation {
             return Err(Error::Conflict);
         }
         Ok(Commit {
-            version: 1,
+            version: j.commit_version,
             revision: before + 1,
             mutation: self,
             receipt,
@@ -127,9 +127,10 @@ fn restore(id: u128, rows: Vec<Vec<u8>>) -> Result<Journal, Error> {
     let checkpoint = rows.len() / 128 * 128;
     for (index, bytes) in rows.into_iter().enumerate() {
         let saved: Commit = serde_json::from_slice(&bytes).map_err(|_| Error::Conflict)?;
-        if saved.version != 1 || saved.revision != index as u64 + 1 {
+        if !matches!(saved.version, 1 | 2) || saved.revision != index as u64 + 1 {
             return Err(Error::Conflict);
         }
+        journal.commit_version = saved.version;
         if index < checkpoint {
             // Retained feed and receipt identities survive projection checkpoints.
             if let Mutation::Submit(id, command) = saved.mutation {
@@ -151,6 +152,7 @@ fn restore(id: u128, rows: Vec<Vec<u8>>) -> Result<Journal, Error> {
             return Err(Error::Conflict);
         }
     }
+    journal.commit_version = 2;
     Ok(journal)
 }
 
@@ -165,13 +167,20 @@ pub(crate) struct Writer {
 }
 impl Writer {
     pub(crate) async fn open(dir: PathBuf, binding: String) -> Result<(Self, Journal), Error> {
+        Self::acquire(dir, binding, None).await
+    }
+    pub(crate) async fn acquire(
+        dir: PathBuf,
+        binding: String,
+        target: Option<crate::session::Target>,
+    ) -> Result<(Self, Journal), Error> {
         let (queue, mut requests) = mpsc::channel::<Request>(8);
         let (ready, rx) = oneshot::channel();
         let thread = thread::Builder::new()
             .name("kaji-journal".into())
             .spawn(move || {
                 let open = || -> Result<(Store, Journal), Error> {
-                    let db = Store::open(&dir, &binding)?;
+                    let db = Store::acquire(&dir, &binding, target)?;
                     let journal = restore(db.incarnation(), db.load()?)?;
                     Ok((db, journal))
                 };
@@ -203,6 +212,15 @@ impl Writer {
             .map_err(|_| Error::Closed)?;
         let journal = rx.await.map_err(|_| Error::Closed)??;
         Ok((Self { queue, thread }, journal))
+    }
+
+    pub(crate) async fn view(dir: PathBuf, expected: SessionId) -> Result<Snapshot, Error> {
+        tokio::task::spawn_blocking(move || {
+            let (id, rows) = Store::view(&dir, None, Some(expected))?;
+            Ok(restore(id, rows)?.snapshot())
+        })
+        .await
+        .map_err(|_| Error::Closed)?
     }
 
     pub(crate) async fn inspect(dir: PathBuf, binding: String) -> Result<Snapshot, Error> {
@@ -293,12 +311,67 @@ mod tests {
         assert!(matches!(restore(id, rows), Err(Error::Conflict)));
     }
 
+    #[test]
+    fn legacy_positions_survive_until_the_next_commit() {
+        let mut j = Journal::persistent(SessionId(9));
+        j.commit_version = 1;
+        let first = Mutation::Submit(
+            CommandId(1),
+            Command::Ask {
+                text: "test".into(),
+            },
+        )
+        .commit(&mut j)
+        .unwrap();
+        assert_eq!(first.version, 1);
+        let mut restored = restore(9, vec![serde_json::to_vec(&first).unwrap()]).unwrap();
+        assert_eq!(restored.snapshot(), j.snapshot());
+        let turn = restored.running().unwrap().0;
+        assert_eq!(
+            Mutation::Reserve(turn, 1)
+                .commit(&mut restored)
+                .unwrap()
+                .version,
+            2
+        );
+    }
+
     #[tokio::test]
     #[ignore = "host-sensitive release benchmark"]
     async fn recover_thousand_events() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
-        let expected = prepare(&dir, 1000).snapshot();
+        let prepared = prepare(&dir, 1000);
+        let expected = prepared.snapshot();
+        if let Some(bin) = std::env::var_os("KAJI_BENCH_CLI") {
+            let mut times = Vec::new();
+            for i in 0..35 {
+                let start = std::time::Instant::now();
+                let output = std::process::Command::new(&bin)
+                    .args([
+                        "session",
+                        "show",
+                        &prepared.id().to_string(),
+                        "--json",
+                        "--state-dir",
+                    ])
+                    .arg(&dir)
+                    .env_clear()
+                    .output()
+                    .unwrap();
+                let elapsed = start.elapsed().as_micros();
+                assert!(output.status.success());
+                let text = String::from_utf8(output.stdout).unwrap();
+                assert!(text.contains(expected.cursor.as_str()));
+                if i >= 5 {
+                    times.push(elapsed)
+                }
+            }
+            println!("show microseconds {times:?}");
+            times.sort_unstable();
+            println!("show p95 {} us", times[28]);
+            assert!(times[28] <= 500_000);
+        }
         let mut samples = Vec::new();
         for i in 0..35 {
             let start = std::time::Instant::now();

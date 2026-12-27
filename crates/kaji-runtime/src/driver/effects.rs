@@ -3,7 +3,7 @@ use crate::{
     actions::{Inspector, Ledger, Page, Repository},
     context::project,
     model::{recorded::Recorded, stream::Terminal},
-    session::{Response, TurnId},
+    session::{Change, ModelProfile, OpenOptions, Response, Target, TurnId},
 };
 use std::path::PathBuf;
 
@@ -25,66 +25,98 @@ impl Session {
         responses: Vec<Response>,
         state: Option<PathBuf>,
     ) -> Result<Self, Error> {
-        if !cfg!(feature = "guest")
-            && responses
-                .iter()
-                .flat_map(|r| &r.calls)
-                .any(|(_, name, _)| name == "fabric_exec")
+        Self::workspace(
+            root,
+            allowed,
+            ModelProfile::Recorded(responses),
+            state,
+            None,
+            true,
+            false,
+        )
+        .await
+    }
+
+    /// Open a new session or recover the specified incarnation without sending.
+    pub async fn open(options: OpenOptions) -> Result<Self, Error> {
+        if options.pause_after_tool
+            && (!matches!(options.target, Target::New)
+                || !matches!(
+                    options.profile,
+                    ModelProfile::Recorded(_) | ModelProfile::Fixture { .. }
+                ))
         {
             return Err(Error::Denied);
         }
-        let script = serde_json::to_vec(&responses).map_err(|_| Error::Denied)?;
-        Self::with_model(root, allowed, script, Arc::new(Recorded(responses)), state).await
+        Self::workspace(
+            options.root,
+            options.allowed,
+            options.profile,
+            Some(options.state_dir),
+            Some(options.target),
+            options.allow_directories,
+            options.pause_after_tool,
+        )
+        .await
     }
 
-    /// Open an explicitly approved profile. Opening never contacts the provider.
-    #[cfg(feature = "deepseek")]
-    pub async fn deepseek(
-        root: PathBuf,
-        allowed: Vec<String>,
-        options: crate::session::DeepSeekOptions,
-        state: PathBuf,
-    ) -> Result<Self, Error> {
-        let mut binding = b"deepseek-v1:".to_vec();
-        serde_json::to_writer(&mut binding, &options).map_err(|_| Error::Denied)?;
-        let model = crate::model::deepseek::DeepSeek::new(options)?;
-        Self::with_model(root, allowed, binding, Arc::new(model), Some(state)).await
+    /// Load a snapshot without activating a workspace, model, or writer.
+    pub async fn inspect(dir: PathBuf, id: SessionId) -> Result<Snapshot, Error> {
+        Writer::view(dir, id).await
     }
 
-    async fn with_model(
+    async fn workspace(
         root: PathBuf,
         allowed: Vec<String>,
-        script: Vec<u8>,
-        model: Arc<dyn crate::model::Model>,
+        profile: ModelProfile,
         state: Option<PathBuf>,
+        target: Option<Target>,
+        allow_directories: bool,
+        pause_after_tool: bool,
     ) -> Result<Self, Error> {
+        let (script, model): (Vec<u8>, Arc<dyn crate::model::Model>) = match profile {
+            ModelProfile::Fixture {
+                responses,
+                excerpts,
+            } => {
+                if excerpts.is_empty() {
+                    return Err(Error::Denied);
+                }
+                (
+                    serde_json::to_vec(&(&responses, &excerpts)).map_err(|_| Error::Denied)?,
+                    Arc::new(Recorded(responses, excerpts)),
+                )
+            }
+            ModelProfile::Recorded(responses) => (
+                serde_json::to_vec(&responses).map_err(|_| Error::Denied)?,
+                Arc::new(Recorded(responses, Vec::new())),
+            ),
+            #[cfg(feature = "deepseek")]
+            ModelProfile::DeepSeek(options) => {
+                let mut binding = b"deepseek-v1:".to_vec();
+                serde_json::to_writer(&mut binding, &options).map_err(|_| Error::Denied)?;
+                (
+                    binding,
+                    Arc::new(crate::model::deepseek::DeepSeek::new(options)?),
+                )
+            }
+        };
+        if model.guest() && !cfg!(feature = "guest") {
+            return Err(Error::Denied);
+        }
         let (inspector, binding) = tokio::task::spawn_blocking({
             let state = state.clone();
 
             move || {
-                let inspector =
-                    Inspector::open(&root, allowed.clone()).map_err(|_| Error::Denied)?;
-                let root = root.canonicalize().map_err(|_| Error::Denied)?;
-                if let Some(dir) = state {
-                    let parent = dir
-                        .parent()
-                        .ok_or(Error::Denied)?
-                        .canonicalize()
-                        .map_err(|_| Error::Denied)?;
-                    if parent.starts_with(&root) {
-                        return Err(Error::Denied);
-                    }
-                }
                 let mut digest = blake3::Hasher::new_derive_key("kaji recorded profile v1");
-                digest.update(root.as_os_str().as_encoded_bytes());
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    let meta = root.metadata().map_err(|_| Error::Denied)?;
-                    digest.update(&meta.dev().to_le_bytes());
-                    digest.update(&meta.ino().to_le_bytes());
-                }
-                digest.update(&serde_json::to_vec(&allowed).map_err(|_| Error::Denied)?);
+                let inspector = Inspector::open_bound(
+                    &root,
+                    allowed,
+                    state.as_deref(),
+                    allow_directories,
+                    &mut digest,
+                )
+                .map_err(|_| Error::Denied)?;
                 digest.update(&script);
                 Ok::<_, Error>((inspector, digest.finalize().to_hex().to_string()))
             }
@@ -93,7 +125,7 @@ impl Session {
         .map_err(|_| Error::Closed)??;
 
         if let Some(dir) = state {
-            let (writer, mut journal) = Writer::open(dir, binding).await?;
+            let (writer, mut journal) = Writer::acquire(dir, binding, target).await?;
             if journal.needs_hold() {
                 writer.append(&mut journal, Mutation::Recover).await?;
             }
@@ -101,7 +133,8 @@ impl Session {
             inspector
                 .restore(journal.turn.ledger.clone())
                 .map_err(|_| Error::Denied)?;
-            let profile = Profile::new(Arc::new(Repository(Mutex::new(inspector))), model);
+            let mut profile = Profile::new(Arc::new(Repository(Mutex::new(inspector))), model);
+            profile.pause_after_tool = pause_after_tool;
             return Self::launch(profile, journal.clone(), Some((writer, journal))).await;
         }
         Self::start(Profile::new(
@@ -264,6 +297,7 @@ impl Owner {
                 Some(request) = self.admissions.recv() => self.admit(request).await?,
             }
             if self.journal.borrow().is_stopping() {
+                self.services.pause_after_tool = false;
                 cancel.cancel();
                 if active.is_some() {
                     tasks.abort_all();
@@ -279,6 +313,16 @@ impl Owner {
             let Some((turn, prompt)) = running else {
                 continue;
             };
+            if self.services.pause_after_tool
+                && self.journal.borrow().snapshot().recent.iter().any(|e| {
+                    matches!(
+                        e.change,
+                        Change::ToolSettled { .. } | Change::GuestSettled { .. }
+                    )
+                })
+            {
+                continue;
+            }
             if self.services.check_active().is_err() {
                 break;
             }

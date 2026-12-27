@@ -65,6 +65,13 @@ fn replay(path: &Path, input: &Path) -> Result<()> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(feature = "inspect")]
+    if args
+        .first()
+        .is_some_and(|s| s == "ask" || s == "session" || s == "resume")
+    {
+        return inspect::run(&args);
+    }
     match args.as_slice() {
         [] => println!("{HELP}"),
         [arg] if arg == "-h" || arg == "--help" => println!("{HELP}"),
@@ -88,3 +95,9 @@ fn main() -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+#[cfg(feature = "inspect")]
+mod render;
+
+#[cfg(feature = "inspect")]
+mod inspect;
