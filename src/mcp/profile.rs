@@ -1,6 +1,6 @@
 //! A single connection serializes catalog changes with requests. A generation
 //! can replace the programs but never the startup file grants or the budget.
-use super::{Fault, PARAMS, descriptor, report_result};
+use super::{Fault, PARAMS, descriptor, run_bound};
 use kaji_runtime::program::{self, Catalog, Entry};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -73,16 +73,13 @@ impl Profile {
 
     pub(super) fn call(&self, name: &str) -> Result<Option<Value>, Fault> {
         let entry = self.find(name)?;
-        let Ok(report) = program::run_pinned(Path::new("."), &self.revisions, &entry.source) else {
-            return Ok(None);
-        };
-        Ok(self.finish(report))
+        Ok(run_bound(&self.revisions, &entry.source).and_then(|result| self.finish(result)))
     }
 
     // A publication during a call cannot redirect it or release its data.
-    fn finish(&self, report: program::Report) -> Option<Value> {
+    fn finish(&self, result: Value) -> Option<Value> {
         let (_, id) = Catalog::load(&self.path).ok()?;
-        (id == self.id).then(|| report_result(report))
+        (id == self.id).then_some(result)
     }
 }
 
@@ -97,8 +94,9 @@ fn a_replacement_between_execution_and_delivery_withholds_the_result() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let profile = Profile::open(&path, vec!["tests/mcp.rs".into()]).unwrap();
     let entry = profile.find("example_v1").unwrap();
-    let report = program::run_pinned(Path::new("."), &profile.revisions, &entry.source).unwrap();
-    assert!(report.result.is_ok());
+    let report = run_bound(&profile.revisions, &entry.source).unwrap();
+    assert_eq!(report["isError"], false);
     fs::write(&path, r#"{"generation":2,"tools":[]}"#).unwrap();
     assert!(profile.finish(report).is_none());
+    assert!(profile.finish(super::too_large()).is_none());
 }

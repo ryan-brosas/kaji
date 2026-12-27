@@ -48,10 +48,31 @@ impl Binding {
     // Never release a result if an input changed during the read. In
     // particular, a successful guest can have handled a stale-read error.
     fn call(&self) -> Option<Value> {
-        let report = program::run_pinned(Path::new("."), &self.revisions, &self.current()?).ok()?;
+        let result = run_bound(&self.revisions, &self.current()?)?;
         self.current()?;
-        Some(report_result(report))
+        Some(result)
     }
+}
+
+fn run_bound(revisions: &[(String, String)], source: &str) -> Option<Value> {
+    let report = match program::run_pinned(Path::new("."), revisions, source) {
+        Ok(report) => report,
+        Err(program::Error::Runtime("output_limit")) => {
+            // A failed VM run returns before run_pinned's final file check.
+            // Revalidate before keeping this connection's binding.
+            check_files(revisions)?;
+            return Some(too_large());
+        }
+        Err(_) => return None,
+    };
+    Some(report_result(report))
+}
+
+fn too_large() -> Value {
+    tool_error(
+        "response_too_large",
+        "Ask the operator for a narrower program.",
+    )
 }
 
 fn report_result(report: program::Report) -> Value {
@@ -322,10 +343,7 @@ impl Server {
             };
             let bytes = serde_json::to_vec(&reply)?;
             if bytes.len() >= RESPONSE {
-                let result = tool_error(
-                    "response_too_large",
-                    "Ask the operator for a narrower program.",
-                );
+                let result = too_large();
                 writeln!(
                     output,
                     "{}",

@@ -91,7 +91,9 @@ keeps its staged, unstaged and untracked changes.
 - An independent Python MCP client exercised prompt and tool removal and
   republication over stdio. [Import tests](../../tests/import.rs) replay
   the Kaji wire format and reject a changed descriptor or conflicting
-  structured result.
+  structured result. The [MCP pipe tests](../../tests/mcp.rs) distinguish
+  oversized guest output from revocation in both single-program and
+  catalog mode and count the failed attempt across a catalog update.
 - Locally assembled Node 24 bundles of the [pinned sources](upstream.md#first-imports-to-evaluate)
   ran on synthetic fixtures. Fovea mapped two R files. Contour identified
   the staged TypeScript change. Repeated reports matched byte for byte.

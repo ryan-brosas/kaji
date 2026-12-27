@@ -488,3 +488,84 @@ fn registration_requires_private_valid_manifests_and_never_resets_the_budget() {
     );
     c.close();
 }
+
+#[test]
+fn oversized_guest_output_costs_one_call_without_revoking_current_tools() {
+    let work = fixture();
+    let root = work.path();
+    let source = r#"{
+        let mut pages=kaji.collector(8)?;
+        for n in [1,2,3,4,5,6,7,8] {
+            let file=kaji.file("one").await?;
+            pages.push(kaji.read_at(file,1,1).await?)?;
+        }
+        Ok(pages)
+    }"#;
+    let body = format!("target{}", "\u{1}".repeat(7000));
+    fs::write(root.join("one"), &body).unwrap();
+    fs::write(root.join("review.kaji"), source).unwrap();
+    assert!(matches!(
+        kaji_runtime::program::run(root, vec!["one".into()], source),
+        Err(kaji_runtime::program::Error::Runtime("output_limit"))
+    ));
+    let mut single = Client::open(root, "one");
+    single.ready();
+    let result = single.call();
+    assert_eq!(result["error"], "response_too_large");
+    assert!(!result.to_string().contains("target"));
+    assert_eq!(
+        single.request("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    single.close();
+
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join("catalog.json");
+    let mut large = entry();
+    large["source"] = json!(source);
+    let mut small = entry();
+    small["name"] = json!("small");
+    small["source"] = json!("{ Ok(42) }");
+    publish(&path, 1, json!([large, small]));
+    let mut catalog = Client::start(&mut profile(root, &path));
+    catalog.ready();
+    let error = catalog.request("tools/call", json!({"name":"check_v1"}));
+    assert_eq!(
+        error["result"]["structuredContent"]["error"],
+        "response_too_large"
+    );
+    assert!(!error.to_string().contains("target"));
+    for (method, key) in [("prompts/list", "prompts"), ("tools/list", "tools")] {
+        assert_eq!(
+            catalog.request(method, json!({}))["result"][key]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    let call = |client: &mut Client, name| {
+        client.request("tools/call", json!({"name":name}))["result"]["structuredContent"].clone()
+    };
+    assert_eq!(call(&mut catalog, "small_v1")["result"], 42);
+    publish(&path, 2, json!([small]));
+    for _ in 0..14 {
+        assert_eq!(call(&mut catalog, "small_v2")["result"], 42);
+    }
+    assert_eq!(call(&mut catalog, "small_v2")["error"], "budget_exhausted");
+    catalog.close();
+
+    let mut catalog = Client::start(&mut profile(root, &path));
+    catalog.ready();
+    fs::remove_file(root.join("one")).unwrap();
+    assert_eq!(call(&mut catalog, "small_v2")["error"], "scope_revoked");
+    fs::write(root.join("one"), body).unwrap();
+    assert_eq!(
+        catalog.request("tools/list", json!({}))["result"]["tools"],
+        json!([])
+    );
+    catalog.close();
+}
