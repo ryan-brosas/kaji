@@ -19,13 +19,13 @@ review. The host fixes the test command and the allowed files.
 
 | Fabric behavior | Kaji evidence | Next comparison |
 | --- | --- | --- |
-| [Program inputs][args] and [repeat guard][repeat] | **Match** for string payloads and consecutive repeats within one turn. [Eleven decisions](../../crates/kaji-runtime/src/journal/turn/repeat.rs) matched a Node 24 run at the pin. Warnings begin at three. Kaji rejects the entire batch containing the sixth call. | Compare multiple turns and errors. Kaji applies its own [input limits](../releases/program.md). |
+| [Program inputs][args] and [repeat guard][repeat] | **Match** for string payloads and consecutive repeats within one turn. [Six map encodings](../../crates/kaji-runtime/src/guest/tests.rs) and [eleven repeat decisions](../../crates/kaji-runtime/src/journal/turn/repeat.rs) matched Node 24 runs at the pin. Warnings begin at three. Kaji rejects the entire batch containing the sixth call. | Compare multiple turns and errors. Kaji rejects duplicate keys or both field names and applies its own [input limits](../releases/program.md#named-strings-in-a-guest-request). |
 | [TypeScript][ts] and [Python][py] programs | **Unsupported.** [Saved programs](../../tests/program.rs) use the bounded [Rust language](guest-release-a.md). Both compatibility kernels are deferred. | Translate a typed example into Rust and compare its return value and host calls. |
 | [Type checking][type] before effects | **Match** for rejecting invalid source before dispatch. [Driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) reject recursion and invalid loop bounds before the first read. | Compare error spans and zero calls when the second request has a wrong argument type. |
 | [Model-authored tool calls][tools] | **Match** for independent composition. The [Zro runs](PROGRESS.md#model-authored-zro-evaluation) checked submitted source against the compiled image and compared the changed line across both modes. [Corrections](../../crates/kaji-runtime/src/driver/streaming_tests.rs) require a new model response. | Compare return values on larger repositories with multiple independent defects. |
 | [File tools][pi] | **Different.** [Three actions](../../crates/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) compare pages. No guest `ls`, image reads or hashline anchors. | See the [line comparison](#line-comparison) and [duplicate comment test](../../tests/program.rs). Compare large multi-result pages next. |
 | [Parallel calls][pair] and [fan-out][fan] | **Match** for two results in input order after reverse completion. [VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs) exercise `join2` across restart. Arbitrary fan-out is unsupported. | Cancel one lane after the other commits. Compare receipts, ordering and charges. |
-| [Durable execution][journal] | **Different.** Fabric replays QuickJS calls. [Kaji](../../crates/kaji-runtime/src/guest/execute.rs) restores checked frames and revalidates evidence. [Uncertain model requests](../../tests/inspect.rs) cannot resend. | Interrupt before and after an effect receipt. Count real dispatches and compare recovery decisions. |
+| [Durable execution][journal] | **Different.** Fabric replays QuickJS calls. [Kaji](../../crates/kaji-runtime/src/guest/execute.rs) restores checked frames and revalidates evidence. [Uncertain model requests](../../tests/inspect.rs) cannot resend. | [Ten recovery decisions](#recovery-comparison) matched. Compare long-running handles separately. |
 | [Output limits][budget] and [compaction][fold] | **Different.** [Projection](../../crates/kaji-runtime/src/context/project.rs) omits whole earlier exchanges. [Expansion](../../crates/kaji-runtime/tests/context.rs) rechecks grants. No guest memory or compaction provider. | Preserve an unresolved error across a fold and withhold a revoked excerpt. |
 
 ## Effects, delegation and extensions
@@ -56,6 +56,24 @@ Both rejected an offset beyond the file. After a final newline, Pi counts
 a trailing empty line and Kaji denies an offset at the exact end of the
 file. The check covered text selection only. Pi's display notices, images
 and larger output limits were outside the comparison.
+
+## Recovery comparison
+
+A Node 24 run of the pinned [Fabric execution journal][journal] and Kaji's
+[guest restart test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+compared two independent reads followed by a nonrepeatable action.
+Both read completion orders were tested at five cuts. With zero, one or
+two read receipts, both journals retained the same results and allowed
+only the outstanding work. Both stopped on an unconfirmed action and
+preserved a completed action. The Rust test also counted actual model
+dispatches. The comparison uses Fabric's journal API without QuickJS and
+Kaji's recorded provider. Storage formats differ.
+
+A separate offline test replayed the live guest responses on a 53-file
+shipping repository with 48 invoices. After a forced process exit at
+`verified`, the release CLI resumed delegated review and exported the same
+patch after acceptance. The lead, editor and test journals stayed unchanged
+during resume. A process trace showed no network connection or test launch.
 
 ## Evidence for an integrated pass
 

@@ -609,12 +609,17 @@ async fn resume_after_miss(program: &str, source: &str) {
 #[tokio::test]
 async fn repeats_across_exchanges_warn_then_reject_the_whole_sixth_batch() {
     let dir = fixture();
-    let source = r#"{ Ok(kaji.find("**/*.rs").await?) }"#;
+    let source = r#"{ Ok(kaji.grep(kaji.payload("query")).await?) }"#;
     let call = |i| {
+        let key = if i <= 3 { "payloads" } else { "strings" };
+        let mut value = json!({"query":"fn rejects_extra_arguments"});
+        for _ in 0..(i - 1) % 3 {
+            value = json!(value.to_string());
+        }
         (
             format!("call-{i}"),
             "fabric_exec".into(),
-            json!({"source":source}).to_string(),
+            json!({"source":source, (key):value}).to_string(),
         )
     };
     let mut script: Vec<_> = (1..=5).map(|i| batch(vec![call(i)])).collect();
@@ -647,6 +652,9 @@ async fn repeats_across_exchanges_warn_then_reject_the_whole_sixth_batch() {
     assert_eq!(operations(client), 5);
     let turn = client.view.borrow().turn.clone();
     assert_eq!(turn.batches.len(), 5);
+    for (i, exchange) in turn.exchanges().unwrap().iter().enumerate() {
+        assert_eq!(exchange.calls[0].2, call(i + 1).2);
+    }
     let project = |limit| {
         crate::context::for_turn(
             (session.id(), crate::session::TurnId(1)),

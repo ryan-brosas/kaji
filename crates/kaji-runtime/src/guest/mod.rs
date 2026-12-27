@@ -11,7 +11,7 @@ type Payloads = std::collections::BTreeMap<String, String>;
 #[serde(deny_unknown_fields)]
 struct Program {
     source: String,
-    #[serde(default)]
+    #[serde(default, alias = "strings")]
     payloads: Payloads,
 }
 
@@ -32,14 +32,29 @@ impl Program {
             return None;
         }
         // Check decoded keys before serde can collapse a duplicate into the map.
-        let value = crate::model::stream::decode_object(raw.as_bytes())?;
+        use crate::model::stream::decode_object;
+        let mut value = decode_object(raw.as_bytes())?;
+        // Fabric accepts maps serialized once or twice. Decode only the
+        // container. Individual strings are always data, even JSON or code.
+        for field in ["payloads", "strings"] {
+            if let Some(text) = value[field].as_str() {
+                let inner;
+                let map = if text.trim_start().starts_with('"') {
+                    inner = serde_json::from_str::<String>(text).ok()?;
+                    inner.as_str()
+                } else {
+                    text
+                };
+                value[field] = decode_object(map.as_bytes())?;
+            }
+        }
         let program: Self = serde_json::from_value(value).ok()?;
         (program.source.len() <= 8192 && valid_payloads(&program.payloads)).then_some(program)
     }
 }
 
-/// Preserve source bytes. Only JSON encoding, map order and absent vs empty
-/// payloads are equivalent for repeated calls.
+/// Preserve source bytes. Equivalent payload maps share a repeat counter
+/// regardless of field spelling, JSON encoding, order or absent vs empty.
 pub(crate) fn fingerprint(raw: &str) -> Result<String, &'static str> {
     let program = Program::parse(raw).ok_or("invalid_program")?;
     let mut hash = blake3::Hasher::new_derive_key("kaji-rust/1 fabric_exec inputs 1");
