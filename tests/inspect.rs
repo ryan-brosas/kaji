@@ -916,3 +916,70 @@ fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
         unchanged(&root);
     }
 }
+
+#[test]
+fn branching_rechecks_the_head_and_rereads_evidence_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    for mode in ["direct", "guest"] {
+        let state = dir.path().join(mode);
+        let state = state.to_str().unwrap();
+        let args = [
+            "--state-dir",
+            state,
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+            "--json",
+        ];
+        let original = rows(&run(&root, &[&["ask", QUESTION][..], &args].concat()));
+        let id = original[0]["session"].as_str().unwrap();
+        let parent = original.iter().find(|e| e["kind"] == "answer").unwrap();
+        let from = parent["cursor"].as_str().unwrap();
+        let expected = original.last().unwrap()["revision"].to_string();
+        let branch = [
+            &[
+                "session",
+                "branch",
+                id,
+                "--from",
+                from,
+                "--expected",
+                &expected,
+                QUESTION,
+            ][..],
+            &args,
+        ]
+        .concat();
+        let child = rows(&run(&root, &branch));
+        let link = child.iter().find(|e| e["kind"] == "branched").unwrap();
+        assert_eq!(link["payload"]["from"], from);
+        let answer = child.iter().find(|e| e["kind"] == "answer").unwrap();
+        assert_ne!(answer["turn"], parent["turn"]);
+        assert_ne!(answer["payload"]["cites"], parent["payload"]["cites"]);
+        assert_eq!(sources(&child).len(), 2);
+        let show = ["session", "show", id, "--state-dir", state, "--json"];
+        let head = run(&root, &show);
+        let rejected = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(&branch)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        let context = [&["session", "context", id][..], &args].concat();
+        let question = |args: &[&str]| {
+            rows(&run(&root, args))[0]["payload"]["input"]["messages"][1]["content"].clone()
+        };
+        assert_eq!(question(&context), format!("{QUESTION}\n{QUESTION}"));
+        assert_eq!(
+            question(&[&context[..], &["--at", from]].concat()),
+            QUESTION
+        );
+        assert_eq!(run(&root, &show), head);
+        unchanged(&root);
+    }
+}

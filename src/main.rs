@@ -69,7 +69,7 @@ fn help() {
     #[cfg(feature = "inspect")]
     println!(
         "  ask              Ask a question about explicitly granted files
-  session          Show a recorded session
+  session          Inspect a session or branch from an answer
   resume           Continue a held session"
     );
     #[cfg(any(feature = "inspect", feature = "remote"))]

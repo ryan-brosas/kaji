@@ -1,3 +1,4 @@
+use super::Cursor;
 use std::{fmt, str::FromStr};
 
 macro_rules! identity {
@@ -29,9 +30,28 @@ identity!(Revision, u64, pub(crate));
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Command {
-    Ask { text: String },
-    Steer { turn: TurnId, text: String },
-    FollowUp { text: String },
-    Stop { turn: TurnId },
-    Resume { turn: TurnId, expected: Revision },
+    Ask {
+        text: String,
+    },
+    /// Start a fresh turn at a completed answer in this session. Only user
+    /// questions and applied steering on the selected path enter the prompt.
+    Branch {
+        from: Cursor,
+        expected: Revision,
+        text: String,
+    },
+    Steer {
+        turn: TurnId,
+        text: String,
+    },
+    FollowUp {
+        text: String,
+    },
+    Stop {
+        turn: TurnId,
+    },
+    Resume {
+        turn: TurnId,
+        expected: Revision,
+    },
 }

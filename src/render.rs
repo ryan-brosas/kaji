@@ -170,6 +170,11 @@ impl<W: Write> Renderer<W> {
                 json!({"command":id.to_string()}),
                 format!("Accepted command {id}"),
             ),
+            Change::Branched { from } => (
+                "branched",
+                json!({"from": from.as_str()}),
+                format!("Branched from answer {}", from.as_str()),
+            ),
             Change::Promoted(id) => (
                 "promoted",
                 json!({"command":id.to_string()}),

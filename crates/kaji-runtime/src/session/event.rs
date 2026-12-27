@@ -73,6 +73,10 @@ pub enum Change {
     },
     Accepted(CommandId),
     Promoted(CommandId),
+    /// Answer selected as the new turn's parent, in this same session.
+    Branched {
+        from: Cursor,
+    },
     Steered(CommandId),
     Resumed(CommandId),
     Reserved(u64),

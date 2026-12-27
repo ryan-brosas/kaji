@@ -10,6 +10,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OPENING: &str = "Where does this CLI reject extra arguments, and which test covers it?";
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
+       kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand] [--json]
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
@@ -35,6 +36,7 @@ struct Context {
 
 struct Args<'a> {
     context: Option<Context>,
+    branch: Option<(Cursor, Revision)>,
     history: Option<History>,
     state: PathBuf,
     files: Vec<String>,
@@ -50,12 +52,15 @@ struct Args<'a> {
 fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut words = args.iter().map(|s| s.to_str());
     let command = words.next()??;
+    let mut branch = false;
+    let (mut from, mut expected) = (None, None);
     let mut history = None;
     let mut context = None;
     let id = match command {
         "ask" => None,
         "session" => {
             match words.next()?? {
+                "branch" => branch = true,
                 "history" => history = Some(History::default()),
                 "context" => context = Some(Context::default()),
                 "show" => {}
@@ -66,7 +71,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "resume" => Some(words.next()??.parse().ok()?),
         _ => return None,
     };
-    let profiled = command != "session" || context.is_some();
+    let profiled = command != "session" || context.is_some() || branch;
     let (mut state, mut profile, mut case, mut mode, mut question) = (None, None, None, None, None);
     let mut files = Vec::new();
     let (mut json, mut pause) = (false, false);
@@ -75,6 +80,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--state-dir" if state.is_none() => state = Some(PathBuf::from(words.next()??)),
             "--file" if profiled && files.len() < 32 => files.push(words.next()??.to_owned()),
             "--json" if !json => json = true,
+            "--from" if branch && from.is_none() => from = Some(words.next()??.parse().ok()?),
+            "--expected" if branch && expected.is_none() => {
+                expected = Some(words.next()??.parse().ok()?)
+            }
             "--at" if context.as_ref()?.at.is_none() => {
                 context.as_mut()?.at = Some(words.next()??.parse().ok()?);
             }
@@ -97,7 +106,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 case = Some(words.next()??)
             }
             q if !q.starts_with('-')
-                && command == "ask"
+                && (command == "ask" || branch)
                 && question.is_none()
                 && !q.trim().is_empty() =>
             {
@@ -106,7 +115,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             _ => return None,
         }
     }
-    if command == "ask" && question.is_none() {
+    if (command == "ask" || branch) && question.is_none() {
         return None;
     }
     if profiled && !matches!(profile, Some("scripted" | "deepseek" | "zro")) {
@@ -129,6 +138,11 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         kaji_runtime::program::validate_files(&files).ok()?;
     }
     Some(Args {
+        branch: if branch {
+            Some((from?, expected?))
+        } else {
+            None
+        },
         context,
         history,
         state,
@@ -215,7 +229,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
             return Ok(0);
         }
         let view = Session::inspect(args.state.clone(), id).await?;
-        if args.profile.is_none()
+        if let Some((_, expected)) = &args.branch {
+            if view.revision != *expected || !matches!(view.status, Status::Finished(_)) {
+                return Err(Error::Conflict.into());
+            }
+        } else if args.profile.is_none()
             || matches!(view.status, Status::Finished(_) | Status::Uncertain(_))
         {
             Renderer::new(output::stdout()?, args.json, id).snapshot(&view)?;
@@ -260,22 +278,32 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         return Ok(0);
     }
     let session = Session::open(options).await?;
-    let result = drive(&session, args.json, args.question).await;
+    let result = drive(&session, args.json, args.question, args.branch).await;
     session.shutdown().await?;
     result
 }
 
-async fn drive(session: &Session, json: bool, question: Option<&str>) -> Result<u8> {
+async fn drive(
+    session: &Session,
+    json: bool,
+    question: Option<&str>,
+    branch: Option<(Cursor, Revision)>,
+) -> Result<u8> {
     let handle = session.handle();
     let view = handle.snapshot().await?;
     let mut output = Renderer::new(output::stdout()?, json, session.id());
-    let command = match (question, &view.status) {
-        (Some(q), Status::Idle) => Command::Ask { text: q.into() },
-        (None, Status::Held(turn)) => Command::Resume {
+    let command = match (question, &view.status, branch) {
+        (Some(q), Status::Finished(_), Some((from, expected))) => Command::Branch {
+            from,
+            expected,
+            text: q.into(),
+        },
+        (Some(q), Status::Idle, None) => Command::Ask { text: q.into() },
+        (None, Status::Held(turn), None) => Command::Resume {
             turn: *turn,
             expected: view.revision,
         },
-        (None, Status::Uncertain(_)) => {
+        (None, Status::Uncertain(_), None) => {
             output.snapshot(&view)?;
             return Ok(3);
         }

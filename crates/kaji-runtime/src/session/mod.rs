@@ -1,4 +1,4 @@
-//! An owned client is bound to a single authorized session and branch.
+//! An owned client is bound to one authorized session and its active turn.
 //!
 //! A revision cannot identify a position within a multi-event commit.
 //! ```compile_fail,E0308

@@ -54,6 +54,16 @@ Start with a separate directory per project, keyed by an opaque ID. Store `state
 
 Keep domain operations such as `claim_task` and `commit_tool_result` above the backend. Avoid exposing arbitrary table writes to components. Run one conformance suite against memory and SQLite, with additional restart tests for durable backends. Consider PostgreSQL only when measured write contention, concurrent projects or availability goals warrant a server. Preserve one ordered commit authority per project during that change.
 
+## Local question branches
+
+The [opt-in session](../releases/inspect.md#branch-from-an-answer) uses a
+single writer and one ordered feed. Each new branch records the selected
+answer cursor and checks the latest session revision. Its turn ID identifies
+the new child. The [reducer](../../crates/kaji-runtime/src/journal/branch.rs)
+walks only parent questions and applied steering. The [checkpoint tests](../../crates/kaji-runtime/src/journal/writer.rs)
+recover links and receipts without copying a parent reservation.
+Independent writers and branch-specific access controls remain open.
+
 ## Logical schema
 
 The authority stores the following records. Names are illustrative. Scope every primary key, foreign key and uniqueness constraint to the project even if the first deployment uses one file per project.
