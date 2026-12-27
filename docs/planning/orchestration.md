@@ -164,6 +164,12 @@ For the first implementation support only all-required joins and explicit operat
 
 ### Claim and settlement protocol
 
+The [local board](../releases/team.md#assign-future-work) supports explicit
+offers and claims. [Tests](../../crates/kaji-runtime/src/fix/team/tests.rs)
+verify that assignment survives dependency completion without advancing the
+epoch or charging the attempt. Launch, lease expiry and reconciliation of a
+distributed graph remain separate gates.
+
 | Task state | Entry condition | Exit |
 |---|---|---|
 | Blocked | Required inputs, grants or decisions are missing | Re-evaluate on relevant changes |

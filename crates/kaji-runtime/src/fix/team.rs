@@ -21,13 +21,15 @@ const PROFILE: &str = "kaji/team/1";
 pub const MAX_REQUEST: usize = 16 * 1024;
 const MAX_MESSAGES: usize = 128;
 const MAX_ATTEMPTS: usize = 32;
+const MAX_ASSIGNMENTS: usize = 2 * MAX_ATTEMPTS;
 // A legacy 128-entry log could hold at most 64 plans. Each required
 // a claim or rejection before it. Preserve every such board on replay.
 const MAX_PLANS: usize = 64;
 // Each message allows one processing receipt and one reply. Each claim
 // can end once. Each plan can be approved, settled, sent for review,
 // reviewed and rejected at most once. Reserve room for all of them.
-const MAX_LOG: usize = 3 * MAX_MESSAGES + 2 * MAX_ATTEMPTS + 6 * MAX_PLANS;
+// Reserve a withdrawal for every assignment, even after the last offer.
+const MAX_LOG: usize = 3 * MAX_MESSAGES + 2 * MAX_ATTEMPTS + 6 * MAX_PLANS + 2 * MAX_ASSIGNMENTS;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +80,13 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Assign {
+        task: String,
+        peer: String,
+    },
+    Unassign {
+        task: String,
+    },
     Claim {
         task: String,
     },
@@ -177,12 +186,21 @@ pub struct Board {
     pub log: Vec<Receipt>,
 }
 
+/// One outstanding offer. Only a successful claim spends an attempt.
+#[derive(Debug, Serialize)]
+pub struct Assignment {
+    pub peer: String,
+    pub revision: u64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Work {
     pub requires: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
     pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<Assignment>,
     pub owner: Option<String>,
     pub epoch: u32,
     pub plan: Option<Plan>,

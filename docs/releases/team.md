@@ -70,7 +70,9 @@ current epoch after a release or reassignment.
 
 | Action and fields | Who can send it | Effect |
 | --- | --- | --- |
-| `claim` with `task` | A peer with no active claim | Takes one ready task, increments its epoch and spends one team attempt |
+| `assign` with `task`, `peer` | Lead | Offers a blocked or ready task to one eligible peer. Replaces any pending offer |
+| `unassign` with `task` | Lead | Withdraws a pending offer, reopening eligibility |
+| `claim` with `task` | An eligible peer with no active claim | Takes one ready task, consumes its offer, increments its epoch and spends one team attempt |
 | `plan` with `task`, `epoch`, `text`, `fix_dir`, `digest` | Owner | Records a proposed fix from its absolute session directory and the current proposal digest |
 | `reject` with `task`, `epoch`, `plan`, `reason` | Lead on submission or assigned reviewer before completion | Clears the current plan and its decisions. The owner may submit a revised plan |
 | `approve` with `task`, `epoch`, `plan` | Lead | Rechecks the pending proposal and approves that plan revision |
@@ -95,6 +97,27 @@ baseline and a passing candidate from that same proposal. The completion
 receipt records the accepted digest. Releasing a claim does not stop
 an external process or refund its attempt. Confirm any outstanding work
 has stopped before reassigning it.
+
+## Assign future work
+
+To offer `followup` to Ada while its dependencies are still in progress,
+send this action as the lead with a new request ID and current revision.
+
+```json
+{"type":"assign","task":"followup","peer":"ada"}
+```
+
+Check `tasks.followup.assignment` for the peer and offer revision. This
+restricts the next claim to Ada. The task stays blocked until its inputs
+are complete. The assignment spends no attempt, grants no ownership and
+does not start work. An independent reviewer cannot take the assignment.
+
+To change the recipient, send another `assign` with a different peer. To
+allow open claims again, send `{"type":"unassign","task":"followup"}`.
+Only the current offer appears in the recipient's inbox. The board log
+retains earlier decisions. Check the current revision before claiming.
+A successful claim consumes the offer. Use `release` for a claimed task.
+After release, claims are open unless the lead assigns the task again.
 
 ## Limit team verifications
 
@@ -187,9 +210,10 @@ same claim. Use a new fix session if the old proposal was already tested.
   processing and replying once per message. Plan decisions, verification
   settlement, release and completion retain their own space. Retrying the
   same request returns its original receipt.
-- These rules bound the log at 832 actions. Existing boards reopen with
-  their original revisions. Once a board exceeds 128 actions, keep a
-  compatible reader for recovery. Earlier versions stop at that limit.
+- Each board permits 64 assignments including replacements. Withdrawing
+  an offer remains possible at that limit. The log holds up to 960 actions.
+  Existing boards reopen with their original revisions. Keep a compatible
+  reader once a board uses assignments or exceeds an earlier history limit.
 - IDs and member names use 1–64 ASCII letters, digits, underscores, dots
   or hyphens. Request files have a 16 KiB limit. Each plan, message or
   rejection reason allows 2,048 UTF-8 bytes. Keep IDs, paths, requests,
@@ -197,7 +221,9 @@ same claim. Use a new fix session if the old proposal was already tested.
 
 Rust hosts can use `kaji_runtime::fix::team::{create, send, show}` with
 typed `Create` and `Request` inputs. These functions perform synchronous
-local I/O. Use a blocking worker from an async host.
+local I/O. Use a blocking worker from an async host. Update exhaustive
+`Action` matches for `Assign` and `Unassign`, and `Work` literals for
+`assignment`. Unassigned tasks omit this field from JSON.
 
 ## Read an inbox after restarting
 
@@ -293,13 +319,14 @@ kaji remote team inbox /trusted/ada/PROFILE.json 0
 ```
 
 The view shows task names, dependencies, status, the lead and remaining
-team attempts. Check `mine` for ownership. Owners also see their claim epoch
+team attempts. A pending offer adds `assigned_to_me` without naming the
+recipient to other peers. Check `mine` for ownership. Owners also see their claim epoch
 and the revision of a plan in their assigned root. A task with a required
 review shows `review_required: true`. Only the assigned reviewer sees
 `reviewer: true` and can read the current plan revision, epoch and tested
 digest across roots. The view omits plan text, reports, paths and session
 IDs. Inbox pages contain up to 64 entries including direct messages, processing receipts, replies, decisions for the
-current claim and root, and outstanding review requests.
+current claim and root, current assignments and outstanding review requests.
 Save `through` with the board and member after processing each page. Pass
 that cursor to the next read, continuing while `more` is true. Deduplicate
 entries by revision. Treat text from others as untrusted.

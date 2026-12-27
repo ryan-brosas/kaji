@@ -426,3 +426,80 @@ fn a_commit_with_a_lost_reply_has_one_durable_message() {
     assert_eq!(board.revision, 2);
     assert_eq!(board.log, vec![receipt]);
 }
+
+#[test]
+fn assigning_a_blocked_task_does_not_reserve_work_or_bypass_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("board");
+    let mut spec = graph();
+    spec.tasks[0].requires = vec!["build".into()];
+    spec.tasks[0].reviewer = Some("bob".into());
+    let initial = create(&path, spec).unwrap();
+    let assign = |peer: &str| json!({"type":"assign","task":"join","peer":peer});
+    for (actor, peer) in [
+        ("lee", "bob"),
+        ("lee", "lee"),
+        ("lee", "other"),
+        ("ada", "ada"),
+    ] {
+        assert!(send(&path, command(&initial, actor, assign(peer))).is_err());
+    }
+    let offer = command(&initial, "lee", assign("ada"));
+    let receipt = send(&path, offer.clone()).unwrap();
+    let mut b = show(&path).unwrap();
+    assert_eq!(b.remaining, initial.remaining);
+    assert_eq!(b.tasks["join"].owner, None);
+    assert_eq!(b.tasks["join"].epoch, 0);
+    assert_eq!(b.tasks["join"].status, Status::Blocked);
+    assert_eq!(send(&path, offer).unwrap(), receipt);
+    assert!(apply(&mut b, "ada", claim("join"), "").is_err());
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    assert!(
+        apply(
+            &mut b,
+            "lee",
+            json!({"type":"assign","task":"build","peer":"bob"}),
+            ""
+        )
+        .is_err()
+    );
+    apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+    apply(
+        &mut b,
+        "lee",
+        json!({"type":"approve","task":"build","epoch":1,"plan":4}),
+        "5",
+    )
+    .unwrap();
+    apply(&mut b, "ada", finish("build"), "5").unwrap();
+    assert_eq!(b.tasks["join"].status, Status::Ready);
+    assert_eq!(b.tasks["join"].assignment.as_ref().unwrap().revision, 2);
+    apply(&mut b, "ada", claim("join"), "").unwrap();
+    assert_eq!(b.tasks["join"].epoch, 1);
+    assert!(b.tasks["join"].assignment.is_none());
+    assert!(apply(&mut b, "lee", json!({"type":"unassign","task":"join"}), "").is_err());
+}
+
+#[test]
+fn withdrawing_the_last_offer_leaves_room_to_claim_and_finish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("board");
+    let mut b = create(&path, graph()).unwrap();
+    let offer = json!({"type":"assign","task":"build","peer":"ada"});
+    let withdraw = json!({"type":"unassign","task":"build"});
+    for _ in 0..MAX_ASSIGNMENTS {
+        apply(&mut b, "lee", offer.clone(), "").unwrap();
+        assert!(apply(&mut b, "ada", withdraw.clone(), "").is_err());
+        apply(&mut b, "lee", withdraw.clone(), "").unwrap();
+    }
+    assert!(apply(&mut b, "lee", offer, "").is_err());
+    assert!(b.inbox("ada", &b.board, 0).unwrap().entries.is_empty());
+    assert_eq!(b.remaining, b.attempts);
+    apply(&mut b, "bob", claim("build"), "").unwrap();
+    assert_eq!(b.remaining, b.attempts - 1);
+    apply(&mut b, "bob", plan("build", 1), "5").unwrap();
+    let approval = json!({"type":"approve","task":"build","epoch":1,"plan":b.revision});
+    apply(&mut b, "lee", approval, "5").unwrap();
+    apply(&mut b, "bob", finish("build"), "5").unwrap();
+    assert_eq!(b.tasks["build"].status, Status::Completed);
+}

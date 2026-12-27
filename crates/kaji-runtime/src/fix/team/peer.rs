@@ -289,6 +289,9 @@ impl Binding {
         for (id, work) in &board.tasks {
             let mine = work.owner.as_ref() == Some(&self.member);
             let mut task = json!({"status":work.status, "requires":work.requires, "mine":mine});
+            if let Some(assignment) = &work.assignment {
+                task["assigned_to_me"] = json!(assignment.peer == self.member);
+            }
             if let Some(reviewer) = &work.reviewer {
                 task["review_required"] = json!(true);
                 if reviewer == &self.member {
@@ -324,7 +327,10 @@ impl Binding {
         let mut more = false;
         for receipt in inbox.entries {
             match &receipt.request.action {
-                Action::Message { .. } | Action::Processed { .. } | Action::Reply { .. } => (),
+                Action::Assign { .. }
+                | Action::Message { .. }
+                | Action::Processed { .. }
+                | Action::Reply { .. } => (),
                 Action::RequestReview {
                     task, epoch, plan, ..
                 } => {
