@@ -1,0 +1,163 @@
+# Install and try Kaji inspect
+
+This opt-in candidate supports a private, scripted trial. Replay remains
+the default build. The live provider check (A7) and release qualification
+and default approval (A9) remain open. See the
+[qualification plan](../planning/qualification.md) for the outstanding checks.
+
+## Install a private copy
+
+Use Linux x86-64 with `openat2` support (Linux 5.6 or newer), accessible
+`/proc/self/fd`, and a local filesystem with reliable locks and sync.
+Use ext4, XFS, Btrfs, or overlayfs for state. Avoid network mounts and
+tmpfs. Choose a private home directory outside the checkout.
+
+For the commands below, use Bash, coreutils, rustup with stable Rust and
+Cargo, a native C toolchain with glibc headers, and binutils. Some targets need CMake
+and Make for native dependencies. Start in the Kaji source root.
+The locked fetch needs registry access unless the dependencies
+are cached. Skip the fetch on a fully provisioned offline host.
+
+```bash
+cargo +stable fetch --locked
+host=x86_64-unknown-linux-gnu
+trial=$(mktemp -d "$HOME/kaji-trial.XXXXXXXX")
+cargo +stable build --locked --offline --release -p kaji --features inspect \
+  --target "$host" --target-dir "$trial/build"
+bin="$trial/bin/kaji"
+install -Dm755 "$trial/build/$host/release/kaji" "$bin"
+cp -R tests/fixtures/inspect/repo "$trial/repo"
+cd "$trial/repo"
+"$bin" ask --help
+```
+
+The installed binary needs the host loader and compatible shared libraries.
+It runs without Cargo or a background service. Keep this shell open for
+the examples. Record the trial directory and session IDs for recovery.
+
+## Ask a recorded question
+
+`scripted` uses fixed responses and real local reads. It requires no key
+or model connection. Only use the copied fixture. Source excerpts must
+match the recording. Each ask uses a fresh private state directory outside
+the repository. Kaji creates the final directory with mode `0700`.
+
+```bash
+question='Where does this CLI reject extra arguments, and which test covers it?'
+"$bin" ask --profile scripted --mode direct --state-dir "$trial/direct" "$question"
+"$bin" ask --profile scripted --mode guest --state-dir "$trial/guest" --json "$question"
+```
+
+Both answers should cite `src/main.rs` lines 84 to 87 and `tests/cli.rs`
+lines 28 to 30. Direct mode is the CLI fallback when you omit `--mode`.
+It issues separate searches and reads. Guest mode runs a checked program
+that can join two reads. Neither mode can edit files or run shell commands.
+
+These are the other exact recordings.
+
+- `Does rejects_extra_arguments check stderr or only the exit code?`
+- `Which test checks invalid input?`
+- `Simulate a lost response.` exercises uncertainty and should exit 3.
+
+With `--json`, parse each stdout line as a version 1 JSON object. The
+`opened` record gives the `session` string. Treat IDs as strings and
+cursors as opaque. Match `payload.cites` on the `answer` record to
+`payload.evidence` on each `source` record. Draft previews can disappear.
+Committed events carry durable cursors. A status record includes the snapshot cursor. Drain stdout promptly. A blocked output write times out after 500 ms. Inspect the journal if output ends early.
+
+## Stop, inspect, and resume
+
+Run this example in a terminal. Wait for the first tool result, then
+press Ctrl-C. The scripted `--pause-after-tool` flag keeps the process
+waiting so you can interrupt it.
+
+```bash
+state="$trial/paused"
+"$bin" ask --profile scripted --mode direct --pause-after-tool --state-dir "$state" "$question"
+```
+
+Ctrl-C requests a stop. A committed stop exits 130. An answer can win
+the race. Treat SIGTERM and SIGKILL as abrupt exits.
+A forced exit can leave a pending request. Enter the session
+number printed after `Session` when prompted below.
+
+```bash
+read -r -p 'Session ID: ' id
+"$bin" session show "$id" --state-dir "$state" --json
+```
+
+`session show` reads recent history and status without a model request.
+If the status is `held`, resume from the original repository with the
+same state directory, profile, and mode. For a different recording, set
+`question` to its exact text before passing `--case`.
+
+```bash
+"$bin" resume "$id" --state-dir "$state" --profile scripted --mode direct --case "$question" --json
+```
+
+- For `running`, check that the previous process exited before recovery.
+  Resume recovers interrupted work or reports uncertainty.
+- For `finished`, resume shows the stored outcome without another send.
+  Check the history for an answer or failure.
+- For `uncertain` or exit 3, preserve the journal. Check provider records
+  before any new paid work. Resume cannot replace an unconfirmed request.
+- Exit 2 indicates usage errors. Exit 1 covers configuration, storage,
+  output, and execution failures. Inspect existing state before retrying.
+
+## Read and disclosure limits
+
+The CLI grants only `src/main.rs` and `tests/cli.rs` under the working
+directory. Use regular UTF-8 files without NUL bytes, symlinks, or mount
+crossings. Each file can contain up to 1 MiB. The turn allows 16 MiB of
+file reads and up to 32 inspection operations. A search page contains
+up to 32 hits. A read returns up to 8 KiB. Treat partial results as
+incomplete evidence.
+
+Protect state, backups, terminal output, and JSON logs as private data.
+They can contain questions, paths, excerpts, and answers. Keep secrets
+out of questions and granted files. Command arguments can appear in shell
+history and process listings.
+
+## Live provider boundary
+
+**A paid run requires separate operator approval.** The candidate includes
+a `--profile deepseek` adapter. It can send questions, tool definitions,
+conversation history, and selected repository evidence to
+`https://api.deepseek.com/chat/completions`. There is no automatic
+fallback. Use only synthetic data for qualification.
+
+The trusted host supplies `KAJI_DEEPSEEK_API_KEY` through the process
+environment. Keep it out of arguments, profile JSON, logs, and the
+repository. The host supplies `KAJI_DEEPSEEK_PROFILE` as a JSON object
+with these fields.
+
+| Field | Required value |
+| --- | --- |
+| `revision` | Provider-confirmed non-thinking model string of the form `deepseek-<family>-YYYYMMDD` |
+| `account` | Opaque account reference string, separate from the key |
+| `max_cost_microusd` | Positive integer session ceiling in millionths of a US dollar |
+| `request_bound_microusd` | Positive integer upper cost per cold request in the same units, within the ceiling |
+| `guest` | Boolean matching the selected mode, true for guest |
+| `approved_non_thinking_tools` | Boolean true only after verification of the pinned route and tool continuation |
+
+Verify the account price and token bound independently. The 8,192-token
+window reserves 6,912 input tokens, 1,024 output tokens, and a margin
+of 256. The rendered byte limit alone cannot certify the token count.
+No revision, price, or account is approved by this guide.
+
+## Roll back and preserve history
+
+1. Stop new admissions. Record the binary revision, session IDs, pending
+   attempts, and observed usage. Wait for the writer to exit.
+2. Keep the matching inspector and original state directory. Preserve
+   a verified backup of the entire directory, including SQLite sidecars.
+   A copy has a different directory identity and cannot replace the
+   original for resume.
+3. For unrelated replay work, build from the source root with
+   `cargo +stable build --locked --offline --release -p kaji --no-default-features --target-dir target/replay`.
+   Use `target/replay/release/kaji run examples/members.json Cargo.toml`.
+4. Use an older inspector only after verifying schema and guest image
+   compatibility. Diagnose backups in a separate directory. Reconcile
+   external attempts newer than the backup. Never run concurrent writers
+   or rewind billing records.
+5. Repeat the failing case and a clean restart before admitting new work.

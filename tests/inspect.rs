@@ -342,3 +342,157 @@ fn the_cli_never_turns_a_filename_into_a_subtree_grant() {
     assert_eq!(output.status.code(), Some(1));
     assert!(!state.exists());
 }
+
+#[test]
+fn paired_recordings_preserve_evidence_and_charges() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    checkout(&root);
+    for (case, lines) in [
+        (
+            "Does rejects_extra_arguments check stderr or only the exit code?",
+            &[(28, 30)][..],
+        ),
+        (
+            "Which test checks invalid input?",
+            &[(28, 30), (40, 44)][..],
+        ),
+    ] {
+        for mode in ["direct", "guest"] {
+            let state = temp.path().join(format!("{mode}-{}", lines.len()));
+            let text = run(
+                &root,
+                &[
+                    "ask",
+                    case,
+                    "--mode",
+                    mode,
+                    "--profile",
+                    "scripted",
+                    "--state-dir",
+                    state.to_str().unwrap(),
+                    "--json",
+                ],
+            );
+            let events = rows(&text);
+            let count = |kind: &str| events.iter().filter(|r| r["kind"] == kind).count();
+            assert_eq!(count("answer"), 1);
+            assert_eq!(count("reserved"), if mode == "guest" { 2 } else { 3 });
+            assert_eq!(
+                count(if mode == "guest" {
+                    "guest_settled"
+                } else {
+                    "tool_settled"
+                }),
+                lines.len() * 2
+            );
+            let answer = events.iter().find(|r| r["kind"] == "answer").unwrap();
+            let cites = answer["payload"]["cites"].as_array().unwrap();
+            assert_eq!(cites.len(), lines.len());
+            assert_eq!(count("source"), lines.len());
+            for &(first, last) in lines {
+                assert!(events.iter().any(|e| {
+                    let p = &e["payload"];
+                    e["kind"] == "source"
+                        && p["path"] == "tests/cli.rs"
+                        && p["first"] == first
+                        && p["last"] == last
+                        && cites.contains(&p["evidence"])
+                }));
+            }
+        }
+    }
+    unchanged(&root);
+}
+
+#[test]
+fn signal_after_grep_preserves_one_turn_across_processes() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+        sync::mpsc,
+        time::Duration,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    checkout(&root);
+    for mode in ["direct", "guest"] {
+        let state = temp.path().join(mode);
+        let state = state.to_str().unwrap();
+        let opts = [
+            "--mode",
+            mode,
+            "--profile",
+            "scripted",
+            "--state-dir",
+            state,
+            "--json",
+        ];
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(["ask", QUESTION, "--pause-after-tool"])
+            .args(opts)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let reader = std::thread::spawn(move || {
+            let mut id = None;
+            for line in BufReader::new(stdout).lines() {
+                let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                match row["kind"].as_str() {
+                    Some("opened") => id = Some(row["session"].as_str().unwrap().to_owned()),
+                    Some("guest_settled" | "tool_settled") => tx.send(id.take().unwrap()).unwrap(),
+                    _ => {}
+                }
+            }
+        });
+        let Ok(id) = rx.recv_timeout(Duration::from_secs(15)) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("no first settlement");
+        };
+        let competing = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(["resume", &id])
+            .args(opts)
+            .output()
+            .unwrap();
+        let sent = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap();
+        if !sent.success() {
+            let _ = child.kill();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        reader.join().unwrap();
+        assert!(!competing.status.success());
+        assert!(String::from_utf8_lossy(&competing.stderr).contains("busy"));
+        let show = ["session", "show", &id, "--state-dir", state, "--json"];
+        let held = rows(&run(&root, &show));
+        assert_eq!(held.last().unwrap()["payload"]["status"], "held");
+        let mut resume = vec!["resume", &id];
+        resume.extend(opts);
+        let resumed = rows(&run(&root, &resume));
+        sources(&resumed);
+        let finished = rows(&run(&root, &show));
+        assert_eq!(
+            finished.iter().filter(|r| r["kind"] == "reserved").count(),
+            if mode == "guest" { 2 } else { 3 }
+        );
+        assert_eq!(finished, rows(&run(&root, &resume)));
+        unchanged(&root);
+    }
+}

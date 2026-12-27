@@ -99,7 +99,11 @@ fn failed_migration_rolls_back_and_keeps_a_restorable_backup() {
     assert_eq!(version(&db).unwrap(), 1);
     assert!(db.prepare("SELECT head FROM project").is_err());
     let backup = connect(&dir.join("state.v1.sqlite3"), false).unwrap();
-    let restored = root.path().join("restored.sqlite3");
+    // Diagnose the copy in a fresh, private directory. Restored data
+    // cannot confer the original writer's authority to dispatch work.
+    let diagnosis = root.path().join("diagnosis");
+    drop(directory::open(&diagnosis, true).unwrap());
+    let restored = diagnosis.join(DATABASE);
     backup.backup(rusqlite::MAIN_DB, &restored, None).unwrap();
     let restored = connect(&restored, false).unwrap();
     assert_eq!(
@@ -111,6 +115,8 @@ fn failed_migration_rolls_back_and_keeps_a_restorable_backup() {
         id
     );
     assert_eq!(read_rows(&restored, 1).unwrap(), [b"one"]);
+    drop(restored);
+    assert_eq!(Store::open(&diagnosis, "a").err(), Some(Error::Denied));
     db.execute_batch("DROP TRIGGER fail;").unwrap();
     drop(db);
     let next = Store::open(&dir, "a").unwrap();

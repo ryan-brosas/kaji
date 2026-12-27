@@ -4,7 +4,17 @@
 
 ## Release A implementation
 
-**A1–A6 and A8 scripted checks passed on Linux. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+**Offline review reopened A4–A6. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+
+### A9 offline rehearsal, blocked
+
+On `da30424` the locked [candidate checks](release-a.md#candidate-checks) and planning regressions passed with rustc 1.101.0 x86_64-unknown-linux-gnu and lock SHA-256 `7ba6f1a09f07a9429cb0a5c7a72aea415db54d5c78a9be988f38140fbbdf86e5`. Isolated runtime unit counts were 90 local, 115 guest, 104 deepseek and 129 combined. Replay tree matched the initial 13 identities. The added signal and paired CLI tests passed alongside all five prior CLI cases. The rollback test verified the original prefix in a fresh diagnosis directory and rejected writer activation there. The scorer correctly blocked the sample. The new CI job still needs hosted verification.
+
+Used git archive and empty target directories for both release builds. Installed the inspect binary (SHA-256 `6d90c39abb3b2c0ef438d83a56ad6d41e77bb9204fcf0aa85d5fdfcb10eb36b7`) with 120 dependency notice sets, fixture, instructions, build report and checksums in a private trial archive. Verified extraction, loader, libc, libm, libgcc_s, replay parity, both PTY stops, busy owner and timeout. Ran scripted ask, view, resume and lost response from an empty home with connect denied under strace. No INET socket or connection attempt. No public distribution or hosted CI claim.
+
+[Raw paired rehearsal](../releases/da30424-rehearsal.jsonl) uses build 0 for A8 release and 1 for its clean explicit-target rebuild, both the same source, CPU 3, alternating order. Five warmups then 30 runs. Triples give microseconds from accepted to first source, accepted to exit and process peak KiB. All six cases matched spans and counts. Four p95 comparisons exceeded 10%, including independent guest 74.637 vs 461.859 ms despite similar medians. Treat this as a failed timing gate. Investigate host load and repeat with corrected code before deciding. No live latency, usage or price inferred.
+
+Review found missing coverage of nonmatching-file changes, sibling glob syntax and handles, persisted guest images and structured compiler errors. Earlier scripted successes apply only to their tested inputs. Recheck these before acceptance. Keep the feature opt-in and retain matching readers.
 
 ### A8 opt-in clients
 

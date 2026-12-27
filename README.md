@@ -2,7 +2,10 @@
 
 Kaji aims to combine [Pi](https://pi.dev)'s interactive coding agent with [Fabric](https://github.com/fabric-runtime/pi-fabric)'s multi-agent coordination in Rust.
 
-The CLI replays a read-only program through a scripted provider offline. Live model providers and multi-agent coordination are still planned.
+The default CLI replays a read-only program offline. The opt-in `inspect`
+candidate adds repository questions, source citations, and resumable sessions
+on Linux x86-64. The scripted profile works on the bundled fixture.
+Live DeepSeek qualification (A7) and default enablement (A9) remain open.
 
 ## Design proposal
 
@@ -22,7 +25,22 @@ The example finds lines containing `members =` and takes the first match.
 It prints `members = ["crates/kaji-runtime"]`. To count matches instead, replace
 the second step in the example with `{"op":"count"}`.
 
-## How it works
+## Try the inspection candidate
+
+Follow [Install and try Kaji inspect](docs/releases/inspect.md) for a private
+fixture, the supported questions, and recovery commands. Use
+`--profile scripted` for offline runs. The CLI can read `src/main.rs` and
+`tests/cli.rs` under the current directory. Keep session data outside the
+checkout. Press Ctrl-C to request a stop, then use `session show` to check
+the result before `resume`.
+
+The separate `deepseek` profile can disclose the question and source excerpts
+to a paid service. It requires an approved host profile and a key from
+`KAJI_DEEPSEEK_API_KEY`. Read the [provider limits](docs/releases/inspect.md#live-provider-boundary)
+before considering that route. Keep the matching inspector for existing
+sessions when switching back to replay.
+
+## How replay works
 
 - **src/main.rs** builds `kaji`. The host selects the program and input files.
   Both must be UTF-8. The CLI limits the program to 64 KiB.
