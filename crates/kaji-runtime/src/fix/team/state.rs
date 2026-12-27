@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::HashSet;
 
-fn name(s: &str) -> bool {
+pub(super) fn name(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))

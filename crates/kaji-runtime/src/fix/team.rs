@@ -1,5 +1,6 @@
 //! Operator-driven local team board. Each accepted command is one journal row.
-//! Names identify roles chosen by the trusted operator. They do not authenticate callers.
+//! The local operator chooses roles. Remote peers use a separate pinned binding.
+pub mod peer;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -274,6 +275,15 @@ impl Receipt {
 /// Submit one request. Retry an unconfirmed write with the original request
 /// ID and unchanged payload, including its original expected revision.
 pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
+    submit(dir, request, |_| Ok(()), evidence)
+}
+
+fn submit(
+    dir: &Path,
+    request: Request,
+    authorize: impl FnOnce(&Board) -> Result<()>,
+    observe: impl FnOnce(&Path, bool) -> Result<Artifact>,
+) -> Result<Receipt> {
     let bytes = bounded(&request)?;
     let id = request
         .board
@@ -282,6 +292,7 @@ pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
     let mut store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
         .map_err(Error::other)?;
     let mut board = replay(id, store.load().map_err(Error::other)?)?;
+    authorize(&board)?;
     if let Some(prior) = board.log.iter().find(|r| r.request.id == request.id) {
         require(
             serde_json::to_vec(&prior.request)? == bytes,
@@ -289,7 +300,7 @@ pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
         )?;
         return Ok(prior.clone());
     }
-    let receipt = board.apply(request, evidence)?;
+    let receipt = board.apply(request, observe)?;
     let row = serde_json::to_vec(&(&receipt.request, receipt.proof()))?;
     store
         .append(receipt.request.expected, &row)

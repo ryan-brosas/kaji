@@ -1,4 +1,4 @@
-//! One trusted local operator mediates the board. Actor labels are attribution.
+//! Local commands are operator-only. The one-shot helper uses a fixed binding.
 use kaji_runtime::fix::team;
 use std::{
     ffi::OsString,
@@ -18,7 +18,29 @@ Use a private directory outside the project. Output is JSON.";
 pub fn run(args: &[OsString]) -> ExitCode {
     if args.is_empty() || matches!(args, [a] if a=="-h" || a=="--help") {
         println!("{USAGE}");
+        #[cfg(feature = "remote")]
+        println!("       kaji team peer-helper /private/BINDING.json (forced SSH command)");
         return ExitCode::SUCCESS;
+    }
+    #[cfg(feature = "remote")]
+    if let [op, path] = args
+        && op == "peer-helper"
+    {
+        use crate::remote::ssh::Helper;
+        use kaji_runtime::fix::team::peer;
+        let path = path.clone();
+        if Helper::Team
+            .serve_raw(move |bytes| {
+                let request: peer::Envelope = serde_json::from_slice(bytes).ok()?;
+                let result = peer::dispatch(Path::new(&path), &request).ok()?;
+                Some(serde_json::json!({"request":request,"result":result}))
+            })
+            .is_some()
+        {
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("Team request unconfirmed");
+        return ExitCode::FAILURE;
     }
     match command(args) {
         Ok(()) => ExitCode::SUCCESS,
