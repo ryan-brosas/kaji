@@ -174,6 +174,13 @@ impl<W: Write> Renderer<W> {
                 json!({"input":input,"output":output}),
                 format!("Tokens  {input} in, {output} out"),
             ),
+            Change::BatchRejected { count, remaining } => (
+                "batch_rejected",
+                json!({"count":count,"remaining":remaining}),
+                format!(
+                    "Rejected {count} calls before dispatch. {remaining} additional corrections available."
+                ),
+            ),
             Change::GuestRejected(d) => (
                 "guest_rejected",
                 json!(d),

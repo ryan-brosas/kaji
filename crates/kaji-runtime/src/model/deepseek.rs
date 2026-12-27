@@ -67,7 +67,7 @@ impl Route {
     pub(crate) fn bind(self, options: DeepSeekOptions) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
         let (mut binding, model) = self.connect(options)?;
         // Pin the inspection contract separately from tool-free author drafts.
-        binding.extend_from_slice(b"\0programs-v1");
+        binding.extend_from_slice(b"\0programs-v2");
         Ok((binding, Arc::new(model)))
     }
 
@@ -224,6 +224,18 @@ impl DeepSeek {
         } else {
             &actions::CATALOG
         };
+        // Reserve an answer when no full batch plus follow-up can fit.
+        // An answer-only continuation still carries the original calls,
+        // their exact IDs and the matching results. Reject any new call.
+        if projection.tools.is_empty()
+            && projection.catalog_version == actions::VERSION
+            && projection
+                .messages
+                .last()
+                .is_some_and(|m| m["role"] == "tool")
+        {
+            return self.wire(projection.messages, None);
+        }
         if projection.catalog_version != actions::VERSION
             || projection.messages.is_empty()
             || !projection
@@ -421,6 +433,9 @@ impl Model for DeepSeek {
         self.route == Route::Zro
     }
 
+    fn allows_correction(&self, _next: usize) -> bool {
+        true
+    }
     fn guest(&self) -> bool {
         self.options.guest
     }

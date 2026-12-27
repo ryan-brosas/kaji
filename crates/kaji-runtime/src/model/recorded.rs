@@ -101,6 +101,9 @@ impl Model for Recorded {
     fn label(&self) -> &'static str {
         "recorded"
     }
+    fn allows_correction(&self, next: usize) -> bool {
+        next < self.0.len()
+    }
     fn guest(&self) -> bool {
         self.0
             .iter()

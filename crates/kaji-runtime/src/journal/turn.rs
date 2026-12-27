@@ -22,6 +22,8 @@ pub(crate) struct Turn {
 pub(crate) struct Batch {
     calls: Vec<Call>,
     results: Vec<Outcome>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rejected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +32,17 @@ struct Outcome {
     pages: Vec<(EvidenceId, Page)>,
 }
 impl Turn {
+    pub(crate) fn repairs_left(&self) -> usize {
+        2usize.saturating_sub(self.batches.iter().filter(|b| b.rejected).count())
+    }
+    /// A tool batch needs another request to consume its results. Reserve
+    /// the final slot when a full four-call batch could no longer fit.
+    pub(crate) fn answer_only(&self) -> bool {
+        self.attempts >= 7 || !self.fits(4)
+    }
+    fn fits(&self, count: usize) -> bool {
+        self.batches.iter().map(|b| b.calls.len()).sum::<usize>() + count <= 16
+    }
     pub fn pending(&self) -> Option<&Call> {
         let batch = self.batches.last()?;
         batch.calls.get(batch.results.len())
@@ -199,6 +212,57 @@ impl Journal {
         self.finish(turn, Err("invalid_call".into()), revision);
         Ok(())
     }
+    /// Close every sibling in order, without creating a dispatchable
+    /// pending call or a receipt. Reprojection uses the original arguments.
+    pub(super) fn feedback(
+        &mut self,
+        turn: TurnId,
+        terminal: Terminal,
+        diagnostic: Option<crate::session::Diagnostic>,
+    ) -> Result<(), Error> {
+        let count = terminal.calls.len();
+        let remaining = self
+            .turn
+            .repairs_left()
+            .checked_sub(1)
+            .ok_or(Error::Conflict)?;
+        if count == 0 || !self.turn.fits(count) {
+            return self.reject_batch(turn, terminal.usage, diagnostic);
+        }
+        let revision = self.record_usage(turn, terminal.usage)?;
+        self.reserved = false;
+        let content = match diagnostic {
+            Some(d) => {
+                let explanation = format!(
+                    "No calls ran. {} at bytes {}..{} expected {}. {} Submit a corrected program. Try one simple read at a time.",
+                    d.code, d.start, d.end, d.expected, d.hint
+                );
+                self.append(revision, Some(turn), Change::GuestRejected(d));
+                serde_json::json!({"Err":explanation}).to_string()
+            }
+            None => crate::context::DIRECT_REJECTION.to_owned(),
+        };
+        let results = vec![
+            Outcome {
+                content,
+                pages: vec![]
+            };
+            count
+        ];
+        self.turn_mut().batches.push(Batch {
+            calls: terminal.calls,
+            results,
+            rejected: true,
+        });
+        self.append(
+            revision,
+            Some(turn),
+            Change::BatchRejected { count, remaining },
+        );
+        self.apply_steering(revision, turn);
+        Ok(())
+    }
+
     fn record_usage(&mut self, turn: TurnId, usage: Option<(u64, u64)>) -> Result<Revision, Error> {
         if !self.reserved || self.status != Status::Running(turn) {
             return Err(Error::Conflict);
@@ -217,20 +281,13 @@ impl Journal {
         } else {
             self.reserved = false;
             let count = terminal.calls.len();
-            if self
-                .turn
-                .batches
-                .iter()
-                .map(|b| b.calls.len())
-                .sum::<usize>()
-                + count
-                > 16
-            {
+            if !self.turn.fits(count) {
                 self.finish(turn, Err("operation_limit".into()), revision);
             } else {
                 self.turn_mut().batches.push(Batch {
                     calls: terminal.calls,
                     results: vec![],
+                    rejected: false,
                 });
                 self.append(revision, Some(turn), Change::CallsAccepted { count });
             }

@@ -1,6 +1,6 @@
 mod project;
 
-pub(crate) use project::{Exchange, for_turn};
+pub(crate) use project::{DIRECT_REJECTION, Exchange, for_turn};
 
 #[cfg(all(test, any(feature = "deepseek", target_os = "linux")))]
 pub(crate) use project::project;

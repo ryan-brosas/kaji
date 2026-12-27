@@ -720,3 +720,27 @@ async fn edit_wire_is_tool_free_budgeted_and_submitted_exactly_once() {
     server.join().unwrap();
     no_more(listener);
 }
+
+#[test]
+fn exhausted_batch_allowance_omits_tools_only_on_continuation() {
+    for route in [Route::Native, Route::Zro] {
+        let (model, _) = local(route);
+        let mut projection: Value = serde_json::from_slice(&request(1).input).unwrap();
+        projection["tools"] = json!([]);
+        assert!(
+            model
+                .prepare(1, serde_json::to_vec(&projection).unwrap())
+                .is_err()
+        );
+        projection["messages"].as_array_mut().unwrap().extend([
+            json!({"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"find","arguments":"{\"glob\":\"**/*\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"a","content":"{}"})
+        ]);
+        let bytes = model
+            .prepare(2, serde_json::to_vec(&projection).unwrap())
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["messages"], projection["messages"]);
+    }
+}

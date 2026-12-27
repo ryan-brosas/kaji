@@ -66,6 +66,11 @@ pub struct Receipt {
 #[serde(deny_unknown_fields)]
 pub enum Change {
     GuestRejected(Diagnostic),
+    /// The model can correct a confirmed rejection. No sibling ran.
+    BatchRejected {
+        count: usize,
+        remaining: usize,
+    },
     Accepted(CommandId),
     Promoted(CommandId),
     Steered(CommandId),

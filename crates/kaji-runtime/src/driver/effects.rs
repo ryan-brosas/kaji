@@ -310,6 +310,34 @@ impl Owner {
 
     fn admit_batch(&self, turn: TurnId, mut terminal: Terminal) -> Mutation {
         let journal = self.journal.borrow();
+        // A failed call cannot become a successful unsupported answer.
+        if terminal.calls.is_empty()
+            && journal.turn.repairs_left() < 2
+            && journal.turn.citations().is_empty()
+        {
+            return Mutation::RejectBatch(turn, terminal.usage, None);
+        }
+        let rejection = |terminal: Terminal, diagnostic| {
+            if journal.is_stopping()
+                || journal.turn.attempts >= 8
+                || journal.turn.repairs_left() == 0
+                || !self
+                    .services
+                    .model
+                    .allows_correction(journal.turn.batches.len() + 1)
+            {
+                return Mutation::RejectBatch(turn, terminal.usage, diagnostic);
+            }
+            #[cfg(feature = "guest")]
+            let terminal = {
+                let mut terminal = terminal;
+                for call in &mut terminal.calls {
+                    call.image = None;
+                }
+                terminal
+            };
+            Mutation::Feedback(turn, terminal, diagnostic)
+        };
         #[cfg(feature = "guest")]
         let Ok(mut repeats) = journal.turn.repeats() else {
             return Mutation::RejectBatch(turn, terminal.usage, None);
@@ -338,6 +366,14 @@ impl Owner {
                 }
                 match crate::guest::validate(&call.arguments) {
                     Ok(image) => call.image = Some(Box::new(image)),
+                    Err(Some(diagnostic))
+                        if !matches!(
+                            diagnostic.code.as_str(),
+                            "L001" | "L002" | "N003" | "T008" | "V001"
+                        ) =>
+                    {
+                        return rejection(terminal, Some(diagnostic));
+                    }
                     Err(diagnostic) => {
                         return Mutation::RejectBatch(turn, terminal.usage, diagnostic);
                     }
@@ -350,7 +386,7 @@ impl Owner {
                 .validate(&call.name, &call.arguments)
                 .is_err()
             {
-                return Mutation::RejectBatch(turn, terminal.usage, None);
+                return rejection(terminal, None);
             }
         }
         Mutation::Terminal(turn, terminal)

@@ -390,3 +390,177 @@ async fn compiler_diagnostic_is_a_committed_rejection_before_any_tool() {
     )));
     assert!(matches!(snapshot.status, Status::Held(_)));
 }
+
+#[tokio::test]
+async fn correction_requires_new_calls_and_closes_every_rejected_sibling() {
+    let bad = response(
+        "",
+        &[
+            ("unused", "grep", QUERY),
+            (
+                "invalid",
+                "read",
+                r#"{"handle":"tests/cli.rs","line":1,"count":2}"#,
+            ),
+        ],
+    );
+    let (snapshot, turn, sent) = run(
+        &[("tests/cli.rs", CLI)],
+        QUESTION,
+        vec![
+            bad,
+            response("", &[("lookup", "grep", QUERY)]),
+            response(
+                "",
+                &[("excerpt", "read", r#"{"handle":"$last","count":3}"#)],
+            ),
+            response("It checks only code 2.", &[]),
+        ],
+    )
+    .await;
+    citations(&snapshot, 1);
+    assert_eq!(sent.len(), 4);
+    assert_eq!(turn.repairs_left(), 1);
+    assert_eq!(turn.pages().count(), 2);
+    let request: serde_json::Value = serde_json::from_slice(&sent[1]).unwrap();
+    let messages = request["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 5);
+    for (i, id) in ["unused", "invalid"].iter().enumerate() {
+        assert_eq!(messages[3 + i]["tool_call_id"], *id);
+        assert_eq!(messages[3 + i]["content"], crate::context::DIRECT_REJECTION);
+    }
+    assert!(snapshot.recent.iter().any(|e| matches!(
+        e.change,
+        Change::BatchRejected {
+            count: 2,
+            remaining: 1
+        }
+    )));
+}
+
+#[tokio::test]
+async fn correction_limit_stops_repeated_bad_references_and_malformed_streams_stop_immediately() {
+    let bad = response("", &[("bad", "read", r#"{"handle":"unissued","count":1}"#)]);
+    let malformed = response(
+        "",
+        &[("bad", "read", r#"{"handle":"a","handle":"b","count":1}"#)],
+    );
+    for (first, attempts) in [(bad.clone(), 3), (malformed, 1)] {
+        let (snapshot, turn, sent) = run(
+            &[("tests/cli.rs", CLI)],
+            QUESTION,
+            vec![first, bad.clone(), bad.clone(), response("unused", &[])],
+        )
+        .await;
+        assert_eq!(sent.len(), attempts);
+        assert_eq!(turn.ledger, crate::actions::Ledger::default());
+        assert_eq!(turn.pages().count(), 0);
+        assert_eq!(turn.batches.len(), attempts - 1);
+        assert!(matches!(
+            snapshot.recent.last().unwrap().change,
+            Change::Failed { .. }
+        ));
+    }
+}
+
+#[cfg(feature = "guest")]
+#[tokio::test]
+async fn correction_recompiles_fresh_rust_and_preserves_the_rejected_source() {
+    let call = |id, source: &str| {
+        response(
+            "",
+            &[(
+                id,
+                "fabric_exec",
+                &serde_json::json!({"source":source}).to_string(),
+            )],
+        )
+    };
+    let bad =
+        r#"{ let f = kaji.file("tests/cli.rs").await?; Ok(vec![kaji.read_at(f, 1, 2).await?]) }"#;
+    let good = r#"{ let f = kaji.file("tests/cli.rs").await?; Ok(kaji.read_at(f, 1, 2).await?) }"#;
+    let (snapshot, turn, sent) = run(
+        &[("tests/cli.rs", CLI)],
+        QUESTION,
+        vec![
+            call("bad", bad),
+            call("new", good),
+            response("Here are the two lines.", &[]),
+        ],
+    )
+    .await;
+    assert_eq!(sent.len(), 3);
+    assert_eq!(turn.pages().count(), 2);
+    assert_eq!(turn.repairs_left(), 1);
+    let wire: serde_json::Value = serde_json::from_slice(&sent[1]).unwrap();
+    let original: serde_json::Value = serde_json::from_str(
+        wire["messages"][2]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(original["source"], bad);
+    assert_eq!(wire["messages"][3]["tool_call_id"], "bad");
+    assert!(
+        wire["messages"][3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("No calls ran")
+    );
+    assert!(matches!(
+        snapshot.recent.last().unwrap().change,
+        Change::Answer { .. }
+    ));
+}
+
+#[tokio::test]
+async fn last_request_preserves_call_and_result_for_an_answer_without_more_tools() {
+    let (_, mut turn, _) = run(
+        &[("tests/cli.rs", CLI)],
+        QUESTION,
+        vec![
+            response("", &[("lookup", "grep", QUERY)]),
+            response(
+                "",
+                &[("excerpt", "read", r#"{"handle":"$last","count":3}"#)],
+            ),
+            response("Exit code only.", &[]),
+        ],
+    )
+    .await;
+    let project = |turn: &crate::journal::Turn| {
+        let input = crate::context::for_turn(
+            (SessionId(1), crate::session::TurnId(1)),
+            turn,
+            QUESTION,
+            false,
+            6912,
+            None,
+        )
+        .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&input.input).unwrap()
+    };
+    let normal = project(&turn);
+    assert_eq!(normal["tools"].as_array().unwrap().len(), 3);
+    turn.attempts = 7;
+    let final_request = project(&turn);
+    assert_eq!(final_request["tools"], serde_json::json!([]));
+    assert_eq!(
+        &normal["messages"].as_array().unwrap()[1..],
+        &final_request["messages"].as_array().unwrap()[1..]
+    );
+    let bad = response(
+        "",
+        &[("missing", "read", r#"{"handle":"invalid","count":1}"#)],
+    );
+    let (snap, turn, _) = run(
+        &[("tests/cli.rs", CLI)],
+        QUESTION,
+        vec![bad, response("I read the file.", &[])],
+    )
+    .await;
+    assert!(
+        matches!(&snap.recent.last().unwrap().change, Change::Failed{code} if code=="invalid_call")
+    );
+    assert_eq!(turn.pages().count(), 0);
+}
