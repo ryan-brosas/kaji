@@ -3,6 +3,12 @@ use serde_json::json;
 use std::{fs, process::Command};
 use tokio_util::sync::CancellationToken;
 
+impl Inspector {
+    pub(crate) fn simulated() -> Self {
+        Self::new(Box::new(Remote))
+    }
+}
+
 struct Remote;
 impl Files for Remote {
     fn files(&self, _: &CancellationToken) -> Result<(Vec<String>, bool), Fault> {
@@ -26,7 +32,7 @@ impl Files for Remote {
 
 #[test]
 fn remote_needs_no_controller_root() {
-    let mut inspector = Inspector::new(Box::new(Remote));
+    let mut inspector = Inspector::simulated();
     let page = inspector
         .execute("grep", r#"{"query":"remote_only"}"#)
         .unwrap();
@@ -42,7 +48,7 @@ fn remote_needs_no_controller_root() {
 
 #[test]
 fn rejected_attempts_charge_calls_but_reveal_nothing() {
-    let mut inspector = Inspector::new(Box::new(Remote));
+    let mut inspector = Inspector::simulated();
     for (name, args) in [
         ("shell", "{}"),
         ("grep", r#"{"query":"x","query":"y"}"#),

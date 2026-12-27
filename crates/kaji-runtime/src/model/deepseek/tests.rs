@@ -237,7 +237,6 @@ impl DeepSeek {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
     use crate::{
@@ -265,14 +264,12 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let server = serve(&listener, move |mut socket, text| {
         tx.send(text).unwrap();
-        let call = json!({"index":0,"type":"function","id":"provider-call","function":{"name":"grep","arguments":r#"{"query":"needle"}"#}});
+        let call = json!({"index":0,"type":"function","id":"provider-call","function":{"name":"grep","arguments":r#"{"query":"remote_only"}"#}});
         let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":150,"completion_tokens":30}});
         let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
         write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("sample.rs"), "needle").unwrap();
-    let workspace = Inspector::open(root.path(), vec!["sample.rs".into()]).unwrap();
+    let workspace = Inspector::simulated();
     let owner = Session::start(Profile::new(
         Arc::new(Repository(Mutex::new(workspace))),
         Arc::new(Loopback(model)),
@@ -285,7 +282,7 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
         .submit(
             CommandId(1),
             Command::Ask {
-                text: "find the needle".into(),
+                text: "find remote_only".into(),
             },
         )
         .await
