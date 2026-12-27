@@ -81,6 +81,9 @@ keeps its staged, unstaged and untracked changes.
   claims, artifact admission and replacement across restarts. Another test
   disconnects one inventory lookup while a second worker reaches its export
   deadline. Cleanup continues and a missing export remains visible after billing.
+  A late invoice over the shared limit blocks a new dispatch after restart.
+  A previously claimed worker can still export. The [supervisor report](../releases/leases.md#establish-a-budget)
+  retains the first inventory conflict alongside the original allocation.
 - An independent Python MCP client exercised prompt and tool removal and
   republication over stdio. [Import tests](../../tests/import.rs) replay
   the Kaji wire format and reject a changed descriptor or conflicting

@@ -340,7 +340,18 @@ fn profile_price_and_generation_changes_fail_closed() {
         ..a.clone()
     });
     assert!(c.reconcile(&mut cloud, key).is_err());
-    let c = cloud.reopen(c);
+    let mut c = cloud.reopen(c);
+    cloud.observed = Inventory::Unknown;
+    assert!(c.reconcile(&mut cloud, key).is_err());
+    let (ledger, conflicts) = inspect(cloud.root.path()).unwrap();
+    assert_eq!(
+        conflicts[key],
+        InventoryConflict::Replaced {
+            resource: "vm".into(),
+            generation: "new".into()
+        }
+    );
+    assert_eq!(ledger.leases[key].allocation.as_ref(), Some(&a));
     assert_eq!(c.ledger().leases[key].phase, Phase::Quarantined);
     assert_eq!(cloud.deletes, 0);
     assert_eq!(c.ledger().committed_microusd(), 40);
@@ -406,6 +417,10 @@ fn contradictory_inventory_is_quarantined_across_restart() {
     assert!(c.reconcile(&mut cloud, &key).is_err());
     let c = cloud.reopen(c);
     assert_eq!(c.ledger().leases[&key].phase, Phase::Quarantined);
+    assert_eq!(
+        inspect(cloud.root.path()).unwrap().1[&key],
+        InventoryConflict::Reappeared
+    );
     let report = c.ledger().recovery();
     assert_eq!(report.incomplete_exports, missing);
     assert_eq!(report.unconfirmed_resources, [key.as_str()]);
@@ -470,4 +485,89 @@ fn every_unresolved_predecessor_fences_newer_dispatch_export_and_replacement() {
         );
         c.reserve(&mut cloud, third).unwrap();
     }
+}
+
+#[test]
+fn late_invoices_block_new_dispatch_but_preserve_recovery() {
+    for (invoice, claimed) in [(41, false), (40, false), (61, true), (u64::MAX, false)] {
+        let mut cloud = Cloud::new();
+        let mut c = cloud.start();
+        let first = c.reserve(&mut cloud, plan()).unwrap();
+        cloud.confirm(&first, None);
+        assert_eq!(
+            c.reconcile(&mut cloud, &first).unwrap(),
+            Phase::AwaitingInvoice
+        );
+        cloud.quote = 20;
+        let key = c
+            .reserve(
+                &mut cloud,
+                Plan {
+                    task: "other".into(),
+                    quote_microusd: 20,
+                    ..plan()
+                },
+            )
+            .unwrap();
+        assert_eq!(c.reconcile(&mut cloud, &key).unwrap(), Phase::Ready);
+        let allocation = c.ledger().leases[&key].allocation.clone().unwrap();
+        if claimed {
+            assert!(c.claim(&mut cloud, &allocation, "ada").unwrap());
+        }
+        cloud.confirm(&first, Some(invoice));
+        assert_eq!(c.reconcile(&mut cloud, &first).unwrap(), Phase::Settled);
+        let mut c = cloud.reopen(c);
+        assert_eq!(c.ledger().committed_microusd(), u128::from(invoice) + 20);
+        cloud.observed = Inventory::Present(allocation.clone());
+        let dispatch = c.claim(&mut cloud, &allocation, "ada");
+        if invoice > 40 && !claimed {
+            assert_eq!(dispatch.unwrap_err().to_string(), "lease budget exhausted");
+            assert!(
+                show(cloud.root.path()).unwrap().leases[&key]
+                    .worker
+                    .is_none()
+            );
+            c.cancel(&key).unwrap();
+        } else {
+            assert_eq!(dispatch.unwrap(), !claimed);
+            let digest = blake3::hash(PAYLOAD).to_hex();
+            c.export(&mut cloud, &key, "ada", &digest, PAYLOAD).unwrap();
+        }
+        assert_eq!(c.reconcile(&mut cloud, &key).unwrap(), Phase::Releasing);
+        assert_eq!((cloud.creates, cloud.deletes), (2, 1));
+        cloud.confirm(&key, Some(19));
+        assert_eq!(c.reconcile(&mut cloud, &key).unwrap(), Phase::Settled);
+        assert_eq!(c.ledger().committed_microusd(), u128::from(invoice) + 19);
+    }
+}
+
+#[test]
+fn quarantine_keeps_the_legacy_lease_and_excludes_untrusted_labels() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let allocation = cloud.ready(&mut c);
+    let key = &allocation.operation;
+    let before = c.ledger().leases[key].clone();
+    let (_, rows) = Store::inspect(cloud.root.path(), PROFILE).unwrap();
+    assert_eq!(*rows.last().unwrap(), serde_json::to_vec(&before).unwrap());
+    assert!(inspect(cloud.root.path()).unwrap().1.is_empty());
+
+    cloud.observed = Inventory::Present(Allocation {
+        resource: "untrusted\nvalue".repeat(256),
+        ..allocation.clone()
+    });
+    assert!(c.reconcile(&mut cloud, key).is_err());
+    let (_, rows) = Store::inspect(cloud.root.path(), PROFILE).unwrap();
+    let row = rows.last().unwrap();
+    assert!(!String::from_utf8_lossy(row).contains("untrusted"));
+    // Older readers must still see the fence and the original allocation.
+    let old: Lease = serde_json::from_slice(row).unwrap();
+    assert_eq!(old.phase, Phase::Quarantined);
+    assert_eq!(old.allocation, before.allocation);
+    cloud.confirm(key, Some(7));
+    assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Settled);
+    let (ledger, conflicts) = inspect(cloud.root.path()).unwrap();
+    assert_eq!(ledger.leases[key].phase, Phase::Settled);
+    assert_eq!(conflicts[key], InventoryConflict::InvalidLabel);
+    assert_eq!(cloud.deletes, 0);
 }

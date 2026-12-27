@@ -79,13 +79,14 @@ fn inspect(dir: &Path) -> io::Result<Review> {
 
 fn command(args: &[&str]) -> io::Result<()> {
     if let ["leases", dir] = args {
-        let ledger = fix::lease::show(Path::new(dir))?;
+        let (ledger, conflicts) = fix::lease::inspect(Path::new(dir))?;
         let mut out = io::stdout().lock();
         serde_json::to_writer(
             &mut out,
             &json!({
                 "committed_microusd":ledger.committed_microusd().to_string(),
                 "recovery":ledger.recovery(),
+                "inventory_conflicts":conflicts,
                 "ledger":ledger
             }),
         )?;

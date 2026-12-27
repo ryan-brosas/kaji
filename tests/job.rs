@@ -401,6 +401,7 @@ fn supervisor_can_read_lease_holds_without_restarting_a_worker() {
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(result["ledger"]["id"], id);
     assert_eq!(result["committed_microusd"], "0");
+    assert_eq!(result["inventory_conflicts"], serde_json::json!({}));
     assert_eq!(result["ledger"]["budget_microusd"], 100);
     assert_eq!(
         result["recovery"],
