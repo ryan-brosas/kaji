@@ -149,7 +149,8 @@ fn command(args: &[&str]) -> Result<Value> {
         id: id.into(),
         allowed,
     };
-    let output = stdio::session(image, move |peer| profile.dispatch(peer, call))?;
+    let parent = Path::new(path).parent().ok_or("invalid_registration")?;
+    let output = stdio::session(parent, image, move |peer| profile.dispatch(peer, call))?;
     // A server may take time to close after sending its final frame.
     current(Path::new(path), pin)?;
     Ok(output)

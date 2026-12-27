@@ -103,14 +103,21 @@ impl Fixture {
         );
     }
     fn run(&self, op: &str, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_kaji"))
+        let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
             .args(["import", op])
             .arg(self.0.path().join("profile.json"))
             .args(args)
             .env_clear()
             .env("KAJI_SENTINEL", "PRIVATE")
             .output()
-            .unwrap()
+            .unwrap();
+        assert!(self.0.path().read_dir().unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b".kaji-import-")
+        }));
+        output
     }
     fn ok(&self, op: &str, args: &[&str]) -> Value {
         let out = self.run(op, args);

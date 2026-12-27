@@ -75,7 +75,11 @@ and lost connections fail with a diagnostic. Never run returned text as
 instructions. Check failures before any manual retry.
 
 The host needs Bubblewrap, Linux user and PID namespaces, a merged
-`/usr`, GNU timeout and prlimit. Kaji runs a sealed copy at `/server` in
+`/usr`, GNU timeout and prlimit. Kaji stages the exact pinned bytes in the private registration
+directory and mounts only that file at `/server`. The directory must
+allow temporary file creation. Use an executable filesystem for ELF
+servers. After an interrupted host process, check for leftover
+`.kaji-import-*` copies when no sessions are running. The server runs in
 an empty read-only `/work`, with a cleared environment, system binaries and
 libraries, no checkout and no host network. A private PID namespace bounds
 descendants. The server has a three-second wall deadline and the exchange

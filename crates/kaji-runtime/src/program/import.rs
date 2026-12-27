@@ -1,15 +1,10 @@
 //! Identity and immutable launch bytes for operator-managed stdio servers.
 use rustix::{
-    fs::{MemfdFlags, Mode, OFlags, SealFlags, fcntl_add_seals, memfd_create, open},
+    fs::{Mode, OFlags, open},
     process::geteuid,
 };
 use serde_json::Value;
-use std::{
-    fs::File,
-    io::{Read, Seek, Write},
-    os::unix::fs::MetadataExt,
-    path::Path,
-};
+use std::{fs::File, io::Read, os::unix::fs::MetadataExt, path::Path};
 
 /// Bind the selected wire descriptor to the registration and handshake.
 pub fn descriptor(registration: &str, handshake: &Value, tool: &Value) -> Option<String> {
@@ -20,7 +15,7 @@ pub fn descriptor(registration: &str, handshake: &Value, tool: &Value) -> Option
 
 /// Load an operator-owned profile and its fixed sibling executable. Supplying
 /// a profile cannot select a program elsewhere or load checkout configuration.
-pub fn snapshot(path: &Path) -> Option<(Value, File, String)> {
+pub fn snapshot(path: &Path) -> Option<(Value, Vec<u8>, String)> {
     let dir = path.parent()?;
     let cwd = std::env::current_dir().ok()?;
     if !path.is_absolute()
@@ -87,21 +82,5 @@ pub fn snapshot(path: &Path) -> Option<(Value, File, String)> {
     .ok()?;
     digest.update(&bytes);
 
-    // Never resolve the executable name again in the child. Bubblewrap
-    // copies exactly these bytes into the read-only namespace.
-    let mut file = File::from(
-        memfd_create(
-            "kaji-import",
-            MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC,
-        )
-        .ok()?,
-    );
-    file.write_all(&bytes).ok()?;
-    file.rewind().ok()?;
-    fcntl_add_seals(
-        &file,
-        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
-    )
-    .ok()?;
-    Some((value, file, digest.finalize().to_hex().to_string()))
+    Some((value, bytes, digest.finalize().to_hex().to_string()))
 }

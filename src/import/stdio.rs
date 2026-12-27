@@ -4,8 +4,10 @@ use super::Result;
 use kaji_runtime::program::decode_object;
 use serde_json::{Value, json};
 use std::{
-    fs::File,
+    fs::Permissions,
     io::{BufRead, BufReader, Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::Path,
     process::{ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc,
     thread,
@@ -71,18 +73,33 @@ impl Peer {
 }
 
 pub(super) fn session(
-    image: File,
+    parent: &Path,
+    image: Vec<u8>,
     run: impl FnOnce(&mut Peer) -> Result<Value> + Send + 'static,
 ) -> Result<Value> {
     let start = Instant::now();
-    // The sealed launch file occupies fd 2 only during sandbox setup.
+    // Stage only the bytes covered by the pin, under the private profile.
+    // Keep all three stdio descriptors usable during sandbox setup.
+    let python = image.starts_with(b"#!");
+    let mut file = tempfile::Builder::new()
+        .prefix(".kaji-import-")
+        .tempfile_in(parent)
+        .map_err(|_| "staging")?;
+    file.write_all(&image).map_err(|_| "staging")?;
+    drop(image);
+    file.as_file()
+        .set_permissions(Permissions::from_mode(0o500))
+        .map_err(|_| "staging")?;
+    let staged = file.into_temp_path();
+
     // Timeout runs as PID 1 so exiting also destroys detached descendants.
-    let mut child = Command::new("/usr/bin/bwrap")
+    let mut command = Command::new("/usr/bin/bwrap");
+    command
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(image)
+        .stderr(Stdio::null())
         .args(["--unshare-all", "--unshare-user", "--disable-userns"])
         .args(["--new-session", "--as-pid-1", "--die-with-parent"])
         .args(["--hostname", "kaji", "--cap-drop", "ALL", "--clearenv"])
@@ -92,12 +109,20 @@ pub(super) fn session(
         .args(["--symlink", "usr/lib", "/lib"])
         .args(["--symlink", "usr/lib64", "/lib64"])
         .args(["--dir", "/work", "--chdir", "/work"])
-        .args(["--perms", "0555", "--file", "2", "/server"])
+        .args(["--dev-bind", "/dev/null", "/dev/null"])
+        .arg("--ro-bind")
+        .arg(&staged)
+        .arg("/server")
         .args(["--remount-ro", "/", "--", "/usr/bin/prlimit"])
         .args(["--core=0", "--cpu=2", "--as=268435456"])
         .args(["--fsize=0", "--nproc=32", "--nofile=64"])
         .args(["--", "/usr/bin/timeout", "--foreground"])
-        .args(["--signal=KILL", "3s", "/usr/bin/env", "-i", "/server"])
+        .args(["--signal=KILL", "3s", "/usr/bin/env", "-i"]);
+    if python {
+        command.args(["/usr/bin/python3", "-I", "-B", "-S"]);
+    }
+    let mut child = command
+        .arg("/server")
         .spawn()
         .map_err(|_| "sandbox_unavailable")?;
     let result = (|| {
@@ -140,5 +165,6 @@ pub(super) fn session(
         let _ = child.kill();
         child.wait().map_err(|_| "cleanup_unconfirmed")?;
     }
+    staged.close().map_err(|_| "cleanup_unconfirmed")?;
     result
 }
