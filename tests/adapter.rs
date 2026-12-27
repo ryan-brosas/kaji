@@ -40,6 +40,7 @@ fn output(result: Output) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
+#[track_caller]
 fn denied(result: Output) {
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());

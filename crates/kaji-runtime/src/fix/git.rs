@@ -245,7 +245,12 @@ fn read_regular(path: &Path, limit: u64) -> Result<Vec<u8>> {
 // private storage, without refreshing a shared index in the source.
 fn copy_index(source: &Path, destination: &Path, hash_len: usize) -> Result<()> {
     let index = read_regular(&source.join("index"), MAX_FILE)?;
-    fs::write(destination.join("index"), &index)?;
+    let mut private = File::create_new(destination.join("index"))?;
+    private.write_all(&index)?;
+    // Copying an index gives it a later timestamp and can make Git trust
+    // stale stat entries. Force Git's racy-clean content check in the copy.
+    // Git treats a zero timestamp as an index that has never been written.
+    private.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1))?;
     if !index.windows(4).any(|bytes| bytes == b"link") {
         return Ok(());
     }
