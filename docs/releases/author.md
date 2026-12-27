@@ -44,6 +44,39 @@ bytes. Review, verify and accept the resulting patch as a unit.
 For a delegated task use [work plan-batch](work.md#plan-several-edits-in-one-file).
 Ordinary `fix draft` and `work plan` approvals authorize one replacement.
 
+## Review edits to several files
+
+Use `fix draft-files` for two to four distinct, clean, tracked text files.
+The operator names every file in order before approving disclosure. With
+`wrong` in `answer` and `old` in `second`, prepare a recorded example.
+
+```sh
+parent=$(mktemp -d)
+draft="$parent/draft"
+kaji fix draft-files "$draft" answer second --profile recorded "Correct both" -- /usr/bin/python3 -c 'from pathlib import Path
+assert Path("answer").read_text().strip() == "right"
+assert Path("second").read_text().strip() == "new"'
+kaji fix draft-show "$draft"
+```
+
+Check `plan.file`, `plan.additional_files`, the request body and test
+command before using the draft digest. Each reply group must be nonempty
+and apply to the corresponding original. The model cannot supply paths.
+
+```json
+{"files":[[{"before":"wrong","after":"right"}],[{"before":"old","after":"new"}]]}
+```
+
+Save this reply outside the checkout and use the same `generate` and
+verification steps as above. All files share the 16-edit, 16 KiB reply
+and 256 KiB patch limits. An invalid group prevents the whole preview.
+A changed target blocks generation. One verification covers both the
+original failure and the combined candidate. Acceptance exports one patch.
+
+The Rust entry point is `author::draft_files`. Delegated `work` sessions
+still select one file. Their approvals cannot authorize this disclosure.
+Keep a current reader for drafts containing `additional_files`.
+
 ## Cancel or verify a draft
 
 To withdraw a ready draft, use `kaji fix draft-cancel "$draft" DRAFT_DIGEST`.
@@ -72,7 +105,7 @@ Configure the [approved provider profile](inspect.md#live-provider-boundary)
 with `guest` set to false. Verify the price and account limit before sending.
 Prepare a new draft with `--profile zro` or `--profile deepseek`. No key
 is needed at this step. The exact request includes the instruction,
-relative path and **entire contents** of one clean tracked file. Exclude
+relative paths and **entire contents** of all selected files. Exclude
 secrets. A live request is limited to 6,912 rendered bytes and 1,024 output
 tokens. The host must approve the bound for this model and request format.
 
@@ -92,7 +125,7 @@ Recorded usage is an input/output token pair. Check the provider for charges.
 Kaji will never resend an attempted draft. When the response is already
 `received`, repeating generation can recover its proposal or return the
 current review. A changed checkout or invalid substitution blocks a new
-preview. Keep draft and fix state private, including the original file,
+preview. Keep draft and fix state private, including the original files,
 reply and test logs.
 
 If generation stopped after saving the reply, repeating the same request
