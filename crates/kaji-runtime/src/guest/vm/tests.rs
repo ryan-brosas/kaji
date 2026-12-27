@@ -325,3 +325,106 @@ fn live_and_persisted_frames_have_the_same_wire_format_and_authority() {
     let corrupt: Frame = serde_json::from_value(serde_json::to_value(bytes).unwrap()).unwrap();
     assert_eq!(corrupt.resume(&image, "fixture"), Err("invalid_frame"));
 }
+
+#[test]
+fn optional_bindings_and_owned_transforms_preserve_order_across_yields() {
+    for (source, expected) in [
+        (
+            r#"{
+            let mut out = kaji.collector(3)?;
+            let xs = [Some((1,2)),None,Some((3,4)),Some((5,6))];
+            for pair in xs.into_iter().skip(1).rev().take(3) {
+                let Some((a,b)) = pair else { continue; };
+                out.push((b,a))?;
+            }
+            Ok(out)
+        }"#,
+            json!([[6, 5], [4, 3]]),
+        ),
+        (
+            r#"{ let x=3; if let Some(x)=None {Ok(1)} else {Ok(x)} }"#,
+            json!(3),
+        ),
+        (r#"{ if let None = None {Ok(1)} else {Ok(2)} }"#, json!(1)),
+        (
+            r#"{ let mut c=kaji.collector(1)?; for x in [1].into_iter().skip(2) {c.push(x)?;} Ok(c) }"#,
+            json!([]),
+        ),
+    ] {
+        let image = compile(source).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+        loop {
+            match vm.run(&image).unwrap() {
+                Step::Yield => vm = restore(&vm, &image),
+                Step::Complete(result) => {
+                    assert_eq!(result.unwrap(), expected);
+                    break;
+                }
+                Step::Waiting(_) => panic!("unexpected tool dispatch"),
+            }
+        }
+    }
+}
+
+#[test]
+fn collector_window_dispatches_only_the_selected_query() {
+    let source = r#"{
+        let mut queries = kaji.collector(3)?;
+        queries.push(Some("first"))?;
+        queries.push(None)?;
+        queries.push(Some("last"))?;
+        for entry in queries.into_iter().rev().take(1) {
+            if let Some(query) = entry { kaji.grep(query).await?; }
+        }
+        Ok(true)
+    }"#;
+    let image = compile(source).unwrap();
+    assert_eq!(image.cost.children, 1);
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    let calls = waiting(&mut vm, &image);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].arguments, r#"{"query":"last"}"#);
+    let mut vm = restore(&vm, &image);
+    vm.settle(0, Ok(page("hit", None))).unwrap();
+    assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(true))));
+}
+
+#[test]
+fn bounded_transforms_charge_work_even_when_the_loop_is_empty() {
+    let source = r#"{ for n in [1,2].into_iter().skip(2) { kaji.grep("x").await?; } Ok(true) }"#;
+    let image = compile(source).unwrap();
+    assert_eq!(image.cost.parallel, 0);
+    assert_eq!(image.cost.children, 0);
+    let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+    assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(true))));
+    assert_eq!(vm.fuel, 0);
+}
+
+#[test]
+fn full_capacity_reverse_keeps_order_and_fuel_across_checkpoints() {
+    let numbers = (1..=32)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!(
+        "{{ let mut out=kaji.collector(32)?; for n in [{numbers}].into_iter().take(32).rev() {{ out.push(n)?; }} Ok(out) }}"
+    );
+    let image = compile(&source).unwrap();
+    let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+    let mut yields = 0;
+    loop {
+        match vm.run(&image).unwrap() {
+            Step::Yield => {
+                yields += 1;
+                vm = restore(&vm, &image);
+            }
+            Step::Complete(result) => {
+                assert_eq!(result.unwrap(), json!((1..=32).rev().collect::<Vec<_>>()));
+                break;
+            }
+            Step::Waiting(_) => panic!("unexpected tool dispatch"),
+        }
+    }
+    assert!(yields > 0);
+    assert_eq!(vm.fuel, 0);
+}

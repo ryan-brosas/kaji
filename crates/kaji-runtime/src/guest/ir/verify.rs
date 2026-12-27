@@ -33,7 +33,7 @@ impl Slots {
         use Op::*;
         match *op {
             Text(d, _) | Int(d, _) | Bool(d, _) | Unit(d) | Collector(d, _) => self.put(d)?,
-            Move(d, r) | Try(d, r) | Unwrap(d, r, _, _) => {
+            Move(d, r) | Try(d, r) | Unwrap(d, r, _, _) | Transform(d, r, _) => {
                 self.take(r)?;
                 self.put(d)?;
             }

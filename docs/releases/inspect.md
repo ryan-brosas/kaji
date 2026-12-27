@@ -124,6 +124,11 @@ file reads and up to 32 inspection operations. A search page contains
 up to 32 hits. A read returns up to 8 KiB. Treat partial results as
 incomplete evidence.
 
+Guest programs can use [CollectionsV1](../planning/guest-release-a.md#collectionsv1)
+to limit or reverse a list and handle missing lookup results. These operations
+use the same read grants. Keep an inspector that supports CollectionsV1
+to resume sessions that used it.
+
 Protect state, backups, terminal output, and JSON logs as private data.
 They can contain questions, paths, excerpts, and answers. Keep secrets
 out of questions and granted files. Command arguments can appear in shell

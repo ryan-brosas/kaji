@@ -375,6 +375,11 @@ impl Vm {
                     self.pc = if flag { next } else { target };
                     continue;
                 }
+                Transform(dst, src, transform) => {
+                    let mut value = self.take(src)?;
+                    value.transform(transform, &mut self.fuel)?;
+                    (dst, value)
+                }
                 Next(dst, src, exit) => {
                     let value = self
                         .registers

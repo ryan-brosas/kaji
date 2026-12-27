@@ -162,3 +162,57 @@ fn scalar_patterns_peek_before_consuming_the_selected_payload() {
         assert_eq!(compile(source).unwrap_err().code, "T003");
     }
 }
+
+#[test]
+fn list_windows_bound_work_before_dispatch() {
+    let source = r#"{
+        let mut pages = kaji.collector(2)?;
+        for file in kaji.find("*.rs").await?.into_iter().rev().skip(1).take(2) {
+            if let Some(hit) = kaji.lookup_in(file, "fn test").await? {
+                pages.push(kaji.read(hit, 1).await?)?;
+            }
+        }
+        Ok(pages)
+    }"#;
+    let image = compile(source).unwrap();
+    assert!(image.verify());
+    assert_eq!(image.cost.children, 5);
+    assert_eq!(image.cost.pushes, 2);
+    assert_eq!(image.cost.page_bytes, 2 * 8192);
+    assert_eq!(
+        compile(&source.replace("take(2)", "take(3)"))
+            .unwrap_err()
+            .code,
+        "T008"
+    );
+}
+
+#[test]
+fn optional_bindings_and_transforms_cannot_hide_moves_or_errors() {
+    for source in [
+        r#"{ if let Some(h) = kaji.lookup("x").await { Ok(h) } else { Err("no") } }"#,
+        r#"{ let h = Some("x"); if let Some(x) = h {} Ok(h) }"#,
+        r#"{ if let Some(x) = Some(1) {} Ok(x) }"#,
+        r#"{ if let Some((x,x)) = Some((1,2)) {} Ok(true) }"#,
+        r#"{ let Some(x) = Some(1) else { false }; Ok(x) }"#,
+        r#"{ if let None = Some(kaji.grep("x").await) {} Ok(true) }"#,
+        r#"{ let x = [1,2]; for n in x.into_iter().take(1) {} Ok(x) }"#,
+        r#"{ for n in [1,2].into_iter().skip(2) { kaji.shell("bad").await?; } Ok(true) }"#,
+        r#"{ for lane in kaji.join2(kaji.grep("x"),kaji.grep("y")).await?.into_iter().take(1) { lane?; } Ok(true) }"#,
+        r#"{ let mut c=kaji.collector(2)?; c.push(1)?; for n in c {} Ok(c) }"#,
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+    for chain in [
+        "take(1)",
+        "into_iter().skip(0)",
+        "into_iter().take(33)",
+        "into_iter().rev(1)",
+        "into_iter().skip(n)",
+        "into_iter().map(1)",
+        "into_iter(1)",
+    ] {
+        let source = format!("{{ let n=1; for x in [1,2].{chain} {{}} Ok(true) }}");
+        assert!(compile(&source).is_err(), "{chain}");
+    }
+}

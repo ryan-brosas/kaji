@@ -26,20 +26,94 @@ impl Builder {
         Ok(())
     }
 
-    pub(super) fn conditional(&mut self, i: &syn::ExprIf) -> Result<Reg> {
-        let flag = self.expr(&i.cond)?;
-        if self.ty(flag) != &Ty::Bool {
+    // Success consumes the scrutinee and binds its payload. The unmatched
+    // edge still owns the scrutinee and must drop it in the original scope.
+    fn bind_option(&mut self, pat: &Pat, src: Reg) -> Result<(usize, Cost)> {
+        self.profile = ir::Profile::CollectionsV1;
+        self.origin = pat.span().byte_range();
+        let Ty::Option(item) = self.ty(src).clone() else {
             return Err(self.err("T002"));
+        };
+        if item.may_hide_result() {
+            return Err(self.err("T003"));
         }
+        let payload = match pat {
+            Pat::TupleStruct(p)
+                if p.qself.is_none() && p.path.is_ident("Some") && p.elems.len() == 1 =>
+            {
+                Some(&p.elems[0])
+            }
+            Pat::Ident(p)
+                if p.ident == "None"
+                    && p.by_ref.is_none()
+                    && p.mutability.is_none()
+                    && p.subpat.is_none() =>
+            {
+                None
+            }
+            _ => return Err(self.err("S001")),
+        };
+        let tag = if payload.is_some() {
+            Tag::Some
+        } else {
+            Tag::None
+        };
+        let skip = self.emit(Op::Test(src, vec![tag], None, 0));
+        let base = self.cost;
+        if let Some(binding) = payload {
+            let value = self.reg(*item);
+            self.emit(Op::Unwrap(value, src, Tag::Some, self.code.len()));
+            self.bind(binding, value)?;
+        } else {
+            self.emit(Op::Drop(src));
+        }
+        Ok((skip, base))
+    }
+
+    pub(super) fn let_else(&mut self, pat: &Pat, src: Reg, otherwise: &Expr) -> Result<()> {
+        let saved = self.names.clone();
+        let (skip, base) = self.bind_option(pat, src)?;
+        let done = self.emit(Op::Jump(0));
+        let success = self.cost;
+        self.patch(skip);
+        self.cost = base;
+        let bound = std::mem::replace(&mut self.names, saved);
+        self.emit(Op::Drop(src));
+        let exit = self.expr(otherwise)?;
+        if self.ty(exit) != &Ty::Never {
+            return Err(error("T002", otherwise.span().byte_range()));
+        }
+        self.names = bound;
+        self.cost = self.cost.choice(success);
+        self.patch(done);
+        Ok(())
+    }
+
+    pub(super) fn conditional(&mut self, i: &syn::ExprIf) -> Result<Reg> {
+        let (skip, base, unmatched) = if let Expr::Let(condition) = &*i.cond {
+            let src = self.expr(&condition.expr)?;
+            let saved = self.names.clone();
+            let (skip, base) = self.bind_option(&condition.pat, src)?;
+            (skip, base, Some((src, saved)))
+        } else {
+            let flag = self.expr(&i.cond)?;
+            if self.ty(flag) != &Ty::Bool {
+                return Err(self.err("T002"));
+            }
+            let skip = self.emit(Op::Unless(flag, 0));
+            (skip, self.cost, None)
+        };
         let dst = self.reg(Ty::Never);
         let mut ends = Vec::new();
-        let skip = self.emit(Op::Unless(flag, 0));
-        let base = self.cost;
         let yes = self.block(&i.then_branch)?;
         self.merge(dst, yes, &mut ends)?;
         let a = self.cost;
         self.patch(skip);
         self.cost = base;
+        if let Some((src, saved)) = unmatched {
+            self.names = saved;
+            self.emit(Op::Drop(src));
+        }
         let no = match &i.else_branch {
             Some((_, other)) => self.expr(other)?,
             None => self.unit(),
@@ -74,13 +148,88 @@ impl Builder {
         Ok(self.reg(Ty::Never))
     }
 
-    pub(super) fn iterate(&mut self, f: &syn::ExprForLoop) -> Result<Reg> {
-        let list = self.expr(&f.expr)?;
-        let Ty::List(item, n) = self.ty(list).clone() else {
-            return Err(self.err("T002"));
+    // Only a for-loop may consume these adapters. Evaluate the collection
+    // once, then lower the chain in source order with an upper bound per step.
+    fn iterable(&mut self, expr: &Expr) -> Result<(Reg, Ty, usize)> {
+        use ir::Transform;
+        let mut steps = Vec::new();
+        let mut source = expr;
+        if matches!(source, Expr::MethodCall(_)) {
+            self.profile = ir::Profile::CollectionsV1;
+            loop {
+                let Expr::MethodCall(call) = source else {
+                    return Err(error("S001", source.span().byte_range()));
+                };
+                self.origin = call.method.span().byte_range();
+                if call.turbofish.is_some() {
+                    return Err(self.err("S001"));
+                }
+                source = &call.receiver;
+                let step = match call.method.to_string().as_str() {
+                    "into_iter" if call.args.is_empty() => break,
+                    "rev" if call.args.is_empty() => Transform::Reverse,
+                    name @ ("skip" | "take") if call.args.len() == 1 => {
+                        self.origin = call.args[0].span().byte_range();
+                        let Expr::Lit(syn::ExprLit {
+                            lit: Lit::Int(n), ..
+                        }) = &call.args[0]
+                        else {
+                            return Err(self.err("T002"));
+                        };
+                        let count = n.base10_parse().map_err(|_| self.err("T008"))?;
+                        if !n.suffix().is_empty() || !(1..=32).contains(&count) {
+                            return Err(self.err("T008"));
+                        }
+                        if name == "skip" {
+                            Transform::Skip(count)
+                        } else {
+                            Transform::Take(count)
+                        }
+                    }
+                    _ => return Err(self.err("S001")),
+                };
+                steps.push((step, call.method.span().byte_range()));
+            }
+        }
+        let mut list = self.expr(source)?;
+        let (item, mut n) = match self.ty(list).clone() {
+            Ty::List(item, n) => (*item, n),
+            Ty::Collector => {
+                self.profile = ir::Profile::CollectionsV1;
+                let (cap, item) = self.collector.as_ref().ok_or_else(|| self.err("T001"))?;
+                if !item.concrete() {
+                    return Err(self.err("T001"));
+                }
+                (item.clone(), *cap)
+            }
+            _ => return Err(self.err("T002")),
         };
+        for (step, span) in steps.into_iter().rev() {
+            self.origin = span;
+            if step != Transform::Reverse && item.may_hide_result() {
+                return Err(self.err("T003"));
+            }
+            self.cost.fuel = self
+                .cost
+                .fuel
+                .checked_add(n)
+                .ok_or_else(|| self.err("T008"))?;
+            n = match step {
+                Transform::Skip(k) => n.saturating_sub(k),
+                Transform::Take(k) => n.min(k),
+                Transform::Reverse => n,
+            };
+            let next = self.reg(Ty::List(Box::new(item.clone()), n));
+            self.emit(Op::Transform(next, list, step));
+            list = next;
+        }
+        Ok((list, item, n))
+    }
+
+    pub(super) fn iterate(&mut self, f: &syn::ExprForLoop) -> Result<Reg> {
+        let (list, item, n) = self.iterable(&f.expr)?;
         let outer = std::mem::take(&mut self.cost);
-        let first = self.reg(*item);
+        let first = self.reg(item);
         let header = self.emit(Op::Next(first, list, 0));
         self.loops.push(Loop {
             header,

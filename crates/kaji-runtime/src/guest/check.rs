@@ -2,7 +2,10 @@
 //! executed by Rust. Only a checked register image can reach the interpreter.
 use super::ir::{self, Cost, Image, Op, Reg, Request, Tag};
 use proc_macro2::{TokenStream, TokenTree};
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 use syn::{Block, Expr, Lit, Pat, Stmt, spanned::Spanned, visit::Visit};
 
 mod control;
@@ -30,6 +33,10 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
             "Reduce nesting, source length or the maximum work.",
         ),
         "N001" => ("local binding", "Bind this name before using it."),
+        "N002" => (
+            "distinct bindings",
+            "Use a different name for each part of the pattern.",
+        ),
         "A001" => ("awaited request", "Use .await before applying ?."),
         "T001" => (
             "concrete type",
@@ -176,6 +183,16 @@ impl Ty {
         }
     }
 
+    // A collector nested inside another value can also own pending results.
+    fn may_hide_result(&self) -> bool {
+        match self {
+            Self::Result(_) | Self::Collector => true,
+            Self::Option(t) | Self::List(t, _) => t.may_hide_result(),
+            Self::Pair(a, b) => a.may_hide_result() || b.may_hide_result(),
+            _ => false,
+        }
+    }
+
     fn concrete(&self) -> bool {
         match self {
             Self::Unknown | Self::Never => false,
@@ -200,6 +217,7 @@ struct Loop {
 
 #[derive(Default)]
 struct Builder {
+    profile: ir::Profile,
     code: Vec<Op>,
     origins: Vec<Range<usize>>,
     origin: Range<usize>,
@@ -258,7 +276,7 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
         .collect::<Vec<_>>();
     ir::ownership(&b.code, &must_handle)
         .map_err(|(pc, code)| error(code, b.origins[pc].clone()))?;
-    Image::seal(source, must_handle, b.code, b.origins, b.cost)
+    Image::seal(source, b.profile, must_handle, b.code, b.origins, b.cost)
         .ok_or_else(|| error("V001", 0..source.len()))
 }
 
@@ -325,16 +343,16 @@ impl Builder {
             }
             match stmt {
                 Stmt::Local(local) => {
-                    let init = local
-                        .init
-                        .as_ref()
-                        .filter(|i| i.diverge.is_none())
-                        .ok_or_else(|| self.err("S001"))?;
+                    let init = local.init.as_ref().ok_or_else(|| self.err("S001"))?;
                     let value = self.expr(&init.expr)?;
                     if self.ty(value) == &Ty::Never {
                         return Err(self.err("S001"));
                     }
-                    self.bind(&local.pat, value)?;
+                    if let Some((_, otherwise)) = &init.diverge {
+                        self.let_else(&local.pat, value, otherwise)?;
+                    } else {
+                        self.bind(&local.pat, value)?;
+                    }
                 }
                 Stmt::Expr(expr, semi) => {
                     let value = self.expr(expr)?;
@@ -357,6 +375,10 @@ impl Builder {
     }
 
     fn bind(&mut self, pat: &Pat, r: Reg) -> Result<()> {
+        self.bind_part(pat, r, &mut HashSet::new())
+    }
+
+    fn bind_part(&mut self, pat: &Pat, r: Reg, names: &mut HashSet<String>) -> Result<()> {
         match pat {
             Pat::Ident(p)
                 if p.by_ref.is_none()
@@ -368,8 +390,11 @@ impl Builder {
                 if mutable && self.ty(r) != &Ty::Collector {
                     return Err(self.err("S001"));
                 }
-                self.names
-                    .insert(p.ident.to_string(), Binding { reg: r, mutable });
+                let name = p.ident.to_string();
+                if !names.insert(name.clone()) {
+                    return Err(error("N002", p.ident.span().byte_range()));
+                }
+                self.names.insert(name, Binding { reg: r, mutable });
             }
             Pat::Wild(_) if !matches!(self.ty(r), Ty::Result(_)) => {
                 self.emit(Op::Drop(r));
@@ -380,8 +405,8 @@ impl Builder {
                 };
                 let (a, b) = (self.reg(*a), self.reg(*b));
                 self.emit(Op::Split(a, b, r));
-                self.bind(&p.elems[0], a)?;
-                self.bind(&p.elems[1], b)?;
+                self.bind_part(&p.elems[0], a, names)?;
+                self.bind_part(&p.elems[1], b, names)?;
             }
             _ => return Err(error("S001", pat.span().byte_range())),
         }

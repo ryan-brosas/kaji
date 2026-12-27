@@ -166,10 +166,11 @@ Await each kaji request with .await? or join two independent requests of the sam
 Each handle is consumed once. grep needs one unique literal hit. lookup returns None on a complete miss.
 Use find(glob) for up to 8 files, then grep_in(file, query) or lookup_in(file, query).
 Read 1–8 lines per hit or file. Return pages for citations.
+CollectionsV1 supports if let and let-else on Option. Loop over lists or collectors with for x in xs.into_iter().skip(1).take(2).rev() using literal counts 1–32. Handle each join result.
 Limits are 128 UTF-8 bytes per query, 32 child calls per turn, one collector of 1–32 items, 8192 source bytes, 1024 tokens and nesting depth 32.
 
 {
-    let hit = kaji.grep("fn load(").await?;
+    let Some(hit) = kaji.lookup("fn load(").await? else { return Err("missing"); };
     Ok(kaji.read(hit, 3).await?)
 }
 

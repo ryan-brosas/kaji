@@ -8,6 +8,43 @@
 
 The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integers are 1–65,535. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
 
+## CollectionsV1
+
+Guest programs can select a bounded subset of files and skip a complete
+lookup miss. This [restart test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+reads up to two files in reverse Find order. It stops the process after
+the first miss and checks that recovery never repeats the search.
+
+```rust
+{
+    let mut pages = kaji.collector(2)?;
+    for file in kaji.find("**/*.rs").await?.into_iter().rev().take(2) {
+        let Some(hit) = kaji.lookup_in(file, "fn replay(").await? else { continue; };
+        pages.push(kaji.read(hit, 3).await?)?;
+    }
+    Ok(pages)
+}
+```
+
+- Use `if let` or `let … else` with `Some` or `None`. A `Some` payload can
+  bind a name, a pair such as `(file, query)`, or `_`. The `else` block of
+  a `let` statement must exit with `continue`, `break`, or an early error.
+  Ambiguous and incomplete lookups still propagate errors through `?`.
+- A `for` loop consumes its list, array or typed collector. In the loop
+  head, start an adapter chain with `.into_iter()`. Apply `.rev()`,
+  `.skip(n)` and `.take(n)` in source order. Counts must be unsuffixed
+  integer literals from 1 through 32. Handle join results explicitly.
+  The checker rejects slicing a collection of pending results.
+- The checker bounds each step by its input length and the loop by its
+  remaining length. The example reserves at most five operations and two
+  pushes. The VM charges fuel for each step and transforms the owned queue
+  in place. No iterator or borrow crosses a suspension. File grants stay
+  unchanged.
+
+The compiler marks images that use these features with `CollectionsV1`.
+Keep a compatible reader for their recovery. Programs using only Release A
+features retain the previous image format and existing sessions can resume.
+
 ## What the agent sees
 
 Expose `fabric_exec` with one source string. Bind the language, source size, feature manifest, descriptors, evidence scope and remaining budget in the host. The model may request narrower limits. Reject unknown options and profiles. Never retry source as TypeScript, shell, Cargo input or a more permissive Rust dialect.

@@ -31,6 +31,13 @@ pub(crate) enum Request {
     Read(Reg, Reg),
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) enum Transform {
+    Skip(usize),
+    Take(usize),
+    Reverse,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum Op {
     Text(Reg, String),
@@ -47,6 +54,7 @@ pub(crate) enum Op {
     Jump(usize),
     Unless(Reg, usize),
     Next(Reg, Reg, usize),
+    Transform(Reg, Reg, Transform),
     Try(Reg, Reg),
     Wrap(Reg, Tag, Option<Reg>),
     Test(Reg, Vec<Tag>, Option<Literal>, usize),
@@ -67,9 +75,26 @@ pub(crate) struct Cost {
     pub(crate) fuel: usize,
 }
 
+// Old frames fingerprint the serialized image. Keep the original bytes
+// and checksum domain for blocks using only the release A vocabulary.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) enum Profile {
+    #[default]
+    ReleaseA,
+    CollectionsV1,
+}
+
+impl Profile {
+    fn legacy(&self) -> bool {
+        *self == Self::ReleaseA
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Image {
+    #[serde(default, skip_serializing_if = "Profile::legacy")]
+    profile: Profile,
     pub(crate) source: String,
     digest: [u8; 32],
     pub(super) must_handle: Vec<bool>,
@@ -81,12 +106,14 @@ pub(crate) struct Image {
 impl Image {
     pub(super) fn seal(
         source: &str,
+        profile: Profile,
         must_handle: Vec<bool>,
         code: Vec<Op>,
         origins: Vec<Range<usize>>,
         cost: Cost,
     ) -> Option<Self> {
         let mut image = Self {
+            profile,
             source: source.to_owned(),
             digest: [0; 32],
             must_handle,
@@ -101,7 +128,10 @@ impl Image {
     // Changing the compiler or catalog invalidates a pending image. The
     // journal and VM frame independently bind the complete serialized image.
     fn checksum(&self) -> Option<[u8; 32]> {
-        let mut hash = blake3::Hasher::new_derive_key("kaji-rust/1 release-A compiler 1 image 1");
+        let mut hash = blake3::Hasher::new_derive_key(match self.profile {
+            Profile::ReleaseA => "kaji-rust/1 release-A compiler 1 image 1",
+            Profile::CollectionsV1 => "kaji-rust/1 collections-v1 compiler 2 image 2",
+        });
         serde_json::to_writer(
             &mut hash,
             &(
@@ -140,14 +170,14 @@ impl Image {
                 .code
                 .iter()
                 .enumerate()
-                .all(|(pc, op)| op.valid(pc, &self.code, n))
+                .all(|(pc, op)| op.valid(pc, &self.code, n, self.profile))
             && self.checksum() == Some(self.digest)
             && ownership(&self.code, &self.must_handle).is_ok()
     }
 }
 
 impl Op {
-    fn valid(&self, pc: usize, code: &[Self], n: usize) -> bool {
+    fn valid(&self, pc: usize, code: &[Self], n: usize, profile: Profile) -> bool {
         use Op::*;
         let forward = |target| pc < target && target < code.len();
         match *self {
@@ -162,6 +192,17 @@ impl Op {
             Jump(t) => forward(t) || (t < pc && matches!(code[t], Next(..))),
             Unless(r, t) => r < n && forward(t),
             Next(d, r, t) => d < n && r < n && forward(t),
+            Transform(d, r, transform) => {
+                profile == Profile::CollectionsV1
+                    && d < n
+                    && r < n
+                    && match transform {
+                        self::Transform::Reverse => true,
+                        self::Transform::Skip(k) | self::Transform::Take(k) => {
+                            (1..=32).contains(&k)
+                        }
+                    }
+            }
             Wrap(d, tag, r) => {
                 d < n && (tag == Tag::None) == r.is_none() && r.is_none_or(|r| r < n)
             }
@@ -203,6 +244,9 @@ impl Cost {
     }
 
     pub(super) fn repeat(self, n: usize) -> Option<Self> {
+        if n == 0 {
+            return Some(Self::default());
+        }
         Some(Self {
             children: self.children.checked_mul(n)?,
             parallel: self.parallel,
@@ -229,6 +273,41 @@ pub(super) use verify::ownership;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collection_instructions_require_the_bound_profile_and_valid_counts() {
+        use crate::guest::check::compile;
+        let old = compile("{ Ok(1) }").unwrap();
+        let wire = serde_json::to_value(&old).unwrap();
+        assert!(wire.get("profile").is_none());
+        let restored: Image = serde_json::from_value(wire).unwrap();
+        assert_eq!(old, restored);
+        assert!(restored.verify());
+
+        let image = compile("{ for n in [1,2].into_iter().take(1) {} Ok(true) }").unwrap();
+        assert_eq!(image.profile, Profile::CollectionsV1);
+        let mut wire = serde_json::to_value(&image).unwrap();
+        wire["profile"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<Image>(wire).is_err());
+        let mut downgrade = image.clone();
+        downgrade.profile = Profile::ReleaseA;
+        downgrade.digest = downgrade.checksum().unwrap();
+        assert!(!downgrade.verify());
+        for invalid in [Transform::Skip(0), Transform::Take(33)] {
+            let mut bad = image.clone();
+            let op = bad
+                .code
+                .iter_mut()
+                .find_map(|op| match op {
+                    Op::Transform(_, _, kind) => Some(kind),
+                    _ => None,
+                })
+                .unwrap();
+            *op = invalid;
+            bad.digest = bad.checksum().unwrap();
+            assert!(!bad.verify());
+        }
+    }
 
     #[test]
     fn verifier_checks_allocated_code_even_with_a_matching_digest() {

@@ -1,6 +1,6 @@
 use super::{Check, Intent, Receipt, Tag, Vm};
 use crate::actions::{self, Page, Span};
-use crate::guest::ir::{Literal, Request};
+use crate::guest::ir::{Literal, Request, Transform};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::VecDeque;
@@ -35,11 +35,30 @@ impl Value {
             _ => Err("expected_handle"),
         }
     }
-    pub(super) fn next(&mut self) -> Check<Option<Value>> {
+    fn items(&mut self) -> Check<&mut VecDeque<Value>> {
         match self {
-            Self::List(items) | Self::Collector(_, items) => Ok(items.pop_front()),
+            Self::List(items) | Self::Collector(_, items) => Ok(items),
             _ => Err("expected_iterator"),
         }
+    }
+
+    pub(super) fn next(&mut self) -> Check<Option<Value>> {
+        Ok(self.items()?.pop_front())
+    }
+
+    // Reorder or shrink the owned queue before the first loop iteration.
+    // No iterator or borrowed handle needs to survive an await.
+    pub(super) fn transform(&mut self, op: Transform, fuel: &mut usize) -> Check<()> {
+        let items = self.items()?;
+        *fuel = fuel.checked_sub(items.len()).ok_or("fuel_exhausted")?;
+        match op {
+            Transform::Skip(n) => {
+                items.drain(..n.min(items.len()));
+            }
+            Transform::Take(n) => items.truncate(n),
+            Transform::Reverse => items.make_contiguous().reverse(),
+        }
+        Ok(())
     }
     pub(super) fn matches(&self, tags: &[Tag], literal: Option<&Literal>) -> bool {
         let mut item = Some(self);

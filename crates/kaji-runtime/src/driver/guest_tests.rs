@@ -25,6 +25,15 @@ const MIXED: &str = r#"{
     Ok(pages)
 }"#;
 
+const COLLECTIONS: &str = r#"{
+    let mut pages = kaji.collector(2)?;
+    for file in kaji.find("**/*.rs").await?.into_iter().rev().take(2) {
+        let Some(hit) = kaji.lookup_in(file, "fn replay(").await? else { continue; };
+        pages.push(kaji.read(hit, 3).await?)?;
+    }
+    Ok(pages)
+}"#;
+
 type Lane = (usize, Result<Page, Fault>, usize, Ledger);
 
 // Only the isolated crash child forces settlement order. Both workers still
@@ -378,12 +387,14 @@ fn child(root: &Path, mixed: bool, first: u32) -> std::process::Command {
 async fn guest_restart_matrix() {
     if let Some(root) = env::var_os("KAJI_MATRIX_ROOT") {
         let mixed = env::var("KAJI_GUEST_MIXED").unwrap() == "true";
-        let session = open(
-            Path::new(&root),
-            mixed,
-            Some(if mixed { MIXED } else { DEPENDENT }),
-        )
-        .await;
+        let source = if env::var_os("KAJI_GUEST_COLLECTIONS").is_some() {
+            COLLECTIONS
+        } else if mixed {
+            MIXED
+        } else {
+            DEPENDENT
+        };
+        let session = open(Path::new(&root), mixed, Some(source)).await;
         if let Ok(cut) = env::var("KAJI_GUEST_RESUME") {
             return resume(
                 session,
@@ -478,5 +489,78 @@ async fn changed_source_blocks_dependent_read_on_resume() {
         history(&client.snapshot().await.unwrap()),
         (vec![1], vec![0])
     );
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_collection_bound_rejects_the_whole_block_before_find() {
+    let dir = fixture();
+    let source = COLLECTIONS.replace("take(2)", "take(33)");
+    let session = open(dir.path(), true, Some(&source)).await;
+    let client = &session.client;
+    client.submit(CommandId(1), ask(true)).await.unwrap();
+    assert_eq!(
+        terminal(client).await,
+        Change::Failed {
+            code: "invalid_call".into()
+        }
+    );
+    let snapshot = client.snapshot().await.unwrap();
+    assert!(snapshot.recent.iter().any(|event| matches!(
+        &event.change,
+        Change::GuestRejected(error) if error.code == "T008" && &source[error.start..error.end] == "33"
+    )));
+    assert_eq!(history(&snapshot), (vec![], vec![]));
+    assert_eq!(operations(client), 0);
+    assert!(evidence(client).is_empty());
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn collection_loop_resumes_after_a_miss_without_repeating_its_search() {
+    let dir = fixture();
+    let root = dir.path();
+    let status = child(root, true, 0)
+        .env("KAJI_GUEST_COLLECTIONS", "1")
+        .env("KAJI_TEST_CUT", "after-7")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(71));
+    let session = open(root, true, Some(COLLECTIONS)).await;
+    let client = &session.client;
+    let held = client.snapshot().await.unwrap();
+    let Status::Held(turn) = held.status else {
+        panic!("expected held turn")
+    };
+    assert_eq!(history(&held), (vec![1, 2], vec![0, 1]));
+    // Receipts stay in the saved guest frame until the whole call finishes.
+    assert_eq!(operations(client), 2);
+    assert!(evidence(client).is_empty());
+    client
+        .submit(
+            CommandId(2),
+            Command::Resume {
+                turn,
+                expected: held.revision,
+            },
+        )
+        .await
+        .unwrap();
+    let answer = terminal(client).await;
+    assert!(
+        matches!(&answer, Change::Answer { cites, .. } if cites.len() == 1),
+        "{answer:?}"
+    );
+    assert_eq!(
+        history(&client.snapshot().await.unwrap()),
+        (vec![1, 2, 3, 4], vec![0, 1, 2, 3])
+    );
+    let pages = evidence(client);
+    assert_eq!(operations(client), 4);
+    assert_eq!(pages.len(), 4);
+    assert!(pages[1].complete && pages[1].items.is_empty());
+    assert_eq!(pages[2].items[0].path, "src/main.rs");
+    assert_eq!(pages[3].items[0].path, "src/main.rs");
+    assert!(pages[3].text.as_ref().unwrap().starts_with("fn replay("));
     session.shutdown().await.unwrap();
 }
