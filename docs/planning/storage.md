@@ -30,7 +30,7 @@ Show three distinct facts in the UI. **Saved** means the authority committed the
 
 ## Rust storage boundaries
 
-Use a dedicated writer thread owning a `rusqlite` connection behind a bounded Tokio request channel. Keep database transactions synchronous and short. Do not run network calls, model inference, guest code or large artifact copies while holding the write lock. Give readers short snapshot transactions and page through results. Reserve capacity for stop, ownership and effect receipts before admitting more work.
+Use one writer behind a bounded Tokio request channel. The SQLite reference design uses a dedicated thread owning a synchronous `rusqlite` connection. The [native Turso plan](turso.md) evaluates an async Rust writer against the same recovery contract and uses an optional cloud directory for users and projects. Keep transactions short. Do not run network calls, model inference, guest code or large artifact copies while holding the write lock. Give readers short snapshot transactions and page through results. Reserve capacity for stop, ownership and effect receipts before admitting more work.
 
 ```text
 terminal / Hub ── authenticated command ──► project supervisor

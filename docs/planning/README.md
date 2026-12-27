@@ -50,6 +50,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How do we connect a VPS, provision disposable workers and verify cleanup? | [Remote execution and environments](environments.md) |
 | How do the CLI, TUI, mobile Hub and workers communicate? | [Daemon and protocols](daemon.md) |
 | Where do sessions, events, artifacts and agent state live across machines? | [Storage and persistence](storage.md) |
+| How can Kaji run offline with embedded Turso and share project data through Turso Cloud? | [Native Turso storage and AgentFS](turso.md) |
 | How do we trace, debug and replay work across machines? | [Observability and replay](observability.md) |
 | Who can authorize actions, delegate access and run code on another machine? | [Security and permissions](security.md) |
 | How can a package add tools, actors, skills and terminal panels? | [Plugins, extensions and skills](plugins.md) |
