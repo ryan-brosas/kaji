@@ -98,7 +98,8 @@ impl Board {
             "invalid team or duplicate member",
         )?;
         require(
-            (1..=16).contains(&tasks.len()) && (tasks.len()..=32).contains(&(attempts as usize)),
+            (1..=16).contains(&tasks.len())
+                && (tasks.len()..=MAX_ATTEMPTS).contains(&(attempts as usize)),
             "invalid task count or attempt budget",
         )?;
         if let Some(limits) = &verifications {
@@ -262,6 +263,12 @@ impl Board {
         let mut finished = None;
         match &request.action {
             Action::Message { to, text } => {
+                let sent = self
+                    .log
+                    .iter()
+                    .filter(|r| matches!(r.request.action, Action::Message { .. }))
+                    .count();
+                require(sent < MAX_MESSAGES, "team message limit reached")?;
                 require(to != actor && self.member(to), "invalid message recipient")?;
                 content(text)?;
             }
@@ -326,6 +333,12 @@ impl Board {
                 fix_dir,
                 digest,
             } => {
+                let plans = self
+                    .log
+                    .iter()
+                    .filter(|r| matches!(r.request.action, Action::Plan { .. }))
+                    .count();
+                require(plans < MAX_PLANS, "team plan limit reached")?;
                 let work = self.task(task)?;
                 work.owned(actor, *epoch)?;
                 require(work.status == Status::Claimed, "plan already submitted")?;

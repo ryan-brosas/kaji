@@ -87,13 +87,41 @@ fn verification_slots_survive_replay_and_release_until_the_fix_settles() {
     let request = approve(5, "a", 4);
     assert_eq!(send(&request), send(&request));
     denied(&approve(6, "b", 5));
+    // Exhaust direct messages while one slot is reserved. Each send
+    // reopens the same durable board, including the old 128-entry boundary.
+    let message = |rev| {
+        req(
+            "ada",
+            rev,
+            json!({"type":"message","to":"bob","text":"progress"}),
+        )
+    };
+    let mut rev = 6;
+    for _ in 0..128 {
+        let request = serde_json::from_value(message(rev)).unwrap();
+        rev = fix::team::send(&dir, request).unwrap().revision;
+    }
+    denied(&message(rev));
+    assert_eq!(send(&message(6))["revision"], 7);
+    send(&req("bob", rev, json!({"type":"processed","message":7})));
+    send(&req(
+        "bob",
+        rev + 1,
+        json!({"type":"reply","message":7,"text":"seen"}),
+    ));
     send(&req(
         "lee",
-        6,
+        rev + 2,
         json!({"type":"release","task":"a","epoch":1}),
     ));
-    denied(&approve(7, "b", 5));
-    let settle = |digest: &str| req("lee", 7, json!({"type":"settle","plan":4,"digest":digest}));
+    denied(&approve(rev + 3, "b", 5));
+    let settle = |digest: &str| {
+        req(
+            "lee",
+            rev + 3,
+            json!({"type":"settle","plan":4,"digest":digest}),
+        )
+    };
     let view = Review::show(left).unwrap();
     view.request_stop(left).unwrap();
     denied(&settle(&view.digest));
@@ -102,7 +130,7 @@ fn verification_slots_survive_replay_and_release_until_the_fix_settles() {
     let receipt = send(&release);
     assert_eq!(receipt["settled"]["session"], first["session"]);
     assert_eq!(send(&release), receipt);
-    send(&approve(8, "b", 5));
+    send(&approve(rev + 4, "b", 5));
     let state = ok(&dir, "show", None);
     assert_eq!(state["verifications"]["remaining"], 0);
     assert_eq!(state["verifications"]["active"], json!([5]));

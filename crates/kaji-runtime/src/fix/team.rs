@@ -19,7 +19,15 @@ use std::{
 
 const PROFILE: &str = "kaji/team/1";
 pub const MAX_REQUEST: usize = 16 * 1024;
-const MAX_LOG: usize = 128;
+const MAX_MESSAGES: usize = 128;
+const MAX_ATTEMPTS: usize = 32;
+// A legacy 128-entry log could hold at most 64 plans. Each required
+// a claim or rejection before it. Preserve every such board on replay.
+const MAX_PLANS: usize = 64;
+// Each message allows one processing receipt and one reply. Each claim
+// can end once. Each plan can be approved, settled, sent for review,
+// reviewed and rejected at most once. Reserve room for all of them.
+const MAX_LOG: usize = 3 * MAX_MESSAGES + 2 * MAX_ATTEMPTS + 6 * MAX_PLANS;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
