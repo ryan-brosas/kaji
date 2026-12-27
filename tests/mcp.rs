@@ -44,8 +44,11 @@ struct Client {
 
 impl Client {
     fn open(root: &Path, file: &str) -> Self {
-        let mut child = command(root)
-            .args(["--file", file])
+        Self::start(command(root).args(["--file", file]))
+    }
+
+    fn start(cmd: &mut Command) -> Self {
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -274,4 +277,185 @@ fn bounds_frame_response_and_per_connection_calls() {
     }
     assert_eq!(client.call()["error"], "budget_exhausted");
     client.close();
+}
+
+fn profile(root: &Path, manifest: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
+    cmd.env_clear()
+        .current_dir(root)
+        .args(["mcp", "profile"])
+        .arg(manifest)
+        .args(["--file", "one"]);
+    cmd
+}
+
+fn publish(path: &Path, generation: u64, tools: Value) {
+    use std::os::unix::fs::PermissionsExt;
+    let next = path.with_extension("next");
+    fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        &next,
+        json!({"generation":generation,"tools":tools}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&next, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(next, path).unwrap();
+}
+
+fn entry() -> Value {
+    json!({"name":"check","description":"Look for a test","prompt":"Find the test","source":SOURCE})
+}
+
+#[test]
+fn replacement_publishes_prompts_and_tools_as_one_generation() {
+    let work = fixture();
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join("profile.json");
+    publish(&path, 1, json!([entry()]));
+    let mut c = Client::start(&mut profile(work.path(), &path));
+    assert_eq!(
+        c.request("prompts/list", json!({}))["error"]["code"],
+        -32002
+    );
+    c.ready();
+    assert_eq!(
+        c.request("tools/list", json!({}))["result"]["tools"][0]["name"],
+        "check_v1"
+    );
+    assert_eq!(
+        c.request("prompts/list", json!({}))["result"]["prompts"][0]["name"],
+        "check_v1"
+    );
+    let first = json!({"name":"check_v1"});
+    assert_eq!(
+        c.request("prompts/get", first.clone())["result"]["messages"][0]["content"]["text"],
+        "Find the test"
+    );
+    assert!(
+        c.request("tools/call", first.clone())["result"]
+            .to_string()
+            .contains("target first")
+    );
+    publish(&path, 2, json!([]));
+    assert_eq!(
+        c.request("tools/list", json!({}))["result"]["tools"],
+        json!([])
+    );
+    assert_eq!(
+        c.request("prompts/list", json!({}))["result"]["prompts"],
+        json!([])
+    );
+    let mut next = entry();
+    next["prompt"] = json!("Read only the approved file");
+    publish(&path, 3, json!([next]));
+    for method in ["tools/call", "prompts/get"] {
+        assert_eq!(c.request(method, first.clone())["error"]["code"], -32602);
+        assert_eq!(
+            c.request(
+                method,
+                json!({"name":"check_v3","arguments":{"file":"two"}})
+            )["error"]["code"],
+            -32602
+        );
+    }
+    let last = json!({"name":"check_v3","arguments":{}});
+    assert_eq!(
+        c.request("prompts/get", last.clone())["result"]["messages"][0]["content"]["text"],
+        "Read only the approved file"
+    );
+    assert_eq!(c.request("tools/call", last)["result"]["isError"], false);
+    c.close();
+}
+
+#[test]
+fn rollback_deletion_malformed_publication_and_file_drift_revoke_the_pair() {
+    let work = fixture();
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join("profile.json");
+    for case in 0..5 {
+        publish(&path, 2, json!([entry()]));
+        let mut c = Client::start(&mut profile(work.path(), &path));
+        c.ready();
+        match case {
+            0 => publish(&path, 1, json!([entry()])),
+            1 => publish(&path, 2, json!([entry()])),
+            2 => fs::remove_file(&path).unwrap(),
+            3 => publish(&path, 3, json!([entry(),{"name":"bad"}])),
+            _ => fs::write(work.path().join("one"), "drift").unwrap(),
+        }
+        assert_eq!(
+            c.request("prompts/list", json!({}))["result"]["prompts"],
+            json!([])
+        );
+        fs::write(work.path().join("one"), "target first").unwrap();
+        publish(&path, 4, json!([entry()]));
+        assert_eq!(
+            c.request("tools/list", json!({}))["result"]["tools"],
+            json!([])
+        );
+        assert_eq!(
+            c.request("tools/call", json!({"name":"check_v4"}))["result"]["structuredContent"]["error"],
+            "scope_revoked"
+        );
+        c.close();
+    }
+}
+
+#[test]
+fn registration_requires_private_valid_manifests_and_never_resets_the_budget() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = fixture();
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join("profile.json");
+    let mut bad = entry();
+    bad["source"] = json!("{ broken }");
+    let mut extra = entry();
+    extra["files"] = json!(["two"]);
+    for tools in [json!([entry(), entry()]), json!([bad]), json!([extra])] {
+        publish(&path, 1, tools);
+        assert!(
+            !profile(work.path(), &path)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let internal = work.path().join("catalog.json");
+    publish(&internal, 1, json!([entry()]));
+    assert!(
+        !profile(work.path(), &internal)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    publish(&path, 1, json!([entry()]));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        !profile(work.path(), &path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    publish(&path, 1, json!([entry()]));
+    let mut c = Client::start(&mut profile(work.path(), &path));
+    c.ready();
+    for _ in 0..16 {
+        assert_eq!(
+            c.request("tools/call", json!({"name":"unknown"}))["error"]["code"],
+            -32602
+        );
+    }
+    publish(&path, 2, json!([entry()]));
+    assert_eq!(
+        c.request("prompts/list", json!({}))["result"]["prompts"],
+        json!([])
+    );
+    assert_eq!(
+        c.request("tools/call", json!({"name":"check_v2"}))["result"]["structuredContent"]["error"],
+        "budget_exhausted"
+    );
+    c.close();
 }
