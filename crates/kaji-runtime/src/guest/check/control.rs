@@ -1,8 +1,8 @@
 use super::*;
 use ir::Literal;
 
-impl Builder {
-    fn patch(&mut self, pc: usize) {
+impl Builder<'_> {
+    pub(super) fn patch(&mut self, pc: usize) {
         let target = self.code.len();
         match &mut self.code[pc] {
             Op::Jump(t) | Op::Unless(_, t) | Op::Next(_, _, t) | Op::Test(_, _, _, t) => {
@@ -14,7 +14,7 @@ impl Builder {
 
     // The merge register is an explicit edge argument. A diverging arm
     // never initializes it and contributes no incoming edge.
-    fn merge(&mut self, dst: Reg, value: Reg, ends: &mut Vec<usize>) -> Result<()> {
+    pub(super) fn merge(&mut self, dst: Reg, value: Reg, ends: &mut Vec<usize>) -> Result<()> {
         if self.ty(value) != &Ty::Never {
             self.types[dst] = self
                 .ty(dst)
@@ -269,7 +269,7 @@ impl Builder {
 
     pub(super) fn dispatch(&mut self, m: &syn::ExprMatch) -> Result<Reg> {
         let src = self.expr(&m.expr)?;
-        let mut left = cases(self.ty(src));
+        let mut left = cases(&self.items, self.ty(src));
         let mut literals = Vec::new();
         let dst = self.reg(Ty::Never);
         let mut ends = Vec::new();
@@ -283,6 +283,7 @@ impl Builder {
             self.cost = base;
             let saved = self.names.clone();
             let mut tags = Vec::new();
+            let mut payloads = Vec::new();
             let mut ty = self.ty(src).clone();
             let mut pat = &arm.pat;
             while let Pat::TupleStruct(p) = pat {
@@ -294,8 +295,10 @@ impl Builder {
                     (Some("Ok"), Ty::Result(t)) => (Tag::Ok, *t),
                     (Some("Err"), Ty::Result(_)) => (Tag::Err, Ty::Error),
                     (Some("Some"), Ty::Option(t)) => (Tag::Some, *t),
+                    (_, named @ Ty::Named(..)) => self.variant_pattern(&p.path, &named, false)?,
                     _ => return Err(self.err("T002")),
                 };
+                payloads.push(next.clone());
                 tags.push(tag);
                 ty = next;
                 pat = &p.elems[0];
@@ -306,6 +309,13 @@ impl Builder {
                     return Err(self.err("T002"));
                 }
                 tags.push(Tag::None);
+            }
+            let unit_variant = matches!(pat, Pat::Path(_));
+            if let Pat::Path(p) = pat {
+                if p.qself.is_some() {
+                    return Err(self.err("S001"));
+                }
+                tags.push(self.variant_pattern(&p.path, &ty, true)?.0);
             }
             let literal = if let Pat::Lit(l) = pat {
                 Some(match (&l.lit, &ty) {
@@ -352,22 +362,14 @@ impl Builder {
             };
             base = self.cost;
             let mut value = src;
-            for tag in tags {
-                if tag == Tag::None {
-                    break;
-                }
-                let payload = match (tag, self.ty(value)) {
-                    (Tag::Some, Ty::Option(t)) | (Tag::Ok, Ty::Result(t)) => *t.clone(),
-                    (Tag::Err, Ty::Result(_)) => Ty::Error,
-                    _ => return Err(self.err("T002")),
-                };
+            for (tag, payload) in tags.into_iter().zip(payloads) {
                 let next = self.reg(payload);
                 // The whole tag path has already been proven, either by
                 // Test or by exhaustiveness of the remaining alternatives.
                 self.emit(Op::Unwrap(next, value, tag, self.code.len()));
                 value = next;
             }
-            if none || is_literal {
+            if none || unit_variant || is_literal {
                 self.emit(Op::Drop(value));
             } else {
                 self.bind(pat, value)?;
@@ -391,16 +393,31 @@ impl Builder {
     }
 }
 
-fn cases(ty: &Ty) -> Vec<(Vec<Tag>, Option<bool>)> {
+fn cases(items: &items::Items<'_>, ty: &Ty) -> Vec<(Vec<Tag>, Option<bool>)> {
     let (prefix, last, inner) = match ty {
         Ty::Option(t) => (Tag::Some, Tag::None, t),
         Ty::Result(t) => (Tag::Ok, Tag::Err, t),
+        Ty::Named(name, fields) => {
+            if let Some(tags) = items.variants(name) {
+                return tags
+                    .zip(fields)
+                    .flat_map(|(tag, field)| {
+                        let mut paths = cases(items, field);
+                        for (path, _) in &mut paths {
+                            path.insert(0, tag.clone());
+                        }
+                        paths
+                    })
+                    .collect();
+            }
+            return vec![(vec![], None)];
+        }
         Ty::Bool => return vec![(vec![], Some(false)), (vec![], Some(true))],
         _ => return vec![(vec![], None)],
     };
-    let mut paths = cases(inner);
+    let mut paths = cases(items, inner);
     for (path, _) in &mut paths {
-        path.insert(0, prefix);
+        path.insert(0, prefix.clone());
     }
     paths.push((vec![last], None));
     paths

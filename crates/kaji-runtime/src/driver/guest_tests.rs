@@ -34,6 +34,28 @@ const COLLECTIONS: &str = r#"{
     Ok(pages)
 }"#;
 
+const NAMED: &str = r#"{
+    struct Settings { lines: u64 }
+    enum Decision { Read(Hit), Skip }
+    fn choose(hit: Option<Hit>) -> Decision {
+        match hit {
+            Some(h) => Decision::Read(h),
+            None => Decision::Skip,
+        }
+    }
+    let mut pages = kaji.collector(2)?;
+    for file in kaji.find("**/*.rs").await?.into_iter().rev().take(2) {
+        let settings = Settings { lines: 3 };
+        let decision = choose(kaji.lookup_in(file, "fn replay(").await?);
+        let count = settings.lines;
+        match decision {
+            Decision::Read(hit) => pages.push(kaji.read(hit, count).await?)?,
+            Decision::Skip => continue,
+        }
+    }
+    Ok(pages)
+}"#;
+
 type Lane = (usize, Result<Page, Fault>, usize, Ledger);
 
 // Only the isolated crash child forces settlement order. Both workers still
@@ -387,12 +409,11 @@ fn child(root: &Path, mixed: bool, first: u32) -> std::process::Command {
 async fn guest_restart_matrix() {
     if let Some(root) = env::var_os("KAJI_MATRIX_ROOT") {
         let mixed = env::var("KAJI_GUEST_MIXED").unwrap() == "true";
-        let source = if env::var_os("KAJI_GUEST_COLLECTIONS").is_some() {
-            COLLECTIONS
-        } else if mixed {
-            MIXED
-        } else {
-            DEPENDENT
+        let source = match env::var("KAJI_GUEST_PROGRAM").as_deref() {
+            Ok("collections") => COLLECTIONS,
+            Ok("named") => NAMED,
+            _ if mixed => MIXED,
+            _ => DEPENDENT,
         };
         let session = open(Path::new(&root), mixed, Some(source)).await;
         if let Ok(cut) = env::var("KAJI_GUEST_RESUME") {
@@ -494,9 +515,20 @@ async fn changed_source_blocks_dependent_read_on_resume() {
 
 #[tokio::test]
 async fn invalid_collection_bound_rejects_the_whole_block_before_find() {
-    let dir = fixture();
     let source = COLLECTIONS.replace("take(2)", "take(33)");
-    let session = open(dir.path(), true, Some(&source)).await;
+    rejected_before_find(&source, "T008", "33").await;
+}
+
+#[tokio::test]
+async fn recursive_helper_is_rejected_before_find() {
+    let source = r#"{ fn recurse(v:u64)->u64 {recurse(v)}
+        let files=kaji.find("**/*.rs").await?; Ok(recurse(1)) }"#;
+    rejected_before_find(source, "N003", "recurse(v)").await;
+}
+
+async fn rejected_before_find(source: &str, code: &str, span: &str) {
+    let dir = fixture();
+    let session = open(dir.path(), true, Some(source)).await;
     let client = &session.client;
     client.submit(CommandId(1), ask(true)).await.unwrap();
     assert_eq!(
@@ -508,7 +540,7 @@ async fn invalid_collection_bound_rejects_the_whole_block_before_find() {
     let snapshot = client.snapshot().await.unwrap();
     assert!(snapshot.recent.iter().any(|event| matches!(
         &event.change,
-        Change::GuestRejected(error) if error.code == "T008" && &source[error.start..error.end] == "33"
+        Change::GuestRejected(error) if error.code == code && &source[error.start..error.end] == span
     )));
     assert_eq!(history(&snapshot), (vec![], vec![]));
     assert_eq!(operations(client), 0);
@@ -518,15 +550,24 @@ async fn invalid_collection_bound_rejects_the_whole_block_before_find() {
 
 #[tokio::test]
 async fn collection_loop_resumes_after_a_miss_without_repeating_its_search() {
+    resume_after_miss("collections", COLLECTIONS).await;
+}
+
+#[tokio::test]
+async fn named_record_survives_a_process_exit_during_lookup() {
+    resume_after_miss("named", NAMED).await;
+}
+
+async fn resume_after_miss(program: &str, source: &str) {
     let dir = fixture();
     let root = dir.path();
     let status = child(root, true, 0)
-        .env("KAJI_GUEST_COLLECTIONS", "1")
+        .env("KAJI_GUEST_PROGRAM", program)
         .env("KAJI_TEST_CUT", "after-7")
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(71));
-    let session = open(root, true, Some(COLLECTIONS)).await;
+    let session = open(root, true, Some(source)).await;
     let client = &session.client;
     let held = client.snapshot().await.unwrap();
     let Status::Held(turn) = held.status else {

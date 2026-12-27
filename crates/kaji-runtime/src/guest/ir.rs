@@ -1,4 +1,4 @@
-//! Register instructions for the release A profile. Destinations come first.
+//! Register instructions shared by the versioned guest profiles. Destinations come first.
 //! Conditional targets are absolute and name the unsuccessful edge.
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -6,12 +6,33 @@ use std::ops::Range;
 pub(crate) type Reg = usize;
 pub(crate) const FIND_LIMIT: usize = 8;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum Tag {
     Ok,
     Err,
     Some,
     None,
+    Variant(String),
+    UnitVariant(String),
+}
+
+impl Tag {
+    pub(super) fn unit(&self) -> bool {
+        matches!(self, Self::None | Self::UnitVariant(_))
+    }
+
+    fn valid(&self, profile: Profile) -> bool {
+        match self {
+            Self::Variant(name) | Self::UnitVariant(name) => {
+                profile == Profile::NamedV1 && valid_label(name)
+            }
+            _ => true,
+        }
+    }
+}
+
+pub(super) fn valid_label(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,6 +70,8 @@ pub(crate) enum Op {
     Drop(Reg),
     Array(Reg, Vec<Reg>),
     Pair(Reg, Reg, Reg),
+    Record(Reg, Vec<(String, Reg)>),
+    Unpack(Reg, Vec<Reg>),
     Split(Reg, Reg, Reg),
     Equal(Reg, Reg, Reg, bool),
     Jump(usize),
@@ -82,6 +105,7 @@ pub(super) enum Profile {
     #[default]
     ReleaseA,
     CollectionsV1,
+    NamedV1,
 }
 
 impl Profile {
@@ -131,6 +155,7 @@ impl Image {
         let mut hash = blake3::Hasher::new_derive_key(match self.profile {
             Profile::ReleaseA => "kaji-rust/1 release-A compiler 1 image 1",
             Profile::CollectionsV1 => "kaji-rust/1 collections-v1 compiler 2 image 2",
+            Profile::NamedV1 => "kaji-rust/1 named-v1 compiler 3 image 3",
         });
         serde_json::to_writer(
             &mut hash,
@@ -188,12 +213,28 @@ impl Op {
             Array(d, ref regs) => {
                 d < n && (1..=32).contains(&regs.len()) && regs.iter().all(|&r| r < n)
             }
+            Record(d, ref fields) => {
+                profile == Profile::NamedV1
+                    && d < n
+                    && (1..=16).contains(&fields.len())
+                    && fields.iter().enumerate().all(|(i, (name, r))| {
+                        *r < n
+                            && valid_label(name)
+                            && fields[..i].iter().all(|(previous, _)| previous != name)
+                    })
+            }
+            Unpack(r, ref fields) => {
+                profile == Profile::NamedV1
+                    && r < n
+                    && (1..=16).contains(&fields.len())
+                    && fields.iter().all(|d| *d < n)
+            }
             Pair(d, a, b) | Split(d, a, b) | Equal(d, a, b, _) => d < n && a < n && b < n,
             Jump(t) => forward(t) || (t < pc && matches!(code[t], Next(..))),
             Unless(r, t) => r < n && forward(t),
             Next(d, r, t) => d < n && r < n && forward(t),
             Transform(d, r, transform) => {
-                profile == Profile::CollectionsV1
+                profile != Profile::ReleaseA
                     && d < n
                     && r < n
                     && match transform {
@@ -203,20 +244,23 @@ impl Op {
                         }
                     }
             }
-            Wrap(d, tag, r) => {
-                d < n && (tag == Tag::None) == r.is_none() && r.is_none_or(|r| r < n)
+            Wrap(d, ref tag, r) => {
+                d < n && tag.valid(profile) && tag.unit() == r.is_none() && r.is_none_or(|r| r < n)
             }
             Test(r, ref tags, ref literal, t) => {
                 r < n
                     && forward(t)
                     && tags.len() <= 32
+                    && tags.iter().all(|tag| tag.valid(profile))
                     && match literal {
                         Some(Literal::Int(v)) => (1..=65535).contains(v),
                         Some(Literal::Text(v)) => v.len() <= 8192,
                         _ => true,
                     }
             }
-            Unwrap(d, r, tag, t) => d < n && r < n && tag != Tag::None && t == pc,
+            Unwrap(d, r, ref tag, t) => {
+                d < n && r < n && tag.valid(profile) && !tag.unit() && t == pc
+            }
             Call(d, ref requests) => {
                 d < n
                     && (1..=2).contains(&requests.len())
@@ -306,6 +350,32 @@ mod tests {
             *op = invalid;
             bad.digest = bad.checksum().unwrap();
             assert!(!bad.verify());
+        }
+    }
+
+    #[test]
+    fn named_instructions_require_the_named_profile_and_well_formed_fields() {
+        use crate::guest::check::compile;
+        for source in [
+            "{ struct R { a:u64,b:u64 } Ok(R{b:1,a:2}) }",
+            "{ enum E { A, B(bool) } Ok(E::B(true)) }",
+        ] {
+            let image = compile(source).unwrap();
+            assert_eq!(image.profile, Profile::NamedV1);
+            let mut changed = image.clone();
+            changed.profile = Profile::CollectionsV1;
+            changed.digest = changed.checksum().unwrap();
+            assert!(!changed.verify());
+            let mut malformed = image;
+            for op in &mut malformed.code {
+                match op {
+                    Op::Record(_, fields) => fields[0].0 = fields[1].0.clone(),
+                    Op::Wrap(_, Tag::Variant(name), _) => name.clear(),
+                    _ => (),
+                }
+            }
+            malformed.digest = malformed.checksum().unwrap();
+            assert!(!malformed.verify());
         }
     }
 

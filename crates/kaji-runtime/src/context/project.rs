@@ -167,11 +167,15 @@ Each handle is consumed once. grep needs one unique literal hit. lookup returns 
 Use find(glob) for up to 8 files, then grep_in(file, query) or lookup_in(file, query).
 Read 1–8 lines per hit or file. Return pages for citations.
 CollectionsV1 supports if let and let-else on Option. Loop over lists or collectors with for x in xs.into_iter().skip(1).take(2).rev() using literal counts 1–32. Handle each join result.
+NamedV1 supports named-field structs, unit or single-value enum variants and pure typed fn helpers before statements. No recursion or tool calls inside helpers.
 Limits are 128 UTF-8 bytes per query, 32 child calls per turn, one collector of 1–32 items, 8192 source bytes, 1024 tokens and nesting depth 32.
 
 {
+    struct Snippet { hit: Hit, lines: u64 }
+    fn plan(hit: Hit) -> Snippet { Snippet { hit, lines: 3 } }
     let Some(hit) = kaji.lookup("fn load(").await? else { return Err("missing"); };
-    Ok(kaji.read(hit, 3).await?)
+    let Snippet { hit, lines } = plan(hit);
+    Ok(kaji.read(hit, lines).await?)
 }
 
 {

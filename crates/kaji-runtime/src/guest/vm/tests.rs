@@ -428,3 +428,92 @@ fn full_capacity_reverse_keeps_order_and_fuel_across_checkpoints() {
     assert!(yields > 0);
     assert_eq!(vm.fuel, 0);
 }
+
+#[test]
+fn named_helpers_preserve_values_and_return_to_the_caller() {
+    let source = r#"{
+        struct Tagged<T> { revision: u64, value: T }
+        enum Decision<T> { Keep(T), Skip }
+        fn choose(n: u64) -> Decision<Tagged<u64>> {
+            if n == 2 { return Decision::Skip; }
+            Decision::Keep(tag(n))
+        }
+        fn tag<T>(value: T) -> Tagged<T> { Tagged { value, revision: 7 } }
+        let mut out = kaji.collector(2)?;
+        for n in [1,2,3].into_iter().rev().take(2) {
+            match choose(n) {
+                Decision::Keep(row) => out.push(row)?,
+                Decision::Skip => continue,
+            }
+        }
+        Ok((out, tag(true).value))
+    }"#;
+    let image = compile(source).unwrap();
+    assert!(image.verify());
+    let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+    loop {
+        match vm.run(&image).unwrap() {
+            Step::Yield => vm = restore(&vm, &image),
+            Step::Complete(result) => {
+                assert_eq!(result.unwrap(), json!([[{"revision":7, "value":3}], true]));
+                break;
+            }
+            Step::Waiting(_) => panic!("unexpected tool dispatch"),
+        }
+    }
+}
+
+#[test]
+fn helper_question_mark_only_exits_its_own_call() {
+    let source = r#"{
+        fn echo(x:Result<u64,ToolError>)->Result<u64,ToolError> { Ok(x?) }
+        let a = match echo(Err("local")) { Ok(x) => x, Err(_) => 7 };
+        Ok((a, echo(Ok(3))?))
+    }"#;
+    let image = compile(source).unwrap();
+    let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+    loop {
+        match vm.run(&image).unwrap() {
+            Step::Yield => vm = restore(&vm, &image),
+            step => {
+                assert_eq!(step, Step::Complete(Ok(json!([7, 3]))));
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn helper_arguments_and_fields_run_once_in_written_order_across_checkpoints() {
+    let source = r#"{
+        struct Pair { left: Hit, right: Hit }
+        fn swap(pair: Pair) -> Pair {
+            let Pair {left, right} = pair;
+            Pair {left: right, right: left}
+        }
+        Ok(swap(Pair {right: kaji.grep("first").await?, left: kaji.grep("second").await?}))
+    }"#;
+    let image = compile(source).unwrap();
+    assert_eq!(image.cost.children, 2);
+    let mut vm = Vm::new(&image, "fixture", 2).unwrap();
+    for (ordinal, query) in [(0, "first"), (1, "second")] {
+        let requests = waiting(&mut vm, &image);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].ordinal, ordinal);
+        assert_eq!(requests[0].arguments, json!({"query":query}).to_string());
+        vm = restore(&vm, &image);
+        vm.settle(ordinal, Ok(page(query, None))).unwrap();
+    }
+    loop {
+        match vm.run(&image).unwrap() {
+            Step::Yield => vm = restore(&vm, &image),
+            Step::Complete(Ok(output)) => {
+                assert_eq!(output["left"]["handle"], "first");
+                assert_eq!(output["right"]["handle"], "second");
+                assert_eq!(vm.charged(), 2);
+                break;
+            }
+            step => panic!("{step:?}"),
+        }
+    }
+}

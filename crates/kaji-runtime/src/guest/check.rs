@@ -9,6 +9,8 @@ use std::{
 use syn::{Block, Expr, Lit, Pat, Stmt, spanned::Spanned, visit::Visit};
 
 mod control;
+mod functions;
+mod items;
 mod sdk;
 #[cfg(test)]
 mod tests;
@@ -36,6 +38,10 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         "N002" => (
             "distinct bindings",
             "Use a different name for each part of the pattern.",
+        ),
+        "N003" => (
+            "acyclic declarations",
+            "Remove recursive types and recursive helper calls.",
         ),
         "A001" => ("awaited request", "Use .await before applying ?."),
         "T001" => (
@@ -71,6 +77,7 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
 fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> {
     let mut stream = tokens.into_iter().peekable();
     let mut run = 0;
+    let mut angles = 0usize;
     while let Some(token) = stream.next() {
         let span = token.span();
         // Also limit a delimiter-free chain (e.g. repeated return or ?)
@@ -80,16 +87,32 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
         } else {
             run += 1;
         }
-        if run > 64 || depth > 32 || *left == 0 {
+        // Commas reset the token run, but nested generic arguments can
+        // still recurse into the parser without entering a token group.
+        if let TokenTree::Punct(p) = &token {
+            match p.as_char() {
+                '<' => angles += 1,
+                '>' => angles = angles.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if run > 64 || depth + angles > 32 || *left == 0 {
             return Err(error("L001", span.byte_range()));
         }
         *left -= 1;
         match token {
-            TokenTree::Group(g) => preflight(g.stream(), depth + 1, left)?,
-            // Exclude recursive prefix operators and generic syntax before
-            // invoking the more permissive Rust parser.
+            TokenTree::Group(g) => preflight(g.stream(), depth + angles + 1, left)?,
+            // Permit the return arrow, never a recursive unary minus.
             TokenTree::Punct(p)
-                if !matches!(p.as_char(), '.' | ',' | ';' | '?' | '=' | '>' | '!') =>
+                if p.as_char() == '-'
+                    && p.spacing() == proc_macro2::Spacing::Joint
+                    && matches!(stream.peek(), Some(TokenTree::Punct(next)) if next.as_char() == '>') =>
+                {}
+            TokenTree::Punct(p)
+                if !matches!(
+                    p.as_char(),
+                    '.' | ',' | ';' | '?' | '=' | '>' | '!' | ':' | '<'
+                ) =>
             {
                 return Err(error("S001", span.byte_range()));
             }
@@ -133,6 +156,8 @@ impl<'ast> Visit<'ast> for Shape {
 enum Ty {
     Never,
     Unknown,
+    Param,
+    Named(String, Vec<Ty>),
     Unit,
     Bool,
     Int(u64),
@@ -161,6 +186,13 @@ impl Ty {
                 find: *a && *c,
                 grep: *b && *d,
             },
+            (Named(name, a), Named(other, b)) if name == other && a.len() == b.len() => Named(
+                name.clone(),
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| x.unify(y))
+                    .collect::<std::option::Option<_>>()?,
+            ),
             (List(a, n), List(b, m)) => List(a.unify(b)?.into(), *n.max(m)),
             (Pair(a, b), Pair(c, d)) => Pair(a.unify(c)?.into(), b.unify(d)?.into()),
             (Option(a), Option(b)) => Option(a.unify(b)?.into()),
@@ -178,6 +210,7 @@ impl Ty {
         *left -= 1;
         match self {
             Self::Option(t) | Self::List(t, _) | Self::Result(t) => t.bounded(depth + 1, left),
+            Self::Named(_, fields) => fields.iter().all(|t| t.bounded(depth + 1, left)),
             Self::Pair(a, b) => a.bounded(depth + 1, left) && b.bounded(depth + 1, left),
             _ => true,
         }
@@ -188,6 +221,7 @@ impl Ty {
         match self {
             Self::Result(_) | Self::Collector => true,
             Self::Option(t) | Self::List(t, _) => t.may_hide_result(),
+            Self::Named(_, fields) => fields.iter().any(Self::may_hide_result),
             Self::Pair(a, b) => a.may_hide_result() || b.may_hide_result(),
             _ => false,
         }
@@ -197,6 +231,7 @@ impl Ty {
         match self {
             Self::Unknown | Self::Never => false,
             Self::Option(t) | Self::List(t, _) | Self::Result(t) => t.concrete(),
+            Self::Named(_, fields) => fields.iter().all(Self::concrete),
             Self::Pair(a, b) => a.concrete() && b.concrete(),
             _ => true,
         }
@@ -216,13 +251,18 @@ struct Loop {
 }
 
 #[derive(Default)]
-struct Builder {
+struct Builder<'a> {
+    items: items::Items<'a>,
+    calls: Vec<functions::Call>,
+    expansions: usize,
+    expr_depth: usize,
     profile: ir::Profile,
     code: Vec<Op>,
     origins: Vec<Range<usize>>,
     origin: Range<usize>,
     types: Vec<Ty>,
     names: HashMap<String, Binding>,
+    parts: HashMap<Reg, Vec<(String, Reg)>>,
     loops: Vec<Loop>,
     cost: Cost,
     collector: Option<(usize, Ty)>,
@@ -236,17 +276,29 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
         .parse::<TokenStream>()
         .map_err(|e| error("P001", e.span().byte_range()))?;
     preflight(tokens.clone(), 1, &mut 1024)?;
-    let block = syn::parse2::<Block>(tokens).map_err(|e| error("P001", e.span().byte_range()))?;
+    let mut block =
+        syn::parse2::<Block>(tokens).map_err(|e| error("P001", e.span().byte_range()))?;
     let mut shape = Shape::default();
     shape.visit_block(&block);
     if let Some(e) = shape.problem {
         return Err(e);
     }
+    let count = block
+        .stmts
+        .iter()
+        .take_while(|s| matches!(s, Stmt::Item(_)))
+        .count();
+    let declarations: Vec<_> = block.stmts.drain(..count).collect();
     let mut b = Builder {
+        items: items::Items::parse(&declarations)?,
         origin: block.span().byte_range(),
         ..Builder::default()
     };
+    b.check_helpers()?;
     let result = b.block(&block)?;
+    if count > 0 {
+        b.profile = ir::Profile::NamedV1;
+    }
     let Ty::Result(output) = b.ty(result) else {
         return Err(b.err("T003"));
     };
@@ -265,17 +317,7 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
         }
     }
     b.emit(Op::Return(result));
-    if b.code.len() > 4096 || b.types.len() > 1024 || b.cost.children > 32 || b.cost.fuel > 100_000
-    {
-        return Err(b.err("T008"));
-    }
-    let must_handle = b
-        .types
-        .iter()
-        .map(|t| matches!(t, Ty::Result(_)))
-        .collect::<Vec<_>>();
-    ir::ownership(&b.code, &must_handle)
-        .map_err(|(pc, code)| error(code, b.origins[pc].clone()))?;
+    let must_handle = b.verify_moves()?;
     Image::seal(source, b.profile, must_handle, b.code, b.origins, b.cost)
         .ok_or_else(|| error("V001", 0..source.len()))
 }
@@ -309,7 +351,24 @@ fn simple(expr: &Expr) -> Option<String> {
     None
 }
 
-impl Builder {
+impl Builder<'_> {
+    fn verify_moves(&self) -> Result<Vec<bool>> {
+        if self.code.len() > 4096
+            || self.types.len() > 1024
+            || self.cost.children > 32
+            || self.cost.fuel > 100_000
+        {
+            return Err(self.err("T008"));
+        }
+        let must_handle = self
+            .types
+            .iter()
+            .map(|t| matches!(t, Ty::Result(_)))
+            .collect::<Vec<_>>();
+        ir::ownership(&self.code, &must_handle)
+            .map_err(|(pc, code)| error(code, self.origins[pc].clone()))?;
+        Ok(must_handle)
+    }
     fn err(&self, code: &'static str) -> Diagnostic {
         error(code, self.origin.clone())
     }
@@ -394,11 +453,13 @@ impl Builder {
                 if !names.insert(name.clone()) {
                     return Err(error("N002", p.ident.span().byte_range()));
                 }
+                self.bind_fields(r)?;
                 self.names.insert(name, Binding { reg: r, mutable });
             }
             Pat::Wild(_) if !matches!(self.ty(r), Ty::Result(_)) => {
                 self.emit(Op::Drop(r));
             }
+            Pat::Struct(p) => self.bind_record(p, r, names)?,
             Pat::Tuple(p) if p.elems.len() == 2 => {
                 let Ty::Pair(a, b) = self.ty(r).clone() else {
                     return Err(self.err("T002"));
@@ -414,6 +475,10 @@ impl Builder {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Reg> {
+        if self.expr_depth >= 32 || self.types.len() >= 1024 || self.code.len() >= 4096 {
+            return Err(error("T008", expr.span().byte_range()));
+        }
+        self.expr_depth += 1;
         let saved = std::mem::replace(&mut self.origin, expr.span().byte_range());
         let result = self.lower(expr).and_then(|r| {
             if self.ty(r).bounded(0, &mut 256) {
@@ -422,9 +487,22 @@ impl Builder {
                 Err(self.err("T008"))
             }
         });
+        self.expr_depth -= 1;
         self.origin = saved;
         result
     }
+    fn read_local(&mut self, src: Reg) -> Reg {
+        let dst = self.reg(self.ty(src).clone());
+        self.emit(if let Some(fields) = self.parts.get(&src) {
+            Op::Record(dst, fields.clone())
+        } else if matches!(self.ty(src), Ty::Bool | Ty::Int(_)) {
+            Op::Copy(dst, src)
+        } else {
+            Op::Move(dst, src)
+        });
+        dst
+    }
+
     fn lower(&mut self, expr: &Expr) -> Result<Reg> {
         match expr {
             Expr::Paren(p) => self.expr(&p.expr),
@@ -456,6 +534,11 @@ impl Builder {
                 }
                 _ => Err(self.err("S001")),
             },
+            Expr::Struct(s) => self.record(s),
+            Expr::Field(f) => self.field(f),
+            Expr::Path(p) if p.qself.is_none() && p.path.segments.len() == 2 => {
+                self.variant(&p.path, None)
+            }
             Expr::Path(_) => {
                 let name = simple(expr).ok_or_else(|| self.err("S001"))?;
                 if name == "None" {
@@ -464,13 +547,7 @@ impl Builder {
                     return Ok(r);
                 }
                 let src = self.names.get(&name).ok_or_else(|| self.err("N001"))?.reg;
-                let dst = self.reg(self.ty(src).clone());
-                self.emit(if matches!(self.ty(src), Ty::Bool | Ty::Int(_)) {
-                    Op::Copy(dst, src)
-                } else {
-                    Op::Move(dst, src)
-                });
-                Ok(dst)
+                Ok(self.read_local(src))
             }
             Expr::Tuple(t) if t.elems.is_empty() => Ok(self.unit()),
             Expr::Tuple(t) if t.elems.len() == 2 => {
@@ -494,6 +571,9 @@ impl Builder {
                 let r = self.reg(Ty::List(item.into(), regs.len()));
                 self.emit(Op::Array(r, regs));
                 Ok(r)
+            }
+            Expr::Call(c) if !matches!(simple(&c.func).as_deref(), Some("Ok" | "Err" | "Some")) => {
+                self.call(c)
             }
             Expr::Call(c) if c.args.len() == 1 => {
                 let src = self.expr(&c.args[0])?;
@@ -527,6 +607,7 @@ impl Builder {
                 ));
                 Ok(dst)
             }
+            Expr::Await(_) if !self.calls.is_empty() => Err(self.err("S001")),
             Expr::Await(a) => self.awaited(&a.base),
             Expr::Try(t) => self.propagate(&t.expr),
             Expr::MethodCall(_) => Err(self.err("A001")),
@@ -537,6 +618,11 @@ impl Builder {
             Expr::Continue(c) if c.label.is_none() => self.transfer(false),
             Expr::Return(r) => {
                 let expr = r.expr.as_ref().ok_or_else(|| self.err("T003"))?;
+                if !self.calls.is_empty() {
+                    let value = self.expr(expr)?;
+                    self.helper_return(value)?;
+                    return Ok(self.reg(Ty::Never));
+                }
                 if !matches!(&**expr,Expr::Call(c) if simple(&c.func).as_deref()==Some("Err")) {
                     return Err(self.err("T003"));
                 }

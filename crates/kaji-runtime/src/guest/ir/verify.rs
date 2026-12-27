@@ -42,6 +42,18 @@ impl Slots {
                 self.put(d)?;
             }
             Drop(r) => *self.0.get_mut(r).ok_or("V001")? = EMPTY,
+            Record(d, ref fields) => {
+                for (_, r) in fields {
+                    self.take(*r)?;
+                }
+                self.put(d)?;
+            }
+            Unpack(r, ref fields) => {
+                self.take(r)?;
+                for &d in fields {
+                    self.put(d)?;
+                }
+            }
             Array(d, ref regs) => {
                 for &r in regs {
                     self.take(r)?;

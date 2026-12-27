@@ -216,3 +216,125 @@ fn optional_bindings_and_transforms_cannot_hide_moves_or_errors() {
         assert!(compile(&source).is_err(), "{chain}");
     }
 }
+
+#[test]
+fn named_declarations_are_nominal_complete_and_acyclic() {
+    for (source, code) in [
+        (
+            "{ struct A { x:u64 } struct B { x:u64 } fn f(a:A)->u64 {a.x} Ok(f(B{x:1})) }",
+            "T002",
+        ),
+        ("{ struct A { x:u64, y:bool } Ok(A{x:1}) }", "T002"),
+        ("{ struct A { x:u64, y:u64 } Ok(A{x:1,x:2}) }", "N002"),
+        ("{ struct A { x:u64 } Ok(A{x:true}) }", "T002"),
+        ("{ struct A { x:u64 } Ok(A{y:1}) }", "T002"),
+        ("{ struct Hit { line:u64 } Ok(1) }", "N002"),
+        ("{ struct A { next:Option<A> } Ok(1) }", "N003"),
+        ("{ struct A { v:B } enum B { Back(A), End } Ok(1) }", "N003"),
+        (
+            "{ enum E { A, B(u64) } let x=E::A; match x { E::A=>Ok(1) } }",
+            "T003",
+        ),
+        ("{ enum E { A, B(u64) } Ok(E::A(1)) }", "T002"),
+        ("{ enum E { A, B(u64) } Ok(E::B(true)) }", "T002"),
+        ("{ struct R<T> { a:T, b:T } Ok(R{a:1,b:true}) }", "T002"),
+        (
+            r#"{ struct R<T> { a:T } let r=R{a:"x"}; Ok((r.a,r.a)) }"#,
+            "T004",
+        ),
+        (
+            r#"{ struct R<T> { a:T } Ok(R{a:kaji.grep("x").await}) }"#,
+            "T003",
+        ),
+    ] {
+        assert_eq!(compile(source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
+fn helpers_reject_captures_recursion_effects_and_invalid_returns_even_when_unused() {
+    for (source, code) in [
+        ("{ fn f()->u64 {v} let v=1; Ok(v) }", "N001"),
+        (
+            "{ fn f()->u64 {if false { f() } else { 1 }} Ok(1) }",
+            "N003",
+        ),
+        ("{ fn f()->u64 {g()} fn g()->u64 {f()} Ok(1) }", "N003"),
+        ("{ fn f()->u64 {true} Ok(1) }", "T002"),
+        (
+            "{ fn f(v:bool)->u64 { if v {return true;} 1 } Ok(1) }",
+            "T002",
+        ),
+        (
+            "{ fn f()->u64 {break} for n in [1] { f(); } Ok(1) }",
+            "S001",
+        ),
+        ("{ fn f<T>(v:T)->(T,T) {(v,v)} Ok(f(1)) }", "T004"),
+        ("{ fn f<T>(v:T)->u64 {v} Ok(f(1)) }", "T002"),
+        ("{ fn f(x:u64,x:u64)->u64 {x} Ok(1) }", "N002"),
+        (r#"{ fn f()->Hit {kaji.grep("x").await?} Ok(1) }"#, "S001"),
+        (
+            "{ fn f()->u64 {let c=kaji.collector(1)?; 1} Ok(1) }",
+            "S001",
+        ),
+        (
+            "{ fn f<T>(v:T)->T {v} let v=f(1); fn g()->u64 {1} Ok(v) }",
+            "S001",
+        ),
+    ] {
+        assert_eq!(compile(source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
+fn helper_expansion_is_bounded_before_emitting_an_exponential_body() {
+    let source = |n| format!("{{ fn id(v:u64)->u64 {{v}} {} Ok(1) }}", "id(1);".repeat(n));
+    assert!(compile(&source(64)).unwrap().verify());
+    assert_eq!(compile(&source(65)).unwrap_err().code, "T008");
+    let mut body = "fn f0()->u64 {1}".to_owned();
+    for i in 1..=7 {
+        let prev = i - 1;
+        body.push_str(&format!("fn f{i}()->u64 {{f{prev}(); f{prev}()}}"));
+    }
+    assert_eq!(
+        compile(&format!("{{ {body} Ok(f7()) }}")).unwrap_err().code,
+        "T008"
+    );
+}
+
+#[test]
+fn declared_fields_constrain_empty_options_and_remain_independently_owned() {
+    for source in [
+        "{ struct R { x:Option<bool> } Ok(R{x:None}) }",
+        "{ enum E { A(Option<bool>) } Ok(E::A(None)) }",
+        "{ struct Both<T> { a:Option<T>, b:T } Ok(Both{a:None,b:true}) }",
+        "{ struct R { a:String, b:String } fn swap(r:R)->(String,String) {(r.b,r.a)} Ok(swap(R{a:\"a\",b:\"b\"})) }",
+    ] {
+        assert!(compile(source).unwrap().verify(), "{source}");
+    }
+    for source in [
+        "{ struct R { x:Option<bool> } let r=R{x:None}; Ok(if true { r.x } else { Some(1) }) }",
+        "{ enum E { A(Option<bool>) } match E::A(None) { E::A(x) => Ok(if true {x} else {Some(1)}) } }",
+    ] {
+        assert_eq!(compile(source).unwrap_err().code, "T002", "{source}");
+    }
+}
+
+#[test]
+fn nested_type_syntax_and_expanded_layouts_are_bounded() {
+    let nested = format!(
+        "{{ fn f(a:{}bool{})->bool {{true}} Ok(1) }}",
+        "Result<u64,".repeat(36),
+        ">".repeat(36)
+    );
+    assert_eq!(compile(&nested).unwrap_err().code, "L001");
+    let mut defs = "struct R0 { x:u64 }".to_owned();
+    for i in 1..=8 {
+        let prev = i - 1;
+        defs.push_str(&format!("struct R{i} {{a:R{prev},b:R{prev}}}"));
+    }
+    assert_eq!(
+        compile(&format!("{{{defs} Ok(1)}}")).unwrap_err().code,
+        "T008"
+    );
+}

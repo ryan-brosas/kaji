@@ -108,6 +108,18 @@ def trial(binary, mode, root, question, expected):
     }
 
 
+def verify(binary):
+    """Exercise every recorded case once without imposing timing thresholds."""
+    with tempfile.TemporaryDirectory() as home:
+        root = shutil.copytree(FIXTURE, Path(home) / "repo")
+        original = files(root)
+        for case, question, expected in CASES:
+            for mode in ("direct", "guest"):
+                trial(binary, mode, root, question, expected)
+                require(files(root) == original, "changed checkout")
+                print(f"{case} {mode} passed", flush=True)
+
+
 def compare(binaries):
     hashes = [hashlib.sha256(binary.read_bytes()).hexdigest() for binary in binaries]
     passed = True
@@ -139,5 +151,8 @@ def compare(binaries):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3 or not sys.platform.startswith("linux"):
-        sys.exit("Linux usage: inspect_latency.py BASELINE CANDIDATE")
+        sys.exit("Linux usage: inspect_latency.py (BASELINE | --verify) CANDIDATE")
+    if sys.argv[1] == "--verify":
+        verify(Path(sys.argv[2]).resolve(strict=True))
+        sys.exit(0)
     sys.exit(0 if compare([Path(p).resolve(strict=True) for p in sys.argv[1:]]) else 1)
