@@ -37,7 +37,7 @@ impl<'a> Builder<'a> {
                 let FnArg::Typed(p) = input else {
                     return Err(bad());
                 };
-                let ty = self.items.input(&p.ty, param.as_deref())?;
+                let ty = self.items.input(&p.ty, param.as_deref(), &Ty::Param)?;
                 let r = check.reg(ty);
                 check.emit(Op::Unit(r));
                 if matches!(*p.ty, Type::Reference(_)) {
@@ -95,7 +95,11 @@ impl<'a> Builder<'a> {
         self.place_owners(src, &mut regs);
         self.loans.extend_from_slice(&regs);
         let saved = std::mem::replace(&mut self.origin, expr.span().byte_range());
-        self.emit(Op::Require(regs));
+        // A single record has at most 16 fields. A nested record can
+        // require several full groups of leaf owners.
+        for group in regs.chunks(16) {
+            self.emit(Op::Require(group.to_vec()));
+        }
         self.origin = saved;
         Ok(src)
     }
@@ -164,7 +168,7 @@ impl<'a> Builder<'a> {
             if matches!(ty, Ty::Never | Ty::Collector) {
                 return Err(self.err("T002"));
             }
-            let declared = self.items.input(&p.ty, param.as_deref())?;
+            let declared = self.items.input(&p.ty, param.as_deref(), &Ty::Param)?;
             declared
                 .infer(ty, &mut arg)
                 .ok_or_else(|| self.err("T002"))?;
@@ -180,6 +184,14 @@ impl<'a> Builder<'a> {
                 };
                 if ident.mutability.is_some() {
                     return Err(self.err("T005"));
+                }
+                // Shared inputs keep the original owner. Fill a missing
+                // payload once and recheck aliases within this same call.
+                let expected = self.items.input(&p.ty, param.as_deref(), &arg)?;
+                let known = self.ty(src);
+                let resolved = expected.unify(known).ok_or_else(|| self.err("T002"))?;
+                if !known.concrete() {
+                    self.types[src] = resolved;
                 }
                 self.bind_name(ident, src, Access::Shared, &mut names)?;
                 continue;

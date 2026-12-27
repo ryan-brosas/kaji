@@ -572,3 +572,32 @@ fn borrowing_a_nested_record_requires_and_protects_every_inner_owner() {
         );
     }
 }
+
+#[test]
+fn nested_loans_can_span_multiple_register_groups() {
+    let image = compile(
+        "{
+        struct I { a:bool,b:bool,c:bool,d:bool,e:bool,f:bool }
+        struct O { p:I,q:I,r:I }
+        fn row()->I { I{a:true,b:true,c:true,d:true,e:true,f:true} }
+        fn inspect(o:&O)->bool { o.r.f }
+        let o=O{p:row(),q:row(),r:row()}; Ok(inspect(&o))
+    }",
+    )
+    .unwrap();
+    assert!(image.verify());
+}
+
+#[test]
+fn a_shared_parameter_constrains_the_same_local_across_calls() {
+    let valid = "{ fn any<T>(v:&Option<T>)->bool{true}
+        fn forward(v:&Option<bool>)->bool{any(v)} let x=None; Ok(forward(&x)) }";
+    assert!(compile(valid).unwrap().verify());
+    for src in [
+        "{ fn b(v:&Option<bool>)->bool{true} fn n(v:&Option<u64>)->bool{true}
+           let x=None; Ok((b(&x),n(&x))) }",
+        "{ fn f(v:&Option<bool>,w:&Option<u64>)->bool{true} let x=None; Ok(f(&x,&x)) }",
+    ] {
+        assert_eq!(compile(src).unwrap_err().code, "T002");
+    }
+}

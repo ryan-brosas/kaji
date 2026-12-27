@@ -187,19 +187,16 @@ impl<'a> Items<'a> {
 
     // Only the outermost helper input may be a reference. Its referent
     // participates in ordinary generic inference. No Ty can contain a loan.
-    pub fn input(&self, ty: &Type, param: Option<&str>) -> Result<Ty> {
+    pub fn input(&self, ty: &Type, param: Option<&str>, arg: &Ty) -> Result<Ty> {
         let Type::Reference(reference) = ty else {
-            return self.signature(ty, param, &Ty::Param);
+            return self.signature(ty, param, arg);
         };
         if reference.mutability.is_some() || reference.lifetime.is_some() {
             return Err(error("T005", ty.span().byte_range()));
         }
         let inner = match &*reference.elem {
-            Type::Slice(slice) => Ty::List(
-                Box::new(self.signature(&slice.elem, param, &Ty::Param)?),
-                32,
-            ),
-            ty => self.signature(ty, param, &Ty::Param)?,
+            Type::Slice(slice) => Ty::List(Box::new(self.signature(&slice.elem, param, arg)?), 32),
+            ty => self.signature(ty, param, arg)?,
         };
         if inner.may_hide_result() {
             return Err(error("T003", ty.span().byte_range()));
