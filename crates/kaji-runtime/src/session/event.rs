@@ -42,6 +42,7 @@ pub struct Receipt {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Change {
+    GuestRejected(Diagnostic),
     Accepted(CommandId),
     Promoted(CommandId),
     Steered(CommandId),
@@ -104,4 +105,15 @@ pub struct Preview {
     pub turn: TurnId,
     pub attempt: u64,
     pub text: String,
+}
+
+/// Guest compilation error. Offsets form a half-open UTF-8 byte range.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Diagnostic {
+    pub code: String,
+    pub start: usize,
+    pub end: usize,
+    pub expected: String,
+    pub hint: String,
 }

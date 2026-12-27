@@ -75,7 +75,7 @@ impl Vm {
             fuel: image.cost.fuel,
             bytes_left: MAX_OWNED,
             limit: remaining,
-            registers: vec![None; image.registers],
+            registers: vec![None; image.must_handle.len()],
             pending: Vec::new(),
             receipts: Vec::new(),
             terminal: None,
@@ -84,6 +84,12 @@ impl Vm {
 
     pub(crate) fn charged(&self) -> u32 {
         self.receipts.len() as u32
+    }
+
+    pub(super) fn unsettled(&self) -> impl Iterator<Item = &Intent> {
+        self.pending
+            .iter()
+            .filter(|i| self.receipts[i.ordinal as usize].is_none())
     }
 
     pub(crate) fn pages(&self) -> impl Iterator<Item = &Page> {
@@ -135,12 +141,7 @@ impl Vm {
                         vm.settle(intent.ordinal, receipt.clone())?;
                     }
                 }
-                if vm
-                    .pending
-                    .iter()
-                    .any(|i| vm.receipts[i.ordinal as usize].is_none())
-                    && vm != saved
-                {
+                if vm.unsettled().next().is_some() && vm != saved {
                     return Err("invalid_frame");
                 }
             }
@@ -229,12 +230,7 @@ impl Vm {
             return Ok(Step::Complete(output.clone()));
         }
         if !self.pending.is_empty() {
-            let missing: Vec<_> = self
-                .pending
-                .iter()
-                .filter(|i| self.receipts[i.ordinal as usize].is_none())
-                .cloned()
-                .collect();
+            let missing: Vec<_> = self.unsettled().cloned().collect();
             if !missing.is_empty() {
                 return Ok(Step::Waiting(missing));
             }

@@ -291,6 +291,33 @@ async fn rejected_turns_never_dispatch_even_a_valid_sibling() {
             Some("invalid_call"),
             1,
         ),
+        (
+            QUESTION.to_string(),
+            response("", &[good, ("glob", "find", r#"{"glob":"["}"#)]),
+            Some("invalid_call"),
+            1,
+        ),
+        (
+            QUESTION.to_string(),
+            response(
+                "",
+                &[
+                    good,
+                    ("read", "read", r#"{"handle":"not-issued","count":1}"#),
+                ],
+            ),
+            Some("invalid_call"),
+            1,
+        ),
+        (
+            QUESTION.to_string(),
+            response(
+                "",
+                &[good, ("grep", "grep", r#"{"query":"a","after":"foreign"}"#)],
+            ),
+            Some("invalid_call"),
+            1,
+        ),
         (QUESTION.to_string(), interrupted, None, 1),
         (
             "x".repeat(7200),
@@ -324,4 +351,34 @@ async fn rejected_turns_never_dispatch_even_a_valid_sibling() {
             }
         }
     }
+}
+
+#[cfg(feature = "guest")]
+#[tokio::test]
+async fn compiler_diagnostic_is_a_committed_rejection_before_any_tool() {
+    let source = r#"{ let hit = if true { kaji.grep("a").await? } else { false }; Ok(kaji.read(hit, 1).await?) }"#;
+    let raw = serde_json::json!({"source":source}).to_string();
+    let reply = response("", &[("bad", "fabric_exec", &raw)]);
+    let (snapshot, turn, _) = run(&[("main.rs", "a")], QUESTION, vec![reply]).await;
+    assert!(turn.batches.is_empty());
+    assert_eq!(turn.ledger, crate::actions::Ledger::default());
+    let error = snapshot
+        .recent
+        .iter()
+        .find_map(|event| match &event.change {
+            Change::GuestRejected(d) => Some(d),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(error.code, "T002");
+    assert!(!source[error.start..error.end].is_empty());
+    assert!(!error.expected.is_empty() && !error.hint.is_empty());
+    assert!(snapshot.recent.iter().any(|e| matches!(
+        e.change,
+        Change::Usage {
+            input: 50,
+            output: 10
+        }
+    )));
+    assert!(matches!(snapshot.status, Status::Held(_)));
 }

@@ -18,6 +18,11 @@ pub(crate) enum Mutation {
     Settle(TurnId, Result<String, String>),
     Prepared(TurnId, u64, usize, String, Ledger),
     Terminal(TurnId, Terminal),
+    RejectBatch(
+        TurnId,
+        Option<(u64, u64)>,
+        Option<crate::session::Diagnostic>,
+    ),
     Tool(TurnId, Page, Ledger),
     Steer(TurnId, Ledger),
     Failed(TurnId, String, Ledger),
@@ -86,6 +91,9 @@ impl Mutation {
             Self::Settle(turn, result) => j.settle(*turn, result.clone()),
             Self::Prepared(turn, attempt, bytes, digest, ledger) => {
                 j.prepared(*turn, *attempt, *bytes, digest.clone(), ledger.clone())?
+            }
+            Self::RejectBatch(turn, usage, diagnostic) => {
+                j.reject_batch(*turn, *usage, diagnostic.clone())?
             }
             Self::Terminal(turn, terminal) => j.terminal(*turn, terminal.clone())?,
             Self::Tool(turn, page, ledger) => j.tool(*turn, page.clone(), ledger.clone())?,

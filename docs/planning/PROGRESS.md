@@ -4,7 +4,11 @@
 
 ## Release A implementation
 
-**Offline review reopened A5–A6. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+**A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+
+### A5–A6 admission and image correction
+
+Parent `3b0c08d`. All-feature workspace tests passed (137 runtime unit tests, including both crash matrices, and seven inspection CLI cases). Isolated local passed 94 unit tests. Strict workspace Clippy and formatting passed. Direct batch validation now resolves every handle and continuation and compiles globs before admitting any sibling. A bad glob, foreign cursor or unissued handle alongside a valid grep caused zero dispatches. A rejected guest type mismatch committed T002, source offsets, expectation, repair hint and observed usage in the held turn. The guest catalog includes compiler-checked examples. The accepted call now persists the complete image with code, origins, ownership requirements, costs and compiler/catalog digest. First dispatch and resume use the saved image, checking the outstanding lane set before side effects. Legacy pending calls missing an image remain held. Keep this reader with any new journal.
 
 ### A4 coverage correction
 

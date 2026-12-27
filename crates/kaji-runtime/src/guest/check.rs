@@ -258,21 +258,8 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
         .collect::<Vec<_>>();
     ir::ownership(&b.code, &must_handle)
         .map_err(|(pc, code)| error(code, b.origins[pc].clone()))?;
-    let mut hash = blake3::Hasher::new_derive_key("kaji-rust/1 release-A compiler 1");
-    hash.update(&[crate::actions::VERSION]);
-    for name in crate::actions::CATALOG {
-        hash.update(name.as_bytes());
-        hash.update(&[0]);
-    }
-    hash.update(source.as_bytes());
-    Ok(Image {
-        source: source.into(),
-        digest: hash.finalize().to_hex().to_string(),
-        registers: b.types.len(),
-        code: b.code,
-        origins: b.origins,
-        cost: b.cost,
-    })
+    Image::seal(source, must_handle, b.code, b.origins, b.cost)
+        .ok_or_else(|| error("V001", 0..source.len()))
 }
 
 // A naked awaited request is a Result too, but returning it directly would

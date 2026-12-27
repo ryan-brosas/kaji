@@ -162,6 +162,7 @@ fn prepare(
                 &call.arguments,
                 &format!("{scope}:{}", call.wire_id),
                 turn.guest.as_ref(),
+                call.image.as_deref(),
             ) {
                 Ok(changes) => Completion::Guest(changes),
                 Err(code) => Completion::Failure(code.into(), inspector.ledger()),
@@ -226,6 +227,30 @@ impl Owner {
         });
     }
 
+    fn admit_batch(&self, turn: TurnId, mut terminal: Terminal) -> Mutation {
+        let journal = self.journal.borrow();
+        for call in &mut terminal.calls {
+            #[cfg(feature = "guest")]
+            if call.name == "fabric_exec" {
+                match crate::guest::validate(&call.arguments) {
+                    Ok(image) => call.image = Some(Box::new(image)),
+                    Err(diagnostic) => {
+                        return Mutation::RejectBatch(turn, terminal.usage, diagnostic);
+                    }
+                }
+                continue;
+            }
+            if journal
+                .turn
+                .ledger
+                .validate(&call.name, &call.arguments)
+                .is_err()
+            {
+                return Mutation::RejectBatch(turn, terminal.usage, None);
+            }
+        }
+        Mutation::Terminal(turn, terminal)
+    }
     async fn complete(
         &mut self,
         turn: TurnId,
@@ -240,7 +265,7 @@ impl Owner {
                 }
                 return Ok(None);
             }
-            Some(Completion::Model(Ok(terminal))) if tools => Mutation::Terminal(turn, terminal),
+            Some(Completion::Model(Ok(terminal))) if tools => self.admit_batch(turn, terminal),
             Some(Completion::Model(Ok(terminal))) => Mutation::Settle(turn, Ok(terminal.text)),
             Some(Completion::Model(Err(code))) if code != "interrupted" => {
                 Mutation::Settle(turn, Err(code))

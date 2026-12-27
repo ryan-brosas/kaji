@@ -90,14 +90,32 @@ impl Journal {
         self.append(self.head(), Some(turn), Change::Prepared { bytes, digest });
         Ok(())
     }
-    pub(super) fn terminal(&mut self, turn: TurnId, terminal: Terminal) -> Result<(), Error> {
+    pub(super) fn reject_batch(
+        &mut self,
+        turn: TurnId,
+        usage: Option<(u64, u64)>,
+        diagnostic: Option<crate::session::Diagnostic>,
+    ) -> Result<(), Error> {
+        let revision = self.record_usage(turn, usage)?;
+        if let Some(error) = diagnostic {
+            self.append(revision, Some(turn), Change::GuestRejected(error));
+        }
+        self.finish(turn, Err("invalid_call".into()), revision);
+        Ok(())
+    }
+    fn record_usage(&mut self, turn: TurnId, usage: Option<(u64, u64)>) -> Result<Revision, Error> {
         if !self.reserved || self.status != Status::Running(turn) {
             return Err(Error::Conflict);
         }
         let revision = Revision(self.head().0 + 1);
-        if let Some((input, output)) = terminal.usage {
+        if let Some((input, output)) = usage {
             self.append(revision, Some(turn), Change::Usage { input, output });
         }
+        Ok(revision)
+    }
+
+    pub(super) fn terminal(&mut self, turn: TurnId, terminal: Terminal) -> Result<(), Error> {
+        let revision = self.record_usage(turn, terminal.usage)?;
         if terminal.calls.is_empty() || self.stopping {
             self.finish(turn, Ok(terminal.text), revision);
         } else {

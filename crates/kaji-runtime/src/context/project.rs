@@ -160,6 +160,32 @@ pub(crate) fn project(
 }
 
 #[cfg(feature = "guest")]
+const GUEST_HELP: &str = r#"Pass one read-only kaji-rust/1 block as source. Use immutable locals, bounded for loops and a final Ok.
+Await each kaji request with .await? or join two independent requests of the same type with join2.
+Each handle is consumed once. grep needs one unique literal hit. lookup returns None on a complete miss.
+Use find(glob) for up to 8 files, then grep_in(file, query) or lookup_in(file, query).
+Read 1–8 lines per hit or file. Return pages for citations.
+Limits are 128 UTF-8 bytes per query, 32 child calls per turn, one collector of 1–32 items, 8192 source bytes, 1024 tokens and nesting depth 32.
+
+{
+    let hit = kaji.grep("fn load(").await?;
+    Ok(kaji.read(hit, 3).await?)
+}
+
+{
+    let a = kaji.grep("fn load(").await?;
+    let b = kaji.grep("fn save(").await?;
+    let mut out = kaji.collector(2)?;
+    for lane in kaji.join2(kaji.read(a, 3), kaji.read(b, 3)).await? {
+        match lane {
+            Ok(page) => out.push(page)?,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}"#;
+
+#[cfg(feature = "guest")]
 pub(crate) fn guest_request(
     prompt: &str,
     exchanges: &[Exchange],
@@ -170,9 +196,19 @@ pub(crate) fn guest_request(
         exchanges,
         limit,
         |_| true,
-        vec![
-            json!({"type":"function","function":{"name":"fabric_exec","description":"Run one checked kaji-rust/1 block over scoped find, grep and read operations.","parameters":{"type":"object","required":["source"],"additionalProperties":false,"properties":{"source":{"type":"string","maxLength":8192}}}}}),
-        ],
+        vec![json!({
+            "type":"function",
+            "function":{
+                "name":"fabric_exec",
+                "description":GUEST_HELP,
+                "parameters":{
+                    "type":"object",
+                    "required":["source"],
+                    "additionalProperties":false,
+                    "properties":{"source":{"type":"string","maxLength":8192}}
+                }
+            }
+        })],
     )
 }
 
@@ -236,6 +272,45 @@ mod tests {
                 r#"{"handle":"r0","count":1}"#.into(),
             )],
             results: vec![(id.into(), page.to_string())],
+        }
+    }
+
+    #[cfg(feature = "guest")]
+    #[test]
+    fn advertised_guest_examples_compile_and_leave_room_for_results() {
+        let prompt = "Where does this CLI reject extra arguments, and which test covers it?";
+        let opening = guest_request(prompt, &[], 6912).unwrap();
+        let request: Value = serde_json::from_slice(&opening).unwrap();
+        let function = &request["tools"][0]["function"];
+        assert_eq!(function["name"], "fabric_exec");
+        let help = function["description"].as_str().unwrap();
+        let examples: Vec<_> = help.split("\n\n").skip(1).collect();
+        assert_eq!(examples.len(), 2);
+        for (source, pages) in examples.into_iter().zip([1, 2]) {
+            let image = crate::guest::check::compile(source).unwrap();
+            assert_eq!(image.cost.children, 2 * pages);
+            assert_eq!(image.cost.parallel, pages);
+            let page: Value =
+                serde_json::from_str(&read("r", &"x".repeat(1024)).results[0].1).unwrap();
+            let result = if pages == 1 {
+                page
+            } else {
+                json!([page, page])
+            };
+            let exchange = Exchange {
+                calls: vec![(
+                    "block".into(),
+                    "fabric_exec".into(),
+                    json!({"source":source}).to_string(),
+                )],
+                results: vec![("block".into(), json!({"Ok":result}).to_string())],
+            };
+            let followup = guest_request(prompt, &[exchange], 6912).unwrap();
+            assert!(opening.len() < followup.len() && followup.len() <= 6912);
+            let next: Value = serde_json::from_slice(&followup).unwrap();
+            assert_eq!(next["tools"], request["tools"]);
+            assert_eq!(next["messages"][3]["tool_call_id"], "block");
+            assert_eq!(next["omitted_for_budget"], 0);
         }
     }
 

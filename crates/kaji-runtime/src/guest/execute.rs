@@ -1,6 +1,6 @@
 //! Commit the complete waiting set before any child starts.
 use super::{
-    check,
+    ir::Image,
     vm::{Intent, Step, Vm},
 };
 use crate::actions::{Inspector, Ledger, Page};
@@ -8,14 +8,13 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Program {
-    source: String,
+pub(super) struct Program {
+    pub(super) source: String,
 }
 
 pub(crate) fn valid(raw: &str) -> bool {
     raw.len() <= 65536
-        && serde_json::from_str::<Program>(raw)
-            .is_ok_and(|program| check::compile(&program.source).is_ok())
+        && serde_json::from_str::<Program>(raw).is_ok_and(|program| program.source.len() <= 8192)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38,16 +37,24 @@ pub(crate) fn advance(
     raw: &str,
     scope: &str,
     prior: Option<&Progress>,
+    image: Option<&Image>,
 ) -> Result<Vec<(Advance, Ledger)>, &'static str> {
     let program: Program = serde_json::from_str(raw).map_err(|_| "invalid_program")?;
-    let image = check::compile(&program.source).map_err(|e| e.code)?;
+    // The accepted outer call pins one image for the entire invocation.
+    // Legacy calls without it remain inspectable, but cannot start or resume.
+    let image = image.ok_or("missing_guest_image")?;
+    if image.source != program.source {
+        return Err("guest_source_mismatch");
+    }
     let mut vm = match prior {
-        Some(saved) => Vm::restore(&image, scope, &saved.frame)?,
-        None => Vm::new(
-            &image,
-            scope,
-            32u32.saturating_sub(inspector.calls() as u32),
-        )?,
+        None => Vm::new(image, scope, 32u32.saturating_sub(inspector.calls() as u32))?,
+        Some(saved) => {
+            let vm = Vm::restore(image, scope, &saved.frame)?;
+            if saved.charged != vm.charged() || !vm.unsettled().eq(&saved.waiting) {
+                return Err("guest_intent_mismatch");
+            }
+            vm
+        }
     };
     for page in vm.pages() {
         inspector
@@ -55,7 +62,7 @@ pub(crate) fn advance(
             .map_err(|_| "guest_evidence_revoked")?;
     }
     let intents = loop {
-        match vm.run(&image)? {
+        match vm.run(image)? {
             Step::Yield => continue,
             Step::Waiting(intents) => break intents,
             Step::Complete(result) => {
@@ -73,9 +80,6 @@ pub(crate) fn advance(
             settled: None,
         };
         return Ok(vec![(Advance::Suspend(frame), inspector.ledger())]);
-    }
-    if !prior.is_some_and(|saved| saved.waiting == intents && saved.charged == vm.charged()) {
-        return Err("guest_intent_mismatch");
     }
     let replies = match intents.as_slice() {
         [one] => {
@@ -108,4 +112,62 @@ pub(crate) fn advance(
         ));
     }
     Ok(changes)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pending_calls_require_the_original_image_before_any_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("demo"), "needle").unwrap();
+        let mut inspector = Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let source = r#"{ Ok(kaji.grep("needle").await?) }"#;
+        let raw = json!({"source":source}).to_string();
+        let image = crate::guest::check::compile(source).unwrap();
+        assert_eq!(
+            advance(&mut inspector, &raw, "scope", None, None),
+            Err("missing_guest_image")
+        );
+        let first = advance(&mut inspector, &raw, "scope", None, Some(&image)).unwrap();
+        let Advance::Suspend(saved) = &first[0].0 else {
+            panic!("expected a waiting frame")
+        };
+        let bytes = serde_json::to_vec(&(saved, image)).unwrap();
+        let (restored, image): (Progress, Image) = serde_json::from_slice(&bytes).unwrap();
+        let mut bad = image.clone();
+        bad.code.clear();
+        let mut no_intent = restored.clone();
+        no_intent.waiting.clear();
+        for (progress, pinned, expected) in [
+            (&restored, None, "missing_guest_image"),
+            (&restored, Some(&bad), "stale_frame"),
+            (&no_intent, Some(&image), "guest_intent_mismatch"),
+        ] {
+            assert_eq!(
+                advance(&mut inspector, &raw, "scope", Some(progress), pinned),
+                Err(expected)
+            );
+        }
+        let other = raw.replace("needle", "other");
+        assert_eq!(
+            advance(
+                &mut inspector,
+                &other,
+                "scope",
+                Some(&restored),
+                Some(&image)
+            ),
+            Err("guest_source_mismatch")
+        );
+        assert_eq!(inspector.calls(), 0);
+        let next = advance(&mut inspector, &raw, "scope", Some(&restored), Some(&image)).unwrap();
+        let Advance::Suspend(settled) = &next[0].0 else {
+            panic!("expected a settled frame")
+        };
+        assert_eq!(settled.settled, Some(0));
+        assert_eq!(inspector.calls(), 1);
+    }
 }

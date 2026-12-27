@@ -22,6 +22,9 @@ pub(crate) enum Frame<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Call {
+    #[cfg(feature = "guest")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image: Option<Box<crate::guest::ir::Image>>,
     pub(crate) wire_id: String,
     pub(crate) name: String,
     pub(crate) arguments: String,
@@ -187,6 +190,8 @@ impl Assembler {
                 return Err("invalid_call");
             }
             calls.push(Call {
+                #[cfg(feature = "guest")]
+                image: None,
                 wire_id: slot.wire_id,
                 name: slot.name,
                 arguments,

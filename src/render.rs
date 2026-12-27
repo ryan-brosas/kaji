@@ -116,6 +116,14 @@ impl<W: Write> Renderer<W> {
                 json!({"input":input,"output":output}),
                 format!("Tokens  {input} in, {output} out"),
             ),
+            Change::GuestRejected(d) => (
+                "guest_rejected",
+                json!(d),
+                format!(
+                    "Guest {} at bytes {}..{}  Expected {}. {}",
+                    d.code, d.start, d.end, d.expected, d.hint
+                ),
+            ),
             Change::GuestWaiting { charged } => (
                 "guest_waiting",
                 json!({"charged":charged}),
@@ -245,6 +253,8 @@ fn public_failure(code: &str) -> &str {
         | "invalid_frame"
         | "stale_frame"
         | "invalid_program"
+        | "missing_guest_image"
+        | "guest_source_mismatch"
         | "invalid_image"
         | "invalid_guest_output"
         | "invalid_usage"
