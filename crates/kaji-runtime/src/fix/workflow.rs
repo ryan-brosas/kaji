@@ -294,10 +294,34 @@ impl<'a> Writer<'a> {
 /// Create a fresh private workspace from committed content. The preview
 /// includes excluded files, the patch and the exact command for both runs.
 pub fn propose(source: &Path, dir: &Path, patch: String, argv: Vec<String>) -> Result<Review> {
-    if patch.is_empty()
-        || patch.len() > MAX_PATCH
-        || patch.contains('\0')
-        || argv.is_empty()
+    if patch.is_empty() || patch.len() > MAX_PATCH || patch.contains('\0') {
+        return Err(Error::new(ErrorKind::InvalidInput, "invalid patch"));
+    }
+    prepare(source, dir, argv, |root| Ok((git::snapshot(root)?, patch)))
+}
+
+/// Preview one literal substitution in a clean tracked file. The decision
+/// binds the generated patch, so verification never reads the snippets again.
+pub fn replace(
+    source: &Path,
+    dir: &Path,
+    name: &str,
+    before: &Path,
+    after: &Path,
+    argv: Vec<String>,
+) -> Result<Review> {
+    prepare(source, dir, argv, |root| {
+        git::replacement(root, name, before, after)
+    })
+}
+
+fn prepare(
+    source: &Path,
+    dir: &Path,
+    argv: Vec<String>,
+    inputs: impl FnOnce(&Path) -> Result<(git::Snapshot, String)>,
+) -> Result<Review> {
+    if argv.is_empty()
         || argv.len() > 64
         || !Path::new(&argv[0]).is_absolute()
         || argv.iter().any(|s| s.len() > 4096 || s.contains('\0'))
@@ -305,7 +329,7 @@ pub fn propose(source: &Path, dir: &Path, patch: String, argv: Vec<String>) -> R
     {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "invalid patch or argument list",
+            "invalid test argument list",
         ));
     }
     let source = source.canonicalize()?;
@@ -320,7 +344,7 @@ pub fn propose(source: &Path, dir: &Path, patch: String, argv: Vec<String>) -> R
         ));
     }
     let m = source.metadata()?;
-    let base = git::snapshot(&source)?;
+    let (base, patch) = inputs(&source)?;
     let p = Proposal {
         source,
         device: m.dev(),

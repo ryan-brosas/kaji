@@ -176,6 +176,85 @@ fn verified_fix_exports_only_the_reviewed_patch() {
 }
 
 #[test]
+fn replace_only_previews_the_committed_file_and_requires_fresh_approval() {
+    let f = Fixture::new();
+    fs::write(f._home.path().join("before"), "wrong").unwrap();
+    fs::write(f._home.path().join("after"), "right").unwrap();
+    let plan = f.ok(
+        "replace",
+        &[
+            "answer",
+            "../before",
+            "../after",
+            "--",
+            "/usr/bin/touch",
+            "would-run",
+        ],
+    );
+    let proposal = &plan["steps"][0]["proposal"];
+    let patch = proposal["patch"].as_str().unwrap();
+    assert!(patch.starts_with("diff --git a/answer b/answer\n"));
+    assert!(patch.ends_with("@@ -1 +1 @@\n-wrong\n+right\n"));
+    assert_eq!(proposal["argv"][1], "would-run");
+    let tree = PathBuf::from(&f.state).join("tree");
+    assert_eq!(fs::read(tree.join("answer")).unwrap(), b"wrong\n");
+    assert!(!tree.join("would-run").exists());
+    assert!(!f.root.join("would-run").exists());
+    assert!(!f.call("patch", &[]).status.success());
+    f.original();
+    fs::write(f._home.path().join("after"), "changed snippet").unwrap();
+    fs::write(f.root.join("answer"), "changed concurrently\n").unwrap();
+    assert!(
+        !f.call("verify", &[plan["digest"].as_str().unwrap()])
+            .status
+            .success()
+    );
+    assert_eq!(plan, f.ok("show", &[]));
+    assert_eq!(
+        fs::read(f.root.join("answer")).unwrap(),
+        b"changed concurrently\n"
+    );
+}
+
+#[test]
+fn replace_rejects_unsafe_paths_commands_and_snippets_before_creating_state() {
+    let f = Fixture::new();
+    let before = f._home.path().join("before");
+    let after = f._home.path().join("after");
+    fs::write(&before, "wrong").unwrap();
+    fs::write(&after, "right").unwrap();
+    std::os::unix::fs::symlink("answer", f.root.join("alias")).unwrap();
+    let rejected = |args: &[&str]| {
+        let output = f.call("replace", args);
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{args:?}"
+        );
+        assert!(!PathBuf::from(&f.state).exists());
+    };
+    for target in [
+        "../repo/answer",
+        "/answer",
+        ".git/config",
+        "alias",
+        "private",
+        "other",
+        "answer\nx",
+    ] {
+        rejected(&[target, "../before", "../after", "--", "/usr/bin/true"]);
+    }
+    rejected(&["answer", "../before", "../after", "--", "relative"]);
+    rejected(&["answer", "../before", "../after", "--"]);
+    rejected(&["answer", "../before", "../after", "/usr/bin/true"]);
+    rejected(&["answer", "alias", "../after", "--", "/usr/bin/true"]);
+    for bytes in [&b""[..], b"wrong\0", b"right", b"\xff", &vec![b'x'; 262145]] {
+        fs::write(&before, bytes).unwrap();
+        rejected(&["answer", "../before", "../after", "--", "/usr/bin/true"]);
+    }
+    f.original();
+}
+
+#[test]
 fn discard_preserves_dirty_or_replaced_workspaces_and_interrupted_copies() {
     for scenario in ["edit", "replacement", "copy"] {
         let f = Fixture::new();

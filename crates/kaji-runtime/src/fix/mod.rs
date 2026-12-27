@@ -5,4 +5,4 @@ mod workflow;
 
 pub use git::Snapshot;
 pub use runner::Report;
-pub use workflow::{Decision, MAX_PATCH, Proposal, Review, Step, decide, propose};
+pub use workflow::{Decision, MAX_PATCH, Proposal, Review, Step, decide, propose, replace};
