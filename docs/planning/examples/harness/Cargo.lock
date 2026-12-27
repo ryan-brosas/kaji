@@ -70,10 +70,23 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 name = "kaji-harness-experiment"
 version = "0.0.0"
 dependencies = [
+ "kaji-native-guest",
+ "kaji-provider-experiment",
  "rusqlite",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "kaji-native-guest"
+version = "0.0.0"
+dependencies = [
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "kaji-provider-experiment"
+version = "0.0.0"
 
 [[package]]
 name = "libsqlite3-sys"
@@ -157,7 +170,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -184,6 +197,17 @@ name = "smallvec"
 version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+
+[[package]]
+name = "syn"
+version = "2.0.119"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
 
 [[package]]
 name = "syn"

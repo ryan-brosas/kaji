@@ -47,7 +47,7 @@ The example reads the repository at compile time. These locations are from the c
 | 6 | Attempt 2 reserved | Stream the explanation to the user |
 | 7 | Final answer cites both locations | Stop scheduling. Reattaching a renderer reads the answer again |
 
-The fixture's two read variants encode the searches directly. A real provider must discover the search terms. A useful follow-up is “Does the test assert the error message too?” Keep the two references, inspect the test body and answer that it checks the exit code only. This follow-up distinguishes recovering evidence from merely repeating a summary.
+The fixture's two read variants encode the searches directly. A real provider must discover the search terms. A useful follow-up is “Does the test assert the error message too?” Keep the two references and inspect the test body. The [complete loop experiment](complete-loop.md) isolates that follow-up as a fresh question, compares direct tools with checked Rust and restarts after the search.
 
 ## Rust ownership and interfaces
 

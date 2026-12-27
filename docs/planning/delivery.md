@@ -4,7 +4,7 @@ Start from `main`. Preserve the current [offline replay command](../../README.md
 
 ## Local harness priorities
 
-Use the [core harness trace](harness.md#the-integration-trace) as the integration fixture for releases A and B. The first user is a developer in a repository with a terminal and one provider. The core should also be usable as a Rust library with a scripted provider, temporary workspace and local session store.
+Use the [core harness trace](harness.md#the-integration-trace) for independent reads and the [complete loop](complete-loop.md) for a dependent search and read. The first user is a developer in a repository with a terminal and one provider. The core should also be usable as a Rust library with a scripted provider, temporary workspace and local session store.
 
 1. Follow the [agent loop design](agent-loop.md) to build one turn driver for interactive and headless callers. Stream typed events, accept cancellation and record a terminal outcome for each attempt.
 2. Exercise the [read-only tools](core-tools.md) in the loop against the repository question below. Bound context and tool results. Let users inspect why a file or excerpt reached the model.
@@ -12,6 +12,8 @@ Use the [core harness trace](harness.md#the-integration-trace) as the integratio
 4. Add a reviewed edit and test cycle. Show the diff, command decision, test evidence and final workspace state in the same session.
 
 Keep the local acceptance suite runnable with a fake provider and no daemon, network, remote account or external CLI. Use one opt-in real provider for live qualification under the [local credential gate](credentials.md#release-gates). Measure time to first useful output, tool calls, context bytes, correct file citations and recovery after cancellation.
+
+Run the [integrated experiment](complete-loop.md#run-the-experiment) before changing the driver. Require identical evidence from both routes, no premature dispatch and only the missing read after reopening at the search receipt. The [release A gates](complete-loop.md#from-the-experiment-to-release-a) extend that check to a live adapter, a general workspace and the unified guest VM.
 
 Reserve the remaining integration sections for later work. A new integration belongs behind an existing provider, tool, storage or event interface unless a local harness fixture demonstrates a missing capability.
 

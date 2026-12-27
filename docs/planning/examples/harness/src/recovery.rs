@@ -1,59 +1,15 @@
 //! One trusted scripted turn per database. Exercise the same driver as the memory example.
 use super::*;
-use rusqlite::{Connection, TransactionBehavior, params};
+use journal::open;
+use rusqlite::Connection;
 use std::{env, fs, path::Path, process, time::SystemTime};
 
-fn open(path: &Path) -> Connection {
-    let db = Connection::open(path).unwrap();
-    db.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=FULL;
-         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, body BLOB NOT NULL);",
-    )
-    .unwrap();
-    db
-}
-
 fn load(db: &Connection) -> Result<Vec<Event>, &'static str> {
-    let mut query = db
-        .prepare("SELECT seq, body FROM events ORDER BY seq")
-        .unwrap();
-    let mut rows = query.query([]).unwrap();
-    let mut log = Vec::new();
-    while let Some(row) = rows.next().unwrap() {
-        if row.get::<_, usize>(0).unwrap() != log.len() + 1 {
-            return Err("journal gap");
-        }
-        let body: Vec<u8> = row.get(1).unwrap();
-        log.push(serde_json::from_slice(&body).map_err(|_| "invalid event")?);
-    }
-    Ok(log)
-}
-
-fn interrupt(side: &str, seq: usize) {
-    if env::var("KAJI_TURN_CUT").ok() == Some(format!("{side}-{seq}")) {
-        // Skip Rust destructors and SQLite close. The parent must recover the file.
-        process::exit(71);
-    }
+    journal::load(db)
 }
 
 fn append(db: &mut Connection, expected: usize, event: Event) -> Result<(), &'static str> {
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .unwrap();
-    let mut log = load(&tx)?;
-    if log.len() != expected {
-        return Err("stale revision");
-    }
-    let body = serde_json::to_vec(&event).unwrap();
-    log.push(event);
-    View::replay(&log)?;
-    tx.execute("INSERT INTO events VALUES (?, ?)", params![log.len(), body])
-        .unwrap();
-    interrupt("before", log.len());
-    tx.commit().unwrap();
-    interrupt("after", log.len());
-    Ok(())
+    journal::append(db, expected, event, |log| View::replay(log).map(|_| ()))
 }
 
 // Reserve a file at invocation, even if the driver later discards the response.

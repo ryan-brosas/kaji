@@ -6,7 +6,7 @@ These documents describe proposed behavior. The [repository README](../../README
 
 ## Current focus
 
-Start with [the core harness walkthrough](harness.md) and [the local harness milestones](delivery.md#local-harness-priorities). Read [the agent loop](agent-loop.md), [provider adapters](providers.md), [tool execution](code-mode.md), [context](context.md) and [session storage](storage.md) together. The CLI and headless API should run one shared Rust driver.
+Start with [the first complete Rust harness loop](complete-loop.md). It follows one question through streaming, direct tools or checked Rust, a SQLite restart and a cited answer. The [core harness walkthrough](harness.md) explains the underlying turn contract. The [local milestones](delivery.md#local-harness-priorities) define what must work before release.
 
 The remote worker, mobile Hub, external client and fleet plans below are optional integrations. Keep their dependencies out of the local execution path.
 
@@ -85,6 +85,7 @@ The guest language, first live provider and first remote deployment still need v
 - [Rust guest compiler](guest-compiler.md#run-the-rust-example) parses and executes a checked read with Oxc and a Rust interpreter.
 - [Core tool tests](core-tools.md#run-the-example) run six Rust operations through fixed QuickJS programs and direct calls on Linux with Bash.
 - [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.
+- [Complete loop experiment](complete-loop.md#run-the-experiment) compares direct and guest requests for the same file evidence, including a process exit between grep and read.
 - [Local restart experiment](local-recovery.md#run-the-restart-experiment) interrupts all seven SQLite commits on both sides and checks which model requests can be recovered.
 - [Agent loop tests](agent-loop.md#run-the-scheduling-tests) exercise stream interruption, queue delivery, stop races and uncertain effects.
 - [Credential grant exercise](credentials.md#offline-exercise) checks scope, expiry, cancellation and handoff.

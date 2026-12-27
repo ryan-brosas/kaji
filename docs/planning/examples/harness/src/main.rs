@@ -2,6 +2,10 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
+mod inspect;
+#[cfg(test)]
+mod journal;
+#[cfg(test)]
 mod recovery;
 
 const QUESTION: &str = "Where does Kaji reject extra arguments and which test covers it?";
