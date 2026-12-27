@@ -21,7 +21,9 @@ The local worker runs the same Kaji executable in a separate process group
 with a cleared environment and null standard streams. The host must keep
 running, provide /proc and reap orphan processes through its init or a
 subreaper. A logout policy that kills the entire user session can also
-terminate the worker. There is no daemon, reboot recovery or remote execution.
+terminate the worker. Reboot recovery is unavailable. For a prearranged
+job on an existing SSH host, enable both `fix` and `remote` and follow the
+[remote job guide](remote.md#verify-a-prepared-fix-on-an-existing-host).
 
 ## Reattach and review
 

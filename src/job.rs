@@ -305,3 +305,56 @@ fn expired_approval_is_not_submitted() {
         ErrorKind::PermissionDenied
     );
 }
+
+/// The forced SSH account can operate on just the prearranged session.
+/// Recheck both keys even on reads. The receipt keeps the original digest
+/// after a verification has advanced the journal.
+#[cfg(feature = "remote")]
+pub(crate) fn remote(op: &str, id: &str, digest: &str) -> io::Result<Value> {
+    let dir = Path::new(".kaji-remote-job");
+    let review = inspect(dir)?;
+    if review.session != id {
+        return Err(deny("wrong job ID"));
+    }
+    if op == "start" {
+        return start(dir, &review, digest);
+    }
+    let Some(receipt) = Receipt::find(dir, id)? else {
+        if op == "show"
+            && review.digest == digest
+            && matches!(review.steps().last(), Some(Step::Proposed { .. }))
+        {
+            return Ok(json!({"id":id,"status":"not_submitted"}));
+        }
+        return Err(deny("unknown job"));
+    };
+    if receipt.digest != digest {
+        return Err(deny("wrong approval digest"));
+    }
+    match op {
+        "collect" => Ok(
+            json!({"id":id,"status":"accepted","digest":review.digest,"patch":review.accepted_patch()?}),
+        ),
+        "show" => {
+            // Derive the reports from the same refreshed snapshot as the status.
+            // Never export the path, arguments, raw worker errors or pending patch.
+            let state = receipt.show(dir, &review)?;
+            let snapshot = &state["review"];
+            let steps = snapshot["steps"]
+                .as_array()
+                .ok_or_else(|| deny("missing steps"))?;
+            let report = |name: &str| {
+                steps
+                    .iter()
+                    .find(|step| step["step"] == name)
+                    .map(|step| &step["report"])
+            };
+            Ok(
+                json!({"id":id,"status":state["status"],"cleanup_pending":state["cleanup_pending"],
+                "digest":snapshot["digest"],"revision":snapshot["revision"],
+                "baseline":report("baseline"),"candidate":report("candidate")}),
+            )
+        }
+        _ => Err(deny("unexpected job operation")),
+    }
+}
