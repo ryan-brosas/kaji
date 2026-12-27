@@ -145,6 +145,8 @@ pub fn requirements(source: &str) -> Result<Requirements, Error> {
             operations.extend(requests.iter().map(|request| match request {
                 Request::Find(_) => "find",
                 Request::Grep(_) => "grep",
+                Request::GrepAll(_) => "grep_all",
+                Request::GrepAllIn(..) => "grep_all_in",
                 Request::Lookup(_) => "lookup",
                 Request::GrepIn(..) => "grep_in",
                 Request::LookupIn(..) => "lookup_in",

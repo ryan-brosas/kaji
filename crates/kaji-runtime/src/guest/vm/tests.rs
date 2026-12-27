@@ -301,9 +301,10 @@ fn scoped_lookups_bind_distinct_files_and_reject_oversize_find() {
     assert_eq!(waiting(&mut vm, &image)[0].name, "find");
     let mut over = vm.clone();
     let mut files = page("file_a", None);
-    files
-        .items
-        .resize(crate::guest::ir::FIND_LIMIT + 1, files.items[0].clone());
+    files.items.resize(
+        crate::guest::ir::HANDLE_LIST_LIMIT + 1,
+        files.items[0].clone(),
+    );
     over.settle(0, Ok(files.clone())).unwrap();
     assert_eq!(
         over.run(&image).unwrap(),
@@ -888,4 +889,50 @@ fn sequence_lengths_count_utf8_bytes_and_items_without_consuming_them() {
         vm.run(&image).unwrap(),
         Step::Complete(Ok(json!([[5, 2], [true, ["三é", "x"]]])))
     );
+}
+
+#[test]
+fn match_lists_resume_in_order_without_repeating_the_search() {
+    let image = compile(
+        r#"{
+        let hits=kaji.grep_all("target").await?;
+        let count=hits.len();
+        let mut output=kaji.collector(8)?;
+        for h in hits {
+            output.push(kaji.read(h,1).await?)?;
+        }
+        Ok((count,output))
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(image.cost.children, 9);
+    let mut vm = Vm::new(&image, "fixture", 9).unwrap();
+    let query = waiting(&mut vm, &image);
+    assert_eq!(query[0].name, "grep");
+    let mut response = page("first", None);
+    response.items.extend(page("second", None).items);
+    vm.settle(0, Ok(response)).unwrap();
+    let reads = [
+        page("one", Some("first line")),
+        page("two", Some("second line")),
+    ];
+    for (i, handle) in ["first", "second"].into_iter().enumerate() {
+        vm = restore(&vm, &image);
+        let intent = waiting(&mut vm, &image);
+        assert_eq!(intent.len(), 1);
+        assert_eq!(intent[0].name, "read");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&intent[0].arguments).unwrap(),
+            json!({"handle":handle,"count":1})
+        );
+        vm = restore(&vm, &image);
+        assert_eq!(waiting(&mut vm, &image), intent);
+        vm.settle((i + 1) as u32, Ok(reads[i].clone())).unwrap();
+    }
+    let mut vm = restore(&vm, &image);
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Ok(json!([2, reads])))
+    );
+    assert_eq!(vm.charged(), 3);
 }

@@ -370,7 +370,9 @@ pub(super) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(|op| matches!(op, Op::Measure { .. })) {
+    if b.code.iter().any(Op::lists_hits) {
+        b.profile = ir::Profile::MatchesV1;
+    } else if b.code.iter().any(|op| matches!(op, Op::Measure { .. })) {
         b.profile = ir::Profile::LengthsV1;
     } else if !b.payloads.is_empty() {
         b.profile = ir::Profile::InputsV1;

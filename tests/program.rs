@@ -311,3 +311,75 @@ fn async_planning_program_matches_the_granted_test_while_prototype_apis_fail_clo
         assert!(String::from_utf8_lossy(&rejected.stderr).contains(code));
     }
 }
+
+#[test]
+fn bounded_match_lists_keep_direct_hit_order_and_read_each_granted_line() {
+    use kaji_runtime::actions::Inspector;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("hidden"), "target UNGRANTED").unwrap();
+    fs::write(root.join("a"), "// target comment\nfn target() {}\n").unwrap();
+    fs::write(root.join("b"), "// distractor\nfn target_two() {}\n").unwrap();
+    let program = r#"{
+        let hits = kaji.grep_all("target").await?;
+        let mut out = kaji.collector(8)?;
+        for hit in hits {
+            out.push(kaji.read(hit, 1).await?)?;
+        }
+        Ok(out)
+    }"#;
+    fs::write(root.join("matches.kaji"), program).unwrap();
+    let check = report(root, &["check", "matches.kaji"], 0);
+    assert_eq!(check["bounds"]["calls"], 9);
+    assert_eq!(check["profile"], "MatchesV1");
+    assert_eq!(check["operations"], serde_json::json!(["grep_all", "read"]));
+    let run = report(
+        root,
+        &["run", "matches.kaji", "--file", "b", "--file", "a"],
+        0,
+    );
+    let mut direct = Inspector::open(root, vec!["b".into(), "a".into()]).unwrap();
+    let page = direct.execute("grep", r#"{"query":"target"}"#).unwrap();
+    assert_eq!(page.items.len(), 3);
+    let hits = run["evidence"][0]["items"].as_array().unwrap();
+    assert_eq!(hits.len(), page.items.len());
+    for (i, item) in page.items.iter().enumerate() {
+        let value = serde_json::to_value(item).unwrap();
+        for field in ["path", "revision", "line", "start", "end"] {
+            assert_eq!(hits[i][field], value[field]);
+        }
+        let read = direct
+            .execute(
+                "read",
+                &serde_json::json!({"handle":item.handle,"count":1}).to_string(),
+            )
+            .unwrap();
+        assert_eq!(run["result"]["Ok"][i]["text"], read.text.unwrap());
+    }
+    assert_eq!(run["calls"], direct.calls());
+}
+
+#[test]
+fn scoped_match_lists_distinguish_empty_ambiguous_and_incomplete_searches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("b"), "target\n").unwrap();
+    let path = root.join("matches.kaji");
+    fs::write(&path,r#"{ let f=kaji.file("a").await?; let hits=kaji.grep_all_in(f,"target").await?; Ok(hits.len()) }"#).unwrap();
+    let args = ["run", "matches.kaji", "--file", "a", "--file", "b"];
+    for n in [0, 1, 8, 9, 32, 33] {
+        fs::write(root.join("a"), format!("header\n{}", "target\n".repeat(n))).unwrap();
+        let run = report(root, &args, i32::from(n > 8));
+        assert_eq!(run["calls"], 2);
+        match n {
+            0..=8 => assert_eq!(run["result"]["Ok"], n),
+            9..=32 => assert_eq!(run["result"]["Err"], "match_limit"),
+            _ => assert_eq!(run["result"]["Err"], "incomplete_search"),
+        }
+    }
+    fs::write(root.join("a"), "target\ntarget\n").unwrap();
+    for name in ["grep", "lookup"] {
+        fs::write(&path, format!(r#"{{ Ok(kaji.{name}("target").await?) }}"#)).unwrap();
+        assert_eq!(report(root, &args, 1)["result"]["Err"], "ambiguous_hit");
+    }
+}
