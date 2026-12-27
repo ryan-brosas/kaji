@@ -6,6 +6,8 @@ These documents describe proposed behavior. The [repository README](../../README
 
 ## Current focus
 
+Use the [roadmap](ROADMAP.md) to locate each subsystem, the [backlog](BACKLOG.md) to choose work, the [decision register](DECISIONS.md) to resolve overlapping proposals and the [progress checkpoint](PROGRESS.md) to resume verification.
+
 Start with the [Rust crate architecture](rust-architecture.md) and [release A implementation sequence](release-a.md). They map the first usable local harness to the existing CLI and library, their public interfaces, Cargo features and nine independently verifiable changes.
 
 Follow [one complete loop](complete-loop.md) through streaming, direct tools or checked Rust, a SQLite restart and a cited answer. The [core harness walkthrough](harness.md) explains the turn contract. The [local milestones](delivery.md#local-harness-priorities) define what must work before release.
@@ -69,7 +71,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 
 Answer a real repository question through a streaming model and a checked, read-only program. Show the evidence behind the answer, let the user interrupt and resume, and exercise the same driver from the terminal and headless client.
 
-The guest language, first live provider and first remote deployment still need validation. Start guest evaluation with checked Rust blocks. Keep TypeScript for Fabric compatibility. An operator-controlled Linux VPS is a remote candidate. Treat Codex Cloud as a hosted task integration until its adapter can demonstrate the capabilities required for a full session move.
+Release A targets checked Rust blocks and one opt-in native DeepSeek profile. Both need integrated qualification. TypeScript belongs to a later Fabric compatibility profile. An operator-controlled Linux VPS is a remote candidate. Treat Codex Cloud as a hosted task integration until its adapter can demonstrate the capabilities required for a full session move.
 
 ## Design experiments
 

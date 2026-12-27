@@ -1,0 +1,18 @@
+# Architecture decisions
+
+[Roadmap](ROADMAP.md) · [Work queue](BACKLOG.md) · [Upstream evidence](upstream.md)
+
+These are decisions for the first implementation. Product behavior today is documented in the [repository README](../../README.md). Preserve historical experiments when a decision narrows their scope. Update the owning specification and the row here together if the choice changes.
+
+| ID | Decision and rationale | Alternative and condition to reopen | Cost of change |
+|---|---|---|---|
+| D1 | Keep [two packages](rust-architecture.md). CLI owns presentation and Tokio startup. Library owns session scheduling. A single workspace member preserves the existing manifest fixture | Split the compiler when a second consumer, process boundary or measured build problem requires it | Low while ports remain private |
+| D2 | Use compiled factories and typed fields. Only the owner admits work. A closed read catalog supplies both direct and guest schemas | Add an erased registry after a real dynamic caller needs it and [activation](components.md) rollback is proven | Medium, affects descriptors and compatibility |
+| D3 | One authoritative project writer coordinates all branches. A starts one foreground owner and rejects a competing writer. A read-only inspector may coexist | A later [daemon](daemon.md) can multiplex clients behind the same authority. No peer-to-peer merge of live ownership | High, affects recovery and fencing |
+| D4 | Use bundled SQLite and a dedicated writer thread for A. [Crash evidence](local-recovery.md) exists for this engine | Evaluate [embedded Turso](turso.md) on separate stores after the same crash, lock, stale-owner, backup and restore matrix passes. Hosted sync has a separate trust decision | High after journals exist |
+| D5 | Preserve an uncertain attempt until authoritative evidence settles it. Reject blind resend, automatic fallback and timer-based guesses | Permit a new attempt after a conclusive decision, new budget reservation and fresh request projection under the [routing contract](provider-routing.md) | High, affects spend and user trust |
+| D6 | First live candidate is [native DeepSeek](deepseek-provider.md) with a tool-capable continuation profile. Use scripted responses offline | Add compatible endpoints after protocol and credential qualification. A failed live gate leaves the candidate opt-in | Medium outside persisted private continuations |
+| D7 | Use checked Rust source and a single verified [VM](unified-vm.md). Authorize child operations at dispatch. The TypeScript path describes future compatibility | Compare Rune, Wasm or a compatibility compiler only if the [backend evaluation](native-code-mode.md) proves a missing capability | High for persisted images. Version compiler, profile, catalog and frame together |
+| D8 | Direct and checked reads must agree on evidence and grants. Start direct if [paired trials](evals.md) tie | Change the default only after correctness, denial, interruption and budget parity. A lower request count alone is insufficient | Low per new session. Bind existing sessions to the chosen surface |
+| D9 | Support the first interactive build on Linux with enforced [filesystem confinement](core-tools.md#filesystem-boundary). Keep replay usable independently | Expand target support only after equivalent isolation and native dependency builds pass | Medium per operating system |
+| D10 | Keep A offline-capable, read-only and local. Model requests use explicit trusted configuration. Shell, mutation, service hosting and worker control remain outside the guest | [Later releases](ROADMAP.md#release-dependencies) need separate capability and operator decisions | High once new effects can escape the process |
