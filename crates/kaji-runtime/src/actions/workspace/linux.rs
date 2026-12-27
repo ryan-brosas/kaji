@@ -227,7 +227,34 @@ impl Local {
         })
     }
     pub(crate) fn files(&self, cancel: &CancellationToken) -> Result<(Vec<String>, bool), Fault> {
-        self.scan(cancel, MAX_ENTRIES)
+        if self.allowed.iter().any(|g| g.directory) {
+            return self.scan(cancel, MAX_ENTRIES);
+        }
+        // A closed list of files needs no traversal. Re-open every name on
+        // each scan so additions, substitutions and removed grants are seen.
+        let start = Instant::now();
+        let mut names = Vec::new();
+        let mut complete = self.allowed.len() <= MAX_ENTRIES;
+        for grant in self.allowed.iter().take(MAX_ENTRIES) {
+            check(cancel, start)?;
+            let pin = match self.resolve_fd(&grant.path, OFlags::PATH) {
+                Ok(pin) => pin,
+                Err(Errno::NOENT | Errno::LOOP | Errno::XDEV | Errno::NOTDIR) => continue,
+                Err(Errno::AGAIN) => {
+                    complete = false;
+                    continue;
+                }
+                Err(error) => return Err(resolve_error(error)),
+            };
+            let meta = pin.metadata().map_err(|_| Fault::Denied)?;
+            if meta.is_file() && meta.nlink() == 1 {
+                names.push(grant.path.clone());
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        check(cancel, start)?;
+        Ok((names, complete))
     }
 
     fn scan(

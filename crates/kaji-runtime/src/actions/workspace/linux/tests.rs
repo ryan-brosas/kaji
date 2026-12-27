@@ -230,3 +230,28 @@ fn refuses_the_proc_mount_at_resolution() {
         Errno::XDEV
     );
 }
+
+#[test]
+fn exact_grants_match_confined_walk_across_replacements() {
+    let (root, _) = workspace();
+    let local = Local::open(
+        root.path(),
+        vec!["src/b".into(), "src/a".into(), "src/b".into()],
+    )
+    .unwrap();
+    let cancel = CancellationToken::new();
+    let compare = || assert_eq!(local.files(&cancel), local.scan(&cancel, MAX_ENTRIES));
+    compare();
+    let a = root.path().join("src/a");
+    let b = root.path().join("src/b");
+    fs::write(&a, "one").unwrap();
+    fs::write(&b, "two").unwrap();
+    compare();
+    fs::rename(&a, root.path().join("old")).unwrap();
+    symlink("../old", &a).unwrap();
+    fs::hard_link(&b, root.path().join("alias")).unwrap();
+    compare();
+    assert_eq!(local.files(&cancel).unwrap(), (Vec::new(), true));
+    cancel.cancel();
+    assert_eq!(local.files(&cancel), Err(Fault::Cancelled));
+}

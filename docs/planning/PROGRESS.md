@@ -6,6 +6,12 @@
 
 **A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### A4 and A9 exact file grants
+
+On parent `cd10fbe` plus this correction, an exact file list now resolves only those confined names at each discovery. Directory grants still use the bounded walk. The comparison test agrees with that walk for absent files, replacements, duplicate names, symlinks, hard links and cancellation. Rechecks still read all relevant sources. The direct opening trace used 64 openat2 calls vs 94 in `f1970ba`, with all 20 syncs intact. All-feature workspace tests (139 runtime units, 7 inspection CLI tests), strict Clippy, formatting and controlling-terminal stop, inspection and resume in both modes passed.
+
+[Paired data](../releases/measurements/exact-files.jsonl) compares the explicit-target A8 control with the optimized release, rebuilt in the same clean source directory as the second rehearsal. All questions had correct spans, charges and answers. Three p95 failures remain. Independent guest measured 55.379 vs 47.883 ms, dependent direct 24.994 vs 20.883 ms and ambiguous direct 37.102 vs 21.778 ms. The baseline independent direct p95 also moved from 15.350 to 462.180 ms between runs. The host variation makes attribution uncertain. This is a failed gate. Repeat the published protocol on an isolated qualification machine before promotion. Keep the exact-file change for the measured reduction in directory work. The operator explicitly requires opt-in pending review.
+
 ### A9 second rehearsal and operator decision
 
 The operator requested **keep inspect opt-in pending review**. Do not change the default. On `f1970ba` the [matrix](release-a.md#candidate-checks), including planning regressions, passed. Isolated runtime unit counts were 94 local, 123 guest, 109 deepseek and 138 combined. Replay-only resolution matched the initial tree. The first hosted CI run on [7a7a047](https://github.com/ryan-brosas/kaji/actions/runs/52067767145) succeeded. This does not certify later commits.
