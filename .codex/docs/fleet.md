@@ -16,11 +16,11 @@ These are project defaults for hosts that load the configuration and offer the s
 
 Use [native Cloud orchestration](runbook.md#check-cloud-orchestration). If the host does not load a named role, give the worker its TOML instructions, scope and acceptance check. Select the requested model and effort where supported and report any substitution. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) inherit the parent sandbox. Treat read-only instructions as task limits unless the host enforces them. If stronger isolation is required, stop and report the limitation.
 
-Workers return to the main session. Keep simple work there from the start. For example, one session can check the skill catalog directly. A change to discovery across multiple projects may justify a Scout mapping callers before a Builder touches files.
+Workers return to the main session. Keep simple work there from the start. Delegate an independent part of substantial work when useful and permitted. For example, one session can check the skill catalog directly. A change to discovery across multiple projects may justify a Scout mapping callers before a Builder touches files.
 
-The [fleet skill](../skills/engineering/fleet-run/SKILL.md) handles one run and its handoff. For an active engineering goal, [AGENTS.md](../../AGENTS.md) directs the main session to read [Poteto Mode](../skills/engineering/poteto-mode/SKILL.md) by path. Outside goals, request it explicitly. Simple tasks stay with main.
+The [fleet skill](../skills/engineering/fleet-run/SKILL.md) handles one run and its handoff. For nontrivial engineering or planning and active engineering goals, [AGENTS.md](../../AGENTS.md) requires the main session to read [Poteto Mode](../skills/engineering/poteto-mode/SKILL.md) by path and follow its routing guidance. Simple tasks stay with main.
 
-Example in a fresh project session with goal support:
+In a fresh project session with goal support, try this request.
 
 > /goal Investigate how the fleet handles a missing acknowledgement. Use an evidence_reviewer to check the conclusion independently. Cite the exact recovery rule. Keep the checkout read-only and make no external calls.
 

@@ -17,11 +17,11 @@ Open Kaji as the Cloud checkout and try the [read-only check](docs/runbook.md#fi
 | [.codex/config.toml](config.toml) | Main model and delegation limits |
 | [.codex/agents/](agents/) | Four [role configurations](docs/fleet.md#ownership) |
 
-For another project, [bring the native files into its checkout](docs/runbook.md#another-project). The [documentation index](docs/README.md) and [catalog](skills/engineering/poteto-mode/references/catalog.tsv) support navigation and on-demand routing. Seven skills allow automatic invocation. Request the other 211 by name. If a skill is missing from the picker, resolve it through the catalog and read its project file.
+For another project, [bring the native files into its checkout](docs/runbook.md#another-project). The [documentation index](docs/README.md) and [catalog](skills/engineering/poteto-mode/references/catalog.tsv) support navigation and routing. Eight skills are eligible for automatic invocation and 210 are manual. The picker shows what the host exposes. The catalog records the project files and their policies. When the checkout is accessible, find a missing picker entry in the catalog and read its project file as needed.
 
 ## Engineering principles
 
-Use [`$poteto-mode`](skills/engineering/poteto-mode/SKILL.md) to select from [22 playbooks](skills/engineering/poteto-mode/playbooks/) or invoke a principle directly, for example `$principle-fix-root-causes` or `$principle-prove-it-works`.
+For nontrivial engineering or planning and active engineering goals, the [project instructions](../AGENTS.md) require the main session to read [Poteto Mode](skills/engineering/poteto-mode/SKILL.md) by path and follow its routing guidance. Simple tasks stay direct. Poteto Mode can select from [22 playbooks](skills/engineering/poteto-mode/playbooks/). Principles can also be requested by name, such as `$principle-fix-root-causes` or `$principle-prove-it-works`.
 
 | Decision | Cursor pstack principles |
 |---|---|
@@ -62,7 +62,7 @@ Search by the source label in clients that show display names, or type the exact
 
 | Source | Total | Eligible for automatic selection |
 |---|---:|---|
-| Cursor pstack | 60 | [`$architect`](skills/engineering/architect/SKILL.md) |
+| Cursor pstack | 60 | [`$architect`](skills/engineering/architect/SKILL.md), [`$poteto-mode`](skills/engineering/poteto-mode/SKILL.md) |
 | Cursor Team Kit | 18 | [`$verify-this`](skills/engineering/verify-this/SKILL.md) |
 | Matt Pocock | 39 | [`$codebase-design`](skills/engineering/codebase-design/SKILL.md) |
 | Garry Tan gstack | 63 | [`$office-hours`](skills/product/office-hours/SKILL.md) |
@@ -87,7 +87,7 @@ Distinct workflows with overlapping names use `$gstack-modernize`, `$matt-tdd`, 
 
 ## Default context
 
-Seven focused skills can be selected automatically. The other 211 use `allow_implicit_invocation: false` and remain callable by name, including `$poteto-mode`. These counts exclude system skills and plugins. Some imported workflows require host-specific tools.
+Eight project skills are eligible for automatic selection. The other 210 use `allow_implicit_invocation: false` and remain callable by name. These counts exclude system skills and plugins. Automatic eligibility does not guarantee host picker visibility. Some imported workflows require host-specific tools.
 
 ## Provenance
 

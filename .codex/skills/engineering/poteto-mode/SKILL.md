@@ -1,6 +1,6 @@
 ---
 name: poteto-mode
-description: Explicit Codex engineering orchestrator. Select a playbook and route to the narrowest relevant skill.
+description: Route substantial engineering, debugging, architecture and planning requests in ordinary Codex sessions and active goals. Select the narrowest relevant playbook and specialist.
 ---
 
 # Poteto Mode
@@ -9,7 +9,7 @@ Identify the requested outcome, boundaries and smallest observable check. Work d
 
 ## Pick one path
 
-For a clear command, follow that skill directly. For a broad task, open just the matching file under `playbooks/<name>.md`.
+For a named skill, follow that skill directly. For an architecture question about a new subsystem, use architect. Reserve multi-phase-plan for a requested delivery sequence or PR breakdown. For a broad task, open just the matching file under `playbooks/<name>.md`.
 
 - Understand or diagnose — investigation, bug-fix, perf-issue, trace-forensics, runtime-forensics
 - Design or build — prototype, feature, refactoring, visual-parity, authoring-a-skill
@@ -25,10 +25,10 @@ Use [the route index](references/catalog.tsv) to find a specialist or principle.
 - Use how for behavior and why for history. Trace faults to their cause. Before changing a contract, pin observable behavior. For Rust, open only the applicable rust-best-practices chapter.
 - Use verify-this for disputed claims. For a write, check principle-verify-effects before retrying. For duplicate or missing outcomes use workflow-replay in isolation.
 - Use fleet-run for one queued job, takeover for inherited ownership and handoff for a portable summary. Draft with pr, publish with file-pr only when requested and monitor with babysit-pr only within scope.
-- Prefer the first matching workflow in a group. Select another only for its distinct output or an explicit request. Manual entries stay out of automatic discovery. Explicit Poteto requests may consult relevant guidance by path.
+- Prefer the first matching workflow in a group. Select another only for its distinct output or an explicit request. Manual entries stay out of automatic host discovery. Use the selected project guidance by exact path when routing a task, including when the picker omits it. Do not launch an unrelated workflow.
 
 ## Codex boundaries
 
-Main owns integration and verification. Use scout, explorer, scoped_builder or evidence_reviewer only when authorized and useful. Honor project model assignments and concurrency limits. No recursive delegation. Treat vendor model names, forced panels, background workers and automated publishing as optional upstream conventions.
+Main owns integration and verification. For substantial tasks with a useful independent check or bounded implementation, follow the root delegation instructions in ordinary sessions as well as goals. Choose scout, explorer, scoped_builder or evidence_reviewer for the relevant work when permitted. Honor project model assignments and concurrency limits. No recursive delegation. Treat vendor model names, forced panels, background workers and automated publishing as optional upstream conventions.
 
 Use native questions and available tools. Require the relevant runtime for host-specific work. Skip onboarding, telemetry, external agents and setup unless separately requested. Never infer permission for writes, messages, history rewrites, merges or deployment from a workflow. Stop at the verified outcome and report remaining uncertainty.

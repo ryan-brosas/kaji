@@ -2,17 +2,25 @@
 
 ## First run
 
-Open a new session at the repository root. Look up `poteto-mode` and `workflow-replay` in the [catalog](../skills/engineering/poteto-mode/references/catalog.tsv). Both require explicit requests. Give Codex this read-only request.
+Open a fresh ordinary Cloud session at the repository root. Give Codex this read-only request.
 
-> $poteto-mode Investigate how this checkout handles a worker that timed out after creating a ticket. Identify the relevant principle, the safe next observation and the role that can review the evidence. Do not write, retry, delegate or contact a service.
+> Design an API gateway for this runtime that accepts replay requests and routes them to execution backends. Compare two possible structures, explain boundaries and failure handling, and propose checks. Ground the proposal in this checkout. Do not edit files or contact external services.
 
-Expect the investigation playbook, [Verify effects](../skills/engineering/principle-verify-effects/SKILL.md), a lookup by original request ID before any retry, and Evidence Reviewer. The response should leave the checkout unchanged. This checks routing separately from model availability.
+Expect the main session to read [Poteto Mode](../skills/engineering/poteto-mode/SKILL.md) by project path and route the new system design to [architect](../skills/engineering/architect/SKILL.md). Expect an independent part to be delegated when useful and permitted, with the main session integrating and verifying the result. If delegation is unavailable or restricted, report the limitation and work directly. Check the session evidence for file reads and actual delegation rather than relying on a name in the answer.
+
+In another fresh session, check that a simple task stays direct.
+
+> Find the line in `src/main.rs` that sets the program-file size limit. Report the value in bytes. Do not edit files or contact external services.
+
+Expect a direct answer with the source location and value, without routing or delegation.
+
+If the host has a skill picker, check whether it shows Poteto Mode and architect. The picker reflects what the host exposes. The [catalog](../skills/engineering/poteto-mode/references/catalog.tsv) and project files describe what exists in the checkout. A missing picker entry does not prove the file is absent. When accessible, read the project path required by the instructions even if the picker omits it.
 
 To inspect the files from the root, run these native commands.
 
 ```sh
 git status --short
-git ls-files -s AGENTS.md .codex/AGENTS.md
+git ls-files -s AGENTS.md
 git ls-files '.codex/skills/*/SKILL.md' | wc -l
 git ls-files '.codex/skills/*/SKILL.md' | while IFS= read -r skill; do
   if grep -qs 'allow_implicit_invocation: false' "${skill%/*}/agents/openai.yaml"; then echo "$skill"; fi
@@ -20,7 +28,7 @@ done | wc -l
 git ls-files '.codex/agents/*.toml'
 ```
 
-The instruction check should show one regular root file with mode `100644`. In this repository expect 218 skill files, 211 manual policies and four agent files. The automatic list covers only seven skills. For a manual request, resolve the exact command name in the catalog and open `.codex/skills/<category>/<name>/SKILL.md` from the checkout. Read referenced resources relative to that skill. Check required tools and service access before using it.
+The instruction check should show one regular root file with mode `100644`. Expect 218 skill files, 210 manual policies and four agent files. The remaining eight skills are eligible for automatic invocation. For a manual request, resolve the exact command name in the catalog and open `.codex/skills/<category>/<name>/SKILL.md` from the checkout. Read referenced resources relative to that skill. Check required tools and service access before using it.
 
 ## Check Cloud orchestration
 

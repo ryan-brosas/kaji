@@ -8,10 +8,12 @@ Read the matching `.codex/agents/<role>.toml` before dispatch. Pass the role ins
 
 Count the main session against the host concurrency limit. Reuse an idle role for follow-up work or queue it until a slot opens. If delegation is unavailable, report the limitation and complete the work directly.
 
-## Skills and goals
+## Skill routing in ordinary sessions and goals
 
-For an active engineering goal (/goal or Persistent mode), the main session must read .codex/skills/engineering/poteto-mode/SKILL.md and follow its routing guidance. Use only the matching playbook and skills needed for the current step. Respect user limits and verify the goal’s acceptance criteria before declaring completion.
+At the start of substantial engineering, debugging, design or planning work, read [Poteto Mode](.codex/skills/engineering/poteto-mode/SKILL.md) and follow its routing guidance. This applies in normal chat and for active engineering goals (`/goal` or Persistent mode). A named skill takes priority. For a simple direct request, skip orchestration unless requested.
 
-Outside engineering goals, use $poteto-mode only by explicit request. Resolve skills by exact command name at .codex/skills/<category>/<name>/SKILL.md. Read only relevant principles and references. For a write or retry, verify the resulting state before claiming success. For interrupted fleet work, compare the last evidence with the current revision before resuming.
+Use the checkout's [route index](.codex/skills/engineering/poteto-mode/references/catalog.tsv) to select the narrowest matching skill. Read its actual `.codex/skills/<category>/<name>/SKILL.md` even when the host picker omits it. For a new subsystem, start with `architect`. For an existing module boundary, use `codebase-design`. Read only the relevant playbook and references. Re-evaluate the route when the user changes the task. Briefly state the selected skill and any delegated scope when starting that work.
+
+For a write or retry, verify the resulting state before claiming success. For interrupted fleet work, compare the last evidence with the current revision before resuming.
 
 Follow project and host permissions over imported playbooks. Ignore upstream model assignments, mandatory fan-out, vendor setup and telemetry. Never infer authorization to publish, message, merge or deploy. Update the owning guide when behavior changes. Keep run evidence in the task record. Report gaps and stop when the requested outcome is verified.
