@@ -3,6 +3,7 @@
 mod sse;
 #[cfg(test)]
 mod tests;
+mod zro;
 
 use super::{Model, Request, Running, stream::Terminal};
 use crate::{
@@ -68,10 +69,18 @@ impl Route {
         // Preserve the original native binding for existing sessions.
         let mut binding = match self {
             Self::Native => b"deepseek-v1:".to_vec(),
-            Self::Zro => b"zro-v1:".to_vec(),
+            Self::Zro => b"zro-v2:".to_vec(),
         };
         serde_json::to_writer(&mut binding, &options).map_err(|_| Error::Denied)?;
-        Ok((binding, Arc::new(DeepSeek::new(self, options)?)))
+        let mut builder = client();
+        if self == Self::Zro
+            && let Some(value) = std::env::var_os("KAJI_ZRO_HTTPS_PROXY")
+        {
+            let proxy = zro::proxy(value.to_str().ok_or(Error::Denied)?)?;
+            binding.extend_from_slice(proxy.as_str().as_bytes());
+            builder = builder.proxy(reqwest::Proxy::https(proxy).map_err(|_| Error::Denied)?);
+        }
+        Ok((binding, Arc::new(DeepSeek::new(self, options, builder)?)))
     }
 
     fn credential_env(self) -> &'static str {
@@ -146,7 +155,11 @@ struct Projection {
 }
 
 impl DeepSeek {
-    fn new(route: Route, options: DeepSeekOptions) -> Result<Self, Error> {
+    fn new(
+        route: Route,
+        options: DeepSeekOptions,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, Error> {
         let endpoint = match route {
             Route::Native if pinned(&options.revision) => {
                 "https://api.deepseek.com/chat/completions"
@@ -171,7 +184,7 @@ impl DeepSeek {
             return Err(Error::Denied);
         }
         let endpoint = Url::parse(endpoint).map_err(|_| Error::Denied)?;
-        let client = client()
+        let client = builder
             .https_only(true)
             .build()
             .map_err(|_| Error::Denied)?;
@@ -224,6 +237,8 @@ impl DeepSeek {
         match self.route {
             Route::Native => wire["thinking"] = json!({"type":"disabled"}),
             Route::Zro => {
+                zro::guide(&mut wire, self.options.guest)?;
+                wire["temperature"] = json!(0);
                 wire["reasoning_effort"] = json!("none");
                 wire["stream_options"] = json!({"include_usage":true});
             }
@@ -246,6 +261,13 @@ impl DeepSeek {
         }
         let mut request = request;
         let body = std::mem::take(&mut request.input);
+        let blocks = if self.route == Route::Zro {
+            zro::Blocks::from_wire(
+                &serde_json::from_slice(&body).map_err(|_| "invalid_projection")?,
+            )
+        } else {
+            zro::Blocks::default()
+        };
         let key = credential()
             .filter(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()))
             .ok_or("missing_credential")?;
@@ -271,7 +293,11 @@ impl DeepSeek {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(UNCERTAIN),
-            result = timeout(DEADLINE,self.send(post,request)) => result.map_err(|_|UNCERTAIN)?,
+            result = timeout(DEADLINE,self.send(post,request,&blocks)) => {
+                let mut terminal=result.map_err(|_|UNCERTAIN)??;
+                blocks.expand(&mut terminal)?;
+                Ok(terminal)
+            },
         }
     }
 
@@ -279,6 +305,7 @@ impl DeepSeek {
         &self,
         post: reqwest::Request,
         request: Request,
+        blocks: &zro::Blocks,
     ) -> Result<Terminal, &'static str> {
         let mut deadline = Instant::now() + IDLE;
         let response = timeout_at(deadline, self.client.execute(post))
@@ -327,6 +354,11 @@ impl DeepSeek {
                 deadline = Instant::now() + IDLE;
             }
         }
+        // Never continue automatically if the provider reports a charge
+        // outside the operator's verified cold-request bound.
+        if decoder.exceeds_cost(self.options.request_bound_microusd) {
+            return Err("cost_limit");
+        }
         if let Some((input, output)) = decoder.usage() {
             if input > INPUT || output > OUTPUT {
                 return Err("usage_limit");
@@ -339,7 +371,7 @@ impl DeepSeek {
             }
         }
         decoder.finish(|name, args| {
-            self.options.guest == (name == "fabric_exec") && actions::valid(name, args)
+            self.options.guest == (name == "fabric_exec") && blocks.permits(name, args)
         })
     }
 }
@@ -356,6 +388,10 @@ impl Model for DeepSeek {
             return Err("binding_revoked");
         }
         self.render(attempt, &projection)
+    }
+
+    fn rust_outline(&self) -> bool {
+        self.route == Route::Zro
     }
 
     fn guest(&self) -> bool {

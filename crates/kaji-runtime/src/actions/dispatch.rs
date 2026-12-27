@@ -370,6 +370,33 @@ impl Inspector {
         Ok(source)
     }
 
+    // Only a previously issued find result identifies an outline candidate.
+    // Reopen through the original grant and debit the physical byte allowance.
+    #[cfg(feature = "deepseek")]
+    pub(crate) fn discovered_rust(&mut self, handle: &str) -> Result<Option<String>, Fault> {
+        let Some(Reference::File(span)) = self.ledger.refs.get(handle) else {
+            return Ok(None);
+        };
+        if span.start != 0 || span.end != 0 || !span.path.ends_with(".rs") {
+            return Ok(None);
+        }
+        // Optional navigation must leave headroom for actual reads. Local
+        // sources reject larger files before opening them for content.
+        const LIMIT: usize = 16 * 1024;
+        if self.ledger.remaining < BYTES / 2 {
+            return Ok(None);
+        }
+        let mut remaining = LIMIT;
+        let source = self.files.source(&span.path, &mut remaining, &self.cancel);
+        self.ledger.remaining -= LIMIT - remaining;
+        match source {
+            Ok(s) if s.revision == span.revision => Ok(Some(s.text)),
+            Ok(_) => Err(Fault::Stale),
+            Err(Fault::Limit) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn execute(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
         #[cfg(feature = "guest")]
         if self.has_reservation() {

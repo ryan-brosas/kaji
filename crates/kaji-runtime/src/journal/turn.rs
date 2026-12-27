@@ -39,7 +39,14 @@ impl Turn {
                 let calls = batch
                     .calls
                     .iter()
-                    .map(|c| (c.wire_id.clone(), c.name.clone(), c.arguments.clone()))
+                    .map(|c| {
+                        (
+                            c.wire_id.clone(),
+                            c.name.clone(),
+                            c.arguments.clone(),
+                            c.wire_arguments.clone(),
+                        )
+                    })
                     .collect();
                 let results = batch
                     .calls

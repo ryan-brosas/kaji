@@ -7,7 +7,7 @@ use std::{collections::HashMap, io};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Exchange {
-    pub calls: Vec<(String, String, String)>,
+    pub calls: Vec<(String, String, String, Option<String>)>,
     pub results: Vec<(String, String)>,
 }
 
@@ -101,7 +101,7 @@ impl Exchange {
             .collect::<HashMap<_, _>>();
         let mut calls = Vec::new();
         let mut results = Vec::new();
-        for (id, name, raw) in &self.calls {
+        for (id, name, raw, wire) in &self.calls {
             if id.trim().is_empty() || id.len() > 256 || !actions::valid(name, raw) {
                 return Err("invalid_exchange");
             }
@@ -113,7 +113,7 @@ impl Exchange {
             if !authorized(page) {
                 return Err("evidence_revoked");
             }
-            calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":raw}}));
+            calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":wire.as_ref().unwrap_or(raw)}}));
             results.push(Message::Tool {
                 tool_call_id: id,
                 content: page,
@@ -270,6 +270,7 @@ mod tests {
                 id.into(),
                 "read".into(),
                 r#"{"handle":"r0","count":1}"#.into(),
+                None,
             )],
             results: vec![(id.into(), page.to_string())],
         }
@@ -302,6 +303,7 @@ mod tests {
                     "block".into(),
                     "fabric_exec".into(),
                     json!({"source":source}).to_string(),
+                    None,
                 )],
                 results: vec![("block".into(), json!({"Ok":result}).to_string())],
             };

@@ -274,6 +274,22 @@ fn approved_shape_without_a_key_holds_and_never_falls_back() {
         assert_eq!(events.last().unwrap()["payload"]["status"], "held");
         assert!(!events.iter().any(|e| e["kind"] == "answer"));
         let id = events[0]["session"].as_str().unwrap();
+        if name == "zro" {
+            // Even an allowed proxy changes the binding. Reopening must
+            // fail before a new attempt can be reserved.
+            let rerouted = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(&root)
+                .env_clear()
+                .env(setting(name), profile(name))
+                .env("KAJI_ZRO_HTTPS_PROXY", "http://127.0.0.1:3128")
+                .args(["resume", id, "--profile", name, "--state-dir"])
+                .arg(&state)
+                .output()
+                .unwrap();
+            assert_eq!(rerouted.status.code(), Some(1));
+            assert!(rerouted.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&rerouted.stderr).contains("access denied"));
+        }
         let mismatch = Command::new(env!("CARGO_BIN_EXE_kaji"))
             .current_dir(&root)
             .env_clear()

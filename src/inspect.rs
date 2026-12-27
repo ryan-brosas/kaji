@@ -12,7 +12,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session show ID --state-dir DIR [--json]
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--json]
 Use a separate private state directory per session, outside the checkout.
-Scripted asks support --pause-after-tool. Resume other recordings with --case QUESTION.
+Scripted and Zro asks support --pause-after-tool. Resume other recordings with --case QUESTION.
 DeepSeek requires an approved KAJI_DEEPSEEK_PROFILE and KAJI_DEEPSEEK_API_KEY.
 Zro requires an approved KAJI_ZRO_PROFILE and KAJI_ZRO_API_KEY.";
 
@@ -64,7 +64,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     if command != "session" && !matches!(profile, Some("scripted" | "deepseek" | "zro")) {
         return None;
     }
-    if (case.is_some() || pause) && profile != Some("scripted") {
+    if (case.is_some() && profile != Some("scripted"))
+        || (pause && !matches!(profile, Some("scripted" | "zro")))
+    {
         return None;
     }
     let guest = match mode.unwrap_or("direct") {

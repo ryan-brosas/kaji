@@ -266,3 +266,53 @@ fn crlf_octets_count_toward_record_limits() {
     let data = format!(":{}\r\n\r\n", "x".repeat(MAX_RECORD - 4));
     assert_eq!(d.push(data.as_bytes(), |_| panic!()), Err("record_limit"));
 }
+
+#[test]
+fn zro_null_placeholders_and_billed_usage_are_profile_specific() {
+    use super::super::ZRO_MODEL;
+    let first = json!({"model":ZRO_MODEL,"id":"one","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"prompt_token_ids":null,"prompt_text":null});
+    let call = json!({"id":"c","type":"function","index":0,"function":{"name":"grep"}});
+    let start = json!({"model":ZRO_MODEL,"id":"one","choices":[{"index":0,"delta":{"tool_calls":[call]},"token_ids":null}]});
+    let end = json!({"model":ZRO_MODEL,"id":"one","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"query\":\"needle\"}"}}]},"finish_reason":"tool_calls","stop_reason":null,"token_ids":null}]});
+    let usage = json!({"model":ZRO_MODEL,"id":"one","choices":[],"usage":{"prompt_tokens":309,"completion_tokens":43,"total_tokens":352,"prompt_tokens_details":{"cached_tokens":0,"created_cache_tokens":0},"completion_tokens_details":{"reasoning_tokens":0},"cost":0.00014}});
+    let wire = format!("data: {first}\n\ndata: {start}\n\ndata: {end}\n\ndata: {usage}\n\n{DONE}");
+    let parse = |route, input: &str| {
+        let mut decoder = Decoder::new(1);
+        decoder.require_model(ZRO_MODEL, route);
+        for b in input.as_bytes().chunks(1) {
+            decoder.push(b, |_| {})?;
+        }
+        decoder.finish(|name, args| name == "grep" && args == r#"{"query":"needle"}"#)
+    };
+    let terminal = parse(Route::Zro, &wire).unwrap();
+    assert_eq!(terminal.usage, Some((309, 43)));
+    assert_eq!(terminal.calls[0].wire_id, "c");
+    for field in [
+        "prompt_token_ids",
+        "prompt_text",
+        "token_ids",
+        "stop_reason",
+    ] {
+        let bad = wire.replace(
+            &format!("\"{field}\":null"),
+            &format!("\"{field}\":\"unexpected\""),
+        );
+        assert_ne!(bad, wire);
+        assert!(parse(Route::Zro, &bad).is_err());
+    }
+    assert!(parse(Route::Zro, &wire.replace("0.00014", "-1.0")).is_err());
+    assert!(
+        parse(
+            Route::Zro,
+            &wire.replace("\"created_cache_tokens\":0", "\"created_cache_tokens\":1")
+        )
+        .is_err()
+    );
+    let mut native = Decoder::new(1);
+    native.require_model(ZRO_MODEL, Route::Native);
+    assert!(
+        native
+            .push(format!("data: {first}\n\n").as_bytes(), |_| {})
+            .is_err()
+    );
+}

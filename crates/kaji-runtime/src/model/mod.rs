@@ -24,6 +24,10 @@ pub(crate) trait Model: Send + Sync {
         Ok(projection)
     }
 
+    #[cfg(feature = "deepseek")]
+    fn rust_outline(&self) -> bool {
+        false
+    }
     fn guest(&self) -> bool {
         false
     }

@@ -41,14 +41,17 @@ impl Session {
 
     /// Open a new session or recover the specified incarnation without sending.
     pub async fn open(options: OpenOptions) -> Result<Self, Error> {
-        if options.pause_after_tool
-            && (!matches!(options.target, Target::New)
-                || !matches!(
-                    options.profile,
-                    ModelProfile::Recorded(_) | ModelProfile::Fixture { .. }
-                ))
-        {
-            return Err(Error::Denied);
+        if options.pause_after_tool {
+            let supported = match &options.profile {
+                ModelProfile::Recorded(_) | ModelProfile::Fixture { .. } => true,
+                #[cfg(feature = "deepseek")]
+                ModelProfile::Zro(_) => true,
+                #[cfg(feature = "deepseek")]
+                ModelProfile::DeepSeek(_) => false,
+            };
+            if !matches!(options.target, Target::New) || !supported {
+                return Err(Error::Denied);
+            }
         }
         Self::workspace(
             options.root,
@@ -146,11 +149,11 @@ fn prepare(
     inspector: &mut Inspector,
     turn: &crate::journal::Turn,
     prompt: &str,
-    guest: bool,
+    model: &dyn crate::model::Model,
     scope: &str,
 ) -> Completion {
     #[cfg(not(feature = "guest"))]
-    let _ = (scope, guest);
+    let _ = (scope, model);
     if let Some(call) = turn.pending() {
         #[cfg(feature = "guest")]
         if call.name == "fabric_exec" {
@@ -178,16 +181,31 @@ fn prepare(
     if inspector.revalidate(turn.pages()).is_err() {
         return Completion::Failure("evidence_revoked".into(), inspector.ledger());
     }
+    let limit = 6912;
+    #[cfg(feature = "deepseek")]
+    let limit = if model.rust_outline() && !turn.batches.is_empty() {
+        crate::context::outline::PROJECTION_LIMIT
+    } else {
+        limit
+    };
     let input = turn
         .exchanges()
         .map_err(|_| "invalid_exchange")
         .and_then(|groups| {
             #[cfg(feature = "guest")]
-            if guest {
-                return crate::context::guest_request(prompt, &groups, 6912);
+            if model.guest() {
+                return crate::context::guest_request(prompt, &groups, limit);
             }
-            project(prompt, &groups, 6912, |_| true)
+            project(prompt, &groups, limit, |_| true)
         });
+    #[cfg(feature = "deepseek")]
+    let input = input.and_then(|bytes| {
+        if model.rust_outline() && !turn.batches.is_empty() {
+            crate::context::outline::annotate(inspector, bytes, prompt)
+        } else {
+            Ok(bytes)
+        }
+    });
     match input {
         Ok(bytes) => Completion::Prepared(bytes, inspector.ledger()),
         Err(code) => Completion::Failure(code.into(), inspector.ledger()),
@@ -362,7 +380,7 @@ impl Owner {
                 let workspace = self.services.workspace.clone();
                 let state = self.journal.borrow().turn.clone();
                 let token = cancel.clone();
-                let guest = self.services.model.guest();
+                let model = self.services.model.clone();
                 let scope = format!(
                     "{}:{turn}:{}",
                     self.journal.borrow().id(),
@@ -374,7 +392,7 @@ impl Owner {
                             i.reset()
                         }
                         i.set_cancel(token);
-                        prepare(i, &state, &prompt, guest, &scope)
+                        prepare(i, &state, &prompt, model.as_ref(), &scope)
                     })
                 });
             } else {

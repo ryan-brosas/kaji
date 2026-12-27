@@ -45,7 +45,7 @@ fn local(route: Route) -> (DeepSeek, TcpListener) {
     if route == Route::Zro {
         config.revision = ZRO_MODEL.into();
     }
-    let mut model = DeepSeek::new(route, config).unwrap();
+    let mut model = DeepSeek::new(route, config, client()).unwrap();
     model.client = client().build().unwrap();
     model.endpoint = Url::parse(&format!(
         "http://{}{}",
@@ -154,7 +154,7 @@ fn zro_pins_one_revision_origin_and_credential_source() {
         Route::Native.bind(config.clone()),
         Err(Error::Denied)
     ));
-    let model = DeepSeek::new(Route::Zro, config.clone()).unwrap();
+    let model = DeepSeek::new(Route::Zro, config.clone(), client()).unwrap();
     assert_eq!(
         model.endpoint.as_str(),
         "https://zro.moonmath.ai/v1/chat/completions"
@@ -177,26 +177,26 @@ fn only_operator_approved_pinned_profiles_activate() {
         let mut o = options();
         o.revision = invalid.into();
         assert!(matches!(
-            DeepSeek::new(Route::Native, o),
+            DeepSeek::new(Route::Native, o, client()),
             Err(Error::Denied)
         ));
     }
     let mut o = options();
     o.approved_non_thinking_tools = false;
     assert!(matches!(
-        DeepSeek::new(Route::Native, o),
+        DeepSeek::new(Route::Native, o, client()),
         Err(Error::Denied)
     ));
     let mut o = options();
     o.account.clear();
     assert!(matches!(
-        DeepSeek::new(Route::Native, o),
+        DeepSeek::new(Route::Native, o, client()),
         Err(Error::Denied)
     ));
     let mut o = options();
     o.request_bound_microusd = 0;
     assert!(matches!(
-        DeepSeek::new(Route::Native, o),
+        DeepSeek::new(Route::Native, o, client()),
         Err(Error::Denied)
     ));
 }
@@ -324,6 +324,9 @@ async fn run_owner(model: DeepSeek) -> Vec<Change> {
     use std::sync::{Arc, Mutex};
     struct Loopback(DeepSeek);
     impl Model for Loopback {
+        fn rust_outline(&self) -> bool {
+            self.0.rust_outline()
+        }
         fn guest(&self) -> bool {
             self.0.guest()
         }
@@ -439,16 +442,17 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
     {
         let (mut model, listener) = local(Route::Zro);
         model.options.guest = guest;
+        model.options.max_cost_microusd = 120;
         let second = listener.try_clone().unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let server = serve(&listener, move |socket, first| {
             let (name, args) = if guest {
                 (
                     "fabric_exec",
-                    json!({"source":r#"{ let hit = kaji.grep("remote_only").await?; Ok(kaji.read(hit, 1).await?) }"#}),
+                    json!({"source":r#"{ Ok(kaji.find("**/*.rs").await?) }"#}),
                 )
             } else {
-                ("grep", json!({"query":"remote_only"}))
+                ("find", json!({"glob":"**/*.rs"}))
             };
             let function = json!({"name":name,"arguments":args.to_string()});
             let call =
@@ -478,10 +482,39 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
                     .unwrap()
                     .contains("tests/cli.rs")
             );
-            tx.send([first, followup]).unwrap();
+            let listing: Value =
+                serde_json::from_str(messages[3]["content"].as_str().unwrap()).unwrap();
+            let file = if guest {
+                &listing["Ok"][0]
+            } else {
+                &listing["items"][0]
+            };
+            let block = &file["rust_outline"][0];
+            assert_eq!(block["block"], "remote_only");
+            assert_eq!(block["count"], 1);
+            let (name, args) = if guest {
+                ("fabric_exec", json!({"source":"remote_only"}))
+            } else {
+                ("read", json!({"block":"remote_only"}))
+            };
+            let function = json!({"name":name,"arguments":args.to_string()});
+            let read = json!({"index":0,"type":"function","id":"page-call","function":function});
+            zro_reply(socket, "two", json!({"tool_calls":[read]}), "tool_calls");
+            let (socket, final_body) = read_post(&second);
+            let last: Value = serde_json::from_str(&final_body).unwrap();
+            assert!(last.get("tools").is_none());
+            assert_eq!(last["messages"][4]["tool_calls"][0]["function"], function);
+            assert_eq!(last["messages"][5]["tool_call_id"], "page-call");
+            assert!(
+                last["messages"][5]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("fn remote_only() {}")
+            );
+            tx.send([first, followup, final_body]).unwrap();
             zro_reply(
                 socket,
-                "two",
+                "three",
                 json!({"content":"Found in tests/cli.rs"}),
                 "stop",
             );
@@ -511,7 +544,95 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
                     }
                 ))
                 .count(),
-            2
+            3
         );
     }
+}
+
+#[test]
+fn zro_connect_proxy_is_explicit_and_credential_free() {
+    for accepted in [
+        "http://proxy:8080",
+        "http://127.0.0.1:3128",
+        "http://[::1]:8080",
+    ] {
+        assert!(zro::proxy(accepted).is_ok());
+    }
+    for rejected in [
+        "https://proxy:8080",
+        "http://proxy:9000",
+        "http://untrusted.example",
+        "http://user:secret@localhost",
+        "http://localhost/path",
+        "http://localhost?q",
+        "http://localhost#fragment",
+    ] {
+        assert!(zro::proxy(rejected).is_err());
+    }
+}
+
+#[test]
+fn zro_named_reads_keep_wire_arguments_and_reject_unoffered_choices() {
+    let file = json!({"handle":"r1","rust_outline":[
+        {"block":"load","line":9,"count":3},
+        {"block":"save","line":19,"count":5},
+        {"block":"duplicate","line":29,"count":1},
+        {"block":"duplicate","line":39,"count":1}
+    ]});
+    let wire = json!({"tools":[],"messages":[{"role":"tool","content":json!({"items":[file]}).to_string()}]});
+    let blocks = zro::Blocks::from_wire(&wire);
+    let select = |name: &str, args: Value| {
+        let text = args.to_string();
+        let mut terminal = Terminal {
+            text: String::new(),
+            usage: Some((120, 42)),
+            calls: vec![crate::model::stream::Call {
+                #[cfg(feature = "guest")]
+                image: None,
+                name: name.into(),
+                wire_id: "wire-1".into(),
+                arguments: text.clone(),
+                wire_arguments: None,
+            }],
+        };
+        blocks.expand(&mut terminal)?;
+        let call = terminal.calls.remove(0);
+        assert_eq!(call.wire_arguments, Some(text));
+        assert_eq!(call.wire_id, "wire-1");
+        Ok::<_, &'static str>(call.arguments)
+    };
+    let raw = select("read", json!({"block":"load"})).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&raw).unwrap(),
+        json!({"handle":"r1","line":9,"count":3})
+    );
+    for bad in [
+        json!({"block":"missing"}),
+        json!({"block":"duplicate"}),
+        json!({"block":"load","handle":"r2"}),
+        json!({"block":"save","lines":9}),
+    ] {
+        assert_eq!(select("read", bad), Err("invalid_call"));
+    }
+    #[cfg(feature = "guest")]
+    {
+        let args = select(
+            "fabric_exec",
+            json!({"source":"load","join":"save","lines":2}),
+        )
+        .unwrap();
+        let image = crate::guest::validate(&args).unwrap();
+        assert_eq!(image.cost.children, 4);
+        assert_eq!(image.cost.parallel, 2);
+        let repeated = select("fabric_exec", json!({"source":"load","join":"load"})).unwrap();
+        assert_eq!(crate::guest::validate(&repeated).unwrap().cost.children, 2);
+        for bad in [
+            json!({"source":"load","join":"absent"}),
+            json!({"source":"load","lines":0}),
+        ] {
+            assert_eq!(select("fabric_exec", bad), Err("invalid_call"));
+        }
+    }
+    let closed = zro::Blocks::from_wire(&json!({"messages":[]}));
+    assert!(!closed.permits("read", &raw));
 }

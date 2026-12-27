@@ -65,6 +65,13 @@ impl Decoder {
         self.assembler.usage()
     }
 
+    pub(super) fn exceeds_cost(&self, bound_microusd: u64) -> bool {
+        self.usage
+            .as_ref()
+            .and_then(|u| u.cost)
+            .is_some_and(|usd| usd > bound_microusd as f64 / 1_000_000.0)
+    }
+
     pub(crate) fn cache_split(&self) -> Option<(u64, u64)> {
         self.usage.as_ref()?.cache_split()
     }
@@ -139,7 +146,9 @@ impl Decoder {
         {
             return Err("model_mismatch");
         }
-        if self.route != Route::Zro && chunk.service_tier.is_some() {
+        if self.route != Route::Zro
+            && (chunk.service_tier.is_some() || chunk.prompt_token_ids || chunk.prompt_text)
+        {
             return Err("invalid_chunk");
         }
         if self.route == Route::Zro && chunk.id.as_deref().is_none_or(|id| id.trim().is_empty()) {
@@ -160,6 +169,9 @@ impl Decoder {
             return Err("unexpected_choice");
         }
         let choice = chunk.choices.into_iter().next().ok_or("missing_choice")?;
+        if self.route != Route::Zro && (choice.token_ids || choice.stop_reason) {
+            return Err("invalid_chunk");
+        }
         if choice.index != 0 {
             return Err("unexpected_choice");
         }

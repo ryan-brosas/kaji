@@ -28,6 +28,10 @@ pub(crate) struct Call {
     pub(crate) wire_id: String,
     pub(crate) name: String,
     pub(crate) arguments: String,
+    // When a provider selects a named read, replay its original arguments
+    // on the wire and execute only the separately checked concrete call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wire_arguments: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -192,6 +196,7 @@ impl Assembler {
             calls.push(Call {
                 #[cfg(feature = "guest")]
                 image: None,
+                wire_arguments: None,
                 wire_id: slot.wire_id,
                 name: slot.name,
                 arguments,

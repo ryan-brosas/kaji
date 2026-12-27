@@ -93,6 +93,6 @@ pub struct OpenOptions {
     pub target: Target,
     pub profile: ModelProfile,
     /// Leave the next operation unscheduled until Stop. For supervised
-    /// interruption drills on a fresh scripted session only.
+    /// interruption drills on a fresh scripted or Zro session only.
     pub pause_after_tool: bool,
 }
