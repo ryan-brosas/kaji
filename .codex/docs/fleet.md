@@ -18,7 +18,7 @@ Use [native Cloud orchestration](runbook.md#check-cloud-orchestration). If the h
 
 Workers return to the main session. Keep simple work there from the start. For example, one session can check the skill catalog directly. A change to discovery across multiple projects may justify a Scout mapping callers before a Builder touches files.
 
-The [fleet skill](../skills/engineering/fleet-run/SKILL.md) handles one run and its handoff. For an active engineering goal, [AGENTS.md](../AGENTS.md) directs the main session to read [Poteto Mode](../skills/engineering/poteto-mode/SKILL.md) by path. Outside goals, request it explicitly. Simple tasks stay with main.
+The [fleet skill](../skills/engineering/fleet-run/SKILL.md) handles one run and its handoff. For an active engineering goal, [AGENTS.md](../../AGENTS.md) directs the main session to read [Poteto Mode](../skills/engineering/poteto-mode/SKILL.md) by path. Outside goals, request it explicitly. Simple tasks stay with main.
 
 Example in a fresh project session with goal support:
 

@@ -2,7 +2,7 @@
 
 Kaji uses native Codex Cloud orchestration. A main session owns one task at a time and can call on four specialized roles. The first usable workflow is a read-only check with a verifiable handoff.
 
-This project includes the [codex-cloud snapshot](https://github.com/ryan-brosas/codex-cloud/tree/b12e7db6ecf40c90da53d93496747db17e7d620e). The 218 skills, four roles, config, instructions, guides and licenses live under `.codex/`. The root `AGENTS.md` links to the project instructions. Resolve skills directly from `.codex/skills/`. The following guides describe the upstream fleet. Check model availability in your environment. Kaji does not install the upstream schedule.
+This project includes the [codex-cloud snapshot](https://github.com/ryan-brosas/codex-cloud/tree/b12e7db6ecf40c90da53d93496747db17e7d620e). The 218 skills, four roles, config, guides and licenses live under `.codex/`. The repository root holds the [project instructions](../AGENTS.md). Resolve skills directly from `.codex/skills/`. The following guides describe the upstream fleet. Check model availability in your environment. Kaji does not install the upstream schedule.
 
 **Upstream status** — An hourly [cloud health check](docs/fleet.md#continuous-dispatch) monitors the private GitHub catalog. Engineering jobs still start on request. Cloning this repo does not install a schedule.
 
@@ -12,7 +12,7 @@ Open Kaji as the Cloud checkout and try the [read-only check](docs/runbook.md#fi
 
 | Native location | Purpose |
 |---|---|
-| [AGENTS.md](AGENTS.md) | Operating instructions |
+| [AGENTS.md](../AGENTS.md) | Operating instructions |
 | [.codex/skills/](skills/) | Skills, invocation policies and reference material |
 | [.codex/config.toml](config.toml) | Main model and delegation limits |
 | [.codex/agents/](agents/) | Four [role configurations](docs/fleet.md#ownership) |

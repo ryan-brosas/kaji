@@ -12,6 +12,7 @@ To inspect the files from the root, run these native commands.
 
 ```sh
 git status --short
+git ls-files -s AGENTS.md .codex/AGENTS.md
 git ls-files '.codex/skills/*/SKILL.md' | wc -l
 git ls-files '.codex/skills/*/SKILL.md' | while IFS= read -r skill; do
   if grep -qs 'allow_implicit_invocation: false' "${skill%/*}/agents/openai.yaml"; then echo "$skill"; fi
@@ -19,13 +20,15 @@ done | wc -l
 git ls-files '.codex/agents/*.toml'
 ```
 
-In this repository expect 218 skill files, 211 manual policies and four agent files. The automatic list covers only seven skills. For a manual request, resolve the exact command name in the catalog and open `.codex/skills/<category>/<name>/SKILL.md` from the checkout. Read referenced resources relative to that skill. Check required tools and service access before using it.
+The instruction check should show one regular root file with mode `100644`. In this repository expect 218 skill files, 211 manual policies and four agent files. The automatic list covers only seven skills. For a manual request, resolve the exact command name in the catalog and open `.codex/skills/<category>/<name>/SKILL.md` from the checkout. Read referenced resources relative to that skill. Check required tools and service access before using it.
 
 ## Check Cloud orchestration
 
 Use this request in a Cloud session with Kaji checked out.
 
 > Use native Cloud orchestration to check all four project roles. Have Scout locate the replay entry point and Explorer trace the input limit. Have Scoped Builder write the program size limit to the ignored file target/role-check/program.txt and read it back. Then have Evidence Reviewer check the findings against the source. Keep all other files unchanged. Report each role's result and any unavailable settings.
+
+A successful check demonstrates live dispatch. To check automatic delegation, start a fresh session at the checkout root and give it a substantial task with an independent verification step. Simple tasks can stay with the main session. With four total slots, the main session can run three workers concurrently and start the reviewer when a worker finishes.
 
 The main session reads the [role definitions](../agents/) and assigns each worker its scope. If the host accepts only a task name, model and effort, pass the role instructions explicitly. Wait for a free worker slot before dispatching the next role. Check each returned result against `src/main.rs`, `crates/kaji-runtime/src/fabric.rs` and `tests/cli.rs`. Verify the builder artifact and run `git status --short`. A role's instructions describe its responsibilities. Cloud determines its actual permissions.
 
@@ -41,7 +44,7 @@ Try “draft a PR description” and “monitor an open PR” in separate read-o
 
 ## Another project
 
-For a new project, bring over the root `AGENTS.md` link and the complete `.codex/` directory including the role definitions and licenses. Preserve all category folders and relative paths so Poteto Mode can read its playbooks and principles. The runtime does not depend on the root documentation.
+For a new project, bring over the regular [root instruction file](../../AGENTS.md) and the complete `.codex/` directory including the role definitions and licenses. Preserve all category folders and relative paths so Poteto Mode can read its playbooks and principles. The runtime does not depend on the root documentation.
 
 For an existing project, compare skill names and merge missing directories, instructions and TOML settings into the existing files. Preserve project-specific constraints. Avoid installing a second copy in a user directory on the same machine. Keep personal configuration, trust decisions and secrets outside Git.
 

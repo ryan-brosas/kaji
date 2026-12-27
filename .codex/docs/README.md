@@ -4,7 +4,7 @@ Read the row for the current question. Open the named file and verify its claims
 
 | Question | Read first | Authoritative evidence |
 |---|---|---|
-| What is in scope? | [Project overview](../README.md) | Current task and [project instructions](../AGENTS.md) |
+| What is in scope? | [Project overview](../README.md) | Current task and [project instructions](../../AGENTS.md) |
 | Which role can write? | [Fleet architecture](fleet.md#ownership) | [Agent definitions](../agents/) and [limits](../config.toml) |
 | How do I run or resume work? | [Runbook](runbook.md) | [Fleet skill](../skills/engineering/fleet-run/SKILL.md) and latest task evidence |
 | What would run continuously? | [Dispatch design](fleet.md#continuous-dispatch) | Scheduler configuration and run history when provisioned |
