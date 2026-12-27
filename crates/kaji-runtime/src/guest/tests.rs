@@ -66,6 +66,33 @@ fn payload_is_owned_data_and_never_parsed_as_guest_source() {
 }
 
 #[test]
+fn file_payloads_must_be_exact_and_known_during_preflight() {
+    let source =
+        r#"{ let f=kaji.file("first").await?; Ok(kaji.file(kaji.payload("file")).await?) }"#;
+    for path in [
+        "",
+        "..",
+        "../file",
+        "**/*.rs",
+        "a//b",
+        "/tmp",
+        "a/./b",
+        "a\\b",
+        &"a".repeat(129),
+    ] {
+        let raw = json!({"source":source,"payloads":{"file":path}}).to_string();
+        assert_eq!(validate(&raw).unwrap_err().unwrap().code, "T009");
+    }
+    let missing = json!({"source":source}).to_string();
+    assert_eq!(validate(&missing).unwrap_err().unwrap().code, "T010");
+    for expr in ["file", "other.payload(\"file\")", "kaji.payload(file)"] {
+        let source = format!(r#"{{ let file="file"; Ok(kaji.file({expr}).await?) }}"#);
+        let raw = json!({"source":source,"payloads":{"file":"sample"}}).to_string();
+        assert!(validate(&raw).is_err());
+    }
+}
+
+#[test]
 fn payload_errors_reject_the_whole_program_before_any_child_is_admitted() {
     for (expr, code) in [
         (r#"kaji.payload("missing")"#, "T010"),

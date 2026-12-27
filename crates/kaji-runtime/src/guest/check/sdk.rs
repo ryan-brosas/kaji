@@ -130,16 +130,22 @@ impl Builder<'_> {
         };
         match (name.as_str(), args.len()) {
             ("file", 1) => {
-                if let Expr::Lit(lit) = &args[0]
-                    && let Lit::Str(path) = &lit.lit
-                    && path.suffix().is_empty()
-                {
-                    let path = path.value();
-                    if ir::exact_path(&path) {
-                        return Ok((Request::File(path), Ty::File));
+                let invalid = || error("T009", args[0].span().byte_range());
+                let path = match &args[0] {
+                    Expr::Lit(lit) => match &lit.lit {
+                        Lit::Str(path) if path.suffix().is_empty() => path.value(),
+                        _ => return Err(invalid()),
+                    },
+                    Expr::MethodCall(c) if c.method == "payload" => {
+                        let (_, path) = self.payload(c)?;
+                        path.to_owned()
                     }
+                    _ => return Err(invalid()),
+                };
+                if !ir::exact_path(&path) {
+                    return Err(invalid());
                 }
-                Err(error("T009", args[0].span().byte_range()))
+                Ok((Request::File(path), Ty::File))
             }
             ("find" | "grep" | "lookup", 1) => {
                 let r = self.query(&args[0], name == "find")?;
