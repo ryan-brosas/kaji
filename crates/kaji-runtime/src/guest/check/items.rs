@@ -396,6 +396,9 @@ impl Builder<'_> {
             && self.items.data(name).is_some_and(|d| !d.variants)
         {
             let (_, fields) = self.unpack(src)?;
+            for &(_, child) in &fields {
+                self.bind_fields(child)?;
+            }
             self.parts.insert(src, fields);
         }
         Ok(())
@@ -416,20 +419,37 @@ impl Builder<'_> {
         Ok((name, labels.into_iter().zip(regs).collect()))
     }
 
-    pub(super) fn field(&mut self, f: &syn::ExprField) -> Result<Reg> {
+    fn local_place(&self, expr: &Expr) -> Result<Option<Binding>> {
+        match expr {
+            Expr::Paren(p) => self.local_place(&p.expr),
+            Expr::Field(f) => self.local_field(f),
+            _ => Ok(simple(expr).and_then(|name| self.names.get(&name).copied())),
+        }
+    }
+
+    pub(super) fn local_field(&self, f: &syn::ExprField) -> Result<Option<Binding>> {
         let syn::Member::Named(key) = &f.member else {
             return Err(self.err("S001"));
         };
-        if let Some(name) = simple(&f.base)
-            && let Some(binding) = self.names.get(&name)
+        if let Some(binding) = self.local_place(&f.base)?
             && let Some(parts) = self.parts.get(&binding.reg)
         {
             let (_, r) = parts
                 .iter()
                 .find(|(k, _)| key == k)
                 .ok_or_else(|| self.err("N001"))?;
-            return Ok(self.read_local(*r));
+            return Ok(Some(Binding { reg: *r, ..binding }));
         }
+        Ok(None)
+    }
+
+    pub(super) fn field(&mut self, f: &syn::ExprField) -> Result<Reg> {
+        if let Some(field) = self.local_field(f)? {
+            return Ok(self.read_local(field.reg));
+        }
+        let syn::Member::Named(key) = &f.member else {
+            return Err(self.err("S001"));
+        };
         let src = self.expr(&f.base)?;
         let (_, fields) = self.unpack(src)?;
         let mut result = None;

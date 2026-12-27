@@ -338,3 +338,20 @@ fn nested_type_syntax_and_expanded_layouts_are_bounded() {
         "T008"
     );
 }
+
+#[test]
+fn projections_keep_one_owner_for_each_nested_field() {
+    let setup = r#"struct I { a:String, b:String } struct O { inner:I }
+        let o=O{inner:I{a:"a",b:"b"}};"#;
+    for sibling in ["o.inner.b", "(o.inner).b"] {
+        compile(&format!("{{ {setup} Ok((o.inner.a,{sibling})) }}")).unwrap();
+    }
+    for moved in ["o.inner.a", "o.inner", "(o)"] {
+        assert_eq!(
+            compile(&format!("{{ {setup} Ok((o.inner.a,{moved})) }}"))
+                .unwrap_err()
+                .code,
+            "T004"
+        );
+    }
+}

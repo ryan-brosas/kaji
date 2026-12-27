@@ -493,13 +493,19 @@ impl Builder<'_> {
     }
     fn read_local(&mut self, src: Reg) -> Reg {
         let dst = self.reg(self.ty(src).clone());
-        self.emit(if let Some(fields) = self.parts.get(&src) {
-            Op::Record(dst, fields.clone())
+        let op = if let Some(mut fields) = self.parts.get(&src).cloned() {
+            for (_, child) in &mut fields {
+                if self.parts.contains_key(child) {
+                    *child = self.read_local(*child);
+                }
+            }
+            Op::Record(dst, fields)
         } else if matches!(self.ty(src), Ty::Bool | Ty::Int(_)) {
             Op::Copy(dst, src)
         } else {
             Op::Move(dst, src)
-        });
+        };
+        self.emit(op);
         dst
     }
 

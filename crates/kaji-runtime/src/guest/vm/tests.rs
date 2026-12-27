@@ -517,3 +517,40 @@ fn helper_arguments_and_fields_run_once_in_written_order_across_checkpoints() {
         }
     }
 }
+
+#[test]
+fn helpers_fill_unknown_arguments_and_nested_moves_preserve_siblings() {
+    for (src, expected) in [
+        (
+            "{ fn f(x:Option<bool>)->u64 { match x { Some(true)=>1, Some(false)=>2, None=>3 } } Ok(f(None)) }",
+            json!(3),
+        ),
+        (
+            "{ fn f<T>(a:Option<T>, b:T)->T { match a { Some(x)=>x, None=>b } } Ok(f(None,true)) }",
+            json!(true),
+        ),
+        (
+            r#"{ struct Inner { a:String, b:String } struct Outer { inner:Inner }
+             let o=Outer{inner:Inner{a:"a",b:"b"}}; Ok(((o.inner).a,(o).inner.b)) }"#,
+            json!(["a", "b"]),
+        ),
+        (
+            r#"{ struct Inner { a:String } struct Outer { inner:Inner }
+             let o=Outer{inner:Inner{a:"a"}}; Ok(o) }"#,
+            json!({"inner":{"a":"a"}}),
+        ),
+    ] {
+        let image = compile(src).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+        loop {
+            match vm.run(&image).unwrap() {
+                Step::Yield => vm = restore(&vm, &image),
+                Step::Complete(value) => {
+                    assert_eq!(value.unwrap(), expected);
+                    break;
+                }
+                Step::Waiting(_) => panic!("unexpected tool dispatch"),
+            }
+        }
+    }
+}

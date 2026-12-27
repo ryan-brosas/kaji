@@ -95,24 +95,38 @@ impl<'a> Builder<'a> {
         let loops = std::mem::take(&mut self.loops);
         let dst = self.reg(Ty::Never);
         let mut names = HashSet::new();
+        // A later argument can supply the missing type of an earlier None.
+        let mut params = Vec::new();
         for (input, src) in f.sig.inputs.iter().zip(args) {
             let FnArg::Typed(p) = input else {
                 return Err(self.err("S001"));
             };
-            let ty = self.ty(src).clone();
-            if ty == Ty::Never || ty == Ty::Collector {
+            let ty = self.ty(src);
+            if matches!(ty, Ty::Never | Ty::Collector) {
                 return Err(self.err("T002"));
             }
             let declared = self.items.signature(&p.ty, param.as_deref(), &Ty::Param)?;
             declared
-                .infer(&ty, &mut arg)
+                .infer(ty, &mut arg)
                 .ok_or_else(|| self.err("T002"))?;
-            let slot = self.reg(ty);
-            self.emit(Op::Move(slot, src));
-            self.bind_part(&p.pat, slot, &mut names)?;
+            params.push((p, src));
         }
         if param.is_some() && (!arg.concrete() || arg.may_hide_result()) {
             return Err(self.err("T001"));
+        }
+        for (p, src) in params {
+            let ty = self.ty(src);
+            let resolved = if ty.concrete() {
+                ty.clone()
+            } else {
+                self.items
+                    .signature(&p.ty, param.as_deref(), &arg)?
+                    .unify(ty)
+                    .ok_or_else(|| self.err("T002"))?
+            };
+            let slot = self.reg(resolved);
+            self.emit(Op::Move(slot, src));
+            self.bind_part(&p.pat, slot, &mut names)?;
         }
         let ReturnType::Type(_, output) = &f.sig.output else {
             return Err(self.err("S001"));
