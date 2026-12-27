@@ -43,6 +43,8 @@ pub struct Receipt {
 #[serde(deny_unknown_fields)]
 pub enum Change {
     Accepted(CommandId),
+    Promoted(CommandId),
+    Steered(CommandId),
     Resumed(CommandId),
     StopRequested,
     ToolSettled {

@@ -56,3 +56,4 @@ pub trait SessionHandle: Clone + Send + Sync + 'static {
     fn subscribe(&self, after: Option<Cursor>) -> Self::Events;
     fn previews(&self) -> Self::Previews;
 }
+pub use crate::driver::Session;

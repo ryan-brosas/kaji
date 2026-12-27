@@ -1,0 +1,240 @@
+//! One private in-memory branch per authorized session handle.
+//! The owner holds exclusive access for the whole compare-and-append.
+use crate::session::{
+    Change, Command, CommandId, Committed, Cursor, Error, Receipt, Revision, SessionId, Snapshot,
+    Status, TurnId,
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    hash::{BuildHasher, RandomState},
+};
+
+const QUEUE_LIMIT: usize = 32;
+const RECENT_LIMIT: usize = 32;
+
+pub(crate) struct Journal {
+    session: SessionId,
+    issuer: RandomState,
+    events: Vec<Committed>,
+    commands: HashMap<CommandId, (Command, Receipt)>,
+    status: Status,
+    stopping: bool,
+    prompt: String,
+    steering: VecDeque<(CommandId, String)>,
+    follow_ups: VecDeque<(CommandId, String)>,
+}
+
+impl Journal {
+    pub(crate) fn new(session: SessionId) -> Self {
+        Self {
+            session,
+            issuer: RandomState::new(),
+            events: Vec::new(),
+            commands: HashMap::new(),
+            status: Status::Idle,
+            stopping: false,
+            prompt: String::new(),
+            steering: VecDeque::new(),
+            follow_ups: VecDeque::new(),
+        }
+    }
+
+    fn head(&self) -> Revision {
+        self.events
+            .last()
+            .map_or(Revision(0), |event| event.revision)
+    }
+
+    // The issuer lives for exactly one in-memory feed. A cursor never
+    // authorizes access, and positions from other feeds must not replay.
+    fn cursor(&self, position: usize) -> Cursor {
+        let tag = self.issuer.hash_one((self.session, position));
+        Cursor(format!("{position:x}.{tag:016x}"))
+    }
+
+    pub(crate) fn next(&self, after: Option<&Cursor>) -> Result<Option<Committed>, Error> {
+        let mut position = 0;
+        if let Some(cursor) = after {
+            position = cursor
+                .as_str()
+                .split_once('.')
+                .and_then(|(index, _)| usize::from_str_radix(index, 16).ok())
+                .filter(|&index| index <= self.events.len() && self.cursor(index) == *cursor)
+                .ok_or(Error::ExpiredCursor)?;
+        }
+        Ok(self.events.get(position).cloned())
+    }
+
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        let start = self.events.len().saturating_sub(RECENT_LIMIT);
+        Snapshot {
+            cursor: self.cursor(self.events.len()),
+            revision: self.head(),
+            status: self.status.clone(),
+            recent: self.events[start..].to_vec(),
+        }
+    }
+
+    pub(crate) fn receipt(&self, id: CommandId) -> Option<Receipt> {
+        self.commands.get(&id).map(|(_, receipt)| receipt.clone())
+    }
+
+    fn append(&mut self, revision: Revision, turn: Option<TurnId>, change: Change) {
+        self.events.push(Committed {
+            cursor: self.cursor(self.events.len() + 1),
+            revision,
+            turn,
+            change,
+        });
+    }
+
+    fn start(&mut self, text: String) -> TurnId {
+        // A turn starts at exactly one event in this append-only branch.
+        let turn = TurnId(self.events.len() as u128 + 1);
+        self.status = Status::Running(turn);
+        self.prompt = text;
+        turn
+    }
+
+    pub(crate) fn lookup(&self, id: CommandId, cmd: &Command) -> Option<Result<Receipt, Error>> {
+        self.commands.get(&id).map(|(original, receipt)| {
+            if original == cmd {
+                Ok(receipt.clone())
+            } else {
+                Err(Error::Conflict)
+            }
+        })
+    }
+
+    pub(crate) fn submit(&mut self, id: CommandId, cmd: Command) -> Result<Receipt, Error> {
+        if let Some(result) = self.lookup(id, &cmd) {
+            return result;
+        }
+        if self.stopping {
+            return Err(Error::Busy);
+        }
+        let revision = Revision(self.head().0 + 1);
+        let turn = match &cmd {
+            Command::Ask { text } => {
+                if !matches!(self.status, Status::Idle | Status::Finished(_)) {
+                    return Err(Error::Busy);
+                }
+                Some(self.start(text.clone()))
+            }
+            Command::Steer { turn, text } => {
+                if self.status != Status::Running(*turn) {
+                    return Err(Error::Conflict);
+                }
+                if self.steering.len() >= QUEUE_LIMIT {
+                    return Err(Error::Busy);
+                }
+                self.steering.push_back((id, text.clone()));
+                Some(*turn)
+            }
+            Command::FollowUp { text } => {
+                if !matches!(self.status, Status::Running(_)) {
+                    return Err(Error::Conflict);
+                }
+                if self.follow_ups.len() >= QUEUE_LIMIT {
+                    return Err(Error::Busy);
+                }
+                self.follow_ups.push_back((id, text.clone()));
+                None
+            }
+            Command::Stop { turn } => {
+                if self.status != Status::Running(*turn) {
+                    return Err(Error::Conflict);
+                }
+                self.stopping = true;
+                Some(*turn)
+            }
+            Command::Resume { turn, expected } => {
+                if self.status != Status::Held(*turn) || *expected != self.head() {
+                    return Err(Error::Conflict);
+                }
+                self.status = Status::Running(*turn);
+                Some(*turn)
+            }
+        };
+        self.append(revision, turn, Change::Accepted(id));
+        match &cmd {
+            Command::Stop { .. } => self.append(revision, turn, Change::StopRequested),
+            Command::Resume { turn, .. } => {
+                self.append(revision, Some(*turn), Change::Resumed(id));
+                self.apply_steering(revision, *turn);
+            }
+            _ => {}
+        }
+        let receipt = Receipt {
+            command: id,
+            turn,
+            revision,
+            cursor: self.cursor(self.events.len()),
+        };
+        self.commands.insert(id, (cmd, receipt.clone()));
+        Ok(receipt)
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping
+    }
+
+    pub(crate) fn running(&self) -> Option<(TurnId, String)> {
+        match self.status {
+            Status::Running(turn) if !self.stopping => Some((turn, self.prompt.clone())),
+            _ => None,
+        }
+    }
+
+    fn apply_steering(&mut self, revision: Revision, turn: TurnId) {
+        if let Some((id, text)) = self.steering.pop_front() {
+            self.prompt.push('\n');
+            self.prompt.push_str(&text);
+            self.append(revision, Some(turn), Change::Steered(id));
+        }
+    }
+
+    pub(crate) fn settle(&mut self, turn: TurnId, result: Result<String, String>) {
+        if self.status != Status::Running(turn) {
+            return;
+        }
+        if self.stopping {
+            self.hold();
+            return;
+        }
+        let revision = Revision(self.head().0 + 1);
+        match result {
+            Err(code) => {
+                self.status = Status::Held(turn);
+                self.append(revision, Some(turn), Change::Failed { code });
+            }
+            Ok(_) if !self.steering.is_empty() => self.apply_steering(revision, turn),
+            Ok(text) => {
+                self.status = Status::Finished(turn);
+                self.append(
+                    revision,
+                    Some(turn),
+                    Change::Answer {
+                        text,
+                        cites: Vec::new(),
+                    },
+                );
+                if let Some((id, text)) = self.follow_ups.pop_front() {
+                    let next = self.start(text);
+                    self.append(revision, Some(next), Change::Promoted(id));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn hold(&mut self) {
+        if let Status::Running(turn) = self.status {
+            self.stopping = false;
+            self.status = Status::Held(turn);
+            self.append(Revision(self.head().0 + 1), Some(turn), Change::Stopped);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

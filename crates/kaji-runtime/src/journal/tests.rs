@@ -1,0 +1,164 @@
+use super::*;
+
+fn ask(journal: &mut Journal) -> TurnId {
+    journal
+        .submit(
+            CommandId(1),
+            Command::Ask {
+                text: "question".into(),
+            },
+        )
+        .unwrap()
+        .turn
+        .unwrap()
+}
+
+#[test]
+fn replay_uses_the_original_receipt_before_comparing_heads() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    journal.hold();
+    let expected = journal.snapshot().revision;
+    let resume = Command::Resume { turn, expected };
+    let receipt = journal.submit(CommandId(2), resume.clone()).unwrap();
+    journal.settle(turn, Ok("done".into()));
+    let finished = journal.snapshot();
+    assert_eq!(
+        journal.submit(CommandId(2), resume.clone()),
+        Ok(receipt.clone())
+    );
+    assert_eq!(journal.submit(CommandId(3), resume), Err(Error::Conflict));
+    let changed = Command::Resume {
+        turn,
+        expected: finished.revision,
+    };
+    assert_eq!(journal.submit(CommandId(2), changed), Err(Error::Conflict));
+    assert_eq!(journal.snapshot(), finished);
+    let accepted = &finished.recent[2];
+    let resumed = journal.next(Some(&accepted.cursor)).unwrap().unwrap();
+    assert_eq!(accepted.revision, resumed.revision);
+    assert_eq!(resumed.change, Change::Resumed(CommandId(2)));
+    assert_eq!(resumed.cursor, receipt.cursor);
+}
+
+#[test]
+fn stopping_suppresses_late_answers_and_holds_the_queue() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    let queued = journal
+        .submit(
+            CommandId(2),
+            Command::FollowUp {
+                text: "later".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(queued.turn, None);
+    let stop = Command::Stop { turn };
+    let receipt = journal.submit(CommandId(3), stop.clone()).unwrap();
+    assert!(journal.is_stopping());
+    assert_eq!(journal.running(), None);
+    assert_eq!(journal.submit(CommandId(3), stop.clone()), Ok(receipt));
+    assert_eq!(journal.submit(CommandId(4), stop.clone()), Err(Error::Busy));
+    journal.settle(turn, Ok("late".into()));
+    let held = journal.snapshot();
+    assert_eq!(held.status, Status::Held(turn));
+    assert_eq!(held.recent.last().unwrap().change, Change::Stopped);
+    journal
+        .submit(
+            CommandId(4),
+            Command::Resume {
+                turn,
+                expected: held.revision,
+            },
+        )
+        .unwrap();
+    journal.settle(turn, Ok("done".into()));
+    let (next, text) = journal.running().unwrap();
+    assert_ne!(next, turn);
+    assert_eq!(text, "later");
+    assert_eq!(journal.receipt(CommandId(2)), Some(queued));
+    assert_eq!(journal.submit(CommandId(5), stop), Err(Error::Conflict));
+    journal.settle(turn, Ok("duplicate".into()));
+    assert_eq!(journal.snapshot().status, Status::Running(next));
+    assert_eq!(
+        journal
+            .events
+            .iter()
+            .filter(|row| matches!(row.change, Change::Answer { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn steering_is_consumed_once_per_boundary_before_follow_ups() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    for (id, text) in [(2, "one"), (3, "two")] {
+        journal
+            .submit(
+                CommandId(id),
+                Command::Steer {
+                    turn,
+                    text: text.into(),
+                },
+            )
+            .unwrap();
+    }
+    journal
+        .submit(
+            CommandId(4),
+            Command::FollowUp {
+                text: "next".into(),
+            },
+        )
+        .unwrap();
+    journal.settle(turn, Ok("stale".into()));
+    assert_eq!(journal.running(), Some((turn, "question\none".into())));
+    journal.settle(turn, Ok("stale".into()));
+    assert_eq!(journal.running(), Some((turn, "question\none\ntwo".into())));
+    journal.settle(turn, Ok("final".into()));
+    assert_eq!(journal.running().unwrap().1, "next");
+}
+
+#[test]
+fn failed_work_holds_follow_ups_and_queue_capacity_does_not_block_retries() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    let follow = Command::FollowUp {
+        text: "later".into(),
+    };
+    for id in 2..2 + QUEUE_LIMIT as u128 {
+        journal.submit(CommandId(id), follow.clone()).unwrap();
+    }
+    assert_eq!(
+        journal.submit(CommandId(100), follow.clone()),
+        Err(Error::Busy)
+    );
+    assert!(journal.receipt(CommandId(100)).is_none());
+    assert!(journal.submit(CommandId(2), follow).is_ok());
+    journal.settle(turn, Err("offline".into()));
+    assert_eq!(journal.snapshot().status, Status::Held(turn));
+    assert_eq!(journal.snapshot().recent.len(), RECENT_LIMIT);
+}
+
+#[test]
+fn cursors_are_exclusive_and_scoped_to_one_feed_incarnation() {
+    let mut journal = Journal::new(SessionId(1));
+    let empty = journal.snapshot().cursor;
+    ask(&mut journal);
+    let first = journal.next(None).unwrap().unwrap();
+    assert_eq!(journal.next(Some(&empty)), Ok(Some(first.clone())));
+    assert_eq!(journal.next(Some(&first.cursor)), Ok(None));
+    let forged = Cursor(format!(
+        "0.{}",
+        first.cursor.as_str().split_once('.').unwrap().1
+    ));
+    assert_eq!(journal.next(Some(&forged)), Err(Error::ExpiredCursor));
+    for session in [SessionId(1), SessionId(2)] {
+        let mut other = Journal::new(session);
+        ask(&mut other);
+        assert_eq!(other.next(Some(&first.cursor)), Err(Error::ExpiredCursor));
+    }
+}

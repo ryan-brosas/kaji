@@ -8,3 +8,16 @@ pub mod fabric;
 
 #[cfg(feature = "local")]
 pub mod session;
+
+#[cfg(feature = "local")]
+mod actions;
+#[cfg(feature = "local")]
+mod composition;
+#[cfg(feature = "local")]
+mod driver;
+#[cfg(feature = "local")]
+mod journal;
+#[cfg(feature = "local")]
+mod model;
+#[cfg(feature = "local")]
+mod scope;

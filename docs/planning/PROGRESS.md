@@ -4,7 +4,13 @@
 
 ## Release A implementation
 
-**A1 verified. A2 is next.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. Disk encoding, ownership and authorization remain open. Revert the gated exports to roll back without affecting replay.
+**A1 and A2 verified. A3 is next.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. Disk encoding, ownership and authorization remain open. Revert the gated exports to roll back without affecting replay.
+
+### A2 evidence
+
+From parent `a266c93`, `cargo test --workspace --locked`, `cargo test --release --workspace --locked --all-features`, strict all-target all-feature Clippy and formatting passed. Replay dependency tree unchanged. The standalone composition control released its final workspace reference. Across 100 actual Tokio cycles with duplicate admission, 64 previews, two subscribers and a stop during a pending model, each feed saw the same four records. After shutdown there were zero retained workspace/model references, no live model tasks, zero pending admissions and a maximum of 32 retained previews. Separate tests fill 32 admission slots, exercise reserved stop capacity and shut down with a waiting child. The external scripted client commits one answer. Profile changes require restart. Disable `local` to isolate this path.
+
+The private writer is still in memory. Use the existing recovery harness as the A3 control. Both `recovery::` tests passed including 14 process exits. No live provider was used.
 
 ### A1 evidence
 
@@ -23,7 +29,7 @@ target/release/kaji 0.933098 1.279166 [0.846855, 0.783262, 0.747549, 0.990428, 1
 /tmp/main-kaji 1.0613335 1.543748 [1.759839, 1.24779, 1.262612, 0.965731, 0.897911, 1.090077, 1.108794, 0.887496, 0.927906, 1.493855, 1.064698, 1.114312, 0.848899, 1.068815, 1.015355, 1.112489, 1.301249, 0.89752, 1.543748, 1.043256, 1.057969, 1.154381, 0.798343, 1.159959, 1.055825, 0.834086, 1.21445, 0.906003, 0.800226, 1.019792]
 ```
 
-1. **Critical path.** Add A2's in-memory owner before parallelizing A3 disk recovery, A4 confined workspace reads and A5 streaming. A7 can start after A5 independently of A6. A6 requires A3–A5. Integrate via A8, then run A9. Rebase shared manifests and the lockfile between landings. The [roadmap](ROADMAP.md#release-dependencies) contains the independent gates for B–F.
+1. **Critical path.** Use A2's in-memory owner for A3 disk recovery, A4 confined workspace reads and A5 streaming. A7 can start after A5 independently of A6. A6 requires A3–A5. Integrate via A8, then run A9. Rebase shared manifests and the lockfile between landings. The [roadmap](ROADMAP.md#release-dependencies) contains the independent gates for B–F.
 2. **Reversible decisions.** Module layout, compiled factory selections, queue sizes, performance limits and default tool presentation can change before release with isolated checks. Keep the speculative backends and build accelerators optional. Profile changes apply to new sessions unless a migration is explicitly tested.
 3. **High-cost decisions.** Command identity, event ordering, cursor scope, project fencing, evidence authority, charge accounting and image compatibility outlive a binary. Before committing a durable format, require versioned decode failures, stale-owner rejection, backup and restore, and a non-destructive reader. Preserve closed failures when a compatible continuation is unavailable.
 

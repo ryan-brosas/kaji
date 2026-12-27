@@ -42,12 +42,12 @@ Use the [command, owner and journal specification](session-admission.md) for A1�
 
 ## A2 — Run one supervised in-memory turn
 
-- [ ] **Depends on** A1. Consume the frozen commands and facts.
-- [ ] **Files** — `rt/src/{composition,scope}.rs`, `rt/src/{driver,journal,model,actions}/`, `rt/src/driver/hosting_tests.rs`, runtime manifest and lockfile. Add Tokio and `tokio-util` under `local`.
-- [ ] **Change** — activate typed factories for a scripted model, memory writer and fake workspace. Admit one question, commit a result, drain children and release resources in reverse order. Allow implementations to change through a trusted profile. Keep the owner private.
-- [ ] **Unit** — port [composition failures](examples/composition.rs) and extend coverage. Inject a missing service, cycle, partial activation, saturated preview channel and cancellation during acquisition. Require no published partial catalog, orphan work or lost settlement.
-- [ ] **Live** — drive a real Tokio owner with two subscribers. Pause one, submit the same ID twice, then stop while the model is waiting. Observe one admission, one stopped turn and identical committed history on catch-up.
-- [ ] **Performance** — record outstanding workspace references after main's composition fixture releases its final pin. Track retained references, live tasks and queued items over 100 open/stop cycles. Fail on any remaining child after shutdown or queue growth beyond its declared capacity.
+- [x] **Depends on** A1. Consume the frozen commands and facts.
+- [x] **Files** — `rt/src/{composition,scope}.rs`, `rt/src/{driver,journal,model,actions}/`, `rt/src/driver/hosting_tests.rs`, runtime manifest and lockfile. Add Tokio and `tokio-util` under `local`.
+- [x] **Change** — activate typed factories for a scripted model, memory writer and fake workspace. Admit one question, commit a result, drain children and release resources in reverse order. Allow implementations to change through a trusted profile. Keep the owner private.
+- [x] **Unit** — port [composition failures](examples/composition.rs) and extend coverage. Inject a missing service, cycle, partial activation, saturated preview channel and cancellation during acquisition. Require no published partial catalog, orphan work or lost settlement.
+- [x] **Live** — drive a real Tokio owner with two subscribers. Pause one, submit the same ID twice, then stop while the model is waiting. Observe one admission, one stopped turn and identical committed history on catch-up.
+- [x] **Performance** — record outstanding workspace references after main's composition fixture releases its final pin. Track retained references, live tasks and queued items over 100 open/stop cycles. Fail on any remaining child after shutdown or queue growth beyond its declared capacity.
 
 ## A3 — Recover one disk-backed turn
 
