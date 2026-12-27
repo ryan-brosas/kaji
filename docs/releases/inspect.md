@@ -342,7 +342,9 @@ results or a long prompt can still exceed the entire request limit.
 Direct requests use one-based lines. The model sees line numbers and
 handles. A partial live read supplies `next_read` arguments for the next
 line. Byte offsets remain in private evidence and the host feed.
-Treat partial results as incomplete evidence.
+Treat partial results as incomplete evidence. If dispatch fails after reading
+data, the inspector retains the call and byte charges. A failed call adds
+no new file or continuation handles to the saved turn.
 
 Guest programs can use [CollectionsV1](../planning/guest-release-a.md#collectionsv1)
 to limit or reverse a list and handle missing lookup results. These operations
