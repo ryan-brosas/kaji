@@ -94,6 +94,41 @@ receipt records the accepted digest. Releasing a claim does not stop
 an external process or refund its attempt. Confirm any outstanding work
 has stopped before reassigning it.
 
+## Limit team verifications
+
+To cap approved test pairs independently of claims, add this optional
+field to the creation request.
+
+```json
+{"verifications": {"total": 5, "concurrent": 2}}
+```
+
+Choose a total from 1 to 32 and a concurrent limit from 1 to the total.
+Each lead approval spends one credit and reserves a slot for the submitted
+plan revision. A retry with the same request ID and body returns the
+original receipt. A replacement needs another credit, even within one
+claim. Boards without this field keep their original claim limits.
+
+Use `team show` to inspect `verifications.remaining` and
+`verifications.active`. A verified review request or completion frees
+the slot. Rejection and release leave a reservation active, including
+after restart. To close an abandoned reservation, the lead can send the
+following action with its original plan revision and current fix digest.
+
+```json
+{"type":"settle","plan":4,"digest":"CURRENT_FIX_DIGEST"}
+```
+
+The board checks the original fix session and proposal. It requires a
+confirmed [stop](job.md#stop-a-local-job), completed discard or acceptance.
+A pending stop request is insufficient. Settlement frees capacity without
+refunding the credit, accepting a patch or completing a task. A verifier
+with unknown status keeps its reservation.
+
+The host still starts tests separately. Only start work covered by an
+active approval. These limits govern board approvals. They cannot meter
+independent host commands, workspace storage or provider spending.
+
 ## Require independent review
 
 To require Bob's approval of the tested parser patch before `followup`

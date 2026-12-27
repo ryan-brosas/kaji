@@ -1,8 +1,8 @@
 //! A peer never supplies a sender, local directory or lead decision.
 //! The operator provisions one private binding per forced command.
 use super::{
-    Action, Artifact, Board, Request, Status, bounded, denied, evidence, require, show, state,
-    submit,
+    Action, Artifact, Board, Evidence, Request, Status, bounded, denied, evidence, require, show,
+    state, submit,
 };
 use rustix::{
     fs::{CWD, Mode, OFlags, ResolveFlags, openat2},
@@ -174,7 +174,7 @@ impl Binding {
 
     // Called by Board::apply only after ownership, epoch and status checks.
     // A retry recovers its acknowledgement without reopening a moved fix.
-    fn observe(&self, dir: &Path, accepted: bool) -> Result<Artifact> {
+    fn observe(&self, dir: &Path, required: Evidence) -> Result<Artifact> {
         require(self.scoped(dir), "fix outside binding")?;
         let root = private(&self.fix_root, true)?;
         let session = File::from(openat2(
@@ -190,7 +190,7 @@ impl Binding {
             (tracked.dev(), tracked.ino()) == (actual.dev(), actual.ino()),
             "fix replaced",
         )?;
-        evidence(dir, accepted)
+        evidence(dir, required)
     }
 
     fn send(&self, id: &str, expected: u64, action: Command) -> Result<Value> {

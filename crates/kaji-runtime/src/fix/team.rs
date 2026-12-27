@@ -28,7 +28,24 @@ pub struct Create {
     pub lead: String,
     pub peers: Vec<String>,
     pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifications: Option<VerificationLimits>,
     pub tasks: Vec<Task>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationLimits {
+    pub total: u32,
+    pub concurrent: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Verifications {
+    pub limits: VerificationLimits,
+    pub remaining: u32,
+    /// Plan revisions still waiting for a terminal fix receipt.
+    pub active: Vec<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -78,6 +95,10 @@ pub enum Action {
         epoch: u32,
         plan: u64,
     },
+    Settle {
+        plan: u64,
+        digest: String,
+    },
     RequestReview {
         task: String,
         epoch: u32,
@@ -121,6 +142,8 @@ pub struct Receipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verified: Option<Artifact>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub settled: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub completion: Option<Artifact>,
 }
 
@@ -133,6 +156,8 @@ pub struct Board {
     pub peers: Vec<String>,
     pub attempts: u32,
     pub remaining: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verifications: Option<Verifications>,
     pub tasks: BTreeMap<String, Work>,
     pub log: Vec<Receipt>,
 }
@@ -186,11 +211,26 @@ fn bounded(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[derive(Clone, Copy)]
+enum Evidence {
+    Pending,
+    Accepted,
+    Settled,
+}
+
 // Only the fix journal supplies evidence. Neither a caller's report nor a
 // message saying that a test passed is an acceptance decision.
-fn evidence(dir: &Path, accepted: bool) -> Result<Artifact> {
+fn evidence(dir: &Path, required: Evidence) -> Result<Artifact> {
     let review = Review::show(dir)?;
-    if accepted {
+    if matches!(required, Evidence::Settled) {
+        require(
+            matches!(
+                review.steps().last(),
+                Some(Step::Stopped | Step::Cleaned | Step::Accepted)
+            ),
+            "verification has no confirmed stop, cleanup or acceptance",
+        )?;
+    } else if matches!(required, Evidence::Accepted) {
         review.accepted_patch()?;
         let [
             Step::Preparing { .. },
@@ -293,6 +333,7 @@ impl Receipt {
         self.completion
             .as_ref()
             .or(self.verified.as_ref())
+            .or(self.settled.as_ref())
             .or(self.proposal.as_ref())
     }
 }
@@ -307,7 +348,7 @@ fn submit(
     dir: &Path,
     request: Request,
     authorize: impl FnOnce(&Board) -> Result<()>,
-    observe: impl FnOnce(&Path, bool) -> Result<Artifact>,
+    observe: impl FnOnce(&Path, Evidence) -> Result<Artifact>,
 ) -> Result<Receipt> {
     let bytes = bounded(&request)?;
     let id = request

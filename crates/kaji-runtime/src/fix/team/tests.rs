@@ -49,6 +49,9 @@ fn invalid_inputs_do_not_create_a_board() {
         json!({"peers":["bob","bob"]}),
         json!({"peers": ["a","b","c","d","e","f","g","h","i"]}),
         json!({"attempts":33}),
+        json!({"verifications":{"total":0,"concurrent":1}}),
+        json!({"verifications":{"total":2,"concurrent":3}}),
+        json!({"verifications":{"total":33,"concurrent":1}}),
         json!({"attempts":2}),
         json!({"tasks":[]}),
         json!({"tasks":[{"id":"a","requires":["b"]}]}),
@@ -128,7 +131,9 @@ fn proof(session: &str, accepted: bool) -> Artifact {
 fn apply(board: &mut Board, actor: &str, action: Value, session: &str) -> Result<()> {
     let req = command(board, actor, action);
     board
-        .apply(req, |_, accepted| Ok(proof(session, accepted)))
+        .apply(req, |_, required| {
+            Ok(proof(session, !matches!(required, Evidence::Pending)))
+        })
         .map(drop)
 }
 
@@ -208,6 +213,36 @@ fn plans_are_revision_bound_and_only_distinct_accepted_fixes_unlock_the_join() {
     let reopened = show(&path).unwrap();
     assert_eq!(reopened.log, b.log);
     assert_eq!(reopened.tasks["join"].status, Status::Ready);
+}
+
+#[test]
+fn a_replacement_in_one_claim_needs_another_approval_credit() {
+    let mut spec = graph();
+    spec.tasks[1].reviewer = Some("bob".into());
+    spec.verifications = Some(VerificationLimits {
+        total: 1,
+        concurrent: 1,
+    });
+    let mut b = Board::new(spec).unwrap();
+    let approve = |plan| json!({"type":"approve","task":"build","epoch":1,"plan":plan});
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+    apply(&mut b, "lee", approve(3), "5").unwrap();
+    apply(
+        &mut b,
+        "bob",
+        json!({"type":"reject","task":"build","epoch":1,"plan":3,"reason":"new fix"}),
+        "",
+    )
+    .unwrap();
+    let settle = json!({"type":"settle","plan":3,"digest":"b".repeat(64)});
+    assert!(apply(&mut b, "bob", settle.clone(), "5").is_err());
+    assert!(apply(&mut b, "lee", settle.clone(), "6").is_err());
+    apply(&mut b, "lee", settle, "5").unwrap();
+    apply(&mut b, "ada", plan("build", 1), "6").unwrap();
+    let error = apply(&mut b, "lee", approve(7), "6").unwrap_err();
+    assert_eq!(error.to_string(), "verification budget exhausted");
+    assert_eq!(b.tasks["build"].status, Status::Submitted);
 }
 
 #[test]
