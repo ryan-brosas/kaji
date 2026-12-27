@@ -57,7 +57,7 @@ Build the opt-in candidate with `cargo +stable build --locked --offline --releas
 
 ## A8 to A9 handoff
 
-The **proposed** client runs in a fixture repository containing a known source branch, covering test, distractor and withheld marker. Use a scripted test profile configured by the trusted test harness. An arbitrary checkout cannot install a profile or approve outbound traffic. Use an explicit live profile only in a separately approved qualification run.
+The opt-in client runs in a fixture repository containing a known source branch, covering test, distractor and withheld marker. Use a scripted test profile configured by the trusted test harness. An arbitrary checkout cannot install a profile or approve outbound traffic. Use an explicit live profile only in a separately approved qualification run.
 
 | Scenario | Surface and expected result |
 |---|---|
@@ -78,6 +78,17 @@ For each invocation retain a redacted record with build ID, target, case, fixtur
 - Run `python3 -B docs/planning/examples/evals/score.py` on the bundled synthetic pairs as a scorer sanity check. It should block the sample even though both sides pass five of six cases. The candidate loses `workflow/2` and exceeds its write limit. That score is evidence about the grader only.
 - Keep the live gate open until an operator-authorized run uses a synthetic test repository, a confirmed endpoint and account, a hard budget, a supported non-thinking model revision and the exact binary under review. Check actual terminal usage, cancellation and restart. A silent fallback, an unexpected send, an unsupported continuation or a private marker in a request blocks promotion.
 - Run the final default build through the same offline gates, compare its effective features and verify the qualified live artifact still matches. If binary or effective inputs differ, repeat affected qualification. Record the selected default, reviewer, deviations and original evidence. No green status for unrun checks.
+
+### Repeat the paired timing check
+
+After both builds finish, stop other work on the host. Use the same explicit target, locked toolchain, features and local disk. Run the [Linux measurement harness](examples/evals/inspect_latency.py) from the checkout with two trusted absolute executable paths. Select a CPU available to both processes and keep that choice constant. The following command uses the CPU chosen for the Cloud rehearsal.
+
+```bash
+taskset -c 3 python3 -B docs/planning/examples/evals/inspect_latency.py \
+  "$baseline" "$candidate" >paired.jsonl
+```
+
+Each fresh process gets the scripted profile and a new state directory. The harness alternates the build order within each pair, warms both five times and records 30 pairs for each question and mode. Build 0 is the baseline. Build 1 is the candidate. The measurements start when the parent reads the accepted event and end at the first validated source or process exit. Citation validation happens after timing. Inspect the raw samples, executable hashes, usage, sizes, operation counts and peak resident memory. Any individual p95 over 110% of its control fails the comparison. A repeat with the same executable on both sides helps diagnose host variance. Keep all failed measurements. Neither a repeat nor a control run overrides a failed gate.
 
 ## Roll back without losing history
 
