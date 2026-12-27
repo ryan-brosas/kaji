@@ -109,6 +109,7 @@ struct Edit {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 enum State {
     Ready,
+    Cancelled,
     Unconfirmed {
         #[serde(skip_serializing_if = "Option::is_none")]
         usage: Option<(u64, u64)>,
@@ -138,6 +139,7 @@ fn decode(id: u128, rows: Vec<Vec<u8>>) -> Result<Draft> {
     }
     let outcome = match rows.as_slice() {
         [_] => State::Ready,
+        [_, row] if matches!(serde_json::from_slice(row)?, State::Cancelled) => State::Cancelled,
         [_, pending, rest @ ..]
             if matches!(
                 serde_json::from_slice(pending)?,
@@ -308,6 +310,31 @@ fn parse(text: &str, usage: Option<(u64, u64)>) -> State {
     }
 }
 
+fn open_draft(dir: &Path, expected: &str) -> Result<(Store, Draft)> {
+    let (id, _) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+    let store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
+        .map_err(Error::other)?;
+    let draft = decode(id, store.load().map_err(Error::other)?)?;
+    if draft.digest != expected {
+        return Err(Error::other("stale draft"));
+    }
+    Ok((store, draft))
+}
+
+/// Withdraw the exact pending disclosure. A send reservation is irreversible.
+pub fn cancel(dir: &Path, expected: &str) -> Result<Draft> {
+    let (mut store, draft) = open_draft(dir, expected)?;
+    match draft.outcome {
+        State::Cancelled => return Ok(draft),
+        State::Ready => (),
+        _ => return Err(Error::other("draft already dispatched")),
+    }
+    store
+        .append(1, &serde_json::to_vec(&State::Cancelled)?)
+        .map_err(Error::other)?;
+    decode(store.incarnation(), store.load().map_err(Error::other)?)
+}
+
 /// Dispatch a reviewed request once. A repeated call can finish materializing
 /// a committed response, but cannot send again after an interrupted attempt.
 pub async fn generate(
@@ -316,16 +343,14 @@ pub async fn generate(
     provider: Provider,
     reply: Option<&str>,
 ) -> Result<Review> {
-    let (id, _) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
-    let mut store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
-        .map_err(Error::other)?;
+    let (mut store, draft) = open_draft(dir, expected)?;
     let Draft {
         plan,
         digest,
         mut outcome,
-    } = decode(id, store.load().map_err(Error::other)?)?;
-    if digest != expected {
-        return Err(Error::other("stale draft"));
+    } = draft;
+    if matches!(outcome, State::Cancelled) {
+        return Err(Error::other("draft cancelled"));
     }
     let child = dir.join("fix");
     if matches!(outcome, State::Ready) {

@@ -41,6 +41,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
             "
   kaji fix draft DIR FILE --profile recorded|deepseek|zro TASK -- /absolute/test/program [ARG ...]
   kaji fix draft-show DIR
+  kaji fix draft-cancel DIR DIGEST
   kaji fix generate DIR DIGEST --profile deepseek|zro
   kaji fix generate DIR DIGEST --reply RECORDED.json
 
@@ -94,6 +95,9 @@ fn command(args: &[&str]) -> io::Result<()> {
             return print_draft(&draft);
         }
         ["draft-show", dir] => return print_draft(&author::show(Path::new(dir))?),
+        ["draft-cancel", dir, digest] => {
+            return print_draft(&author::cancel(Path::new(dir), digest)?);
+        }
         _ => {}
     }
     let review = match args {

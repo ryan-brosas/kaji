@@ -64,6 +64,12 @@ edit target, propose one literal substitution, run the approved command
 on the base and candidate, and send candidate excerpts to the reviewer.
 For per-request approval use [separate edit drafting](author.md).
 
+To withdraw a plan before its first run, use
+`kaji work cancel "$state" "$authorization"`. Check for a `cancelled`
+event with `work show`. Repeating the cancellation is safe. The original
+authorization can no longer start work, even after a restart. If a run has
+already started, cancellation of the plan is refused.
+
 ## Run and recover
 
 ```sh

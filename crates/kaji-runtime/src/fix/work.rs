@@ -63,6 +63,7 @@ struct Verdict {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Event {
+    Cancelled,
     Investigating {
         session: String,
     },
@@ -280,6 +281,23 @@ fn child_id(events: &[Event]) -> Result<Option<SessionId>> {
     }
 }
 
+/// Withdraw a pending plan under the same lock that admits its first run.
+/// Repeating the decision never starts a child or requires a credential.
+pub fn cancel(dir: &Path, authorization: &str) -> Result<Work> {
+    let (mut writer, work) = Writer::open(dir)?;
+    require(
+        authorization == work.authorization,
+        "stale work authorization",
+    )?;
+    match work.events.as_slice() {
+        [] => writer.append(Event::Cancelled)?,
+        [Event::Cancelled] => return Ok(work),
+        _ => return Err(Error::other("work has already started")),
+    }
+    drop(writer);
+    show(dir)
+}
+
 /// Investigate, propose one exact edit, test it, then ask a separate model
 /// session to check the candidate. Reopening uses the same plan approval.
 pub async fn run(dir: &Path, authorization: &str) -> Result<Work> {
@@ -308,6 +326,10 @@ pub async fn run_with_revocation(
     require(
         authorization == work.authorization,
         "stale work authorization",
+    )?;
+    require(
+        !matches!(work.events.last(), Some(Event::Cancelled)),
+        "work plan cancelled",
     )?;
     let plan = &work.plan;
     let task = &plan.task;
