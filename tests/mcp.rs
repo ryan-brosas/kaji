@@ -232,6 +232,30 @@ fn changed_grants_or_replaced_program_revoke_all_future_reads() {
 }
 
 #[test]
+fn listing_a_single_tool_observes_revocation_before_the_first_call() {
+    for path in ["one", "review.kaji"] {
+        let dir = fixture();
+        let mut client = Client::open(dir.path(), "one");
+        client.ready();
+        let list = |c: &mut Client| c.request("tools/list", json!({}))["result"]["tools"].clone();
+        assert_eq!(list(&mut client)[0]["name"], "evidence_read");
+        let bound = dir.path().join(path);
+        let moved = dir.path().join("hidden");
+        fs::rename(&bound, &moved).unwrap();
+        assert_eq!(list(&mut client), json!([]));
+        fs::rename(&moved, &bound).unwrap();
+        assert_eq!(list(&mut client), json!([]));
+        assert_eq!(client.call()["error"], "scope_revoked");
+        client.close();
+
+        let mut fresh = Client::open(dir.path(), "one");
+        fresh.ready();
+        assert_eq!(fresh.call()["result"]["text"], "target first");
+        fresh.close();
+    }
+}
+
+#[test]
 fn rejects_bad_bindings_before_protocol_startup() {
     let dir = fixture();
     let root = dir.path();

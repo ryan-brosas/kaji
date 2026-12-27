@@ -34,8 +34,7 @@ impl Profile {
             self.catalog = next;
             self.id = id;
         }
-        let files = self.revisions.iter().map(|(p, _)| p.clone()).collect();
-        (program::revisions(Path::new("."), files).ok()? == self.revisions).then_some(())
+        super::check_files(&self.revisions)
     }
 
     fn name(&self, entry: &Entry) -> String {
