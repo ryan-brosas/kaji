@@ -1,6 +1,6 @@
 # Rust as the language agents write
 
-[Harness](harness.md) · [Fabric port](rust-code-mode.md) · [Core tools](core-tools.md) · [Run the comparison](#run-the-comparison) · [Async Rust interpreter](syn-interpreter.md)
+[Harness](harness.md) · [Fabric port](rust-code-mode.md) · [Core tools](core-tools.md) · [Run the comparison](#run-the-comparison) · [Async Rust interpreter](syn-interpreter.md) · [Loops and parallel reads](kaji-rust-1.md)
 
 **Recommendation. Start with a small Rust expression language parsed by `syn` for interactive turns. Keep real Rust compiled to Wasm as the candidate for reusable programs that need the full language.** Use Rune as a comparison for embedding a mature scripting VM. Rune has Rust-like syntax and dynamic values. It cannot satisfy a requirement that the same guest source compile as Rust.
 

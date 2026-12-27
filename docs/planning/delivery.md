@@ -136,7 +136,7 @@ Track accepted patches and passing tests first. Then compare provider turns, inp
 
 ## Decisions to revisit with evidence
 
-- **Guest language and packaging.** Evaluate [checked Rust blocks, Rune and Rust-to-Wasm](native-code-mode.md) on the same tasks. Start with the [restricted async Rust profile](syn-interpreter.md) for interactive turns and keep the TypeScript frontend as the Fabric compatibility reference.
+- **Guest language and packaging.** Evaluate [checked Rust blocks, Rune and Rust-to-Wasm](native-code-mode.md) on the same tasks. Start with the [restricted async Rust profile](syn-interpreter.md) and its [collection and join gates](kaji-rust-1.md#implementation-gates) for interactive turns and keep the TypeScript frontend as the Fabric compatibility reference.
 - **First provider.** Pick one available tool-capable streaming API using recorded fixtures and one authorized live run. Delay broad protocol compatibility until tool IDs, usage, cancellation and errors are correct.
 - **First remote target.** Prefer an operator-controlled Linux SSH fixture for reproducibility. Evaluate a disposable provider against snapshot import, process supervision, spend controls, cancellation, patch export and verified deletion. No cloud vendor belongs in the driver.
 - **Compatibility scope.** Preserve behavior. Add importers for selected Markdown agent profiles, skills or saved programs only where a fixture demonstrates value. Reject unsupported grants explicitly. Binary compatibility with arbitrary Pi or DSH plugins is outside the plan.

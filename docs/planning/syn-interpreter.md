@@ -1,6 +1,6 @@
 # The syn interpreter for interactive Rust programs
 
-[Language comparison](native-code-mode.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Run the tests](#run-the-tests)
+[Language comparison](native-code-mode.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Run the tests](#run-the-tests) · [Loops and parallel reads](kaji-rust-1.md)
 
 **Give agents a small, versioned Rust block with explicit suspension points.** Parse it with `syn`, check every expression against the current catalog and interpret an owned plan. Tool execution belongs to the harness. A normal interactive turn needs no generated crate, Cargo invocation or native code loading.
 
@@ -24,7 +24,7 @@ The caller supplies an implicit async function returning `Result<(Page, Page), T
 
 ## Language contract
 
-The first column below is a rollout decision. Only the rows marked **tested** are exercised in the current fixture, within its stated limits.
+The first column below is a rollout decision for the straight-line fixture. A [separate language experiment](kaji-rust-1.md) exercises bounded loops, matching, a local collector and two concurrent lookups. Only the rows marked **tested** are exercised in the current fixture, within its stated limits.
 
 | Stage | Admit | Semantics |
 |---|---|---|
