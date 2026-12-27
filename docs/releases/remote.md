@@ -145,3 +145,23 @@ Check the exit status before using the file. A repeat collection reads
 the accepted patch again. Retain the journal and receipt together.
 Inspect any unconfirmed state or cleanup on the host. Qualify host policy,
 sandbox support and disconnect behavior before deployment.
+
+### Verify a model-authored proposal on the host
+
+With the `author,remote` build, the operator can prepare a
+[model draft](author.md) at `$HOME/.kaji-remote-job` on the verification
+host. Complete generation there. Review the resulting
+`$HOME/.kaji-remote-job/fix` proposal and the exact command before allowing
+the client to start it.
+
+Set the dedicated credential's forced command to
+`/usr/local/bin/kaji remote job-helper --draft`. This selects the child
+journal and checks that it belongs to the parent draft. Use the child's
+`session` and proposal `digest` as the job profile's `id` and `digest`.
+Use the same remote start, show and collect commands as above. The host
+accepts with `kaji fix accept "$HOME/.kaji-remote-job/fix" TESTED_DIGEST`.
+
+The client cannot choose between assignments, supply a reply, generate a
+proposal or approve a test by presenting the disclosure digest. Keep
+provider credentials out of the SSH environment. The worker only needs
+the prepared job, source and approved test tools.

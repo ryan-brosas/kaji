@@ -317,13 +317,39 @@ fn expired_approval_is_not_submitted() {
     );
 }
 
+/// Selected only by the operator's forced command. The wire cannot switch
+/// from a patch to a draft or provide a child directory.
+#[cfg(feature = "remote")]
+pub(crate) enum Assignment {
+    Proposal,
+    #[cfg(feature = "author")]
+    Draft,
+}
+
 /// The forced SSH account can operate on just the prearranged session.
 /// Recheck both keys even on reads. The receipt keeps the original digest
 /// after a verification has advanced the journal.
 #[cfg(feature = "remote")]
-pub(crate) fn remote(op: &str, id: &str, digest: &str) -> io::Result<Value> {
-    let dir = Path::new(".kaji-remote-job");
+pub(crate) fn remote(
+    assignment: Assignment,
+    op: &str,
+    id: &str,
+    digest: &str,
+) -> io::Result<Value> {
+    let root = Path::new(".kaji-remote-job");
+    let dir = match assignment {
+        Assignment::Proposal => root,
+        #[cfg(feature = "author")]
+        Assignment::Draft => Path::new(".kaji-remote-job/fix"),
+    };
     let review = inspect(dir)?;
+    #[cfg(feature = "author")]
+    if matches!(assignment, Assignment::Draft) {
+        let draft = kaji_runtime::fix::author::show(root)?;
+        if review.proposal().draft.as_ref() != Some(&draft.digest) {
+            return Err(deny("wrong authoring draft"));
+        }
+    }
     if review.session != id {
         return Err(deny("wrong job ID"));
     }

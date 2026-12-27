@@ -302,6 +302,11 @@ pub async fn generate(
         if review.proposal().draft.as_deref() != Some(expected) {
             return Err(Error::other("different proposal"));
         }
+        if !matches!(review.steps().get(1), Some(super::Step::Proposed { .. })) {
+            return Err(Error::other(
+                "incomplete preview, preserve the fix journal for inspection",
+            ));
+        }
         return Ok(review);
     }
     workflow::check_window(plan.expires)?;

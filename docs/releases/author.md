@@ -64,3 +64,11 @@ Kaji will never resend an attempted draft. When the response is already
 current review. A changed checkout or invalid substitution blocks a new
 preview. Keep draft and fix state private, including the original file,
 reply and test logs.
+
+If generation stopped after saving the reply, repeating the same request
+can finish preparing the preview without sending it again. A child journal
+with only a `preparing` step has no confirmed preview. Kaji refuses to
+report success for that child. Preserve it for inspection with
+`kaji fix show "$draft/fix"`. Do not delete the journal to force a retry.
+
+A host can also [verify the generated proposal through SSH](remote.md#verify-a-model-authored-proposal-on-the-host).
