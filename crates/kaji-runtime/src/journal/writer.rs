@@ -2,7 +2,7 @@
 //! directory lock after the last acknowledged transaction.
 use super::{Journal, sqlite::Store};
 use crate::session::{
-    Change, Command, CommandId, Committed, Cursor, Error, Receipt, SessionId, Snapshot, TurnId,
+    Command, CommandId, Committed, Cursor, Error, Receipt, SessionId, Snapshot, TurnId,
 };
 use crate::{
     actions::{Ledger, Page},
@@ -177,14 +177,7 @@ fn restore(id: u128, rows: &[Vec<u8>]) -> Result<Journal, Error> {
 // reconstruction to read-only projections, never to owner recovery.
 fn before_answer(id: u128, rows: &[Vec<u8>], cursor: &Cursor) -> Result<Journal, Error> {
     let head = restore(id, rows)?;
-    let index = head
-        .position(Some(cursor))?
-        .checked_sub(1)
-        .ok_or(Error::ExpiredCursor)?;
-    let event = &head.events[index];
-    if !matches!(event.change, Change::Answer { .. }) || event.cursor != *cursor {
-        return Err(Error::Conflict);
-    }
+    let (_, event) = head.answer(cursor)?;
     let end = usize::try_from(event.revision.0)
         .ok()
         .and_then(|n| n.checked_sub(1))
@@ -400,6 +393,42 @@ mod tests {
             Err(Error::ExpiredCursor)
         ));
         assert_eq!(restore(id, &rows).unwrap().snapshot(), journal.snapshot());
+    }
+
+    #[test]
+    fn a_checkpoint_retains_branch_parents_and_receipts() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let mut j = prepare(&dir, 126);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let ask = Command::Branch {
+            from: j.events[2].cursor.clone(),
+            expected: j.head(),
+            text: "child".into(),
+        };
+        let branch = Mutation::Submit(CommandId(500), ask.clone())
+            .commit(&mut j)
+            .unwrap();
+        let child = branch.receipt.clone().unwrap();
+        let end = Mutation::Settle(child.turn.unwrap(), Ok("done".into()))
+            .commit(&mut j)
+            .unwrap();
+        assert!(end.checkpoint.is_some());
+        rows.extend([branch, end].iter().map(|c| serde_json::to_vec(c).unwrap()));
+        let mut restored = restore(id, &rows).unwrap();
+        assert_eq!(restored.submit(CommandId(500), ask).unwrap(), child);
+        let head = restored.snapshot();
+        restored
+            .submit(
+                CommandId(501),
+                Command::Branch {
+                    from: head.cursor,
+                    expected: head.revision,
+                    text: "next".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(restored.running().unwrap().1, "inspect\nchild\nnext");
     }
 
     #[test]

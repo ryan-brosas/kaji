@@ -490,3 +490,88 @@ async fn selecting_the_answer_before_a_promotion_uses_only_its_original_evidence
     ));
     assert_eq!(Session::inspect(dir.join("state"), id).await.unwrap(), head);
 }
+
+#[tokio::test]
+async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("repo")).unwrap();
+    let source = dir.join("repo/report");
+    let replace = |marker| fs::write(&source, format!("LOG {marker}\nsecond\nfinal\n")).unwrap();
+    replace("STALE_ROOT");
+    let mut new = options(dir, Target::New);
+    new.pause_after_tool = false;
+    let owner = Session::open(new).await.unwrap();
+    let id = owner.id();
+    let existing = || options(dir, Target::Existing(id));
+    let client = owner.handle();
+    let mut feed = client.subscribe(None);
+    client
+        .submit(
+            CommandId(1),
+            Command::Ask {
+                text: "original".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let root = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+    let branch = |expected, text: &str| Command::Branch {
+        from: root.cursor.clone(),
+        expected,
+        text: text.into(),
+    };
+    replace("SIBLING_PAGE");
+    let first = branch(root.revision, "SIBLING_QUESTION");
+    let receipt = client.submit(CommandId(2), first.clone()).await.unwrap();
+    let sibling = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+    owner.shutdown().await.unwrap();
+    let sibling_input = Session::context(existing(), 6912, None)
+        .await
+        .unwrap()
+        .input;
+    assert!(
+        String::from_utf8(sibling_input)
+            .unwrap()
+            .contains("SIBLING_PAGE")
+    );
+
+    replace("FRESH_PAGE");
+    let owner = Session::open(existing()).await.unwrap();
+    let client = owner.handle();
+    let mut feed = client.subscribe(Some(sibling.cursor));
+    assert_eq!(client.submit(CommandId(2), first).await.unwrap(), receipt);
+    assert_eq!(client.snapshot().await.unwrap().revision, sibling.revision);
+    client
+        .submit(CommandId(3), branch(sibling.revision, "new child"))
+        .await
+        .unwrap();
+    let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+    let head = client.snapshot().await.unwrap();
+    owner.shutdown().await.unwrap();
+
+    let input = Session::context_at(existing(), answer.cursor, 6912, None)
+        .await
+        .unwrap()
+        .input;
+    let sent = head
+        .recent
+        .iter()
+        .rev()
+        .find_map(|event| match &event.change {
+            Change::Prepared { digest, .. } => Some(digest),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(*sent, blake3::hash(&input).to_hex().to_string());
+    let body = String::from_utf8(input).unwrap();
+    assert!(body.contains("original\\nnew child"));
+    assert!(body.contains("FRESH_PAGE"));
+    for private in ["SIBLING_QUESTION", "SIBLING_PAGE", "STALE_ROOT"] {
+        assert!(!body.contains(private));
+    }
+    assert!(matches!(
+        Session::context_at(existing(), root.cursor, 6912, None).await,
+        Err(Error::Denied)
+    ));
+}

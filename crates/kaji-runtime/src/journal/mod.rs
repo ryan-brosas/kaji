@@ -1,4 +1,4 @@
-//! One private in-memory branch per authorized session handle.
+//! One private event stream per session, with parent-linked questions.
 //! The owner holds exclusive access for the whole compare-and-append.
 use crate::session::{
     Change, Command, CommandId, Committed, Cursor, Error, Receipt, Revision, SessionId, Snapshot,
@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
 };
 
+mod branch;
 mod turn;
 pub(crate) use turn::Turn;
 const QUEUE_LIMIT: usize = 32;
@@ -180,7 +181,7 @@ impl Journal {
     }
 
     fn start(&mut self, text: String) -> TurnId {
-        // A turn starts at exactly one event in this append-only branch.
+        // A turn starts at exactly one event in this append-only session.
         let turn = TurnId(self.events.len() as u128 + 1);
         self.status = Status::Running(turn);
         self.turn = Arc::default();
@@ -212,6 +213,17 @@ impl Journal {
                     return Err(Error::Busy);
                 }
                 Some(self.start(text.clone()))
+            }
+            Command::Branch {
+                from,
+                expected,
+                text,
+            } => {
+                if self.head() != *expected || !matches!(self.status, Status::Finished(_)) {
+                    return Err(Error::Conflict);
+                }
+                let prompt = self.branch_prompt(from, text)?;
+                Some(self.start(prompt))
             }
             Command::Steer { turn, text } => {
                 if self.status != Status::Running(*turn) {
@@ -250,6 +262,9 @@ impl Journal {
         };
         self.append(revision, turn, Change::Accepted(id));
         match &cmd {
+            Command::Branch { from, .. } => {
+                self.append(revision, turn, Change::Branched { from: from.clone() });
+            }
             Command::Stop { .. } => self.append(revision, turn, Change::StopRequested),
             Command::Resume { turn, .. } => {
                 self.append(revision, Some(*turn), Change::Resumed(id));

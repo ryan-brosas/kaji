@@ -214,3 +214,107 @@ fn history_recovers_events_before_the_snapshot_and_preserves_commit_positions() 
     let forged = "1.invalid".parse().unwrap();
     assert_eq!(journal.history(Some(&forged)), Err(Error::ExpiredCursor));
 }
+
+#[test]
+fn branch_paths_keep_only_selected_user_turns_and_applied_steering() {
+    let mut journal = Journal::new(SessionId(7));
+    let root = ask(&mut journal);
+    journal
+        .submit(
+            CommandId(2),
+            Command::Steer {
+                turn: root,
+                text: "corrected".into(),
+            },
+        )
+        .unwrap();
+    journal.settle(root, Ok("unused".into()));
+    journal.settle(root, Ok("hidden model text".into()));
+    let start = journal.snapshot();
+    let branch = |from: &Cursor, expected, text: &str| Command::Branch {
+        from: from.clone(),
+        expected,
+        text: text.into(),
+    };
+    for invalid in [
+        branch(&start.cursor, Revision(0), "stale"),
+        branch(&start.cursor, start.revision, "  "),
+        branch(&start.cursor, start.revision, &"x".repeat(2048)),
+        branch(&start.cursor, start.revision, &"\u{1}".repeat(400)),
+        branch(&start.recent[0].cursor, start.revision, "non-answer"),
+        branch(
+            &Journal::new(SessionId(8)).cursor(1),
+            start.revision,
+            "foreign",
+        ),
+    ] {
+        assert!(journal.submit(CommandId(3), invalid).is_err());
+        assert_eq!(journal.snapshot(), start);
+    }
+    let left = branch(&start.cursor, start.revision, "left");
+    let receipt = journal.submit(CommandId(3), left.clone()).unwrap();
+    assert_eq!(journal.running().unwrap().1, "question\ncorrected\nleft");
+    assert!(matches!(
+        journal.submit(
+            CommandId(4),
+            branch(&start.cursor, journal.head(), "overlap")
+        ),
+        Err(Error::Conflict)
+    ));
+    journal.settle(receipt.turn.unwrap(), Ok("left answer".into()));
+    let parent = journal.snapshot();
+    let right = journal
+        .submit(
+            CommandId(4),
+            branch(&start.cursor, parent.revision, "right"),
+        )
+        .unwrap();
+    assert_eq!(journal.running().unwrap().1, "question\ncorrected\nright");
+    journal.settle(right.turn.unwrap(), Ok("right answer".into()));
+    assert_eq!(journal.submit(CommandId(3), left.clone()), Ok(receipt));
+    assert_eq!(journal.submit(CommandId(5), left), Err(Error::Conflict));
+    let nested = journal
+        .submit(
+            CommandId(5),
+            branch(&parent.cursor, journal.head(), "nested"),
+        )
+        .unwrap();
+    assert_eq!(
+        journal.running().unwrap().1,
+        "question\ncorrected\nleft\nnested"
+    );
+    journal.hold();
+    assert_eq!(
+        journal.submit(CommandId(6), branch(&start.cursor, journal.head(), "held")),
+        Err(Error::Conflict)
+    );
+    assert_eq!(journal.receipt(CommandId(5)), Some(nested));
+}
+
+#[test]
+fn a_promoted_question_can_start_its_own_path() {
+    let mut journal = Journal::new(SessionId(7));
+    let root = ask(&mut journal);
+    journal
+        .submit(
+            CommandId(2),
+            Command::FollowUp {
+                text: "promoted".into(),
+            },
+        )
+        .unwrap();
+    journal.settle(root, Ok("first".into()));
+    journal.settle(journal.running().unwrap().0, Ok("second".into()));
+    let parent = journal.snapshot();
+    journal
+        .submit(
+            CommandId(3),
+            Command::Branch {
+                from: parent.cursor,
+                expected: parent.revision,
+                text: "child".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(journal.running().unwrap().1, "promoted\nchild");
+}

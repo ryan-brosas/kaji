@@ -210,6 +210,41 @@ from a different turn fails. The command leaves the current head, charges
 and pending operations alone. In Rust use
 `Session::context_at(options(), answer.cursor, 6912, None)`.
 
+## Branch from an answer
+
+Use a detailed `answer` cursor as the parent and the latest `status`
+revision as the expected session head. The session must be finished.
+To explore a sibling, select the same parent again with the updated head.
+The scripted profile is pinned to one fixture question. Repeat the original
+question to rerun its checks on fresh evidence.
+
+```bash
+"$bin" session branch "$id" --state-dir "$state" --profile scripted \
+  --mode direct --from "$answer_cursor" --expected "$revision" --json \
+  "Where does this CLI reject extra arguments, and which test covers it?"
+```
+
+With an approved live profile, supply the new question and the original
+profile, mode and grants. This starts a new provider turn and can incur
+charges. Attempts and spending reservations continue across branches.
+Use [answer inspection](#revisit-a-completed-answer) for a read-only view.
+
+The new turn receives the selected chain of user questions and applied
+corrections, in order, followed by the new question. Kaji limits this
+combined text to 2,048 bytes as a JSON string and refuses to truncate it.
+The model must obtain fresh evidence. It receives no earlier assistant
+answers, file handles, source excerpts or sibling turns. The private event
+history spans all branches and records the parent in `branched.payload.from`.
+A branch shares the session's owner and grants. It is unsuitable for
+isolating different users.
+
+In Rust submit `Command::Branch { from, expected, text }` under a fresh
+command ID. A repeated ID and identical request return the same receipt.
+A stale revision, foreign cursor, or unfinished session blocks a new branch.
+After an interrupted CLI submission check the journal before taking another
+action. Older builds cannot decode a journal once it contains a branch.
+Keep the newer reader when rolling back.
+
 ## Inspect a folded model context from Rust
 
 Before each model call, Kaji keeps the current question, applied corrections
