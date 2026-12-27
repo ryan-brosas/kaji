@@ -165,7 +165,11 @@ Before each model call, Kaji keeps the current question, applied corrections
 and newest complete tool exchange. Under pressure it folds the oldest
 exchanges as a group. A call and all its results stay together, including
 joined reads inside a guest program. An oversized required group stops the
-turn. When there is room, the system message includes a short fold ID and
+turn. If the omitted groups contain a rejected batch or a guest error,
+a warning stays in the system message. It reports that a failure occurred
+without copying error text or assuming the failure is still unresolved.
+If the warning and newest group cannot fit, the turn stops.
+When there is room, the system message also includes a short fold ID and
 counts. It quotes no tool or file text. Rebuilding starts from the original
 journal entries every time.
 
