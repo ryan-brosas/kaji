@@ -30,6 +30,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How does the guest bound work, enforce capabilities and replay deterministically? | [Resources and effects](guest-resources.md) |
 | How does Tokio schedule, cancel and move a suspended guest between workers? | [Async guest runtime](guest-async.md) |
 | How does a suspended guest move to a VPS or disposable box with tools in flight? | [Cross-machine worker migration](guest-migration.md) |
+| How do workers enroll, renew leases and resume a checkpoint stream over mTLS? | [Authenticated worker transport](guest-transport.md) |
 | How do loops, matching, collections, errors and parallel reads work together? | [kaji-rust/1 language](kaji-rust-1.md) |
 | How do we port the full Fabric code-mode pipeline to Rust? | [Rust port](rust-code-mode.md) |
 | Which Rust crates implement parsing, checking, compilation and execution? | [Guest compiler and runtime](guest-compiler.md) |
@@ -76,6 +77,7 @@ The guest language, first live provider and first remote deployment still need v
 - [Resource and effect tests](guest-resources.md#run-the-experiment) check static bounds, live grants, durable credits and receipt order.
 - [Async runtime tests](guest-async.md#run-the-experiment) exercise cooperative turns, cancellation, conflicting receipts and worker handoff during a join.
 - [Worker migration tests](guest-migration.md#run-the-experiment) transfer a suspended VM over loopback, reconcile the outstanding lookup and resume in a separate process.
+- [Transport tests](guest-transport.md#run-the-experiment) check certificate enrollment, mutual TLS, a dropped transfer, verified chunks and lease expiry.
 - [Rust guest compiler](guest-compiler.md#run-the-rust-example) parses and executes a checked read with Oxc and a Rust interpreter.
 - [Core tool tests](core-tools.md#run-the-example) run six Rust operations through fixed QuickJS programs and direct calls on Linux with Bash.
 - [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.

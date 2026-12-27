@@ -71,7 +71,7 @@ Caching makes this route attractive when a program is run many times. A cache hi
 
 ## Run the comparison
 
-From the repository root, fetch the locked dependencies once. The default path uses only `syn` and its dependencies. It does not install a compiler for the guest.
+From the repository root, fetch the locked dependencies once. The default executable uses `syn` and its dependencies. The test suite also builds bundled SQLite and AWS-LC with a native toolchain and opens temporary loopback ports for the [worker transport exercise](guest-transport.md#run-the-experiment).
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml

@@ -238,7 +238,7 @@ cargo +stable test --locked --offline --manifest-path "$manifest" \
   --target-dir target/native-guest --test bytecode unified::async_runtime
 ```
 
-This command runs the four [cross-process migration tests](guest-migration.md#run-the-experiment) as well as the four local tests below. It needs loopback access. The [local tests](examples/native-guest/tests/bytecode/unified/async_runtime.rs) use the [recursive frontend](guest-frontend.md), existing resource admission and the same VM commit function as the [crash matrix](unified-vm.md#run-the-crash-matrix). One-shot channels control real Tokio lane tasks without sleeps.
+This command runs the [migration tests](guest-migration.md#run-the-experiment), [authenticated transport tests](guest-transport.md#run-the-experiment) and four local tests below. It needs loopback access. The [local tests](examples/native-guest/tests/bytecode/unified/async_runtime.rs) use the [recursive frontend](guest-frontend.md), existing resource admission and the same VM commit function as the [crash matrix](unified-vm.md#run-the-crash-matrix). One-shot channels control real Tokio lane tasks without sleeps.
 
 | Test | Assertion |
 |---|---|

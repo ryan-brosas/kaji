@@ -4,7 +4,7 @@
 
 **Move the next legal VM transition.** Freeze the invocation with its original outer call ID, transfer a verified checkpoint to an inactive worker, resolve outstanding effects and let a single authority change who may advance it. The existing agent turn continues. The model does not have to reconstruct its program from a transcript.
 
-This is a proposed production protocol. The [Rust experiment](examples/native-guest/tests/bytecode/unified/migration.rs) sends a real suspended join to a second process over loopback. The source, destination and coordinator each have their own SQLite database. It tests two recovery paths and the ownership decision. Production deployment still requires enrolled hosts, authenticated transport and durable artifact storage.
+This is a proposed production protocol. The [Rust experiment](examples/native-guest/tests/bytecode/unified/migration.rs) sends a real suspended join to a second process over loopback. The source, destination and coordinator each have their own SQLite database. It tests two recovery paths and the ownership decision. The [transport fixture](guest-transport.md#run-the-experiment) enrolls the child and transfers the checkpoint over mutual TLS. A deployed worker gateway and durable artifact service remain integration work.
 
 ## Follow one move
 
@@ -82,6 +82,8 @@ Use versioned canonical bytes with explicit integer widths, bounded lengths, det
 The **checkpoint root** covers the immutable state. A separate move authorization binds that root to the intended destination, expiry, identity and policy. Holding the bytes grants no right to read other project objects, execute the guest or call a tool.
 
 ## Transfer and verify
+
+The [authenticated worker transport](guest-transport.md) defines how each peer proves its identity, how leases survive reconnects and how a transfer resumes at a verified part boundary.
 
 Use the existing [worker connection](daemon.md#worker-protocol) for control messages and authenticated, scoped [artifact transfers](storage.md#artifact-lifecycle) for bytes. A slow workspace upload must leave room for cancellation, lease renewal and receipts. B connects outbound. Neither worker needs a direct inbound connection from the other.
 
@@ -225,7 +227,7 @@ For a disposable box with 12 minutes remaining, allow 3 minutes for final export
 
 ## Run the experiment
 
-From the repository root, use stable Rust and a C compiler for bundled SQLite. The experiment needs permission to start its own test binary and bind an ephemeral TCP port on `127.0.0.1`. After the dependency fetch it requires no external service.
+From the repository root, use stable Rust and a native C toolchain for bundled SQLite and AWS-LC. The experiment needs permission to start its own test binary and bind an ephemeral TCP port on `127.0.0.1`. After the dependency fetch it requires no external service.
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
@@ -234,14 +236,14 @@ cargo +stable test --locked --offline --manifest-path "$manifest" \
   --target-dir target/native-guest --test bytecode 'async_runtime::migration::'
 ```
 
-The [four migration tests](examples/native-guest/tests/bytecode/unified/migration.rs) extend the [Tokio experiment](guest-async.md#run-the-experiment). They also run under the [regression suite](examples/regressions.sh).
+The command runs the four [transport tests](guest-transport.md#run-the-experiment) alongside the four [migration tests](examples/native-guest/tests/bytecode/unified/migration.rs) below. Both extend the [Tokio experiment](guest-async.md#run-the-experiment). They also run under the [regression suite](examples/regressions.sh).
 
 - **Transfer.** Run the same guest twice. A second process receives a bounded logical export, builds its own standby database and sends a readback for comparison. The authority records ownership and the lane decision together, reopens after a lost reply and delivers the saved decision. One run repeats only the missing lookup in group 0. The other adopts a late result. Both destination exports match the uninterrupted VM byte for byte, including the frame, event kinds and operation rows. A stays frozen and unchanged.
 - **Cutover.** Reject the wrong checkpoint, a different instance of the target and an intervening stop. None may authorize the destination.
 - **Tool recovery.** Refuse a second opaque mutation, a running attempt, a changed snapshot and an unrelated receipt. Only the trusted read path can repeat.
 - **Import.** Reject truncated bytes, a missing operation, incompatible snapshot contents and an occupied destination. Incomplete transfers cannot become runnable.
 
-The test pins a single trusted program and snapshot on both sides, uses a 64 KiB frame limit and compares entire serialized exports in place of a content-addressed store. It exercises one move and one fixed pending group. The source process also drives the coordinator. Reopening its database simulates loss of the decision reply. The loopback stream has no production authentication and carries only public test inputs. The test covers neither a live cloud provider nor a real external mutation.
+The test pins a single trusted program and snapshot on both sides, uses a 64 KiB frame limit and compares entire serialized exports in place of a content-addressed store. It exercises one move and one fixed pending group. The source process also drives the coordinator. Reopening its database simulates loss of the decision reply. The child uses temporary credentials and reconnects over mTLS after the first verified part. Production HTTPS, live cloud provisioning and real external mutations are outside this exercise.
 
 ## Integration gates
 

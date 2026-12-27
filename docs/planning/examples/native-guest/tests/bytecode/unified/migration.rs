@@ -1,5 +1,7 @@
 //! One trusted invocation, one move, two processes and three independent databases.
 //! Loopback carries fixture data only. The coordinator compares the entire export.
+#[path = "transport.rs"]
+mod transport;
 use super::*;
 use std::{
     io::{Read, Write},
@@ -12,16 +14,16 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_FRAME: usize = 64 * 1024;
 const TARGET: &str = "worker-b/boot-1";
 
-fn send(stream: &mut TcpStream, body: &[u8]) {
+fn send(stream: &mut impl Write, body: &[u8]) {
     assert!(body.len() <= MAX_FRAME);
     stream
         .write_all(&(body.len() as u32).to_be_bytes())
         .unwrap();
     stream.write_all(body).unwrap();
+    stream.flush().unwrap();
 }
 
-fn receive(stream: &mut TcpStream) -> Vec<u8> {
-    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+fn receive(stream: &mut impl Read) -> Vec<u8> {
     let mut header = [0; 4];
     stream.read_exact(&mut header).unwrap();
     let len = u32::from_be_bytes(header) as usize;
@@ -205,16 +207,20 @@ fn reconcile(effect: Effect, attempt: Attempt, same_snapshot: bool) -> Result<Re
     }
 }
 
-fn destination(mut stream: TcpStream) {
+fn destination(addr: std::net::SocketAddr) {
+    let (mut stream, body) = transport::download(addr);
     let v = frontend::compile(LOOP).unwrap();
     let limits = resources::admitted_fixture(&v);
     let path = Path::new("target.sqlite");
-    stage(path, &v, &receive(&mut stream)).unwrap();
+    stage(path, &v, &body).unwrap();
     let mut db = attach(path, &v);
     assert_eq!(quantum(&mut db, &v, &limits, 1, TWO), Err("blocked"));
     send(&mut stream, &export(&mut db));
     let (epoch, action): (u32, Recovery) = serde_json::from_slice(&receive(&mut stream)).unwrap();
     assert_eq!(epoch, 2);
+    send(&mut stream, &serde_json::to_vec(&(epoch, 1)).unwrap());
+    let ack: (u32, u32, u32) = serde_json::from_slice(&receive(&mut stream)).unwrap();
+    assert_eq!(ack, (epoch, 1, 40));
     assert_eq!(
         db.execute(
             "UPDATE owner SET epoch=?,phase='running'
@@ -274,6 +280,7 @@ fn exercise(source: &Path, late: bool) {
     listener.set_nonblocking(true).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .env_clear()
         .env(
@@ -286,23 +293,26 @@ fn exercise(source: &Path, late: bool) {
         ])
         .spawn()
         .unwrap();
-    let until = Instant::now() + TIMEOUT;
-    let mut stream = loop {
-        match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(child.try_wait().unwrap().is_none() && Instant::now() < until);
-                std::thread::sleep(Duration::from_millis(5));
+    let pipe = child.stdin.take().unwrap();
+    let accept = || {
+        let until = Instant::now() + TIMEOUT;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(child.try_wait().unwrap().is_none() && Instant::now() < until);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
             }
-            Err(e) => panic!("{e}"),
         }
     };
-    send(&mut stream, &body);
+    let mut stream = transport::serve(accept, pipe, &body);
     let ready = receive(&mut stream);
     let action = reconcile(Effect::SnapshotLookup, attempt, true).unwrap();
     promote(&hub, TARGET, &ready, action).unwrap();
     drop(hub); // Lose the activation reply and restart the authority.
-    let hub = Connection::open(&authority).unwrap();
+    let mut hub = Connection::open(&authority).unwrap();
     let (epoch, action) = activation(&hub, TARGET, &ready).unwrap();
     assert_eq!(matches!(&action, Recovery::Adopt(_)), late);
     assert_eq!(
@@ -315,7 +325,14 @@ fn exercise(source: &Path, late: bool) {
     assert!(can_dispatch(&hub, TARGET, epoch));
     let mut old = attach(source, &v);
     assert_eq!(quantum(&mut old, &v, &limits, 1, TWO), Err("frozen"));
+    transport::grant(&hub);
     send(&mut stream, &serde_json::to_vec(&(epoch, action)).unwrap());
+    let (owner, seq) = serde_json::from_slice(&receive(&mut stream)).unwrap();
+    let expires = transport::renew(&mut hub, owner, seq, 10).unwrap();
+    send(
+        &mut stream,
+        &serde_json::to_vec(&(owner, seq, expires)).unwrap(),
+    );
     let result = receive(&mut stream);
     assert!(child.wait().unwrap().success());
     let mut oracle = open(Path::new(":memory:"), &v);
@@ -328,7 +345,7 @@ fn exercise(source: &Path, late: bool) {
 fn worker_transfer() {
     if let Ok(port) = std::env::var("KAJI_MIGRATION_PORT") {
         let addr = ([127, 0, 0, 1], port.parse::<u16>().unwrap()).into();
-        destination(TcpStream::connect_timeout(&addr, TIMEOUT).unwrap());
+        destination(addr);
         return;
     }
     for late in [false, true] {
