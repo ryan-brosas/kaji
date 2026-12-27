@@ -359,8 +359,50 @@ pub(super) fn replacement(
 ) -> Result<(Snapshot, String)> {
     let before = read_regular(before, super::MAX_PATCH as u64)?;
     let after = read_regular(after, super::MAX_PATCH as u64)?;
-    let (before, after) = (utf8(&before)?, utf8(&after)?);
-    target(source, name)?.replace(name, before, after)
+    let edit = Replacement {
+        before: utf8(&before)?.to_owned(),
+        after: utf8(&after)?.to_owned(),
+    };
+    target(source, name)?.replace(name, &[edit])
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Replacement {
+    pub before: String,
+    pub after: String,
+}
+
+/// Resolve every snippet against the same preimage, including overlapping
+/// occurrences. A replacement can neither enable nor invalidate another.
+pub(super) fn edited_text(text: &str, edits: &[Replacement]) -> Result<String> {
+    if !(1..=16).contains(&edits.len()) {
+        return Err(Error::other("expected one to sixteen replacements"));
+    }
+    let mut changes = Vec::with_capacity(edits.len());
+    for Replacement { before, after } in edits {
+        if before.is_empty() || before == after || before.contains('\0') || after.contains('\0') {
+            return Err(Error::other(
+                "expected distinct text snippets and nonempty old text",
+            ));
+        }
+        let Some(start) = text.find(before).filter(|&i| text.rfind(before) == Some(i)) else {
+            return Err(Error::other("old text must occur exactly once"));
+        };
+        changes.push((start..start + before.len(), after));
+    }
+    changes.sort_unstable_by_key(|(range, _)| range.start);
+    if changes.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
+        return Err(Error::other("overlapping replacements"));
+    }
+    let mut updated = text.to_owned();
+    for (range, after) in changes.into_iter().rev() {
+        updated.replace_range(range, after);
+    }
+    if updated == text {
+        return Err(Error::other("no change"));
+    }
+    Ok(updated)
 }
 
 pub(super) struct EditTarget {
@@ -397,8 +439,7 @@ impl EditTarget {
     pub(super) fn replace(
         self,
         name: &str,
-        before: &str,
-        after: &str,
+        edits: &[Replacement],
     ) -> Result<(Snapshot, String)> {
         let Self {
             scratch,
@@ -407,18 +448,8 @@ impl EditTarget {
             executable,
             text,
         } = self;
-        if before.is_empty() || before == after || before.contains('\0') || after.contains('\0') {
-            return Err(Error::other(
-                "expected distinct text snippets and nonempty old text",
-            ));
-        }
         let text = text.as_str();
-        // First and last offsets also catch overlapping matches (aa in aaa).
-        let Some(start) = text.find(before).filter(|&i| text.rfind(before) == Some(i)) else {
-            return Err(Error::other("old text must occur exactly once"));
-        };
-        let mut updated = text.to_owned();
-        updated.replace_range(start..start + before.len(), after);
+        let updated = edited_text(text, edits)?;
         repo.root = scratch.path().to_owned();
         repo.objects = None;
         let (left, right) = (format!("a/{name}"), format!("b/{name}"));

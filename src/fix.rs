@@ -39,7 +39,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         #[cfg(feature = "author")]
         println!(
             "
-  kaji fix draft DIR FILE --profile recorded|deepseek|zro TASK -- /absolute/test/program [ARG ...]
+  kaji fix draft|draft-batch DIR FILE --profile recorded|deepseek|zro TASK -- /absolute/test/program [ARG ...]
   kaji fix draft-show DIR
   kaji fix draft-cancel DIR DIGEST
   kaji fix generate DIR DIGEST --profile deepseek|zro
@@ -75,7 +75,7 @@ fn command(args: &[&str]) -> io::Result<()> {
     #[cfg(feature = "author")]
     match args {
         [
-            "draft",
+            op @ ("draft" | "draft-batch"),
             dir,
             file,
             "--profile",
@@ -84,13 +84,19 @@ fn command(args: &[&str]) -> io::Result<()> {
             "--",
             test @ ..,
         ] if !test.is_empty() => {
-            let draft = author::draft(
+            let mode = if *op == "draft-batch" {
+                author::EditMode::Batch
+            } else {
+                author::EditMode::Single
+            };
+            let draft = author::draft_with_mode(
                 &std::env::current_dir()?,
                 Path::new(dir),
                 file,
                 task,
                 argv(test),
                 provider(profile)?,
+                mode,
             )?;
             return print_draft(&draft);
         }

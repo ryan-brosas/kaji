@@ -25,6 +25,26 @@ provider payload. A recorded reply can come from your own offline model.
 It must be a single UTF-8 JSON object, at most 16 KiB, with only the
 string fields `before` and `after`. The old text must match exactly once.
 
+## Review multiple edits in one file
+
+Use `kaji fix draft-batch` with the same arguments as `draft`, or call
+`author::draft_with_mode` with `EditMode::Batch`. Review the new disclosure
+and use its digest for `generate`. For the example above, the reply can be
+
+```json
+{"edits":[{"before":"rong","after":"ght"},{"before":"w","after":"ri"}]}
+```
+
+Supply 1 to 16 replacements within the same 16 KiB reply limit. Each
+`before` must be nonempty and unique in the original file. Adjacent ranges
+are allowed. Overlaps, ambiguous matches (including `aa` in `aaa`), empty
+changes and references to text introduced by another edit reject the whole
+batch. Kaji applies the ranges from the end of the file, preserving untouched
+bytes. Review, verify and accept the resulting patch as a unit.
+Ordinary `draft` and `work` approvals still authorize only one replacement.
+
+## Cancel or verify a draft
+
 To withdraw a ready draft, use `kaji fix draft-cancel "$draft" DRAFT_DIGEST`.
 Check for `cancelled` with `fix draft-show`. The decision survives restart
 and blocks both paid generation and recorded replies. A reserved send may
