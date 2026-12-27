@@ -217,3 +217,60 @@ new file mode 100644
     assert!(apply(dir.path(), &base, patch, &expected).is_err());
     assert_eq!(fs::read(repo.root.join("test case")).unwrap(), b"other\n");
 }
+
+#[test]
+fn hunk_contents_are_not_paths_and_later_file_headers_still_are() {
+    let (_src, repo) = source("--object-format=sha1");
+    fs::write(repo.root.join("src/file"), "-- old comment\n").unwrap();
+    commit(&repo);
+    let head = repo.source_head().unwrap();
+    let dir = tempdir().unwrap();
+    create(&repo.root, &head, dir.path()).unwrap();
+    let patch = "--- a/src/file\n+++ b/src/file\n@@ -1 +1 @@\n--- old comment\n+++ new comment\n";
+    let tree = preview(dir.path(), &head, patch.as_bytes()).unwrap();
+    let invalid = format!("{patch}--- /dev/null\n+++ b/../other\n@@ -0,0 +1 @@\n+x\n");
+    assert!(preview(dir.path(), &head, invalid.as_bytes()).is_err());
+    apply(dir.path(), &head, patch.as_bytes(), &tree).unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("tree/src/file")).unwrap(),
+        b"++ new comment\n"
+    );
+}
+
+#[test]
+fn private_checkout_and_patch_compare_raw_committed_bytes() {
+    let (_src, repo) = source("--object-format=sha1");
+    fs::write(repo.root.join(".gitattributes"), "src/file text eol=crlf\n").unwrap();
+    commit(&repo);
+    let head = repo.source_head().unwrap();
+    let dir = tempdir().unwrap();
+    create(&repo.root, &head, dir.path()).unwrap();
+    let tree = preview(dir.path(), &head, PATCH).unwrap();
+    apply(dir.path(), &head, PATCH, &tree).unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("tree/src/file")).unwrap(),
+        b"fix\n"
+    );
+}
+
+#[test]
+fn split_index_keeps_staged_and_unstaged_changes_private() {
+    for hash in ["--object-format=sha1", "--object-format=sha256"] {
+        let (_src, repo) = source(hash);
+        repo.run(&["update-index", "--split-index"], &[]).unwrap();
+        assert!(
+            !repo
+                .run(&["rev-parse", "--shared-index-path"], &[])
+                .unwrap()
+                .is_empty()
+        );
+        let index = fs::read(repo.admin.join("index")).unwrap();
+        assert!(snapshot(&repo.root).unwrap().dirty.is_empty());
+        assert_eq!(fs::read(repo.admin.join("index")).unwrap(), index);
+        fs::write(repo.root.join("src/file"), "staged\n").unwrap();
+        repo.run(&["add", "src/file"], &[]).unwrap();
+        fs::write(repo.root.join("src/file"), "more\n").unwrap();
+        assert_eq!(snapshot(&repo.root).unwrap().dirty.len(), 2);
+        assert_eq!(repo.run(&["show", ":src/file"], &[]).unwrap(), b"staged\n");
+    }
+}

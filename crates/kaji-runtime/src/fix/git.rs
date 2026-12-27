@@ -22,6 +22,10 @@ use std::{
 #[cfg(test)]
 mod tests;
 
+// Private checkout verification compares the exact Git blobs. Never
+// convert line endings, expand identifiers or run checkout filters.
+const RAW_ATTRS: &[u8] = b"* -text -crlf -ident -filter -working-tree-encoding -eol\n";
+
 const MAX_FILE: u64 = 16 << 20;
 const MAX_TREE: u64 = 128 << 20;
 const MAX_OUTPUT: usize = 8 << 20;
@@ -219,17 +223,44 @@ fn read_regular(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// A split index names its shared base in the same administrative
+// directory. Let Git resolve the extension and verify its checksum in
+// private storage, without refreshing a shared index in the source.
+fn copy_index(source: &Path, destination: &Path, hash_len: usize) -> Result<()> {
+    let index = read_regular(&source.join("index"), MAX_FILE)?;
+    fs::write(destination.join("index"), &index)?;
+    if !index.windows(4).any(|bytes| bytes == b"link") {
+        return Ok(());
+    }
+    let mut left = MAX_TREE;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .and_then(|s| s.strip_prefix("sharedindex."))
+            .is_some_and(|id| id.len() == hash_len && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            let bytes = read_regular(&entry.path(), left.min(MAX_FILE))?;
+            require(!bytes.is_empty())?;
+            left -= bytes.len() as u64;
+            fs::write(destination.join(name), bytes)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn snapshot(source: &Path) -> Result<Snapshot> {
     let mut repo = Repo::at(source)?;
     let head = repo.source_head()?;
     let scratch = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")?;
-    let index = read_regular(&repo.admin.join("index"), MAX_FILE)?;
+    let source_admin = repo.admin.clone();
     repo.objects = Some(repo.admin.join("objects"));
     repo.admin = scratch.path().join(".git");
     repo.init(&head)?;
-    fs::write(repo.admin.join("index"), index)?;
+    copy_index(&source_admin, &repo.admin, head.len())?;
     // Exclude sparse, assume-unchanged, unmerged and submodule entries.
     // They cannot be faithfully inventoried by this regular-file adapter.
     let flags = repo.run(&["ls-files", "-sv", "-z"], &[])?;
@@ -395,7 +426,7 @@ impl Repo {
             let entry = entry?;
             let meta = entry.path().symlink_metadata()?;
             match entry.file_name().to_str() {
-                Some("objects" | "refs") if meta.is_dir() => {}
+                Some("objects" | "refs" | "info") if meta.is_dir() => {}
                 Some("HEAD" | "shallow" | "config" | "index")
                     if meta.is_file() && meta.nlink() == 1 => {}
                 _ => return Err(invalid()),
@@ -405,6 +436,12 @@ impl Repo {
             require(read_regular(&self.admin.join(name), 65)? == format!("{base}\n").as_bytes())?;
         }
         require(read_regular(&self.admin.join("config"), 128)? == config(base)?.as_bytes())?;
+        let info = self.admin.join("info");
+        require(
+            info.symlink_metadata()?.is_dir()
+                && fs::read_dir(&info)?.count() == 1
+                && read_regular(&info.join("attributes"), 128)? == RAW_ATTRS,
+        )?;
         require(self.admin.join("index").symlink_metadata()?.is_file())?;
         require(fs::read_dir(self.admin.join("refs"))?.next().is_none())?;
         for dir in fs::read_dir(self.admin.join("objects"))? {
@@ -444,6 +481,8 @@ pub(super) fn create(source: &Path, base: &str, dir: &Path) -> Result<()> {
     fs::create_dir(&root)?;
     let mut repo = Repo::at(&root)?;
     repo.init(base)?;
+    fs::create_dir(repo.admin.join("info"))?;
+    fs::write(repo.admin.join("info/attributes"), RAW_ATTRS)?;
     repo.objects = Some(src.admin.join("objects"));
     repo.manifest("HEAD")?;
     // The shallow boundary prevents traversal into earlier history. Direct
@@ -509,7 +548,52 @@ pub(super) fn verify_copy(root: &Path, copied: &Path, expected: &str) -> Result<
     repo.verify_files(&target, false)
 }
 
-fn supported_line(line: &str) -> bool {
+// Only headers contain paths. Count each side of a hunk so a deletion
+// starting with "-- " cannot be mistaken for a file header.
+fn supported_patch(text: &str) -> bool {
+    let mut left = 0usize;
+    let mut right = 0usize;
+    let mut hunk = false;
+    for line in text.lines() {
+        if line == "\\ No newline at end of file" {
+            continue;
+        }
+        if left != 0 || right != 0 {
+            match line.as_bytes().first() {
+                Some(b' ') if left > 0 && right > 0 => {
+                    left -= 1;
+                    right -= 1;
+                }
+                Some(b'-') if left > 0 => left -= 1,
+                Some(b'+') if right > 0 => right -= 1,
+                _ => return false,
+            }
+        } else if let Some(header) = line.strip_prefix("@@ ") {
+            let mut parts = header.split_whitespace();
+            let count = |field: &str| {
+                field
+                    .split_once(',')
+                    .map_or(Some(1), |(_, n)| n.parse::<usize>().ok())
+            };
+            let (Some(old), Some(new)) =
+                (parts.next().and_then(count), parts.next().and_then(count))
+            else {
+                return false;
+            };
+            if parts.next() != Some("@@") {
+                return false;
+            }
+            left = old;
+            right = new;
+            hunk = true;
+        } else if !supported_header(line) {
+            return false;
+        }
+    }
+    hunk && left == 0 && right == 0
+}
+
+fn supported_header(line: &str) -> bool {
     // Git strips one leading path component. Reject ambiguous input, even
     // if stripping it would yield a valid relative name.
     if let Some(paths) = line.strip_prefix("diff --git a/") {
@@ -523,26 +607,17 @@ fn supported_line(line: &str) -> bool {
             return path == "/dev/null" || path.strip_prefix(prefix).is_some_and(safe_name);
         }
     }
-    line.starts_with([' ', '+', '-'])
-        || line.starts_with("index ")
-        || line.starts_with("@@ ")
+    line.starts_with("index ")
         || matches!(
             line,
-            "\\ No newline at end of file"
-                | "new file mode 100644"
-                | "deleted file mode 100644"
-                | "deleted file mode 100755"
+            "new file mode 100644" | "deleted file mode 100644" | "deleted file mode 100755"
         )
 }
 
 fn projected(repo: &Repo, patch: &[u8]) -> Result<String> {
     require(patch.len() <= super::MAX_PATCH)?;
     let text = utf8(patch)?;
-    require(
-        !text.contains('\0')
-            && text.lines().any(|line| line.starts_with("@@ "))
-            && text.lines().all(supported_line),
-    )?;
+    require(!text.contains('\0') && supported_patch(text))?;
     let scratch = tempfile::tempdir_in(&repo.admin)?;
     let mut preview = repo.clone();
     preview.index = Some(scratch.path().join("index"));
