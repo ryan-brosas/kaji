@@ -18,6 +18,7 @@ Run `kaji --help` to see the commands in your build.
 | Feature | Workflows |
 | --- | --- |
 | `inspect` | [Ask a question](docs/releases/inspect.md), [run a saved program](docs/releases/program.md), [review with a named program or skill](docs/releases/review.md), [publish programs and prompts](docs/releases/mcp.md), [call a registered MCP tool](docs/releases/import.md) |
+| `inspect,fix` | [Read a peer's assignments and inbox over local MCP](docs/releases/mcp.md#observe-one-team-peer) |
 | `inspect,author` | [Investigate, edit, test and delegate review in one resumable task](docs/releases/work.md) |
 | `author` | [Ask a model for a reviewed edit](docs/releases/author.md) with a separate disclosure approval |
 | `fix` | [Review and compare patches](docs/releases/fix.md), [coordinate a team](docs/releases/team.md), [collect a detached test job](docs/releases/job.md), [inspect a tested patch with Fovea or Contour](docs/releases/adapters.md) |

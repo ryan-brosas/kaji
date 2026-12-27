@@ -176,6 +176,12 @@ To try a trusted local client manually, replace the proposed executable with the
 
 ## Release gates
 
+The [local observer](../releases/mcp.md#observe-one-team-peer) provides
+`assignment_get` and `inbox_read` for one operator-bound peer. The
+[stdio suite](../../tests/mcp.rs) checks peer isolation and cursor replay
+across processes. Inbox reads are non-consuming. Sending a message or
+starting a workflow through MCP remains outside this read-only profile.
+
 | Stage | Required evidence |
 |---|---|
 | Rust stdio adapter | Replay the same client assertions against a scratch supervisor. Demonstrate that two concurrent bindings cannot read one another's evidence or receipts even with guessed handles |
