@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::Response;
+use crate::{fix::team, session::Response};
 use serde_json::json;
 use std::{env, process::Command};
 use tokio_util::sync::CancellationToken;
@@ -151,8 +151,38 @@ async fn restart_work(mode: EditScope) {
         ]})
         .to_string();
     }
+    let board = tmp.path().join("board");
     let work = if mode == EditScope::Files {
-        plan_files(&repo, &dir, task)
+        let init = team::create(
+            &board,
+            serde_json::from_value(json!({
+                "id":"start","lead":"lee","peers":["ada"],"attempts":1,
+                "tasks":[{"id":"a","requires":[]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        for (expected, actor, action) in [
+            (
+                1,
+                "lee",
+                json!({"type":"limit_models","budget":{"requests":17,"cost_microusd":0}}),
+            ),
+            (2, "ada", json!({"type":"claim","task":"a"})),
+        ] {
+            team::send(
+                &board,
+                team::Request {
+                    id: actor.to_owned(),
+                    board: init.board.clone(),
+                    expected,
+                    actor: actor.to_owned(),
+                    action: serde_json::from_value(action).unwrap(),
+                },
+            )
+            .unwrap();
+        }
+        plan_for_team(&repo, &dir, task, mode, &board, "a")
     } else {
         plan_with_mode(&repo, &dir, task, mode.mode())
     }
@@ -165,6 +195,9 @@ async fn restart_work(mode: EditScope) {
             .is_err()
     );
     assert!(!dir.join("lead").exists());
+    if mode == EditScope::Files {
+        assert_eq!(team::show(&board).unwrap().revision, 3);
+    }
     let cut = |stage: &str, accept: Option<&str>| {
         let mut cmd = Command::new(env::current_exe().unwrap());
         cmd.args([
@@ -200,6 +233,11 @@ async fn restart_work(mode: EditScope) {
     {
         cut(stage, None);
         assert_eq!(show(&dir).unwrap().events.len(), i);
+        if mode == EditScope::Files {
+            let current = team::show(&board).unwrap();
+            assert_eq!(current.revision, 4);
+            assert_eq!(current.remaining_models.unwrap().requests, 0);
+        }
     }
     let reviewed = run(&dir, &work.authorization).await.unwrap();
     let digest = &reviewed.digest;

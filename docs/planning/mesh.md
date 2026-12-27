@@ -195,7 +195,12 @@ reserves room for control records even at the message limit. The
 between sends and settles a reserved slot after a confirmed stop.
 [Outstanding assignments](../releases/team.md#assign-future-work) restrict
 claims before dependencies resolve. The [peer test](../../tests/peer.rs)
-checks stale offers, reassignment and filtering across helper processes. Native
+checks stale offers, reassignment and filtering across helper processes.
+[Team work](../releases/team.md#share-a-model-budget) reserves worst-case
+model spend under a shared ceiling. [Competing claims](../../crates/kaji-runtime/src/fix/team/tests.rs)
+race for the remaining allowance. [Restart tests](../../crates/kaji-runtime/src/fix/work/tests.rs)
+reuse a committed reservation after interruption before the lead is pinned.
+These checks use synthetic costs and recorded replies. Native
 submission, automatic wakeups and live worker migration remain separate
 gates.
 

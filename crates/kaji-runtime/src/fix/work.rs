@@ -4,7 +4,7 @@ mod child;
 mod models;
 #[cfg(test)]
 mod tests;
-use super::{Decision, Review, Step, author, git, workflow};
+use super::{Decision, Review, Step, author, git, team::budget::Claim, workflow};
 use crate::{
     journal::sqlite::Store,
     program,
@@ -44,12 +44,14 @@ struct Plan {
     expires: u64,
     #[serde(default, skip_serializing_if = "EditScope::is_single")]
     edit_mode: EditScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team: Option<Claim>,
     task: Task,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum EditScope {
+pub enum EditScope {
     #[default]
     Single,
     Batch,
@@ -212,19 +214,39 @@ pub fn plan_with_mode(
         author::EditMode::Single => EditScope::Single,
         author::EditMode::Batch => EditScope::Batch,
     };
-    prepare_plan(root, dir, task, scope)
+    prepare_plan(root, dir, task, scope, None)
 }
 
 /// Authorize one proposal covering every editable file in the supplied order.
 pub fn plan_files(root: &Path, dir: &Path, task: Task) -> Result<Work> {
-    require(
-        (2..=4).contains(&task.editable.len()),
-        "expected two to four editable files",
-    )?;
-    prepare_plan(root, dir, task, EditScope::Files)
+    prepare_plan(root, dir, task, EditScope::Files, None)
 }
 
-fn prepare_plan(root: &Path, dir: &Path, task: Task, edit_mode: EditScope) -> Result<Work> {
+/// Bind a work plan to the board's current claim without reserving or sending.
+pub fn plan_for_team(
+    root: &Path,
+    dir: &Path,
+    task: Task,
+    edit_mode: EditScope,
+    board: &Path,
+    name: &str,
+) -> Result<Work> {
+    prepare_plan(root, dir, task, edit_mode, Some((board, name)))
+}
+
+fn prepare_plan(
+    root: &Path,
+    dir: &Path,
+    task: Task,
+    edit_mode: EditScope,
+    board: Option<(&Path, &str)>,
+) -> Result<Work> {
+    if edit_mode == EditScope::Files {
+        require(
+            (2..=4).contains(&task.editable.len()),
+            "expected two to four editable files",
+        )?;
+    }
     let source = root.canonicalize()?;
     let parent = std::path::absolute(dir)?
         .parent()
@@ -243,6 +265,9 @@ fn prepare_plan(root: &Path, dir: &Path, task: Task, edit_mode: EditScope) -> Re
     )?;
     workflow::validate_command(&task.argv)?;
     let binding = task.models.binding()?;
+    let team = board
+        .map(|(dir, name)| Claim::pin(dir, name, task.models.budget(), &source))
+        .transpose()?;
     let meta = source.metadata()?;
     let base = git::snapshot(&source)?;
     for f in &task.files {
@@ -263,6 +288,7 @@ fn prepare_plan(root: &Path, dir: &Path, task: Task, edit_mode: EditScope) -> Re
         binding,
         expires: workflow::now()? + 900,
         edit_mode,
+        team,
         task,
     };
     store
@@ -430,6 +456,9 @@ pub async fn run_with_revocation(
         }
         require(!revocation.is_cancelled(), "work cancelled")?;
         plan.check()?;
+        if let Some(team) = &plan.team {
+            team.admit(authorization, events.is_empty())?;
+        }
         let event = match events.last() {
             None | Some(Event::Investigating { .. }) => {
                 let data = serde_json::json!({"goal":task.goal,"files":task.files,"editable":task.editable});
@@ -671,6 +700,9 @@ pub fn accept(dir: &Path, expected: &str) -> Result<Work> {
         workflow::decide_with(&fix, digest, Decision::Accept, || {
             work.plan.check()?;
             if starting {
+                if let Some(team) = &work.plan.team {
+                    team.admit(&work.authorization, false)?;
+                }
                 writer.append(Event::Accepting {
                     approval: expected.to_owned(),
                 })?;

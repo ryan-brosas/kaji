@@ -49,13 +49,28 @@ impl Models {
         Ok(blake3::hash(&binding).to_hex().to_string())
     }
 
+    // binding() checks the divisor and the minimum slots before use.
+    fn child_slots(options: &DeepSeekOptions) -> u64 {
+        ((options.max_cost_microusd / options.request_bound_microusd - 1) / 2)
+            .min(crate::journal::Turn::MAX_ATTEMPTS as u64)
+    }
+
+    pub(super) fn budget(&self) -> crate::fix::team::ModelBudget {
+        let (slots, cost_microusd) = match self.live() {
+            Some((_, options)) => (Self::child_slots(&options), options.max_cost_microusd),
+            None => (crate::journal::Turn::MAX_ATTEMPTS as u64, 0),
+        };
+        crate::fix::team::ModelBudget {
+            requests: 2 * slots as u32 + 1,
+            cost_microusd,
+        }
+    }
+
     pub(super) fn inspector(&self, delegate: bool) -> ModelProfile {
         let bind = |options: &DeepSeekOptions| {
             let mut opts = options.clone();
             let unit = opts.request_bound_microusd;
-            // binding() checked the divisor and minimum number of requests.
-            let slots = ((opts.max_cost_microusd / unit - 1) / 2).min(8);
-            opts.max_cost_microusd = slots * unit;
+            opts.max_cost_microusd = Self::child_slots(options) * unit;
             opts
         };
         match self {

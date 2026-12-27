@@ -513,3 +513,119 @@ fn file_count_is_checked_before_authorizing_multi_file_work() {
         assert!(!repo.home.path().join("state").exists());
     }
 }
+
+mod team_budget {
+    use super::*;
+    use kaji_runtime::fix::team;
+    use std::path::Path;
+
+    fn send(dir: &Path, actor: &str, action: Value) {
+        let current = team::show(dir).unwrap();
+        let req = json!({"id":format!("step-{}",current.revision),"actor":actor,
+            "board":current.board,"expected":current.revision,"action":action});
+        team::send(dir, serde_json::from_value(req).unwrap()).unwrap();
+    }
+
+    fn board(dir: &Path) {
+        let graph = json!({"id":"test","lead":"lee","peers":["ada","bob","cy"],"attempts":4,
+            "tasks":[{"id":"left","requires":[]},{"id":"right","requires":[]}]});
+        team::create(dir, serde_json::from_value(graph).unwrap()).unwrap();
+        send(
+            dir,
+            "lee",
+            json!({"type":"limit_models","budget":{"requests":17,"cost_microusd":0}}),
+        );
+        send(dir, "ada", json!({"type":"claim","task":"left"}));
+        send(dir, "bob", json!({"type":"claim","task":"right"}));
+    }
+
+    fn prepare(repo: &Repo, dir: &Path, name: &str, task: Value) -> String {
+        let path = repo.home.path().join("task.json");
+        fs::write(&path, task.to_string()).unwrap();
+        let plan = repo.ok(
+            "plan-files",
+            &[
+                path.to_str().unwrap(),
+                "--team",
+                dir.to_str().unwrap(),
+                name,
+            ],
+        );
+        assert_eq!(plan["plan"]["team"]["task"], name);
+        assert_eq!(plan["plan"]["team"]["epoch"], 1);
+        assert_eq!(plan["plan"]["edit_mode"], "files");
+        plan["authorization"].as_str().unwrap().to_owned()
+    }
+
+    fn refused(repo: &Repo, auth: &str, reason: &str) {
+        let result = repo.call("run", &[auth]);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(reason),
+            "{result:?}"
+        );
+        assert!(!repo.home.path().join("state/lead").exists());
+        assert_eq!(repo.ok("show", &[])["events"], json!([]));
+    }
+
+    #[test]
+    fn one_team_budget_covers_both_modes_and_reopens_without_a_second_reservation() {
+        let first = Repo::new();
+        let second = Repo::new();
+        let dir = first.home.path().join("board");
+        board(&dir);
+        let a = prepare(&first, &dir, "left", multi_task(false));
+        let b = prepare(&second, &dir, "right", multi_task(true));
+        assert_eq!(team::show(&dir).unwrap().revision, 4);
+        let done = first.ok("run", &[&a]);
+        assert_eq!(first.ok("run", &[&a]), done);
+        refused(&second, &b, "model budget exhausted");
+        let view = serde_json::to_value(team::show(&dir).unwrap()).unwrap();
+        assert_eq!(view["revision"], 5);
+        assert_eq!(
+            view["remaining_models"],
+            json!({"requests":0,"cost_microusd":0})
+        );
+        assert_eq!(view["log"][3]["action"]["type"], "reserve_models");
+        assert!(!view.to_string().contains("loyalty"));
+        assert!(!view.to_string().contains(&a));
+        let replacement = Repo::new();
+        let other = prepare(&replacement, &dir, "left", multi_task(true));
+        refused(&replacement, &other, "claim already funded");
+        send(
+            &dir,
+            "lee",
+            json!({"type":"release","task":"left","epoch":1}),
+        );
+        let digest = done["digest"].as_str().unwrap();
+        assert!(!first.call("accept", &[digest]).status.success());
+        first.ok("discard", &[digest]);
+        assert_eq!(
+            team::show(&dir).unwrap().remaining_models.unwrap().requests,
+            0
+        );
+    }
+
+    #[test]
+    fn a_stale_team_plan_or_unfunded_provider_cannot_start_a_child() {
+        let repo = Repo::new();
+        let dir = repo.home.path().join("board");
+        board(&dir);
+        let auth = prepare(&repo, &dir, "left", multi_task(true));
+        send(
+            &dir,
+            "lee",
+            json!({"type":"release","task":"left","epoch":1}),
+        );
+        send(&dir, "cy", json!({"type":"claim","task":"left"}));
+        refused(&repo, &auth, "team claim changed");
+        let next = Repo::new();
+        let mut task = multi_task(false);
+        task["models"] = json!({"route":"zro","options":{"revision":"deepseek-v4.1-flash-1214",
+            "guest":false,"approved_non_thinking_tools":true,"account":"offline",
+            "request_bound_microusd":10,"max_cost_microusd":70}});
+        let auth = prepare(&next, &dir, "right", task);
+        refused(&next, &auth, "model budget exhausted");
+        assert_eq!(team::show(&dir).unwrap().revision, 6);
+    }
+}

@@ -163,6 +163,7 @@ impl Board {
             peers,
             attempts,
             remaining: attempts,
+            remaining_models: None,
             verifications: verifications.map(|limits| Verifications {
                 remaining: limits.total,
                 limits,
@@ -300,6 +301,43 @@ impl Board {
                 } else {
                     require(!processed, "message already processed")?;
                 }
+            }
+            Action::LimitModels { budget } => {
+                require(
+                    lead && self.revision == 1 && budget.requests > 0,
+                    "lead must set a positive request limit at board creation",
+                )?;
+                self.remaining_models = Some(*budget);
+            }
+            Action::ReserveModels {
+                task,
+                epoch,
+                budget,
+            } => {
+                let work = self.task(task)?;
+                work.owned(actor, *epoch)?;
+                require(
+                    work.status == Status::Claimed,
+                    "work requires an unsubmitted claim",
+                )?;
+                let funded = self.log.iter().any(|row| {
+                    matches!(&row.request.action,
+                    Action::ReserveModels { task: id, epoch: previous, .. }
+                        if id == task && previous == epoch)
+                });
+                require(!funded, "claim already funded")?;
+                let remaining = self
+                    .remaining_models
+                    .as_mut()
+                    .ok_or_else(|| denied("missing team model budget"))?;
+                require(
+                    budget.requests > 0
+                        && budget.requests <= remaining.requests
+                        && budget.cost_microusd <= remaining.cost_microusd,
+                    "team model budget exhausted",
+                )?;
+                remaining.requests -= budget.requests;
+                remaining.cost_microusd -= budget.cost_microusd;
             }
             Action::Assign { task, peer } => {
                 require(
