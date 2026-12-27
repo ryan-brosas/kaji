@@ -1,0 +1,84 @@
+# Supervise disposable verification workers
+
+The Linux `fix` feature exposes `kaji_runtime::fix::lease`. A trusted Rust
+host supplies a provider adapter, authenticates workers and owns the artifact
+store. Keep the controller on a separate, persistent machine. The
+[SSH review](remote.md) and [local job](job.md) commands use existing hosts
+and never enroll them for deletion.
+
+## Establish a budget
+
+Use `Controller::create(dir, profile, budget_microusd)` once. Use a private
+directory outside the checkout and save `controller.ledger().id` with the
+supervisor's configuration. Reopen with `Controller::open(dir, &id)`.
+`lease::show(dir)` reads the last durable state without a provider. Run `kaji job leases DIR` for a read-only JSON summary. The
+`committed_microusd` decimal string sums all holds and final invoices.
+A writer holds the directory lock for its lifetime. Run provider calls on a blocking
+thread and impose timeouts in the adapter. After an unconfirmed journal
+write, drop the controller and reopen it before continuing.
+
+All attempts in a ledger share one ceiling, in millionths of a US dollar.
+The ledger admits up to 32 attempts. `committed_microusd()` adds outstanding
+quote reservations and final invoices. A quote must bound the entire
+allocation, including dependent resources, transfers and teardown. A final
+invoice above the ceiling remains visible and blocks new admissions.
+Do not start a fresh ledger to bypass a hold.
+
+## Submit and recover
+
+1. Obtain operator approval for a `Plan`. Use a 64-character lowercase hex
+   digest covering the exact profile, image, region, recipe, grants and
+   inputs. Start each task at epoch 1. Set strictly increasing Unix deadlines
+   for claim, export and independent provider expiry. Leave time for teardown.
+2. Call `reserve(&mut provider, plan)`. It checks the current quote, commits
+   the hold and creation key, then calls the adapter once. Repeating the same
+   plan recovers the original key. A lost reply, including a crash before the
+   send, requires inventory reconciliation. Never issue a second create to
+   resolve an unknown outcome.
+3. Drive `reconcile(&mut provider, &key)` after restart and periodically
+   with bounded backoff through final billing. Check the deadlines even when
+   the worker disconnects. Kaji starts no polling service.
+4. At `Ready`, authenticate the worker, verify its staged inputs and call
+   `claim(&mut provider, &allocation, worker_id)`. Dispatch only on
+   `Ok(true)`. The `Claimed` phase confirms assignment. A duplicate claim
+   returns `Ok(false)`. Recover by the original key after a lost reply. If dispatch is uncertain,
+   reconcile the worker before taking another action.
+5. Verify the job, input and provenance in the returned manifest. Durably
+   store the artifact at the supervisor. Call
+   `export(&mut provider, &key, worker_id, digest, bytes)` with the expected
+   BLAKE3 digest and the bytes read back from storage. The journal records
+   the verified digest. A partial or late upload cannot complete the job.
+   Keep the artifact separately and retain any [patch approval](fix.md)
+   requirements.
+
+If an allocation reappears while its invoice is pending, the supervisor
+quarantines the attempt. Reconcile the provider inventory before authorizing
+a new placement.
+
+## Cleanup and provider obligations
+
+`cancel(&key)` fences the attempt. Cancellation, verified export or a missed
+deadline enters `Releasing`. Keep reconciling even when creation never
+replied. An unexported task can start its next epoch only after confirmed
+removal. An exported task cannot be resubmitted under the same name.
+
+- Bind each profile to one provider account and immutable policy. Use
+  1–128 ASCII letters, digits, dots, hyphens or underscores for profile,
+  task, worker, resource and generation labels. Keep secrets in the adapter.
+- `Provider::quote` resolves the live terms. Reject a missing hard expiry.
+  `create` must enforce those exact terms and the original operation key.
+  The provider must terminate the job independently if the supervisor dies.
+- `inventory` must verify ownership of the complete disposable group.
+  An empty, eventually consistent listing means `Unknown`. A different
+  generation or plan quarantines the lease. Investigate before cancelling
+  it. Never delete an unrecognized resource based on a name or tag.
+- `delete` must recheck the generation and ownership atomically and tolerate
+  retries. Even a successful delete leaves the hold open. Report `Absent`
+  only when creation is terminal and every owned resource, including volumes
+  and addresses, is confirmed gone. Without a final invoice, the phase stays
+  `AwaitingInvoice`. Only a final bill moves it to `Settled`.
+
+The [offline tests](../../crates/kaji-runtime/src/fix/lease/tests.rs)
+exercise a simulated provider and real SQLite recovery. A live adapter still
+needs the [disposable canary](../planning/environments.md#delivery-gates)
+in an authorized test account.

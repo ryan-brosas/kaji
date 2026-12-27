@@ -2,6 +2,7 @@
 #[cfg(feature = "deepseek")]
 pub mod author;
 mod git;
+pub mod lease;
 mod runner;
 pub mod team;
 mod workflow;

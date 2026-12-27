@@ -1,0 +1,329 @@
+use super::*;
+use tempfile::TempDir;
+
+const PAYLOAD: &[u8] = b"verified job report";
+
+struct Cloud {
+    root: TempDir,
+    account: &'static str,
+    quote: u64,
+    lost_reply: bool,
+    creates: u32,
+    deletes: u32,
+    observed: Inventory,
+}
+
+impl Cloud {
+    fn new() -> Self {
+        Self {
+            root: tempfile::tempdir().unwrap(),
+            account: "account-1",
+            quote: 40,
+            lost_reply: false,
+            creates: 0,
+            deletes: 0,
+            observed: Inventory::Unknown,
+        }
+    }
+
+    fn start(&self) -> Controller {
+        let mut c = Controller::create(self.root.path(), self.account, 60).unwrap();
+        c.clock = || Ok(100);
+        c
+    }
+
+    fn reopen(&self, c: Controller) -> Controller {
+        let id = c.ledger().id.clone();
+        let clock = c.clock;
+        drop(c);
+        let mut c = Controller::open(self.root.path(), &id).unwrap();
+        c.clock = clock;
+        c
+    }
+
+    fn ready(&mut self, c: &mut Controller) -> Allocation {
+        let key = c.reserve(self, plan()).unwrap();
+        assert_eq!(c.reconcile(self, &key).unwrap(), Phase::Ready);
+        c.ledger().leases[&key].allocation.clone().unwrap()
+    }
+
+    fn confirm(&mut self, key: &str, cost: Option<u64>) {
+        self.observed = Inventory::Absent {
+            operation: key.into(),
+            invoice_microusd: cost,
+        };
+    }
+}
+
+impl Provider for Cloud {
+    fn profile(&self) -> &str {
+        self.account
+    }
+
+    fn quote(&mut self, plan: &Plan) -> Result<Plan> {
+        Ok(Plan {
+            quote_microusd: self.quote,
+            ..plan.clone()
+        })
+    }
+
+    fn create(&mut self, key: &str, plan: &Plan) -> Result<()> {
+        // The provider can see the durable hold before any billable action.
+        let view = show(self.root.path())?;
+        assert_eq!(view.leases[key].phase, Phase::Provisioning);
+        assert_eq!(view.leases[key].plan, *plan);
+        self.creates += 1;
+        self.observed = Inventory::Present(Allocation {
+            operation: key.into(),
+            resource: "vm".into(),
+            generation: self.creates.to_string(),
+            plan_digest: plan.digest.clone(),
+            expires: plan.expires,
+        });
+        require(!self.lost_reply, "create disconnected")
+    }
+
+    fn inventory(&mut self, _: &str) -> Result<Inventory> {
+        Ok(self.observed.clone())
+    }
+
+    fn delete(&mut self, expected: &Allocation) -> Result<()> {
+        let view = show(self.root.path())?;
+        let lease = &view.leases[&expected.operation];
+        assert_eq!(lease.phase, Phase::Releasing);
+        assert_eq!(lease.allocation.as_ref(), Some(expected));
+        self.deletes += 1;
+        self.observed = Inventory::Unknown;
+        require(!self.lost_reply, "delete disconnected")
+    }
+}
+
+fn plan() -> Plan {
+    Plan {
+        task: "verify".into(),
+        epoch: 1,
+        digest: "a".repeat(64),
+        quote_microusd: 40,
+        claim_before: 120,
+        export_before: 180,
+        expires: 200,
+    }
+}
+
+#[test]
+fn lost_replies_hold_the_shared_budget_until_absence_and_billing() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    cloud.lost_reply = true;
+    assert!(c.reserve(&mut cloud, plan()).is_err());
+    let mut c = cloud.reopen(c);
+    let key = c.reserve(&mut cloud, plan()).unwrap();
+    assert_eq!(cloud.creates, 1);
+    let other = Plan {
+        task: "other".into(),
+        ..plan()
+    };
+    assert!(c.reserve(&mut cloud, other.clone()).is_err());
+    c.cancel(&key).unwrap();
+    let mut c = cloud.reopen(c);
+    let present = std::mem::replace(&mut cloud.observed, Inventory::Unknown);
+    assert!(c.reconcile(&mut cloud, &key).is_err());
+    assert_eq!(cloud.deletes, 0);
+    cloud.observed = present;
+    assert!(c.reconcile(&mut cloud, &key).is_err());
+    assert_eq!(cloud.deletes, 1);
+    let mut c = cloud.reopen(c);
+    assert_eq!(c.ledger().leases[&key].phase, Phase::Releasing);
+    assert!(c.reconcile(&mut cloud, &key).is_err());
+    cloud.confirm("foreign", Some(0));
+    assert!(c.reconcile(&mut cloud, &key).is_err());
+    cloud.confirm(&key, None);
+    assert_eq!(
+        c.reconcile(&mut cloud, &key).unwrap(),
+        Phase::AwaitingInvoice
+    );
+    assert_eq!(c.ledger().committed_microusd(), 40);
+    assert!(c.reserve(&mut cloud, other.clone()).is_err());
+    let mut c = cloud.reopen(c);
+    cloud.confirm(&key, Some(20));
+    assert_eq!(c.reconcile(&mut cloud, &key).unwrap(), Phase::Settled);
+    cloud.lost_reply = false;
+    let second = c.reserve(&mut cloud, other).unwrap();
+    assert_eq!(c.ledger().committed_microusd(), 60);
+    cloud.confirm(&second, Some(u64::MAX));
+    c.reconcile(&mut cloud, &second).unwrap();
+    assert_eq!(c.ledger().committed_microusd(), u128::from(u64::MAX) + 20);
+}
+
+#[test]
+fn duplicate_claim_and_interrupted_export_never_dispatch_or_release_twice() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let a = cloud.ready(&mut c);
+    let key = &a.operation;
+    let mut c = cloud.reopen(c);
+    assert!(c.claim(&mut cloud, &a, "ada").unwrap());
+    let mut c = cloud.reopen(c);
+    assert!(!c.claim(&mut cloud, &a, "ada").unwrap());
+    assert!(c.claim(&mut cloud, &a, "bob").is_err());
+    let digest = blake3::hash(PAYLOAD).to_hex();
+    assert!(c.export(&mut cloud, key, "bob", &digest, PAYLOAD).is_err());
+    assert!(
+        c.export(&mut cloud, key, "ada", &digest, &PAYLOAD[..3])
+            .is_err()
+    );
+    let mut c = cloud.reopen(c);
+    assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Claimed);
+    assert_eq!(cloud.deletes, 0);
+    c.export(&mut cloud, key, "ada", &digest, PAYLOAD).unwrap();
+    let mut c = cloud.reopen(c);
+    assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Releasing);
+    assert_eq!(cloud.deletes, 1);
+    assert_eq!(c.ledger().committed_microusd(), 40);
+    c.export(&mut cloud, key, "ada", &digest, PAYLOAD).unwrap();
+    assert!(c.claim(&mut cloud, &a, "ada").is_err());
+    cloud.confirm(key, Some(10));
+    assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Settled);
+    assert_eq!(
+        c.ledger().leases[key].exported.as_deref(),
+        Some(digest.as_str())
+    );
+    assert!(c.reserve(&mut cloud, Plan { epoch: 2, ..plan() }).is_err());
+    assert_eq!((cloud.creates, cloud.deletes), (1, 1));
+}
+
+#[test]
+fn expiry_fences_late_workers_and_replacement_needs_a_new_epoch() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let a = cloud.ready(&mut c);
+    let key = &a.operation;
+    c.claim(&mut cloud, &a, "ada").unwrap();
+    let mut next = Plan { epoch: 2, ..plan() };
+    assert!(c.reserve(&mut cloud, next.clone()).is_err());
+    c.clock = || Ok(180);
+    let digest = blake3::hash(PAYLOAD).to_hex();
+    assert!(c.export(&mut cloud, key, "ada", &digest, PAYLOAD).is_err());
+    assert_eq!(cloud.deletes, 1);
+    let mut c = cloud.reopen(c);
+    assert_eq!(c.ledger().leases[key].phase, Phase::Releasing);
+    assert!(c.ledger().leases[key].exported.is_none());
+    cloud.confirm(key, Some(10));
+    c.reconcile(&mut cloud, key).unwrap();
+    assert!(c.reserve(&mut cloud, next.clone()).is_err());
+    next.claim_before = 220;
+    next.export_before = 280;
+    next.expires = 300;
+    assert!(
+        c.reserve(
+            &mut cloud,
+            Plan {
+                epoch: 3,
+                ..next.clone()
+            }
+        )
+        .is_err()
+    );
+    let new_key = c.reserve(&mut cloud, next).unwrap();
+    assert_ne!(new_key, *key);
+    assert!(c.claim(&mut cloud, &a, "ada").is_err());
+    assert!(c.export(&mut cloud, key, "ada", &digest, PAYLOAD).is_err());
+    assert_eq!(cloud.deletes, 1);
+}
+
+#[test]
+fn profile_price_and_generation_changes_fail_closed() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    assert!(Controller::open(cloud.root.path(), &c.ledger().id).is_err());
+    cloud.account = "other";
+    assert!(c.reserve(&mut cloud, plan()).is_err());
+    cloud.account = "account-1";
+    cloud.quote = 50;
+    assert!(c.reserve(&mut cloud, plan()).is_err());
+    assert_eq!(cloud.creates, 0);
+    cloud.quote = 40;
+    let a = cloud.ready(&mut c);
+    let key = &a.operation;
+    assert!(
+        c.reserve(
+            &mut cloud,
+            Plan {
+                digest: "b".repeat(64),
+                ..plan()
+            }
+        )
+        .is_err()
+    );
+    cloud.quote = 50;
+    assert!(c.claim(&mut cloud, &a, "ada").is_err());
+    c.cancel(key).unwrap();
+    cloud.observed = Inventory::Present(Allocation {
+        generation: "new".into(),
+        ..a.clone()
+    });
+    assert!(c.reconcile(&mut cloud, key).is_err());
+    let c = cloud.reopen(c);
+    assert_eq!(c.ledger().leases[key].phase, Phase::Quarantined);
+    assert_eq!(cloud.deletes, 0);
+    assert_eq!(c.ledger().committed_microusd(), 40);
+    drop(c);
+    assert!(Controller::open(cloud.root.path(), "0").is_err());
+}
+
+#[test]
+fn a_lost_claim_reply_never_grants_a_second_dispatch() {
+    let mut cloud = Cloud::new();
+    if let Some(dir) = std::env::var_os("KAJI_LEASE_TEST_CRASH") {
+        let dir = Path::new(&dir);
+        let ledger = show(dir).unwrap();
+        let mut c = Controller::open(dir, &ledger.id).unwrap();
+        c.clock = || Ok(100);
+        let a = ledger.leases[&ledger.key(&plan())]
+            .allocation
+            .clone()
+            .unwrap();
+        cloud.observed = Inventory::Present(a.clone());
+        c.claim(&mut cloud, &a, "ada").unwrap();
+        panic!("the process continued past its claim");
+    }
+
+    let mut c = cloud.start();
+    let a = cloud.ready(&mut c);
+    let id = c.ledger().id.clone();
+    drop(c);
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "fix::lease::tests::a_lost_claim_reply_never_grants_a_second_dispatch",
+        ])
+        .env_clear()
+        .env("TMPDIR", cloud.root.path())
+        .env("KAJI_LEASE_TEST_CRASH", cloud.root.path())
+        .env("KAJI_TEST_CUT", "after-4")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(71), "{out:?}");
+    let mut c = Controller::open(cloud.root.path(), &id).unwrap();
+    c.clock = || Ok(100);
+    assert!(!c.claim(&mut cloud, &a, "ada").unwrap());
+    assert_eq!(c.ledger().leases[&a.operation].phase, Phase::Claimed);
+}
+
+#[test]
+fn contradictory_inventory_is_quarantined_across_restart() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let allocation = cloud.ready(&mut c);
+    let key = allocation.operation.clone();
+    cloud.confirm(&key, None);
+    assert_eq!(
+        c.reconcile(&mut cloud, &key).unwrap(),
+        Phase::AwaitingInvoice
+    );
+    cloud.observed = Inventory::Present(allocation);
+    assert!(c.reconcile(&mut cloud, &key).is_err());
+    let c = cloud.reopen(c);
+    assert_eq!(c.ledger().leases[&key].phase, Phase::Quarantined);
+    assert_eq!(cloud.deletes, 0);
+}
