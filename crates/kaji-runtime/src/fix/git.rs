@@ -343,16 +343,23 @@ pub(super) fn replacement(
     before: &Path,
     after: &Path,
 ) -> Result<(Snapshot, String)> {
-    require(safe_name(name) && !name.contains('"') && !name.contains(" b/"))?;
     let before = read_regular(before, super::MAX_PATCH as u64)?;
     let after = read_regular(after, super::MAX_PATCH as u64)?;
     let (before, after) = (utf8(&before)?, utf8(&after)?);
-    if before.is_empty() || before == after || before.contains('\0') || after.contains('\0') {
-        return Err(Error::other(
-            "expected distinct text snippets and nonempty old text",
-        ));
-    }
-    let (scratch, mut repo, head) = source_index(source)?;
+    target(source, name)?.replace(name, before, after)
+}
+
+pub(super) struct EditTarget {
+    scratch: tempfile::TempDir,
+    repo: Repo,
+    pub base: Snapshot,
+    executable: bool,
+    pub text: String,
+}
+
+pub(super) fn target(source: &Path, name: &str) -> Result<EditTarget> {
+    require(safe_name(name) && !name.contains('"') && !name.contains(" b/"))?;
+    let (scratch, repo, head) = source_index(source)?;
     let base = status(&repo, head, Some(name))?;
     let files = repo.manifest("HEAD")?.0;
     let &(executable, size) = files
@@ -362,44 +369,74 @@ pub(super) fn replacement(
     require(size <= 1 << 20)?;
     let original = repo.run(&["cat-file", "blob", &format!("HEAD:{name}")], &[])?;
     require(!original.contains(&0) && original == read_regular(&repo.root.join(name), size)?)?;
-    let text = utf8(&original)?;
-    // First and last offsets also catch overlapping matches (aa in aaa).
-    let Some(start) = text.find(before).filter(|&i| text.rfind(before) == Some(i)) else {
-        return Err(Error::other("old text must occur exactly once"));
-    };
-    let mut updated = text.to_owned();
-    updated.replace_range(start..start + before.len(), after);
-    repo.root = scratch.path().to_owned();
-    repo.objects = None;
-    let (left, right) = (format!("a/{name}"), format!("b/{name}"));
-    for (file, bytes) in [(&left, text), (&right, updated.as_str())] {
-        let path = repo.root.join(file);
-        fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
-        fs::write(&path, bytes)?;
-        if executable {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    let text = utf8(&original)?.to_owned();
+    Ok(EditTarget {
+        scratch,
+        repo,
+        base,
+        executable,
+        text,
+    })
+}
+
+impl EditTarget {
+    pub(super) fn replace(
+        self,
+        name: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<(Snapshot, String)> {
+        let Self {
+            scratch,
+            mut repo,
+            base,
+            executable,
+            text,
+        } = self;
+        if before.is_empty() || before == after || before.contains('\0') || after.contains('\0') {
+            return Err(Error::other(
+                "expected distinct text snippets and nonempty old text",
+            ));
         }
+        let text = text.as_str();
+        // First and last offsets also catch overlapping matches (aa in aaa).
+        let Some(start) = text.find(before).filter(|&i| text.rfind(before) == Some(i)) else {
+            return Err(Error::other("old text must occur exactly once"));
+        };
+        let mut updated = text.to_owned();
+        updated.replace_range(start..start + before.len(), after);
+        repo.root = scratch.path().to_owned();
+        repo.objects = None;
+        let (left, right) = (format!("a/{name}"), format!("b/{name}"));
+        for (file, bytes) in [(&left, text), (&right, updated.as_str())] {
+            let path = repo.root.join(file);
+            fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
+            fs::write(&path, bytes)?;
+            if executable {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        let diff = repo.run(
+            &[
+                "diff",
+                "--no-index",
+                "--no-prefix",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--text",
+                "--",
+                &left,
+                &right,
+            ],
+            &[],
+        )?;
+        let patch = utf8(&diff)?;
+        require(
+            patch.len() <= super::MAX_PATCH
+                && patch.starts_with(&format!("diff --git {left} {right}\n")),
+        )?;
+        Ok((base, patch.to_owned()))
     }
-    let diff = repo.run(
-        &[
-            "diff",
-            "--no-index",
-            "--no-prefix",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--text",
-            "--",
-            &left,
-            &right,
-        ],
-        &[],
-    )?;
-    let patch = utf8(&diff)?;
-    require(
-        patch.len() <= super::MAX_PATCH
-            && patch.starts_with(&format!("diff --git {left} {right}\n")),
-    )?;
-    Ok((base, patch.to_owned()))
 }
 
 fn safe_name(path: &str) -> bool {

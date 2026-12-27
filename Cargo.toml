@@ -26,6 +26,7 @@ workspace = true
 
 [features]
 fix = ["kaji-runtime/fix"]
+author = ["fix", "kaji-runtime/deepseek", "dep:tokio"]
 inspect = ["kaji-runtime/guest", "kaji-runtime/deepseek", "dep:tokio"]
 remote = ["kaji-runtime/guest"]
 

@@ -1,5 +1,7 @@
 //! The command host supplies the approved inputs. Checkout content cannot
 //! select the command, state directory, or decision.
+#[cfg(feature = "author")]
+use kaji_runtime::fix::author::{self, Provider};
 use kaji_runtime::fix::{self, Decision, Review};
 use std::{
     ffi::OsString,
@@ -30,6 +32,16 @@ on stdout via 'fix patch'. The original checkout stays unchanged.";
 pub fn run(args: &[OsString]) -> ExitCode {
     if args.is_empty() || matches!(args,[help] if help == "--help" || help == "-h") {
         println!("{HELP}");
+        #[cfg(feature = "author")]
+        println!(
+            "
+  kaji fix draft DIR FILE --profile recorded|deepseek|zro TASK -- /absolute/test/program [ARG ...]
+  kaji fix draft-show DIR
+  kaji fix generate DIR DIGEST --profile deepseek|zro
+  kaji fix generate DIR DIGEST --reply RECORDED.json
+
+Review the exact draft before sending. Generated proposals use DIR/fix."
+        );
         return ExitCode::SUCCESS;
     }
     let Some(words) = args.iter().map(|s| s.to_str()).collect::<Option<Vec<_>>>() else {
@@ -55,7 +67,52 @@ fn read_patch(path: &str) -> io::Result<String> {
 
 fn command(args: &[&str]) -> io::Result<()> {
     let argv = |words: &[&str]| words.iter().map(|s| (*s).to_owned()).collect();
+    #[cfg(feature = "author")]
+    match args {
+        [
+            "draft",
+            dir,
+            file,
+            "--profile",
+            profile,
+            task,
+            "--",
+            test @ ..,
+        ] if !test.is_empty() => {
+            let draft = author::draft(
+                &std::env::current_dir()?,
+                Path::new(dir),
+                file,
+                task,
+                argv(test),
+                provider(profile)?,
+            )?;
+            return print_draft(&draft);
+        }
+        ["draft-show", dir] => return print_draft(&author::show(Path::new(dir))?),
+        _ => {}
+    }
     let review = match args {
+        #[cfg(feature = "author")]
+        ["generate", dir, digest, flag, value] => {
+            let (model, reply) = match *flag {
+                "--profile" => (provider(value)?, None),
+                "--reply" => (
+                    Provider::Recorded,
+                    Some(crate::read(Path::new(value), 16 * 1024)?),
+                ),
+                _ => return Err(io::Error::other("see kaji fix --help")),
+            };
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(author::generate(
+                    Path::new(dir),
+                    digest,
+                    model,
+                    reply.as_deref(),
+                ))?
+        }
         ["propose", dir, path, "--", test @ ..] if !test.is_empty() => fix::propose(
             &std::env::current_dir()?,
             Path::new(dir),
@@ -110,4 +167,26 @@ fn command(args: &[&str]) -> io::Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &review)?;
     writeln!(out)
+}
+
+#[cfg(feature = "author")]
+fn print_draft(draft: &author::Draft) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, draft)?;
+    writeln!(out)
+}
+
+#[cfg(feature = "author")]
+fn provider(name: &str) -> io::Result<Provider> {
+    let options = |variable: &str| {
+        let raw =
+            std::env::var(variable).map_err(|_| io::Error::other(format!("missing {variable}")))?;
+        serde_json::from_str(&raw).map_err(|_| io::Error::other(format!("invalid {variable}")))
+    };
+    match name {
+        "recorded" => Ok(Provider::Recorded),
+        "zro" => Ok(Provider::Zro(options("KAJI_ZRO_PROFILE")?)),
+        "deepseek" => Ok(Provider::DeepSeek(options("KAJI_DEEPSEEK_PROFILE")?)),
+        _ => Err(io::Error::other("unknown author profile")),
+    }
 }

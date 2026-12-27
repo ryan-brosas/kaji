@@ -1,0 +1,143 @@
+use super::*;
+
+fn draft(f: &Fixture) -> Value {
+    f.ok(
+        "draft",
+        &[
+            "answer",
+            "--profile",
+            "recorded",
+            "Correct the answer",
+            "--",
+            "/usr/bin/python3",
+            "-B",
+            "test.py",
+        ],
+    )
+}
+
+#[test]
+fn only_the_approved_file_is_disclosed_and_the_model_cannot_approve_or_execute() {
+    let f = Fixture::new();
+    let plan = draft(&f);
+    let digest = plan["digest"].as_str().unwrap();
+    assert_eq!(plan, f.ok("draft-show", &[]));
+    let body = plan["plan"]["request"]["body"].as_str().unwrap();
+    assert!(body.contains("wrong") && body.contains("Correct the answer"));
+    for hidden in ["other", "excluded", "test.py", "/usr/bin", "unstaged"] {
+        assert!(!body.contains(hidden), "{body}");
+    }
+    assert_eq!(plan["plan"]["request"]["max_charge_microusd"], 0);
+    fs::write(&f.patch, r#"{"before":"wrong","after":"right"}"#).unwrap();
+    assert!(
+        !f.call("generate", &["wrong", "--reply", &f.patch])
+            .status
+            .success()
+    );
+    fs::write(f.root.join("answer"), "changed").unwrap();
+    assert!(
+        !f.call("generate", &[digest, "--reply", &f.patch])
+            .status
+            .success()
+    );
+    fs::write(f.root.join("answer"), "wrong\n").unwrap();
+    assert_eq!(plan, f.ok("draft-show", &[]));
+    let proposal = f.ok("generate", &[digest, "--reply", &f.patch]);
+    assert_eq!(proposal["steps"][0]["proposal"]["draft"], digest);
+    assert_eq!(proposal["steps"][1]["step"], "proposed");
+    fs::write(&f.patch, r#"{"before":"wrong","after":"changed"}"#).unwrap();
+    assert_eq!(f.ok("generate", &[digest, "--reply", &f.patch]), proposal);
+    assert_eq!(f.ok("draft-show", &[])["outcome"]["status"], "received");
+    let mut f = f;
+    f.state.push_str("/fix");
+    assert!(!f.call("patch", &[]).status.success());
+    assert!(!f.call("verify", &[digest]).status.success());
+    let tested = f.ok("verify", &[proposal["digest"].as_str().unwrap()]);
+    assert!(!f.call("patch", &[]).status.success());
+    f.ok("accept", &[tested["digest"].as_str().unwrap()]);
+    let result = f.call("patch", &[]);
+    assert!(result.status.success());
+    assert!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .ends_with("-wrong\n+right\n")
+    );
+    f.original();
+}
+
+#[test]
+fn rejected_or_ambiguous_edits_cannot_change_scope_or_be_resubmitted() {
+    for reply in [
+        r#"{"before":"wrong","after":"right","argv":["bad"]}"#,
+        r#"{"before":"wrong","after":"right","file":"private"}"#,
+        r#"{"before":"missing","after":"right"}"#,
+        r#"{"before":"wrong","before":"wrong","after":"x"}"#,
+    ] {
+        let f = Fixture::new();
+        let draft = draft(&f);
+        let digest = draft["digest"].as_str().unwrap();
+        fs::write(&f.patch, reply).unwrap();
+        assert!(
+            !f.call("generate", &[digest, "--reply", &f.patch])
+                .status
+                .success()
+        );
+        let shown = f.ok("draft-show", &[]);
+        fs::write(&f.patch, r#"{"before":"wrong","after":"right"}"#).unwrap();
+        assert!(
+            !f.call("generate", &[digest, "--reply", &f.patch])
+                .status
+                .success()
+        );
+        assert_eq!(shown, f.ok("draft-show", &[]));
+        assert!(!std::path::Path::new(&f.state).join("fix").exists());
+        f.original();
+    }
+}
+
+#[test]
+fn live_request_needs_the_original_host_profile_and_never_falls_back() {
+    let f = Fixture::new();
+    let call = |args: &[&str], account: &str| {
+        let profile = serde_json::json!({"revision":"deepseek-v4.1-flash-1214","account":account,
+            "guest":false,"approved_non_thinking_tools":true,"max_cost_microusd":20,"request_bound_microusd":10});
+        Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&f.root)
+            .env_clear()
+            .env("KAJI_ZRO_PROFILE", profile.to_string())
+            .args(["fix", args[0], &f.state])
+            .args(&args[1..])
+            .output()
+            .unwrap()
+    };
+    let preview = call(
+        &[
+            "draft",
+            "answer",
+            "--profile",
+            "zro",
+            "Fix answer",
+            "--",
+            "/usr/bin/true",
+        ],
+        "owner",
+    );
+    assert!(preview.status.success(), "{preview:?}");
+    let draft: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let digest = draft["digest"].as_str().unwrap();
+    assert_eq!(draft["plan"]["request"]["max_charge_microusd"], 10);
+    let generate = ["generate", digest, "--profile", "zro"];
+    assert!(!call(&generate, "different").status.success());
+    assert!(
+        !f.call("generate", &[digest, "--reply", &f.patch])
+            .status
+            .success()
+    );
+    assert_eq!(f.ok("draft-show", &[]), draft);
+    assert!(!call(&generate, "owner").status.success());
+    let failure = f.ok("draft-show", &[]);
+    assert_eq!(failure["outcome"]["code"], "missing_credential");
+    assert!(!call(&generate, "owner").status.success());
+    assert_eq!(failure, f.ok("draft-show", &[]));
+    f.original();
+}
