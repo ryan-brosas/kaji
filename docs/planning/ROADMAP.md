@@ -6,6 +6,9 @@
 
 Use [delivery](delivery.md) for the user outcomes, [release A](release-a.md) for the change sequence, and the [Rust architecture](rust-architecture.md) for package and API ownership. The priorities below group planning work. They do not change the product release letters. Only the minimum P1 guest is on A's critical path.
 
+For the commands you can run today and the qualification work still open,
+see [delivery coverage](PROGRESS.md#delivery-coverage).
+
 ## Coverage audit
 
 These are the owners of the 56 top-level planning guides present at `9ba3e15`. The evidence column describes what can already be exercised. Each last column names a missing integration or a deliberately later gate. The [index](README.md) remains the entry point for individual questions.

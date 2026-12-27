@@ -14,8 +14,9 @@ Usage: kaji [OPTIONS]
        kaji run <program.json> <input.txt>
 
 Commands:
-  run              Replay a read-only text program offline
+  run              Replay a read-only text program offline";
 
+const OPTIONS: &str = "
 Options:
   -h, --help       Show this help
   -V, --version    Show CLI and runtime versions";
@@ -63,41 +64,54 @@ fn replay(path: &Path, input: &Path) -> Result<()> {
     Ok(())
 }
 
+fn help() {
+    println!("{HELP}");
+    #[cfg(feature = "inspect")]
+    println!(
+        "  ask              Ask a question about explicitly granted files
+  session          Show a recorded session
+  resume           Continue a held session"
+    );
+    #[cfg(any(feature = "inspect", feature = "remote"))]
+    println!("  program          Check or run a saved read-only program");
+    #[cfg(all(any(feature = "inspect", feature = "remote"), target_os = "linux"))]
+    println!("  review           Run a named reviewer or an approved skill");
+    #[cfg(all(feature = "inspect", target_os = "linux"))]
+    println!("  mcp              Serve a read-only program over stdio");
+    #[cfg(all(feature = "fix", target_os = "linux"))]
+    println!(
+        "  fix              Preview, verify and compare local patches
+  team             Coordinate task claims, approvals and messages
+  job              Start or collect a detached verification"
+    );
+    #[cfg(all(feature = "remote", target_os = "linux"))]
+    println!("  remote           Request a preapproved SSH review");
+    println!("{OPTIONS}");
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    #[cfg(all(feature = "fix", target_os = "linux"))]
-    match args.first().and_then(|s| s.to_str()) {
-        Some("team") => return team::run(&args[1..]),
-        Some("job") => return job::run(&args[1..]),
-        Some("fix") => return fix::run(&args[1..]),
-        _ => (),
-    }
-    #[cfg(feature = "inspect")]
-    if args
-        .first()
-        .is_some_and(|s| s == "ask" || s == "session" || s == "resume")
-    {
-        return inspect::run(&args);
-    }
-    #[cfg(all(any(feature = "inspect", feature = "remote"), target_os = "linux"))]
-    if args.first().is_some_and(|s| s == "review") {
-        return review::run(&args[1..]);
-    }
-    #[cfg(all(feature = "inspect", target_os = "linux"))]
-    if args.first().is_some_and(|s| s == "mcp") {
-        return mcp::run(&args[1..]);
-    }
-    #[cfg(any(feature = "inspect", feature = "remote"))]
-    if args.first().is_some_and(|s| s == "program") {
-        return program::run(&args[1..]);
-    }
-    #[cfg(all(feature = "remote", target_os = "linux"))]
-    if args.first().is_some_and(|s| s == "remote") {
-        return remote::run(&args[1..]);
-    }
     match args.as_slice() {
-        [] => println!("{HELP}"),
-        [arg] if arg == "-h" || arg == "--help" => println!("{HELP}"),
+        [] => help(),
+        [arg] if arg == "-h" || arg == "--help" => help(),
+        #[cfg(feature = "inspect")]
+        [cmd, ..] if cmd == "ask" || cmd == "session" || cmd == "resume" => {
+            return inspect::run(&args);
+        }
+        #[cfg(any(feature = "inspect", feature = "remote"))]
+        [cmd, rest @ ..] if cmd == "program" => return program::run(rest),
+        #[cfg(all(any(feature = "inspect", feature = "remote"), target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "review" => return review::run(rest),
+        #[cfg(all(feature = "inspect", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "mcp" => return mcp::run(rest),
+        #[cfg(all(feature = "fix", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "team" => return team::run(rest),
+        #[cfg(all(feature = "fix", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "job" => return job::run(rest),
+        #[cfg(all(feature = "fix", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "fix" => return fix::run(rest),
+        #[cfg(all(feature = "remote", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "remote" => return remote::run(rest),
         [arg] if arg == "-V" || arg == "--version" => {
             println!(
                 "kaji {} (runtime {})",

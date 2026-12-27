@@ -2,19 +2,31 @@
 
 [Backlog](BACKLOG.md) · [Architecture decisions](DECISIONS.md) · [Delivery sequence](release-a.md)
 
-## Release B local fix workflow
+## Delivery coverage
 
-The independent [fix profile](../releases/fix.md) accepts an operator-supplied
-patch and command. It records review decisions, verifies the failing base and
-passing candidate, and exports only the accepted patch. The [CLI tests](../../tests/fix.rs)
-exercise fresh processes and preserve concurrent edits. The runtime cuts
-execution after committed intents to test recovery. This covers the local
-patch cycle on Linux. Agent-proposed edits, skills, context folding and
-branch navigation remain open. Inspect still requires operator review.
+[Release gates](delivery.md#incremental-product-releases) describe the target.
+These are the workflows available today. Replay is still the default.
+**Inspect stays opt-in pending operator review.**
+
+| Release | Available | Still open |
+| --- | --- | --- |
+| A · Inspect | [Direct and guest sessions](../releases/inspect.md), explicit file grants, interruption and recovery. [Guest programs](guest-release-a.md#implemented-profile-limits) support bounded loops, named data, helpers, shared borrows and inline map/filter. | A9 acceptance, target storage performance and reconciliation of earlier live usage |
+| B · Fix | [Propose a patch or exact replacement](../releases/fix.md), compare alternatives, verify in isolation, accept or discard and export. [Review skills](../releases/review.md#select-a-review-skill) pair instructions with a checked program. | Model-authored edits and reversible conversation folding |
+| C · Delegate | [Named reviewers](../releases/review.md) support narrower grants, cancellation and one durable report. The [SSH profile](../releases/remote.md) runs one prearranged review. | Test the transport and disconnect recovery on a real provisioned host. CI uses a simulated client and local helper. |
+| D · Collaborate | A [local board](../releases/team.md) tracks dependencies, competing claims, plans, messages and completion against an accepted patch. | Independent client identities and multi-host delivery. One trusted operator controls the board. |
+| E · Run unattended | [Detached verification](../releases/job.md) supports reattachment by ID and repeatable collection of an accepted patch on one resident Linux host. | Remote worker leases, disposable hosts, billing and teardown reconciliation |
+| F · Extend | [Saved programs](../releases/program.md), [read-only MCP over stdio](../releases/mcp.md) and alternative provider profiles | Independent client qualification, optional UI components and rolling replacement |
+
+The [combined CLI test](../../tests/fix/team.rs) races two peers, revises a
+rejected plan, verifies a private candidate in a detached job and runs a
+named reviewer against it. The operator accepts the patch before completion
+unlocks a dependent task. Replaying the completion leaves one receipt.
+Run it on a [supported host](../releases/job.md) with
+`KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --all-features --test fix team::`.
 
 ## Release A implementation
 
-**A1–A6 and A8 scripted checks passed after review. The Zro live fixture passed in both modes. A9 remains opt-in pending operator review.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+**A1–A6 and A8 scripted checks passed after review. The Zro live fixture passed in both modes. A9 remains opt-in pending operator review.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. Both modes default to two files. Repeated `--file RELATIVE` arguments replace that grant list. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
 ### Failure accounting in A5 and A7
 
