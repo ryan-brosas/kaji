@@ -162,6 +162,40 @@ The [redacted record](../releases/measurements/5bf8366-zro.jsonl) covers 14 fres
 - Earlier trials encountered invalid guest programs, empty terminal responses, incomplete coverage and excessive context. The final run used named block selection, preserved the provider’s arguments and sent exact excerpts for synthesis. These are fixture results. Other questions and model outputs can still fail.
 - The isolated offline matrix, planning regressions, 190 all-features checks, separate 1,000-event recovery benchmark, installed PTY, competing writer, blocked stdout and offline replay checks passed. A repeat of the recovery benchmark measured 34.259 ms p95 for show and 216.609 ms for recovery. The manual hosted comparison below is historical. No default change or new paired timing qualification is implied.
 
+### A9 hosted comparison at 35fae22
+
+All six [hosted comparisons](https://github.com/ryan-brosas/kaji/actions/runs/52179302748/job/161352669778)
+and the [offline correctness job](https://github.com/ryan-brosas/kaji/actions/runs/52179302748)
+passed. The [360 scripted runs](../releases/measurements/35fae22-hosted.jsonl)
+compare A8 `da30424` (build 0) with `35fae22` (build 1) on CPU 1 with
+networking disabled. Both used rustc 1.101.0, the same lockfile and
+`--features inspect --release --target x86_64-unknown-linux-gnu`.
+After five warmups, each case used 30 alternating pairs. The 29th sorted
+time to first validated source is the p95. The limit is 110% of A8 for
+each row.
+
+| Case | Mode | A8 p95 ms | Candidate p95 ms | Change |
+|---|---|---:|---:|---:|
+| Independent | Direct | 4.242 | 4.410 | +4.0% |
+| Independent | Guest | 9.960 | 8.477 | −14.9% |
+| Dependent | Direct | 3.577 | 3.162 | −11.6% |
+| Dependent | Guest | 4.502 | 4.843 | +7.6% |
+| Ambiguous | Direct | 3.743 | 3.521 | −5.9% |
+| Ambiguous | Guest | 9.094 | 6.334 | −30.3% |
+
+The separate [1,000-event check](../../crates/kaji-runtime/src/journal/writer.rs)
+ran on Cloud overlayfs, CPU 3, with a native release build of the same
+revision. The CLI SHA-256 was
+`5f54c3ad1d0804d77ad066cfeb32f789486cc33aba850cac4cbbcb31f9ac737f`.
+After five warmups the [30 samples per operation](../releases/measurements/35fae22-recovery.jsonl)
+gave p95 of 4.559 ms for `session show --json` and 4.808 ms for journal
+reopen. Each passed the 500 ms limit.
+
+These measurements cover this revision on the two specified hosts.
+Earlier failures remain recorded below. Target storage, captured stream
+replay, account reconciliation and operator acceptance remain open.
+Inspect stays opt-in.
+
 ### A9 hosted comparison at 3e4dc1c
 
 **Six of six passed on the [fresh Linux runner](https://github.com/ryan-brosas/kaji/actions/runs/52081937483/job/161040541472).** [Raw hosted samples](../releases/measurements/3e4dc1c-hosted.jsonl) compare `da30424` (A8) and `3e4dc1c` with explicit x86-64 Linux release targets, separate builds on the same runner, networking disabled, fixture tree `4b89ac3fb4c4cee71a577c82ebbeae8b2d0c2297`, five warmups and 30 alternating pairs for each case. All 360 measured invocations passed the answer, citation, unchanged-checkout and accounting checks. Recomputed the 29th sorted sample for each p95. Negative changes mean faster first useful output.
