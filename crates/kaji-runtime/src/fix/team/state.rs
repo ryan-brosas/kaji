@@ -37,7 +37,11 @@ impl Work {
             self.epoch == epoch
                 && matches!(
                     self.status,
-                    Status::Claimed | Status::Submitted | Status::Approved
+                    Status::Claimed
+                        | Status::Submitted
+                        | Status::Approved
+                        | Status::AwaitingReview
+                        | Status::Reviewed
                 ),
             "stale or inactive task claim",
         )
@@ -48,12 +52,30 @@ impl Work {
         require(self.owner.as_deref() == Some(actor), "wrong task owner")
     }
 
-    fn pending(&self, epoch: u32, plan: u64) -> Result<&Plan> {
+    fn current_plan(&mut self, epoch: u32, plan: u64) -> Result<&mut Plan> {
         self.active(epoch)?;
         self.plan
-            .as_ref()
-            .filter(|p| self.status == Status::Submitted && p.revision == plan)
+            .as_mut()
+            .filter(|p| p.revision == plan)
             .ok_or_else(|| denied("stale plan decision"))
+    }
+}
+
+impl Plan {
+    fn accepted(
+        &self,
+        digest: &str,
+        observe: impl FnOnce(&Path, bool) -> Result<Artifact>,
+    ) -> Result<Artifact> {
+        require(valid_digest(digest), "invalid fix digest")?;
+        let proof = observe(&self.fix_dir, true)?;
+        require(
+            proof.session == self.proposal.session
+                && proof.proposal_hash == self.proposal.proposal_hash
+                && proof.digest == digest,
+            "accepted fix differs from the approved plan",
+        )?;
+        Ok(proof)
     }
 }
 
@@ -79,10 +101,21 @@ impl Board {
             "invalid task count or attempt budget",
         )?;
         let mut graph = BTreeMap::new();
-        for Task { id, requires } in tasks {
+        for Task {
+            id,
+            requires,
+            reviewer,
+        } in tasks
+        {
             require(
                 name(&id) && !graph.contains_key(&id) && requires.len() < 16 && distinct(&requires),
                 "invalid or duplicate task or dependency",
+            )?;
+            require(
+                reviewer
+                    .as_ref()
+                    .is_none_or(|peer| peers.len() > 1 && peers.contains(peer)),
+                "review needs an assigned peer and a separate owner",
             )?;
             let status = if requires.is_empty() {
                 Status::Ready
@@ -93,6 +126,7 @@ impl Board {
                 id,
                 Work {
                     requires,
+                    reviewer,
                     status,
                     owner: None,
                     epoch: 0,
@@ -136,22 +170,27 @@ impl Board {
             self.member(actor) && self.board == board && after <= self.revision,
             "unknown member or invalid inbox cursor",
         )?;
-        let entries = self
-            .log
-            .iter()
-            .filter(|r| {
-                r.revision > after
-                    && match &r.request.action {
-                        Action::Message { to, .. } => to == actor,
-                        Action::Plan { .. } | Action::Complete { .. } => self.lead == actor,
-                        Action::Approve { plan, .. } | Action::Reject { plan, .. } => self
-                            .log
-                            .iter()
-                            .any(|prior| prior.revision == *plan && prior.request.actor == actor),
-                        _ => false,
-                    }
-            })
-            .collect();
+        let entries =
+            self.log
+                .iter()
+                .filter(|r| {
+                    r.revision > after
+                        && match &r.request.action {
+                            Action::Message { to, .. } => to == actor,
+                            Action::Plan { .. } | Action::Complete { .. } => self.lead == actor,
+                            Action::RequestReview { task, .. } => self
+                                .tasks
+                                .get(task)
+                                .is_some_and(|work| work.reviewer.as_deref() == Some(actor)),
+                            Action::Approve { plan, .. }
+                            | Action::Reject { plan, .. }
+                            | Action::Review { plan, .. } => self.log.iter().any(|prior| {
+                                prior.revision == *plan && prior.request.actor == actor
+                            }),
+                            _ => false,
+                        }
+                })
+                .collect();
         Ok(Inbox {
             board: &self.board,
             revision: self.revision,
@@ -199,6 +238,7 @@ impl Board {
         let lead = actor == &self.lead;
         let revision = self.revision + 1;
         let mut proposal = None;
+        let mut verified = None;
         let mut completion = None;
         match &request.action {
             Action::Message { to, text } => {
@@ -219,6 +259,10 @@ impl Board {
                 )?;
                 let work = self.task(task)?;
                 require(work.status == Status::Ready, "task is not ready")?;
+                require(
+                    work.reviewer.as_ref() != Some(actor),
+                    "reviewer cannot own task",
+                )?;
                 work.owner = Some(actor.clone());
                 work.status = Status::Claimed;
                 work.epoch += 1;
@@ -279,6 +323,7 @@ impl Board {
                     text: text.clone(),
                     fix_dir: fix_dir.clone(),
                     proposal: proof.clone(),
+                    verified: None,
                 });
                 work.status = Status::Submitted;
                 proposal = Some(proof);
@@ -289,17 +334,22 @@ impl Board {
                 plan,
                 reason,
             } => {
-                require(lead, "only the lead can reject a plan")?;
                 content(reason)?;
                 let work = self.task(task)?;
-                work.pending(*epoch, *plan)?;
+                require(
+                    (lead && work.status == Status::Submitted)
+                        || work.reviewer.as_ref() == Some(actor),
+                    "only lead on submission or assigned reviewer can reject",
+                )?;
+                work.current_plan(*epoch, *plan)?;
                 work.plan = None;
                 work.status = Status::Claimed;
             }
             Action::Approve { task, epoch, plan } => {
                 require(lead, "only the lead can approve a plan")?;
                 let work = self.task(task)?;
-                let pending = work.pending(*epoch, *plan)?;
+                require(work.status == Status::Submitted, "plan submission required")?;
+                let pending = work.current_plan(*epoch, *plan)?;
                 let proof = observe(&pending.fix_dir, false)?;
                 require(
                     proof == pending.proposal,
@@ -307,6 +357,47 @@ impl Board {
                 )?;
                 work.status = Status::Approved;
                 proposal = Some(proof);
+            }
+            Action::RequestReview {
+                task,
+                epoch,
+                plan,
+                digest,
+            } => {
+                let work = self.task(task)?;
+                work.owned(actor, *epoch)?;
+                require(
+                    work.reviewer.is_some() && work.status == Status::Approved,
+                    "review requires a reviewer and an approved plan",
+                )?;
+                let approved = work.current_plan(*epoch, *plan)?;
+                let proof = approved.accepted(digest, observe)?;
+                approved.verified = Some(proof.clone());
+                work.status = Status::AwaitingReview;
+                verified = Some(proof);
+            }
+            Action::Review {
+                task,
+                epoch,
+                plan,
+                digest,
+            } => {
+                let work = self.task(task)?;
+                require(
+                    work.reviewer.as_ref() == Some(actor) && work.status == Status::AwaitingReview,
+                    "assigned reviewer and review request required",
+                )?;
+                // A reviewer attests to the owner's recorded evidence. Only
+                // the owner can read a fix through its pinned peer binding.
+                let pending = work.current_plan(*epoch, *plan)?;
+                require(
+                    pending
+                        .verified
+                        .as_ref()
+                        .is_some_and(|proof| proof.digest == *digest),
+                    "wrong review digest",
+                )?;
+                work.status = Status::Reviewed;
             }
             Action::Complete {
                 task,
@@ -316,21 +407,21 @@ impl Board {
             } => {
                 let work = self.task(task)?;
                 work.owned(actor, *epoch)?;
+                let required = if work.reviewer.is_some() {
+                    Status::Reviewed
+                } else {
+                    Status::Approved
+                };
                 let approved = work
                     .plan
                     .as_ref()
-                    .filter(|_| work.status == Status::Approved)
-                    .ok_or_else(|| denied("plan approval required"))?;
+                    .filter(|_| work.status == required)
+                    .ok_or_else(|| denied("missing plan approval or review"))?;
+                require(*fix_dir == approved.fix_dir, "wrong fix location")?;
+                let proof = approved.accepted(digest, observe)?;
                 require(
-                    *fix_dir == approved.fix_dir && valid_digest(digest),
-                    "wrong fix location or digest",
-                )?;
-                let proof = observe(fix_dir, true)?;
-                require(
-                    proof.session == approved.proposal.session
-                        && proof.proposal_hash == approved.proposal.proposal_hash
-                        && proof.digest == *digest,
-                    "accepted fix differs from the approved plan",
+                    work.reviewer.is_none() || approved.verified.as_ref() == Some(&proof),
+                    "fix changed since review",
                 )?;
                 work.status = Status::Completed;
                 work.completion = Some(proof.clone());
@@ -343,6 +434,7 @@ impl Board {
             revision,
             request,
             proposal,
+            verified,
             completion,
         });
         self.log

@@ -70,8 +70,10 @@ current epoch after a release or reassignment.
 | --- | --- | --- |
 | `claim` with `task` | A peer with no active claim | Takes one ready task, increments its epoch and spends one team attempt |
 | `plan` with `task`, `epoch`, `text`, `fix_dir`, `digest` | Owner | Records a proposed fix from its absolute session directory and the current proposal digest |
-| `reject` with `task`, `epoch`, `plan`, `reason` | Lead | Returns the task to claimed. The owner may submit a revised plan |
+| `reject` with `task`, `epoch`, `plan`, `reason` | Lead on submission or assigned reviewer before completion | Clears the current plan and its decisions. The owner may submit a revised plan |
 | `approve` with `task`, `epoch`, `plan` | Lead | Rechecks the pending proposal and approves that plan revision |
+| `request_review` with `task`, `epoch`, `plan`, `digest` | Owner on a task with a reviewer | Checks the verified and accepted fix against the approved proposal and requests review |
+| `review` with `task`, `epoch`, `plan`, `digest` | Assigned reviewer | Approves that exact accepted digest for completion |
 | `complete` with `task`, `epoch`, `fix_dir`, `digest` | Owner | Checks the accepted fix and unlocks any tasks whose prerequisites are all complete |
 | `release` with `task`, `epoch` | Owner or lead | Clears the claim and plan. Another claim requires a fresh attempt and fix session |
 | `message` with `to`, `text` | Any member | Records a message addressed to another member in revision order. A message cannot approve work |
@@ -89,6 +91,44 @@ baseline and a passing candidate from that same proposal. The completion
 receipt records the accepted digest. Releasing a claim does not stop
 an external process or refund its attempt. Confirm any outstanding work
 has stopped before reassigning it.
+
+## Require independent review
+
+To require Bob's approval of the tested parser patch before `followup`
+can start, change the parser entry **before creating** the board.
+
+```json
+{"id":"parser","requires":[],"reviewer":"bob"}
+```
+
+The reviewer must be a peer. At least one other peer must be available
+to own the task. Bob cannot claim `parser` and can still work on `docs`.
+Omitting `reviewer` preserves the original workflow.
+
+1. Ada claims `parser` and submits a plan. The lead approves that revision.
+   The operator verifies and accepts the fix. If the test fails, Bob can
+   `reject` the plan so Ada can submit a new proposal.
+2. Ada sends the following action with the **accepted** digest and actual
+   plan revision. The board checks the session, proposal and test evidence
+   and changes the status to `awaiting_review`.
+
+   ```json
+   {"type":"request_review","task":"parser","epoch":1,"plan":3,"digest":"ACCEPTED_DIGEST"}
+   ```
+
+3. The operator shares the exact diff and test reports privately with Bob.
+   Bob checks the digest against his inbox and inspects the evidence.
+   To approve, Bob sends the same fields with `"type":"review"`. The status
+   becomes `reviewed`. This records Bob's decision. The board cannot verify
+   how he reviewed the patch.
+4. Ada sends `complete` with the accepted digest. The board reopens the
+   session and compares it with the reviewed evidence before unlocking
+   dependents. Without Bob's decision the task remains incomplete.
+
+Bob can reject a submitted plan or withdraw his decision with `reject`
+until completion. Rejection and release both invalidate pending reviews
+and approvals. A revised plan requires fresh decisions, even within the
+same claim. Use a new fix session if the old proposal was already tested.
 
 ## Recovery and limits
 
@@ -119,8 +159,9 @@ local I/O. Use a blocking worker from an async host.
 
 Run `kaji team inbox DIR MEMBER BOARD_ID 0` for the first read. The
 operator sees that member's direct messages. The lead also receives plan
-submissions and completions. The peer who submitted a plan receives its
-approval or rejection even if another peer later claims the task.
+submissions and completions. The assigned reviewer receives review
+requests. The peer who submitted a plan receives the lead's and reviewer's
+decisions even if another peer later claims the task.
 
 Save the returned board ID and revision after processing the entries.
 Pass that revision as the last argument on the next read. An old cursor
@@ -197,8 +238,12 @@ kaji remote team inbox /trusted/ada/PROFILE.json 0
 
 The view shows task names, dependencies, status, the lead and remaining
 team attempts. Check `mine` for ownership. Owners also see their claim epoch
-and the revision of a plan in their assigned root. Inbox pages contain up
-to 64 direct messages and lead decisions for the current claim and root.
+and the revision of a plan in their assigned root. A task with a required
+review shows `review_required: true`. Only the assigned reviewer sees
+`reviewer: true` and can read the current plan revision, epoch and tested
+digest across roots. The view omits plan text, reports, paths and session
+IDs. Inbox pages contain up to 64 direct messages, decisions for the
+current claim and root, and outstanding review requests.
 Save `through` with the board and member after processing each page. Pass
 that cursor to the next read, continuing while `more` is true. Deduplicate
 entries by revision. Treat text from others as untrusted.
@@ -222,9 +267,10 @@ Use `claim`, `release` and `message` as above. For `plan` and `complete`,
 replace `fix_dir` with a single label such as `"fix": "parser-1"`. The
 operator provides the relevant digest and prepares the session directly
 under the bound root. A label follows the ID rules and cannot start with
-a dot. Approval, rejection, test execution and acceptance remain separate
-host actions. The peer receives an acknowledgement with the request ID
-and committed revision. The full evidence stays on the host.
+a dot. For `request_review`, `review` and `reject`, use the fields above
+without a label or path. Lead approval, test execution and fix acceptance
+remain separate host actions. The peer receives an acknowledgement with
+the request ID and committed revision. The full evidence stays on the host.
 
 Each call exchanges one JSON request through EOF within 30 seconds. The
 `kaji-team/1` envelope checks the runtime, OS, architecture, board and member.

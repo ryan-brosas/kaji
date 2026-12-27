@@ -36,6 +36,8 @@ pub struct Create {
 pub struct Task {
     pub id: String,
     pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +78,18 @@ pub enum Action {
         epoch: u32,
         plan: u64,
     },
+    RequestReview {
+        task: String,
+        epoch: u32,
+        plan: u64,
+        digest: String,
+    },
+    Review {
+        task: String,
+        epoch: u32,
+        plan: u64,
+        digest: String,
+    },
     Complete {
         task: String,
         epoch: u32,
@@ -105,6 +119,8 @@ pub struct Receipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Artifact>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub completion: Option<Artifact>,
 }
 
@@ -124,6 +140,8 @@ pub struct Board {
 #[derive(Debug, Serialize)]
 pub struct Work {
     pub requires: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
     pub status: Status,
     pub owner: Option<String>,
     pub epoch: u32,
@@ -137,6 +155,8 @@ pub struct Plan {
     pub text: String,
     pub fix_dir: PathBuf,
     pub proposal: Artifact,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Artifact>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -147,6 +167,8 @@ pub enum Status {
     Claimed,
     Submitted,
     Approved,
+    AwaitingReview,
+    Reviewed,
     Completed,
 }
 
@@ -268,7 +290,10 @@ pub struct Inbox<'a> {
 
 impl Receipt {
     fn proof(&self) -> Option<&Artifact> {
-        self.completion.as_ref().or(self.proposal.as_ref())
+        self.completion
+            .as_ref()
+            .or(self.verified.as_ref())
+            .or(self.proposal.as_ref())
     }
 }
 

@@ -17,9 +17,13 @@ struct Team {
     board: String,
 }
 
-fn create(dir: &Path) -> String {
-    let graph = json!({"id":"init","lead":"lee","peers":["ada","bob"],"attempts":4,
+fn create(dir: &Path, review: bool) -> String {
+    let mut graph = json!({"id":"init","lead":"lee","peers":["ada","bob"],"attempts":4,
         "tasks":[{"id":"patch","requires":[]},{"id":"next","requires":["patch"]}]});
+    if review {
+        graph["tasks"][0]["reviewer"] = json!("bob");
+        graph["peers"] = json!(["ada", "bob", "eve"]);
+    }
     team::create(dir, serde_json::from_value(graph).unwrap())
         .unwrap()
         .board
@@ -54,16 +58,20 @@ fn invoke(path: &Path, input: &[u8]) -> Output {
 
 impl Team {
     fn new() -> Self {
+        Self::setup(false)
+    }
+
+    fn setup(review: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let dir = home.path().join("team");
-        let board = create(&dir);
+        let board = create(&dir, review);
         let team = Self { home, dir, board };
-        for member in ["ada", "bob"] {
-            let root = team.home.path().join(member);
+        for member in team::show(&team.dir).unwrap().peers {
+            let root = team.home.path().join(&member);
             fs::create_dir(&root).unwrap();
             fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-            team.bind(member, &root);
+            team.bind(&member, &root);
         }
         team
     }
@@ -228,7 +236,7 @@ fn binding_and_envelope_fail_closed_before_writing() {
     assert_eq!(team::show(&t.dir).unwrap().revision, 1);
     t.ok("ada", claim());
     fs::rename(&t.dir, t.home.path().join("old")).unwrap();
-    assert_ne!(create(&t.dir), t.board);
+    assert_ne!(create(&t.dir, false), t.board);
     t.deny("ada", claim());
     t.deny("ada", json!({"op":"view"}));
     assert_eq!(team::show(&t.dir).unwrap().revision, 1);
@@ -407,4 +415,151 @@ fn compatibility_is_checked_before_committing_a_claim() {
         assert_eq!(team::show(&t.dir).unwrap().revision, 1);
     }
     assert_eq!(t.ok("ada", claim())["revision"], 2);
+}
+
+#[test]
+fn only_the_assigned_peer_can_review_a_tested_fix_and_unblock_the_join() {
+    let t = Team::setup(true);
+    let owner = t.home.path().join("ada");
+    let session = owner.join("f1");
+    let alternate = owner.join("bad");
+    let proposal = propose(&t, &session);
+    let bad = fix::fork(
+        &session,
+        &proposal.digest,
+        &alternate,
+        proposal.proposal().patch.replace("+right", "+wrong-again"),
+    )
+    .unwrap();
+    let plan = |label: &str, digest: &str| {
+        json!({"type":"plan","task":"patch","epoch":1,
+        "text":"private plan","fix":label,"digest":digest})
+    };
+    let approve = |plan| json!({"type":"approve","task":"patch","epoch":1,"plan":plan});
+    let request = |plan, digest: &str| json!({"type":"request_review","task":"patch","epoch":1,"plan":plan,"digest":digest});
+    let inbox = json!({"op":"inbox","after":0});
+    let view = json!({"op":"view"});
+
+    t.deny("bob", claim());
+    t.ok("ada", claim());
+    t.ok("ada", command("first", 2, plan("bad", &bad.digest)));
+    t.lead(3, approve(3));
+    fix::decide(&alternate, &bad.digest, Decision::Verify).unwrap_err();
+    let failed = fix::Review::show(&alternate).unwrap();
+    if std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none()
+        && matches!(failed.steps().last(),Some(fix::Step::Failed {reason}) if reason=="sandbox unavailable")
+    {
+        return;
+    }
+    assert!(
+        failed
+            .steps()
+            .iter()
+            .any(|step| matches!(step,fix::Step::Candidate {report} if !report.success))
+    );
+    t.deny("ada", command("ask", 4, request(3, &failed.digest)));
+    assert_eq!(t.ok("bob", inbox.clone())["entries"], json!([]));
+    let reject = command(
+        "revise",
+        4,
+        json!({"type":"reject","task":"patch","epoch":1,"plan":3,"reason":"fix failing test"}),
+    );
+    t.deny("eve", reject.clone());
+    t.ok("bob", reject);
+    assert_eq!(t.ok("ada", inbox.clone())["entries"][1]["from"], "bob");
+
+    t.ok("ada", command("second", 5, plan("f1", &proposal.digest)));
+    t.lead(6, approve(6));
+    let tested = fix::decide(&session, &proposal.digest, Decision::Verify).unwrap();
+    t.deny("ada", command("ask", 7, request(6, &tested.digest)));
+    let accepted = fix::decide(&session, &tested.digest, Decision::Accept).unwrap();
+    let ask = command("ask", 7, request(6, &accepted.digest));
+    let done =
+        json!({"type":"complete","task":"patch","epoch":1,"fix":"f1","digest":accepted.digest});
+    let review =
+        json!({"type":"review","task":"patch","epoch":1,"plan":6,"digest":accepted.digest});
+    t.deny("bob", command("review", 7, review.clone()));
+    t.deny("ada", command("done", 7, done.clone()));
+    t.bind("ada", &t.home.path().join("eve"));
+    t.deny("ada", ask.clone());
+    t.bind("ada", &owner);
+    let requested = t.ok("ada", ask.clone());
+    t.deny("ada", command("done", 8, done.clone()));
+
+    let incoming = t.ok("bob", inbox.clone());
+    assert_eq!(
+        incoming["entries"],
+        json!([{"revision":8,"from":"ada","action":ask["action"]}])
+    );
+    let assigned = t.ok("bob", view.clone());
+    assert_eq!(
+        assigned["tasks"]["patch"],
+        json!({"mine":false,"review_required":true,"reviewer":true,"requires":[],
+        "status":"awaiting_review","plan":6,"epoch":1,"digest":accepted.digest})
+    );
+    for secret in [&proposal.session, &proposal.digest, "private plan"] {
+        assert!(!assigned.to_string().contains(secret));
+        assert!(!incoming.to_string().contains(secret));
+    }
+    assert_eq!(t.ok("eve", inbox.clone())["entries"], json!([]));
+    assert!(
+        !t.ok("eve", view.clone())
+            .to_string()
+            .contains(&accepted.digest)
+    );
+    let decision = command("review", 8, review);
+    for actor in ["ada", "eve"] {
+        t.deny(actor, decision.clone());
+    }
+    for (key, value) in [
+        ("actor", json!("bob")),
+        ("fix", json!("f1")),
+        ("fix_dir", json!(session)),
+        ("digest", json!(proposal.digest)),
+        ("plan", json!(3)),
+    ] {
+        let mut wrong = decision.clone();
+        wrong["action"][key] = value;
+        t.deny("bob", wrong);
+    }
+
+    // Peer review reads recorded evidence. Completion must open the journal again.
+    let archive = owner.join("archive");
+    fs::rename(&session, &archive).unwrap();
+    assert_eq!(requested, t.ok("ada", ask));
+    let reviewed = t.ok("bob", decision.clone());
+    assert_eq!(
+        t.ok("ada", inbox.clone())["entries"][3]["action"],
+        decision["action"]
+    );
+    assert_eq!(t.ok("bob", inbox)["entries"], json!([]));
+    let finish = command("done", 9, done);
+    t.deny("ada", finish.clone());
+    // Another accepted fix at the approved label still cannot replace it.
+    let patch = accepted.proposal().patch.replace("+1 @@", "+1,2 @@") + "+extra\n";
+    let other = fix::fork(&archive, &accepted.digest, &session, patch).unwrap();
+    let passing = fix::decide(&session, &other.digest, Decision::Verify).unwrap();
+    let replacement = fix::decide(&session, &passing.digest, Decision::Accept).unwrap();
+    let mut swapped = finish.clone();
+    swapped["action"]["digest"] = json!(replacement.digest);
+    t.deny("ada", swapped);
+    t.deny("ada", finish.clone());
+    fs::rename(&session, owner.join("unrelated")).unwrap();
+    assert_eq!(
+        t.ok("bob", view.clone())["tasks"]["next"]["status"],
+        "blocked"
+    );
+    fs::rename(&archive, &session).unwrap();
+    let ack = t.ok("ada", finish.clone());
+    fs::rename(&session, &archive).unwrap();
+    assert_eq!(reviewed, t.ok("bob", decision));
+    assert_eq!(ack, t.ok("ada", finish));
+    assert_eq!(t.ok("bob", view)["tasks"]["next"]["status"], "ready");
+    let board = team::show(&t.dir).unwrap();
+    let completed = board.inbox("lee", &t.board, 6).unwrap();
+    assert_eq!(completed.entries.len(), 1);
+    assert_eq!(
+        completed.entries[0].completion.as_ref().unwrap().digest,
+        accepted.digest
+    );
 }
