@@ -96,3 +96,24 @@ pub struct OpenOptions {
     /// interruption drills on a fresh scripted or Zro session only.
     pub pause_after_tool: bool,
 }
+
+/// A private link to the oldest complete exchanges of one turn. This
+/// identifies evidence, never authorizes access to it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextFold {
+    pub session: SessionId,
+    pub turn: TurnId,
+    pub exchanges: usize,
+    pub calls: usize,
+    pub evidence: Vec<EvidenceId>,
+    pub digest: String,
+}
+
+/// The bounded JSON projection before provider-specific framing. It
+/// contains untrusted tool output. Keep the projection private.
+#[derive(PartialEq, Eq)]
+pub struct ContextProjection {
+    pub input: Vec<u8>,
+    pub fold: Option<ContextFold>,
+}

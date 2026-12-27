@@ -278,6 +278,20 @@ impl Journal {
         }
     }
 
+    /// A host may inspect only a complete cut of the active turn.
+    pub(crate) fn context(&self) -> Result<(TurnId, &str), Error> {
+        if self.turn.pending().is_some() || self.steering_pending() {
+            return Err(Error::Busy);
+        }
+        match self.status {
+            Status::Idle => Err(Error::Conflict),
+            Status::Running(id)
+            | Status::Held(id)
+            | Status::Finished(id)
+            | Status::Uncertain(id) => Ok((id, &self.prompt)),
+        }
+    }
+
     pub(crate) fn steering_pending(&self) -> bool {
         !self.steering.is_empty()
     }

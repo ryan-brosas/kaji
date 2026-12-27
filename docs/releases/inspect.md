@@ -139,6 +139,43 @@ Source citations, user actions, answers, failures, charges and reported
 token usage stay visible. The view never changes the journal or the
 prompt sent to a model.
 
+## Inspect a folded model context from Rust
+
+Before each model call, Kaji keeps the current question, applied corrections
+and newest complete tool exchange. Under pressure it folds the oldest
+exchanges as a group. A call and all its results stay together, including
+joined reads inside a guest program. An oversized required group stops the
+turn. When there is room, the system message includes a short fold ID and
+counts. It quotes no tool or file text. Rebuilding starts from the original
+journal entries every time.
+
+For a stored session, call `Session::context` with fresh host-owned
+`OpenOptions` using `Target::Existing(id)`, the original profile, root and
+grants. The result is the current turn's JSON projection before optional
+navigation hints and provider formatting. The example assumes `options()`
+recreates those options.
+
+```rust
+let view = Session::context(options(), 6912, None).await?;
+if let Some(link) = view.fold {
+    let expanded = Session::context(options(), 65_536, Some(link)).await?;
+    assert!(expanded.fold.is_none());
+}
+```
+
+The private `ContextFold` links the session and turn to the omitted
+exchange count, call count, evidence IDs and a digest of the exact projection
+inputs. It stays available even when no notice fits in the prompt. A link
+grants no access. Expansion rechecks grants, source revisions and coverage
+for the entire turn. It returns the complete projection only if the same
+inputs still apply and everything fits the new byte budget (1–262,144).
+Pending calls or steering block inspection. A later turn replaces the
+current one. Changed or unavailable evidence requires a fresh inspection.
+
+These reads make no provider calls, append no journal entries and leave
+the live request limit unchanged. Keep the link and `input` private.
+Treat all tool output as untrusted.
+
 ## Read and disclosure limits
 
 By default the CLI grants `src/main.rs` and `tests/cli.rs` under the working

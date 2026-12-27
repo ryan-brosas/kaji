@@ -1,9 +1,13 @@
 //! Scripted, non-thinking profile. The allowance is in rendered JSON bytes
 //! after output and framing reserves. Live profiles need a qualified counter.
-use crate::actions::{self, Page};
+use crate::{
+    actions::{self, Page},
+    journal::Turn,
+    session::{ContextFold, ContextProjection, SessionId, TurnId},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, io, sync::LazyLock};
+use std::{borrow::Cow, collections::HashMap, io, sync::LazyLock};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Exchange {
@@ -43,7 +47,7 @@ fn tools() -> [Value; 3] {
 #[serde(tag = "role", rename_all = "lowercase")]
 enum Message<'a> {
     System {
-        content: &'a str,
+        content: Cow<'a, str>,
     },
     User {
         content: &'a str,
@@ -150,14 +154,24 @@ struct Request<'a> {
     omitted_for_budget: usize,
 }
 
+static TOOLS: LazyLock<[Value; 3]> = LazyLock::new(tools);
+
+#[cfg(test)]
 pub(crate) fn project(
     prompt: &str,
     exchanges: &[Exchange],
     limit: usize,
     authorized: impl Fn(&str) -> bool,
 ) -> Result<Vec<u8>, &'static str> {
-    static TOOLS: LazyLock<[Value; 3]> = LazyLock::new(tools);
-    render(prompt, exchanges, limit, authorized, TOOLS.as_slice())
+    Ok(render(
+        prompt,
+        exchanges,
+        limit,
+        authorized,
+        TOOLS.as_slice(),
+        |_| Ok(None),
+    )?
+    .input)
 }
 
 #[cfg(feature = "guest")]
@@ -195,27 +209,80 @@ Limits are 128 UTF-8 bytes per query, 32 child calls per turn, one collector of 
 }"#;
 
 #[cfg(feature = "guest")]
-pub(crate) fn guest_request(
+static GUEST_TOOLS: LazyLock<[Value; 1]> = LazyLock::new(|| {
+    [json!({
+        "type":"function",
+        "function":{
+            "name":"fabric_exec",
+            "description":GUEST_HELP,
+            "parameters":{
+                "type":"object",
+                "required":["source"],
+                "additionalProperties":false,
+                "properties":{"source":{"type":"string","maxLength":8192}}
+            }
+        }
+    })]
+});
+
+#[cfg(all(test, feature = "guest"))]
+fn guest_request(
     prompt: &str,
     exchanges: &[Exchange],
     limit: usize,
 ) -> Result<Vec<u8>, &'static str> {
-    static TOOLS: LazyLock<[Value; 1]> = LazyLock::new(|| {
-        [json!({
-            "type":"function",
-            "function":{
-                "name":"fabric_exec",
-                "description":GUEST_HELP,
-                "parameters":{
-                    "type":"object",
-                    "required":["source"],
-                    "additionalProperties":false,
-                    "properties":{"source":{"type":"string","maxLength":8192}}
-                }
+    Ok(render(
+        prompt,
+        exchanges,
+        limit,
+        |_| true,
+        GUEST_TOOLS.as_slice(),
+        |_| Ok(None),
+    )?
+    .input)
+}
+
+/// All pages have been revalidated on this pass before building the view.
+/// Re-project original typed batches every time, never a previous summary.
+pub(crate) fn for_turn(
+    owner: (SessionId, TurnId),
+    turn: &Turn,
+    prompt: &str,
+    guest: bool,
+    limit: usize,
+    expand: Option<&ContextFold>,
+) -> Result<ContextProjection, &'static str> {
+    if let Some(link) = expand
+        && turn.fold(owner, prompt, link.exchanges)? != *link
+    {
+        return Err("invalid_fold");
+    }
+    let catalog = if guest {
+        #[cfg(feature = "guest")]
+        {
+            GUEST_TOOLS.as_slice()
+        }
+        #[cfg(not(feature = "guest"))]
+        {
+            return Err("invalid_exchange");
+        }
+    } else {
+        TOOLS.as_slice()
+    };
+    let groups = turn.exchanges().map_err(|_| "invalid_exchange")?;
+    render(
+        prompt,
+        &groups,
+        limit,
+        |_| true,
+        catalog,
+        |count| {
+            if expand.is_some() {
+                return Err("context_limit");
             }
-        })]
-    });
-    render(prompt, exchanges, limit, |_| true, TOOLS.as_slice())
+            turn.fold(owner, prompt, count).map(Some)
+        },
+    )
 }
 
 fn render(
@@ -224,7 +291,8 @@ fn render(
     limit: usize,
     authorized: impl Fn(&str) -> bool,
     catalog: &[Value],
-) -> Result<Vec<u8>, &'static str> {
+    link: impl FnOnce(usize) -> Result<Option<ContextFold>, &'static str>,
+) -> Result<ContextProjection, &'static str> {
     if prompt.len() > limit || exchanges.len() > 8 {
         return Err("context_limit");
     }
@@ -232,7 +300,9 @@ fn render(
         catalog_version: actions::VERSION,
         tools: catalog,
         messages: vec![
-            Message::System { content: SYSTEM },
+            Message::System {
+                content: SYSTEM.into(),
+            },
             Message::User { content: prompt },
         ],
         omitted_for_budget: 0,
@@ -248,7 +318,7 @@ fn render(
     // issuer's back. Only earlier, already settled groups are optional.
     loop {
         match serde_json::to_writer(&mut out, &request) {
-            Ok(()) => return Ok(out.bytes),
+            Ok(()) => break,
             Err(e) if e.io_error_kind() == Some(io::ErrorKind::WriteZero) => (),
             Err(_) => return Err("invalid_exchange"),
         }
@@ -260,6 +330,34 @@ fn render(
         request.omitted_for_budget += 1;
         out.bytes.clear();
     }
+
+    let fold = if request.omitted_for_budget == 0 {
+        None
+    } else {
+        link(request.omitted_for_budget)?
+    };
+    if let Some(range) = &fold {
+        // Trusted facts only. Never promote tool text or provider call IDs
+        // into instructions. Preserve the newest tail and leave framing room.
+        let note = format!(
+            " Fold {}. Earlier complete exchanges omitted = {}, tool calls = {}, evidence pages = {}. Do not infer absence from missing results.",
+            &range.digest[..16],
+            range.exchanges,
+            range.calls,
+            range.evidence.len()
+        );
+        if limit - out.bytes.len() >= note.len() + 256 {
+            request.messages[0] = Message::System {
+                content: format!("{SYSTEM}{note}").into(),
+            };
+            out.bytes.clear();
+            serde_json::to_writer(&mut out, &request).map_err(|_| "context_limit")?;
+        }
+    }
+    Ok(ContextProjection {
+        input: out.bytes,
+        fold,
+    })
 }
 
 #[cfg(test)]

@@ -58,6 +58,36 @@ impl Turn {
             })
             .collect()
     }
+    /// Bind the whole cut, including applied steering, provider call IDs,
+    /// original outcomes, page revisions and evidence IDs. A later cut
+    /// cannot be substituted when the host asks to expand this range.
+    pub(crate) fn fold(
+        &self,
+        owner: (SessionId, TurnId),
+        prompt: &str,
+        exchanges: usize,
+    ) -> Result<crate::session::ContextFold, &'static str> {
+        if exchanges == 0 || exchanges >= self.batches.len() {
+            return Err("invalid_fold");
+        }
+        let prefix = &self.batches[..exchanges];
+        let mut hash = blake3::Hasher::new_derive_key("kaji private turn fold v1");
+        serde_json::to_writer(&mut hash, &(owner, prompt, exchanges, &self.batches))
+            .map_err(|_| "invalid_fold")?;
+        Ok(crate::session::ContextFold {
+            session: owner.0,
+            turn: owner.1,
+            exchanges,
+            calls: prefix.iter().map(|b| b.calls.len()).sum(),
+            evidence: prefix
+                .iter()
+                .flat_map(|b| &b.results)
+                .flat_map(|o| o.pages.iter().map(|(id, _)| *id))
+                .collect(),
+            digest: hash.finalize().to_hex().to_string(),
+        })
+    }
+
     pub fn pages(&self) -> impl Iterator<Item = &Page> {
         self.batches
             .iter()
