@@ -33,12 +33,12 @@ The six outcomes are cumulative acceptance criteria. For example, A5 can finish 
 
 Use the [command, owner and journal specification](session-admission.md) for A1–A3 and A8. Its rollback table applies independently to each of those changes.
 
-- [ ] **Depends on** the current [CLI tests](../../tests/cli.rs). Record help, version, exit codes, bounded input and the exact workspace members output before moving code.
-- [ ] **Files** — `tests/cli.rs`, `tests/fixtures/inspect/`, `rt/src/{lib.rs,session/}`, `rt/tests/session_contract.rs`, runtime manifest. Introduce the empty `local` feature and gate the additive [session types](rust-architecture.md#public-rust-interface).
-- [ ] **Change** — define typed command IDs, turn IDs, revisions, cursors, receipts, client errors and feeds. Freeze version 1 fixture records for model frames, intents and facts. Include a fake clock, a real branch and covering test, a distractor and an unrelated sentinel.
-- [ ] **Unit** — compile an external consumer that moves a handle across a task boundary. Reject accidental ID substitution, unknown wire versions and conflicting command reuse in the fixture.
-- [ ] **Live** — run `kaji run examples/members.json Cargo.toml`, `kaji --help extra` and the invalid program case. Compare stdout, stderr and status with main. Inspect fixture citations against the copied source.
-- [ ] **Performance** — time 30 warm subprocess launches of the replay example. Fail above main p95 × 1.20 plus 2 ms. Fail on any new normal or build package in replay-only mode.
+- [x] **Depends on** the current [CLI tests](../../tests/cli.rs). Record help, version, exit codes, bounded input and the exact workspace members output before moving code.
+- [x] **Files** — `tests/cli.rs`, `tests/fixtures/inspect/`, `rt/src/{lib.rs,session/}`, `rt/tests/session_contract.rs`, runtime manifest. Introduce the empty `local` feature and gate the additive [session types](rust-architecture.md#public-rust-interface).
+- [x] **Change** — define typed command IDs, turn IDs, revisions, cursors, receipts, client errors and feeds. Freeze version 1 fixture records for model frames, intents and facts. Include a fake clock, a real branch and covering test, a distractor and an unrelated sentinel.
+- [x] **Unit** — compile an external consumer that moves a handle across a task boundary. Reject accidental ID substitution, unknown wire versions and conflicting command reuse in the fixture.
+- [x] **Live** — run `kaji run examples/members.json Cargo.toml`, `kaji --help extra` and the invalid program case. Compare stdout, stderr and status with main. Inspect fixture citations against the copied source.
+- [x] **Performance** — time 30 warm subprocess launches of the replay example. Fail above main p95 × 1.20 plus 2 ms. Fail on any new normal or build package in replay-only mode.
 
 ## A2 — Run one supervised in-memory turn
 

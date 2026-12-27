@@ -6,7 +6,7 @@ Status describes the **design evidence**. Designed means a proposed contract exi
 
 | Priority and item | Status | Waits for | Finding, decision and evidence | Remaining question and next action |
 |---|---|---|---|---|
-| P0 A1 client contract | Implementation-ready | Replay baseline | [Rustdoc](rust-architecture.md#public-rust-interface) checks sendable signatures. D1 preserves existing calls | Freeze the [versioned client cases](session-admission.md) first. Keep test IDs distinct from persisted production IDs |
+| P0 A1 client contract | Verified | Replay baseline | [Rustdoc](rust-architecture.md#public-rust-interface) checks sendable signatures. D1 preserves existing calls | Use the [frozen cases](session-admission.md) in A2. Keep test IDs distinct from persisted production IDs |
 | P0 A2 supervision | Implementation-ready | A1 | [Composition](examples/composition.rs) demonstrates binding and revocation. D2 keeps factories compiled | Run the [supervision tests](session-admission.md) under pressure. Tune provisional capacity after measurement |
 | P0 A3 durability | Implementation-ready | A2 | [Recovery](examples/harness/src/recovery.rs) covers restart. D3–D5 select one fenced writer | Port the [receipt races](examples/session_receipts_test.py) and re-run under independent process crashes |
 | P0 A4 tools | Implementation-ready | A2 | [Tool fixture](core-tools.md#run-the-example) exercises scoped inputs. D9 requires Linux confinement | Port the [Linux checks](read-path.md#linux-experiment). Still qualify special files, mount boundaries and live drift |

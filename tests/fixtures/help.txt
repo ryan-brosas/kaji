@@ -1,0 +1,11 @@
+Kaji — a Rust agent runtime inspired by Pi and Fabric
+
+Usage: kaji [OPTIONS]
+       kaji run <program.json> <input.txt>
+
+Commands:
+  run              Replay a read-only text program offline
+
+Options:
+  -h, --help       Show this help
+  -V, --version    Show CLI and runtime versions

@@ -52,3 +52,57 @@ fn rejects_unknown_operations_and_fields() {
         assert!(serde_json::from_str::<kaji_runtime::fabric::Program>(json).is_err());
     }
 }
+
+#[test]
+fn replay_transcripts() {
+    for (args, status, stdout, stderr) in [
+        (&[][..], 0, include_str!("fixtures/help.txt"), ""),
+        (&["--help"], 0, include_str!("fixtures/help.txt"), ""),
+        (&["--version"], 0, "kaji 0.1.0 (runtime 0.1.0)\n", ""),
+        (
+            &["--help", "extra"],
+            2,
+            "",
+            "Invalid arguments. Run 'kaji --help' for usage.\n",
+        ),
+        (
+            &["run", "Cargo.toml", "Cargo.toml"],
+            1,
+            "",
+            "kaji: expected value at line 1 column 2\n",
+        ),
+        (
+            &["run", "examples/members.json", "Cargo.toml"],
+            0,
+            "members = [\"crates/kaji-runtime\"]\n",
+            "",
+        ),
+    ] {
+        let out = kaji(args);
+        assert_eq!(out.status.code(), Some(status), "{args:?}");
+        assert_eq!(out.stdout, stdout.as_bytes(), "{args:?}");
+        assert_eq!(out.stderr, stderr.as_bytes(), "{args:?}");
+    }
+}
+
+#[test]
+fn bounds_program_and_input_before_execution() {
+    let dir = std::env::temp_dir().join(format!("kaji-limits-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("large");
+    let name = path.to_str().unwrap();
+    for (args, limit) in [
+        (["run", name, "Cargo.toml"], 65536),
+        (["run", "examples/members.json", name], 1048576),
+    ] {
+        std::fs::write(&path, vec![b'x'; limit + 1]).unwrap();
+        let out = kaji(&args);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            out.stderr,
+            format!("kaji: {name} exceeds {limit} bytes\n").as_bytes()
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

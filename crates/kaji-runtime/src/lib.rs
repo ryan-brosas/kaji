@@ -5,3 +5,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod agent;
 pub mod fabric;
+
+#[cfg(feature = "local")]
+pub mod session;

@@ -1,0 +1,75 @@
+use super::{CommandId, EvidenceId, Revision, TurnId};
+
+/// Exclusive feed position. The reader must verify scope before replaying.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Cursor(pub(crate) String);
+
+impl Cursor {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub cursor: Cursor,
+    pub revision: Revision,
+    pub status: Status,
+    pub recent: Vec<Committed>, // bounded authorized view at cursor
+}
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Status {
+    Idle,
+    Running(TurnId),
+    Held(TurnId),
+    Uncertain(TurnId),
+    Finished(TurnId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
+    pub command: CommandId,
+    pub turn: Option<TurnId>,
+    pub revision: Revision,
+    pub cursor: Cursor,
+}
+
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Change {
+    Accepted(CommandId),
+    Resumed(CommandId),
+    StopRequested,
+    ToolSettled {
+        evidence: EvidenceId,
+    },
+    Answer {
+        text: String,
+        cites: Vec<EvidenceId>,
+    },
+    Failed {
+        code: String,
+    },
+    Stopped,
+    ReconciliationRequired,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Committed {
+    pub cursor: Cursor,
+    pub revision: Revision,
+    pub turn: Option<TurnId>,
+    pub change: Change,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    pub turn: TurnId,
+    pub attempt: u64,
+    pub text: String,
+}

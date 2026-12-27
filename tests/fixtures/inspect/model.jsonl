@@ -1,0 +1,3 @@
+{"v":1,"kind":"read","id":"branch","path":"src/main.rs","start":84,"end":87}
+{"v":1,"kind":"read","id":"test","path":"tests/cli.rs","start":27,"end":30}
+{"v":1,"kind":"answer","branch":"main wildcard arm","test":"rejects_extra_arguments","exit_code":2,"asserts_stderr":false,"cites":["branch","test"]}

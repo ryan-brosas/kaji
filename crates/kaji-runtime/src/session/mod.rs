@@ -1,0 +1,58 @@
+//! An owned client is bound to a single authorized session and branch.
+//!
+//! A revision cannot identify a position within a multi-event commit.
+//! ```compile_fail,E0308
+//! use kaji_runtime::session::{Revision, SessionHandle};
+//! fn reconnect(client: impl SessionHandle, head: Revision) {
+//!     client.subscribe(Some(head));
+//! }
+//! ```
+mod command;
+mod event;
+pub use command::*;
+pub use event::*;
+use std::future::Future;
+
+/// An unconfirmed submission requires receipt lookup before retrying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    Busy,
+    Conflict,
+    Denied,
+    ExpiredCursor,
+    Closed,
+    Unconfirmed,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "session busy",
+            Self::Conflict => "command or revision conflict",
+            Self::Denied => "access denied",
+            Self::ExpiredCursor => "snapshot required",
+            Self::Closed => "session closed",
+            Self::Unconfirmed => "admission unconfirmed",
+        })
+    }
+}
+impl std::error::Error for Error {}
+
+pub trait Feed<T>: Send + 'static {
+    fn next(&mut self) -> impl Future<Output = Result<Option<T>, Error>> + Send;
+}
+pub trait SessionHandle: Clone + Send + Sync + 'static {
+    type Events: Feed<Committed>;
+    type Previews: Feed<Preview>;
+    fn submit(
+        &self,
+        id: CommandId,
+        cmd: Command,
+    ) -> impl Future<Output = Result<Receipt, Error>> + Send;
+    fn receipt(&self, id: CommandId)
+    -> impl Future<Output = Result<Option<Receipt>, Error>> + Send;
+    fn snapshot(&self) -> impl Future<Output = Result<Snapshot, Error>> + Send;
+    fn subscribe(&self, after: Option<Cursor>) -> Self::Events;
+    fn previews(&self) -> Self::Previews;
+}

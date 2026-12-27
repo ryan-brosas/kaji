@@ -2,16 +2,30 @@
 
 [Backlog](BACKLOG.md) · [Architecture decisions](DECISIONS.md) · [Delivery sequence](release-a.md)
 
-**Planning checkpoint.** The first assignable change is [A1](release-a.md#a1--freeze-replay-and-client-contracts). Check the working tree and remote revision before starting. Production implementation requires a separate request.
+## Release A implementation
 
-## Implementation readiness
+**A1 verified. A2 is next.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. Disk encoding, ownership and authorization remain open. Revert the gated exports to roll back without affecting replay.
 
-**Ready to start A1. Release A still requires implementation and qualification.** The production CLI runs bounded offline replay. All nine units have a dependency boundary, proposed files, observable cases and failure thresholds. [The release checklist](release-a.md) tracks product completion. [The backlog](BACKLOG.md) tracks the maturity of the plan.
+### A1 evidence
 
-1. **First implementation task.** Record the current CLI outputs, including the exact workspace members line, failure statuses and empty stdout on a rejected program. Add the tiny repository fixture, frozen v1 records and external compile tests for typed commands, revisions and cursors. Keep the existing `agent::run`, `fabric::Program` and CLI behaviors unchanged. Stop A1 at an additive contract behind `local`.
-2. **Critical path.** Add A2's in-memory owner before parallelizing A3 disk recovery, A4 confined workspace reads and A5 streaming. A7 can start after A5 independently of A6. A6 requires A3–A5. Integrate via A8, then run A9. Rebase shared manifests and the lockfile between landings. The [roadmap](ROADMAP.md#release-dependencies) contains the independent gates for B–F.
-3. **Reversible decisions.** Module layout, compiled factory selections, queue sizes, performance limits and default tool presentation can change before release with isolated checks. Keep the speculative backends and build accelerators optional. Profile changes apply to new sessions unless a migration is explicitly tested.
-4. **High-cost decisions.** Command identity, event ordering, cursor scope, project fencing, evidence authority, charge accounting and image compatibility outlive a binary. Before committing a durable format, require versioned decode failures, stale-owner rejection, backup and restore, and a non-destructive reader. Preserve closed failures when a compatible continuation is unavailable.
+Baseline `d91d513` and this A1 tree, Linux x86_64, Rust 1.101.0. Ran `cargo build --release --locked` and compared status and both streams for `target/release/kaji` with `--help`, `--version`, `--help extra` (2), `run Cargo.toml Cargo.toml` (1, empty stdout) and `run examples/members.json Cargo.toml` (0, exact members line). All matched. No change in `cargo tree -e normal,build`. Locked workspace tests passed both with and without `--all-features`, including the gated Rustdoc negative check when enabled. Strict all-target all-feature Clippy passed. Fixture copies match the parent. The simulated model input check is offline.
+
+Timed the members command using Python subprocess.check_output and monotonic_ns, five warmups then 30 launches. Input SHA-256 values for examples/members.json and Cargo.toml were `c8db7aaf7aee46bff634cbe123b5b4975a56d2b52872ff92ae9bcef0bd67b771` and `9226a477478f27da7fb77a70be504ad055dd2e50cc735751af891d758368dc26`. Median / nearest-rank p95 in ms went from 1.931 / 4.166 to 1.704 / 3.969 against a 6.999 limit.
+
+A second unpinned comparison failed (6.939 ms p95 versus 4.700 ms allowed). Both executables have identical SHA-256 `aebc624f2a982ae56a0f0b8eeeeeb2433e63644fe9f3ef13ad326b6cd6837c08`. To reduce scheduling noise, repeated with `taskset -c 2` in both orders. Both comparisons passed the unchanged threshold. Raw repeat measurements follow in execution order, with executable, median, p95 and launch times in ms.
+
+```
+/tmp/main-kaji 1.6069 2.250396 [1.832482, 1.19378, 1.345605, 1.150976, 1.118818, 2.201113, 2.081956, 1.690215, 1.588846, 1.794531, 7.27174, 2.250396, 1.411002, 2.068927, 1.889371, 1.624954, 1.479453, 1.520334, 1.249522, 1.567659, 1.157095, 1.825541, 1.478291, 1.678438, 1.850653, 1.26178, 1.910312, 1.716555, 1.565742, 1.453315]
+target/release/kaji 1.9031965 6.938612 [1.71687, 1.692178, 2.039713, 1.495507, 2.12846, 2.413237, 4.427614, 6.938612, 14.500456, 3.337717, 2.406327, 1.911123, 2.348672, 1.988868, 2.273981, 2.559264, 1.512712, 1.5511, 1.048174, 1.400627, 1.224536, 1.095835, 1.851665, 1.909711, 1.896682, 2.039974, 1.437771, 1.136975, 1.579983, 1.683085]
+/tmp/main-kaji 1.1590635 1.594764 [1.24805, 1.635154, 1.250764, 1.135053, 1.394357, 1.40996, 1.198587, 1.498812, 1.29514, 1.116746, 1.334459, 0.855929, 0.845083, 1.342009, 0.907966, 1.521756, 1.185647, 1.594764, 0.84318, 0.946954, 0.938771, 1.080342, 0.814978, 0.862369, 1.135183, 1.165739, 1.253849, 1.101984, 0.881767, 1.152388]
+target/release/kaji 0.999101 1.350272 [1.043106, 0.994694, 0.771343, 0.909608, 1.237955, 1.307258, 1.197095, 0.839825, 1.081453, 0.917941, 1.09978, 0.776932, 0.767979, 1.063297, 1.003508, 0.950679, 0.896048, 0.959703, 0.893675, 0.791674, 1.070076, 1.264104, 0.940024, 0.807487, 0.988175, 1.390452, 1.208011, 1.256803, 1.015335, 1.350272]
+target/release/kaji 0.933098 1.279166 [0.846855, 0.783262, 0.747549, 0.990428, 1.007294, 1.26157, 0.869058, 1.162834, 0.793226, 1.043417, 1.377792, 1.071128, 1.002466, 0.814167, 0.786406, 0.761459, 0.759526, 0.823261, 1.088073, 0.898382, 0.960043, 1.279166, 0.794988, 0.978751, 1.109054, 0.906153, 0.787788, 1.196133, 1.185718, 0.827617]
+/tmp/main-kaji 1.0613335 1.543748 [1.759839, 1.24779, 1.262612, 0.965731, 0.897911, 1.090077, 1.108794, 0.887496, 0.927906, 1.493855, 1.064698, 1.114312, 0.848899, 1.068815, 1.015355, 1.112489, 1.301249, 0.89752, 1.543748, 1.043256, 1.057969, 1.154381, 0.798343, 1.159959, 1.055825, 0.834086, 1.21445, 0.906003, 0.800226, 1.019792]
+```
+
+1. **Critical path.** Add A2's in-memory owner before parallelizing A3 disk recovery, A4 confined workspace reads and A5 streaming. A7 can start after A5 independently of A6. A6 requires A3–A5. Integrate via A8, then run A9. Rebase shared manifests and the lockfile between landings. The [roadmap](ROADMAP.md#release-dependencies) contains the independent gates for B–F.
+2. **Reversible decisions.** Module layout, compiled factory selections, queue sizes, performance limits and default tool presentation can change before release with isolated checks. Keep the speculative backends and build accelerators optional. Profile changes apply to new sessions unless a migration is explicitly tested.
+3. **High-cost decisions.** Command identity, event ordering, cursor scope, project fencing, evidence authority, charge accounting and image compatibility outlive a binary. Before committing a durable format, require versioned decode failures, stale-owner rejection, backup and restore, and a non-destructive reader. Preserve closed failures when a compatible continuation is unavailable.
 
 | Risk still open | Owner and proof required |
 |---|---|
