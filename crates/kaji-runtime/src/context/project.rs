@@ -20,7 +20,7 @@ const SYSTEM: &str = "Answer the user's repository question using cited evidence
 fn instructions(guest: bool) -> String {
     let mut system = SYSTEM.to_owned();
     if !guest {
-        system.push_str(" First use find or grep. Never use a path as a handle. To continue a partial read, use next as handle without line.");
+        system.push_str(" Start with find or grep. Never use paths as handles. Continue reads with the next_read arguments.");
     }
     system
 }
@@ -45,14 +45,14 @@ fn tools() -> [Value; 3] {
             &["handle", "count"],
             json!({
                 "handle":handle,"line":{"type":"integer","minimum":1},
-                "count":{"type":"integer","minimum":1,"maximum":8}
+                "count":{"type":"integer","minimum":1,"maximum":actions::MAX_READ_LINES}
             }),
         ),
     ];
     for (tool, description) in catalog.iter_mut().zip([
         "Start here to get file handles. List granted paths with the glob **/*. Use returned handles.",
         "Literal search. Optionally restrict to a file handle from find.",
-        "Read 1–8 lines. Copy the exact handle from an earlier find (include 1-based line) or grep (omit line). Never use a path as a handle.",
+        "Read 1–64 lines. Prefer focused excerpts. Copy the exact handle from an earlier find (include 1-based line) or grep (omit line). Never use a path as a handle.",
     ]) {
         tool["function"]["description"] = json!(description);
     }
@@ -200,7 +200,7 @@ pub(crate) fn project(
 const GUEST_HELP: &str = r#"Write one complete read-only Rust block in source, including braces. Use only this kaji-rust/1 SDK. End with Ok(value). Use .await? for file operations. Return read pages for citations. Seek further evidence if needed.
 Optional payloads hold up to 16 strings (8192 UTF-8 bytes total). Use kaji.payload("name") as a String without await. Supply the literal key in payloads.
 kaji.find("**/*") lists granted files (at most 8 matches, narrow the glob if needed). Return the list to see paths and partial outlines. Variables and handles expire after each program.
-kaji.file("path") resolves one exact granted relative file. kaji.read_at(file, line, count) reads from a 1-based line. For outlines use path, line and count. kaji.grep("literal") needs one unique hit. kaji.grep_in(file, "literal") limits the search. lookup and lookup_in return Option on misses. kaji.read(hit, count) reads from a hit. Counts are 1..=8. Consume each handle once.
+kaji.file("path") resolves one exact granted relative file. kaji.read_at(file, line, count) reads from a 1-based line. For outlines use path, line and count. kaji.grep("literal") needs one unique hit. kaji.grep_in(file, "literal") limits the search. lookup and lookup_in return Option on misses. kaji.read(hit, count) reads from a hit. Counts are 1..=64. Prefer focused excerpts. Consume each handle once.
 Use sequential reads or join2 only. For multiple pages use kaji.collector(n)? and .push(page)?. No imports, arrays, macros or indexing. Limit 32 child calls per turn.
 
 {

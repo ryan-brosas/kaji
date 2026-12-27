@@ -67,7 +67,7 @@ impl Route {
     pub(crate) fn bind(self, options: DeepSeekOptions) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
         let (mut binding, model) = self.connect(options)?;
         // Pin the inspection contract separately from tool-free author drafts.
-        binding.extend_from_slice(b"\0programs-v2");
+        binding.extend_from_slice(b"\0programs-v3");
         Ok((binding, Arc::new(model)))
     }
 
@@ -217,8 +217,47 @@ impl DeepSeek {
         if input.len() > INPUT as usize {
             return Err("context_limit");
         }
-        let projection: Projection =
+        let mut projection: Projection =
             serde_json::from_slice(input).map_err(|_| "invalid_projection")?;
+        if !self.options.guest {
+            // The direct API takes a line number. The private journal also
+            // needs byte offsets for evidence revalidation. Exposing both
+            // led models to pass a byte offset as the next line number.
+            for message in &mut projection.messages {
+                if message["role"] != "tool" {
+                    continue;
+                }
+                let raw = message["content"].as_str().ok_or("invalid_projection")?;
+                let mut page: Value =
+                    serde_json::from_str(raw).map_err(|_| "invalid_projection")?;
+                if let Some(items) = page["items"].as_array_mut() {
+                    for span in items {
+                        let fields = span.as_object_mut().ok_or("invalid_projection")?;
+                        fields.remove("start");
+                        fields.remove("end");
+                    }
+                    // A byte cursor cannot take a line override. For whole
+                    // lines, expose the equivalent file-relative read using
+                    // the handle issued with this page. Leave scan cursors
+                    // and the journal's byte continuation untouched.
+                    if let Some(text) = page["text"].as_str()
+                        && page["next"].is_string()
+                        && text.ends_with('\n')
+                    {
+                        let span = &page["items"][0];
+                        let line = span["line"]
+                            .as_u64()
+                            .and_then(|n| n.checked_add(text.lines().count() as u64))
+                            .ok_or("invalid_projection")?;
+                        page["next_read"] = json!({"handle":span["handle"],"line":line,"count":actions::MAX_READ_LINES});
+                        page.as_object_mut()
+                            .ok_or("invalid_projection")?
+                            .remove("next");
+                    }
+                    message["content"] = Value::String(page.to_string());
+                }
+            }
+        }
         let expected: &[&str] = if self.options.guest {
             &["fabric_exec"]
         } else {

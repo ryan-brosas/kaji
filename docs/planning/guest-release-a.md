@@ -109,7 +109,7 @@ caller still owns the handle needed to read the page.
 - Read a hit's `line`, a record's direct `bool` or `u64` field, or a scalar
   through `*flag` or `*count`. Use `is_empty()` on `&String` and on `&[T]`
   for arrays and lists. A hit's line number is metadata. It cannot supply
-  the bounded 1–8 count for `read`.
+  the bounded 1–64 count for `read`.
 - Arguments run left to right. After a shared argument, later arguments
   can read the same place or move a disjoint field. A move of the borrowed
   place, a move of its containing record or an await must wait until the
@@ -192,7 +192,7 @@ Emit signatures from the same immutable catalog as direct tools. The following s
 | `grep(query).await?` | One unique scoped hit from a complete Grep. A miss, ambiguity or incomplete search yields a typed error. Use an explicit file scope when narrowing is needed |
 | `lookup(query).await?` | A Grep projection returning `Option<Hit>` with the same uniqueness rule. Only a complete miss produces `None` |
 | `grep_in(file, query).await?`, `lookup_in(file, query).await?` | Consume one file handle yielded by Find. Apply the same Grep projection in that file alone, preserving the original grant, generation and completeness checks |
-| `read(hit, lines).await?` | A Read bound to the saved hit and its source digest. A file handle instead starts at line one. Reject limits outside 1–8 |
+| `read(hit, lines).await?` | A Read bound to the saved hit and its source digest. A file handle instead starts at line one. Reject limits outside 1–64 |
 | `join2(a, b).await?` | Two immediate request expressions of one result type. Produce two ordered per-lane Results. Outer failure covers invalid admission or unusable continuation |
 | `collector(n)?`, `out.push(item)?` | One local bounded collection, concrete item type fixed by all uses. Neither method performs I/O |
 

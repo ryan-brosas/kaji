@@ -177,7 +177,10 @@ impl Session {
                 )
                 .map_err(|_| Error::Denied)?;
                 digest.update(&script);
-                Ok::<_, Error>((inspector, digest.finalize().to_hex().to_string()))
+                Ok::<_, Error>((
+                    inspector.for_model(),
+                    digest.finalize().to_hex().to_string(),
+                ))
             }
         })
         .await

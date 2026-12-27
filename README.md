@@ -5,8 +5,10 @@ Kaji aims to combine [Pi](https://pi.dev)'s interactive coding agent with [Fabri
 The default CLI replays a read-only program offline. The opt-in `inspect`
 candidate adds repository questions, source citations, and resumable sessions
 on Linux x86-64. The scripted profile works on the bundled fixture.
-The [earlier Zro trial](docs/planning/PROGRESS.md#zro-live-trial-at-5bf8366)
-used preset guest programs. See the [Fabric comparison](docs/planning/fabric-compatibility.md) for current evidence. Default enablement remains pending operator review.
+In the [live Zro evaluation](docs/planning/PROGRESS.md#model-authored-zro-evaluation),
+DeepSeek wrote Rust programs to investigate a repository and review a tested
+patch. See the [Fabric comparison](docs/planning/fabric-compatibility.md)
+for current limits. Default enablement remains pending operator review.
 
 ## Choose a build
 

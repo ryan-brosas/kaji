@@ -52,7 +52,7 @@ fn rejected_attempts_charge_calls_but_reveal_nothing() {
     for (name, args) in [
         ("shell", "{}"),
         ("grep", r#"{"query":"x","query":"y"}"#),
-        ("read", r#"{"handle":"x","count":9}"#),
+        ("read", r#"{"handle":"x","count":65}"#),
         ("find", r#"{"glob":"../*"}"#),
         ("grep", r#"{"query":"x","path":"secret"}"#),
     ] {
@@ -195,5 +195,42 @@ mod linux {
             inspector.execute("grep", &json!({"query":"x","after":first.next}).to_string()),
             Err(Fault::Stale)
         );
+    }
+}
+
+#[cfg(all(feature = "guest", target_os = "linux"))]
+#[test]
+fn direct_and_guest_share_the_line_limit_byte_limit_and_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in [
+        "sample\n".repeat(65),
+        format!("{}\nend\n", "界".repeat(4000)),
+    ] {
+        fs::write(dir.path().join("sample"), &text).unwrap();
+        let mut inspector = Inspector::open(dir.path(), vec!["sample".into()]).unwrap();
+        let files = inspector.execute("find", r#"{"glob":"sample"}"#).unwrap();
+        let read = |n| json!({"handle":files.items[0].handle,"line":1,"count":n}).to_string();
+        assert_eq!(inspector.execute("read", &read(65)), Err(Fault::Denied));
+        let direct = inspector.execute("read", &read(64)).unwrap();
+        let guest = crate::program::run(
+            dir.path(),
+            vec!["sample".into()],
+            r#"let f=kaji.file("sample").await?; Ok(kaji.read_at(f,1,64).await?)"#,
+        )
+        .unwrap();
+        let page = guest.evidence.last().unwrap();
+        assert_eq!(page.text, direct.text);
+        assert_eq!(page.items[0].start, direct.items[0].start);
+        assert_eq!(page.items[0].end, direct.items[0].end);
+        assert!(!page.complete && page.next.is_some());
+        let body = direct.text.unwrap();
+        assert!(body.len() <= 8192 && body.lines().count() <= 64);
+        let tail = inspector
+            .execute(
+                "read",
+                &json!({"handle":direct.next.unwrap(),"count":64}).to_string(),
+            )
+            .unwrap();
+        assert_eq!(body + &tail.text.unwrap(), text);
     }
 }

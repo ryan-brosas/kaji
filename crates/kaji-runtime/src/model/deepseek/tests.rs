@@ -560,6 +560,11 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
             } else {
                 &listing["items"][0]
             };
+            if !guest {
+                assert_eq!(file["line"], 1);
+                assert!(file.get("start").is_none() && file.get("end").is_none());
+                assert!(file["revision"].is_string());
+            }
             let block = &file["rust_outline"][0];
             assert_eq!(block["block"], "remote_only");
             assert_eq!(block["count"], 1);
@@ -785,4 +790,57 @@ fn answer_after_seven_tool_free_steers_uses_the_last_request() {
             "invalid_projection"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_continuation_is_an_executable_line_read_and_keeps_the_exact_source() {
+    let repo = tempfile::tempdir().unwrap();
+    let source = "header\nπ\r\n\nfn next() {}\nend";
+    std::fs::write(repo.path().join("data.rs"), source).unwrap();
+    let mut files = actions::Inspector::open(repo.path(), vec!["data.rs".into()])
+        .unwrap()
+        .for_model();
+    let hit = files.execute("find", r#"{"glob":"data.rs"}"#).unwrap();
+    let read = json!({"handle":hit.items[0].handle, "line":2, "count":2});
+    let page = files.execute("read", &read.to_string()).unwrap();
+    let cursor = page.next.as_deref().unwrap();
+    let original = page.text.as_deref().unwrap();
+    let projected = crate::context::project(
+        "check rows",
+        &[crate::context::Exchange {
+            calls: vec![("page".into(), "read".into(), read.to_string(), None)],
+            results: vec![("page".into(), serde_json::to_string(&page).unwrap())],
+        }],
+        6912,
+        |_| true,
+    )
+    .unwrap();
+    for route in [Route::Zro, Route::Native] {
+        let (model, _) = local(route);
+        let wire: Value =
+            serde_json::from_slice(&model.prepare(2, projected.clone()).unwrap()).unwrap();
+        let raw = wire["messages"][3]["content"].as_str().unwrap();
+        let shown: Value = serde_json::from_str(raw).unwrap();
+        assert!(!raw.contains(cursor));
+        assert_eq!(shown["text"], original);
+        assert_eq!(shown["next_read"]["line"], 4);
+        let tail = files
+            .execute("read", &shown["next_read"].to_string())
+            .unwrap();
+        assert!(tail.complete);
+        assert_eq!(tail.items[0].start, page.items[0].end);
+        assert_eq!(
+            format!("{original}{}", tail.text.unwrap()),
+            &source["header\n".len()..]
+        );
+    }
+    assert!(
+        files
+            .execute(
+                "read",
+                &json!({"handle":cursor,"line":1,"count":64}).to_string()
+            )
+            .is_err()
+    );
 }

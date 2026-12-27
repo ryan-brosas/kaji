@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
 };
+use syn::parse::Parser;
 use syn::{Block, Expr, Lit, Pat, Stmt, spanned::Spanned, visit::Visit};
 
 mod control;
@@ -327,8 +328,19 @@ pub(super) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
         .parse::<TokenStream>()
         .map_err(|e| error("P001", e.span().byte_range()))?;
     preflight(tokens.clone(), 1, &mut 1024)?;
-    let mut block =
-        syn::parse2::<Block>(tokens).map_err(|e| error("P001", e.span().byte_range()))?;
+    // Accept a Rust block body as well as an explicitly braced block.
+    // Parsing the original token stream keeps source bytes and spans intact.
+    let mut block = if matches!(tokens.clone().into_iter().next(), Some(TokenTree::Group(g))
+        if g.delimiter()==proc_macro2::Delimiter::Brace)
+    {
+        syn::parse2::<Block>(tokens)
+    } else {
+        Block::parse_within.parse2(tokens).map(|stmts| Block {
+            brace_token: Default::default(),
+            stmts,
+        })
+    }
+    .map_err(|e| error("P001", e.span().byte_range()))?;
     let mut shape = Shape::default();
     shape.visit_block(&block);
     if let Some(e) = shape.problem {

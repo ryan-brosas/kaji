@@ -42,7 +42,7 @@ fn exact_reads_check_paths_ranges_types_and_ownership() {
         (r#"kaji.file(if true {"a"} else {"b"})"#, "T009"),
         ("kaji.read_at(f,0,1)", "T008"),
         ("kaji.read_at(f,1,0)", "T008"),
-        ("kaji.read_at(f,1,if true {1} else {9})", "T002"),
+        ("kaji.read_at(f,1,if true {1} else {65})", "T002"),
         ("kaji.read_at(f,true,1)", "T002"),
         (r#"kaji.read_at(kaji.grep("x").await?,1,1)"#, "T002"),
         ("kaji.join2(kaji.read_at(f,1,1),kaji.read(f,2))", "T004"),
@@ -136,7 +136,7 @@ fn limits_apply_through_locals_and_skipped_paths() {
     assert!(compile(r#"{ let q = if true {"x"} else {""}; Ok(kaji.grep(q).await?) }"#).is_err());
     assert!(
         compile(
-            r#"{ let n = if false {9} else {1}; Ok(kaji.read(kaji.grep("x").await?,n).await?) }"#
+            r#"{ let n = if false {65} else {1}; Ok(kaji.read(kaji.grep("x").await?,n).await?) }"#
         )
         .is_err()
     );
@@ -633,5 +633,29 @@ fn a_shared_parameter_constrains_the_same_local_across_calls() {
         "{ fn f(v:&Option<bool>,w:&Option<u64>)->bool{true} let x=None; Ok(f(&x,&x)) }",
     ] {
         assert_eq!(compile(src).unwrap_err().code, "T002");
+    }
+}
+
+#[test]
+fn block_bodies_keep_original_spans_and_the_same_resource_checks() {
+    let body = "let f = kaji.file(\"a\").await?;\nOk(kaji.read_at(f,1,64).await?)";
+    let bare = compile(body).unwrap();
+    let braced = compile(&format!("{{{body}}}")).unwrap();
+    assert_eq!(bare.source, body);
+    assert_eq!(bare.cost, braced.cost);
+    assert_eq!(bare.code, braced.code);
+    assert_eq!(bare.cost.page_bytes, 8192);
+    assert!(bare.verify());
+    let source = "// 🦀\nlet a = kaji.file(\"a\").await?; Ok((a,a))";
+    let d = compile(source).unwrap_err();
+    assert_eq!(d.code, "T004");
+    assert_eq!(&source[d.range], "a");
+    for invalid in [
+        body.replace("64", "65"),
+        "Ok(true);".into(),
+        "unsafe { run() }; Ok(true)".into(),
+        "{Ok(1)} Ok(2)".into(),
+    ] {
+        assert!(compile(&invalid).is_err(), "{invalid}");
     }
 }
