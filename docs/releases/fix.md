@@ -124,3 +124,34 @@ Use `kaji fix compare DIR NEW_DIR` for a compact JSON summary of compatible
 branches, including patch identifiers, test exit codes and decisions.
 Use `kaji fix show` on either directory for the full patch and evidence.
 Inspecting a branch never follows paths from a different journal.
+
+## Integrate two accepted patches
+
+Use two distinct accepted changes from the same checkout, base, exclusions
+and test command. Read both patches and copy the accepted digest of each
+from `fix show`. Choose a new state directory outside both sessions and
+the source. Automatic integration requires Git 2.38 or newer.
+
+```sh
+kaji fix integrate "$first" "$digest1" "$second" "$digest2" "$combined"
+kaji fix show "$combined"
+```
+
+Kaji reconstructs both accepted trees from their patches in temporary Git
+storage and runs `git merge-tree --write-tree`. A clean result must round-trip
+as a supported text patch. If Git reports a conflict, both inputs remain
+available. The diagnostic includes a bounded sample of the conflicting
+paths and object IDs. Inspect both inputs with `fix patch`. Prepare a
+complete resolution relative to the original committed base and use a
+fresh destination.
+
+```sh
+kaji fix integrate "$first" "$digest1" "$second" "$digest2" "$combined" --resolve resolved.patch
+```
+
+The resolution replaces automatic merging. Review the entire supplied
+patch, including which changes it retains. The new proposal records both
+ordered receipts and whether the operator supplied the result.
+[Verify and accept](#review-and-verify) it separately. Both commands use
+the new session's current digest. Even a clean merge can break the test.
+Neither parent grants permission to test or export the combination.

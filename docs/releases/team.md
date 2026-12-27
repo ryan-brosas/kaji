@@ -39,7 +39,9 @@ kaji team show "$board"
 Copy the returned `board` string exactly. A new board starts at revision
 1. The graph and membership are fixed. Each dependency names a task on
 this board. Completion pins one accepted fix per task. Dependencies
-enforce ordering. They do not merge patches into another task's checkout.
+enforce ordering. To combine two completed changes, the operator can
+[integrate their accepted patches](fix.md#integrate-two-accepted-patches)
+in a third local session. The board leaves this decision to the operator.
 
 ## Submit requests
 

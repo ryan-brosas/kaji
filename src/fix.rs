@@ -17,6 +17,7 @@ const HELP: &str = "Review a local patch in a private checkout of committed HEAD
   kaji fix replace DIR RELATIVE BEFORE_FILE AFTER_FILE -- /absolute/test/program [ARG ...]
   kaji fix fork DIR DIGEST NEW_DIR PATCH
   kaji fix compare DIR OTHER_DIR
+  kaji fix integrate DIR DIGEST OTHER_DIR OTHER_DIGEST NEW_DIR [--resolve PATCH]
   kaji fix show DIR
   kaji fix verify DIR DIGEST
   kaji fix adapter-pin /absolute/node /absolute/cli.mjs
@@ -145,6 +146,19 @@ fn command(args: &[&str]) -> io::Result<()> {
         )?,
         ["fork", dir, digest, child, path] => {
             fix::fork(Path::new(dir), digest, Path::new(child), read_patch(path)?)?
+        }
+        ["integrate", dir, digest, other, revision, child, rest @ ..] => {
+            let patch = match rest {
+                [] => None,
+                ["--resolve", path] => Some(read_patch(path)?),
+                _ => return Err(io::Error::other("see kaji fix --help")),
+            };
+            fix::integrate(
+                (Path::new(dir), digest),
+                (Path::new(other), revision),
+                Path::new(child),
+                patch,
+            )?
         }
         ["compare", dir, other] => {
             let entries =

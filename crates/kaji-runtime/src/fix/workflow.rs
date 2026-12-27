@@ -26,6 +26,8 @@ pub struct Proposal {
     pub draft: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<Integration>,
     pub source: PathBuf,
     device: u64,
     inode: u64,
@@ -435,7 +437,7 @@ pub fn propose(source: &Path, dir: &Path, patch: String, argv: Vec<String>) -> R
     if patch.is_empty() || patch.len() > MAX_PATCH || patch.contains('\0') {
         return Err(Error::new(ErrorKind::InvalidInput, "invalid patch"));
     }
-    prepare(source, dir, argv, None, None, |root| {
+    prepare(source, dir, argv, Origin::Patch, |root| {
         Ok((git::snapshot(root)?, patch))
     })
 }
@@ -450,7 +452,7 @@ pub fn replace(
     after: &Path,
     argv: Vec<String>,
 ) -> Result<Review> {
-    prepare(source, dir, argv, None, None, |root| {
+    prepare(source, dir, argv, Origin::Patch, |root| {
         git::replacement(root, name, before, after)
     })
 }
@@ -470,12 +472,27 @@ pub(super) fn validate_command(argv: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Ordered parent receipts and the strategy used to build a fresh proposal.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Integration {
+    pub parents: [Parent; 2],
+    pub resolved: bool,
+}
+
+pub(super) enum Origin {
+    Patch,
+    #[cfg(feature = "deepseek")]
+    Draft(String),
+    Fork(Parent),
+    Integration(Integration),
+}
+
 pub(super) fn prepare(
     source: &Path,
     dir: &Path,
     argv: Vec<String>,
-    origin: Option<Parent>,
-    draft: Option<String>,
+    origin: Origin,
     inputs: impl FnOnce(&Path) -> Result<(git::Snapshot, String)>,
 ) -> Result<Review> {
     validate_command(&argv)?;
@@ -492,8 +509,16 @@ pub(super) fn prepare(
     }
     let m = source.metadata()?;
     let (base, patch) = inputs(&source)?;
+    let (parent, draft, integration) = match origin {
+        Origin::Patch => (None, None, None),
+        #[cfg(feature = "deepseek")]
+        Origin::Draft(digest) => (None, Some(digest), None),
+        Origin::Fork(parent) => (Some(parent), None, None),
+        Origin::Integration(inputs) => (None, None, Some(inputs)),
+    };
     let p = Proposal {
-        parent: origin,
+        parent,
+        integration,
         draft,
         source,
         device: m.dev(),
@@ -639,21 +664,73 @@ pub fn fork(dir: &Path, expected: &str, child: &Path, patch: String) -> Result<R
     if parent.starts_with(dir.canonicalize()?) {
         return Err(denied("keep alternatives in separate directories"));
     }
-    let from = Parent {
-        session: review.session.clone(),
-        revision: review.revision,
-        digest: review.digest.clone(),
-    };
-    prepare(&p.source, child, p.argv.clone(), Some(from), None, |_| {
+    let origin = Origin::Fork(review.receipt());
+    prepare(&p.source, child, p.argv.clone(), origin, |_| {
         p.verify_source()?;
         Ok((p.base.clone(), patch))
     })
 }
 
+/// Build a new candidate from two accepted proposals. A resolution is a
+/// complete operator-supplied patch against their common committed base.
+pub fn integrate(
+    left: (&Path, &str),
+    right: (&Path, &str),
+    child: &Path,
+    resolution: Option<String>,
+) -> Result<Review> {
+    let parent = std::path::absolute(child)?
+        .parent()
+        .ok_or_else(|| denied("missing parent"))?
+        .canonicalize()?;
+    let open = |(dir, expected): (&Path, &str)| -> Result<Review> {
+        let review = Review::show(dir)?;
+        if review.digest != expected || parent.starts_with(dir.canonicalize()?) {
+            return Err(denied("stale input or nested integration directory"));
+        }
+        review.accepted_patch()?;
+        review.verify_workspace(dir)?;
+        let (tree, _) = review.candidate()?;
+        git::verify_candidate(dir, &review.proposal().base.head, tree)?;
+        Ok(review)
+    };
+    let a = open(left)?;
+    let b = open(right)?;
+    a.compatible(&b)?;
+    if a.session == b.session || a.candidate()?.0 == b.candidate()?.0 {
+        return Err(denied("expected two distinct accepted changes"));
+    }
+    let origin = Origin::Integration(Integration {
+        parents: [a.receipt(), b.receipt()],
+        resolved: resolution.is_some(),
+    });
+    let p = a.proposal();
+    prepare(&p.source, child, p.argv.clone(), origin, |source| {
+        p.verify_source()?;
+        let patch = git::integrate(
+            source,
+            &p.base.head,
+            [
+                (a.accepted_patch()?, a.candidate()?.0),
+                (b.accepted_patch()?, b.candidate()?.0),
+            ],
+            &parent,
+            resolution,
+        )?;
+        Ok((p.base.clone(), patch))
+    })
+}
+
 impl Review {
-    /// Compare only runs with identical base, exclusions and command.
-    /// Fold output into receipt metadata. Full output stays in each journal.
-    pub fn compare(&self, other: &Self) -> Result<serde_json::Value> {
+    fn receipt(&self) -> Parent {
+        Parent {
+            session: self.session.clone(),
+            revision: self.revision,
+            digest: self.digest.clone(),
+        }
+    }
+
+    fn compatible(&self, other: &Self) -> Result<()> {
         let a = self.proposal();
         let b = other.proposal();
         if a.base != b.base
@@ -664,6 +741,13 @@ impl Review {
         {
             return Err(denied("proposals do not have the same source and test"));
         }
+        Ok(())
+    }
+
+    /// Compare only runs with identical base, exclusions and command.
+    /// Fold output into receipt metadata. Full output stays in each journal.
+    pub fn compare(&self, other: &Self) -> Result<serde_json::Value> {
+        self.compatible(other)?;
         Ok(serde_json::Value::Array(
             [self, other].map(|r| r.summary()).into(),
         ))
