@@ -88,7 +88,12 @@ fn command(args: &[&str]) -> io::Result<()> {
         writeln!(out)?;
         return out.flush();
     }
-    let [op @ ("start" | "show" | "stop" | "collect" | "--worker"), dir, key] = args else {
+    let [
+        op @ ("start" | "show" | "stop" | "collect" | "--worker"),
+        dir,
+        key,
+    ] = args
+    else {
         return Err(Error::new(ErrorKind::InvalidInput, "see kaji job --help"));
     };
     let dir = Path::new(dir);

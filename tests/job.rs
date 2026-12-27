@@ -308,7 +308,13 @@ fn a_stop_before_claim_prevents_test_dispatch_and_survives_a_lost_reply() {
     let pending = job.show();
     assert_eq!(pending["stop_requested"], true);
     assert_eq!(pending["status"], "uncertain");
-    assert!(job.cmd("--worker", token).output().unwrap().status.success());
+    assert!(
+        job.cmd("--worker", token)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     let stopped = job.show();
     assert_eq!(stopped["status"], "stopped");
     assert_eq!(stopped["review"]["revision"], 3);
@@ -341,10 +347,7 @@ assert value == "right"
         let lock = loop {
             let view = job.show();
             if view["status"] == "failed" {
-                assert_eq!(
-                    view["review"]["steps"][3]["reason"],
-                    "sandbox unavailable"
-                );
+                assert_eq!(view["review"]["steps"][3]["reason"], "sandbox unavailable");
                 assert!(std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none());
                 return;
             }
