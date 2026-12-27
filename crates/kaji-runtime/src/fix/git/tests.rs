@@ -5,6 +5,40 @@ use tempfile::{TempDir, tempdir};
 const PATCH: &[u8] =
     b"diff --git a/src/file b/src/file\n--- a/src/file\n+++ b/src/file\n@@ -1 +1 @@\n-bug\n+fix\n";
 
+#[test]
+fn replacements_use_original_byte_ranges_and_preserve_untouched_bytes() {
+    let edit = |before: &str, after: &str| Replacement {
+        before: before.into(),
+        after: after.into(),
+    };
+    let original = "\u{feff}αβ\r\nend";
+    for edits in [
+        [edit("α", "ββ"), edit("β", "x"), edit("end", "done")],
+        [edit("end", "done"), edit("β", "x"), edit("α", "ββ")],
+    ] {
+        assert_eq!(
+            edited_text(original, &edits).unwrap(),
+            "\u{feff}ββx\r\ndone"
+        );
+    }
+    for edits in [
+        vec![],
+        vec![edit("aa", "x")],
+        vec![edit("ab", "x"), edit("bc", "y")],
+        vec![edit("b", "x"), edit("x", "y")],
+        vec![edit("b", "bc"), edit("c", "")],
+        vec![edit("c", "x"), edit("", "y")],
+    ] {
+        assert!(edited_text("aaabc", &edits).is_err());
+    }
+    let edits: Vec<_> = "abcdefghijklmnopq"
+        .chars()
+        .map(|c| edit(&c.to_string(), "x"))
+        .collect();
+    assert!(edited_text("abcdefghijklmnopq", &edits[..16]).is_ok());
+    assert!(edited_text("abcdefghijklmnopq", &edits).is_err());
+}
+
 fn commit(repo: &Repo) {
     repo.run(&["add", "."], &[]).unwrap();
     repo.run(

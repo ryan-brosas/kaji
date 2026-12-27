@@ -1,8 +1,12 @@
 use super::*;
 
 pub(super) fn draft(f: &Fixture) -> Value {
+    plan_for(f, "draft")
+}
+
+fn plan_for(f: &Fixture, operation: &str) -> Value {
     f.ok(
-        "draft",
+        operation,
         &[
             "answer",
             "--profile",
@@ -82,6 +86,63 @@ fn only_the_approved_file_is_disclosed_and_the_model_cannot_approve_or_execute()
             .ends_with("-wrong\n+right\n")
     );
     f.original();
+}
+
+#[test]
+fn a_batch_replays_one_patch_and_requires_one_fresh_verification() {
+    let mut f = Fixture::new();
+    let plan = plan_for(&f, "draft-batch");
+    let digest = plan["digest"].as_str().unwrap();
+    assert_eq!(plan["plan"]["mode"], "batch");
+    let body = plan["plan"]["request"]["body"].as_str().unwrap();
+    assert!(body.contains("edits") && !body.contains("test.py"));
+    let reply = r#"{"edits":[{"before":"rong","after":"ght"},{"before":"w","after":"ri"}]}"#;
+    fs::write(&f.patch, reply).unwrap();
+    let proposal = f.ok("generate", &[digest, "--reply", &f.patch]);
+    fs::write(&f.patch, "invalid").unwrap();
+    assert_eq!(proposal, f.ok("generate", &[digest, "--reply", &f.patch]));
+    assert_eq!(proposal["steps"][0]["proposal"]["draft"], digest);
+    f.state.push_str("/fix");
+    assert!(!f.call("accept", &[digest]).status.success());
+    let tested = f.ok("verify", &[proposal["digest"].as_str().unwrap()]);
+    f.ok("accept", &[tested["digest"].as_str().unwrap()]);
+    let patch = f.call("patch", &[]);
+    assert!(patch.status.success());
+    assert!(patch.stdout.ends_with(b"-wrong\n+right\n"));
+    f.original();
+}
+
+#[test]
+fn batch_scope_and_collisions_fail_without_a_partial_proposal() {
+    for (op, reply) in [
+        ("draft", r#"{"edits":[{"before":"wrong","after":"right"}]}"#),
+        ("draft-batch", r#"{"before":"wrong","after":"right"}"#),
+        ("draft-batch", r#"{"edits":[]}"#),
+        (
+            "draft-batch",
+            r#"{"edits":[{"before":"wrong","after":"right","file":"other"}]}"#,
+        ),
+        (
+            "draft-batch",
+            r#"{"edits":[{"before":"wr","after":"ri"},{"before":"ro","after":"x"}]}"#,
+        ),
+        (
+            "draft-batch",
+            r#"{"edits":[{"before":"w","after":"x"},{"before":"x","after":"ri"}]}"#,
+        ),
+    ] {
+        let f = Fixture::new();
+        let plan = plan_for(&f, op);
+        let digest = plan["digest"].as_str().unwrap();
+        fs::write(&f.patch, reply).unwrap();
+        assert!(
+            !f.call("generate", &[digest, "--reply", &f.patch])
+                .status
+                .success()
+        );
+        assert!(!PathBuf::from(&f.state).join("fix").exists());
+        f.original();
+    }
 }
 
 #[test]
