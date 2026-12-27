@@ -6,6 +6,8 @@ Design proposal · [Custom providers](provider-runtime.md) · [Prompt caching](p
 
 ## First supported slice
 
+The [A7 binding and stream checks](read-path.md#stream-boundary) define the first qualification target. The synthetic framing test exercises the normalized boundary. The chosen live profile still needs to pass the checks below.
+
 Support text, streaming chat completions, one complete validated tool batch, provider-reported prefix usage and cancellation. The [native DSH adapter](https://github.com/ryan-brosas/deepseek-harness/blob/31156978c1a7188c458fe4d560c7699e07af1edf/packages/llm/llm-deepseek/README.md) is a behavioral reference. Use [the API contract](https://api-docs.deepseek.com/api/create-chat-completion) to verify fields for the pinned model before enabling a capability.
 
 | Decision | Native behavior |
@@ -13,11 +15,11 @@ Support text, streaming chat completions, one complete validated tool batch, pro
 | Endpoint | Resolve the trusted route and append the chat-completions path exactly once. Resolve the key through the broker for this attempt |
 | Thinking | Make the setting explicit when supported. Validate requested effort against the model profile. Reject unsupported combinations before dispatch |
 | Tools | Generate one stable authorized schema snapshot. Preserve the provider call ID and its canonical Kaji mapping until every result is settled |
-| Streaming | Request a usage-bearing stream when supported. Assemble content and tool deltas separately. Ignore empty deltas and retain usage-only terminal frames |
+| Streaming | Request a usage-bearing stream when supported. Assemble content and tool deltas separately. Read usage alongside the last choice and its non-null finish reason before the terminal marker |
 | Completion | Distinguish normal completion, tool request, length stop, refusal, interrupted stream and unknown outcome. Never execute partial tool arguments |
 | Media | Start text-only. Require a separately qualified model, upload policy, byte budget and reference expiry handling before accepting images |
 
-The streaming parser must handle a UTF-8 character split across reads, multiple SSE records per read, fragmented arguments and a final usage frame with no choices. Correlate deltas by choice and tool index. Parse each argument object once the call is complete. Reject duplicate IDs, missing names, oversized arguments or invalid sibling calls before committing a batch. Follow [the attempt reducer](providers.md#streaming-without-premature-execution) for cancellation and late frames.
+The streaming parser must handle a UTF-8 character split across reads, multiple SSE records per read, fragmented arguments and a final chunk with one choice and usage. The [DeepSeek API reference](https://api-docs.deepseek.com/api/create-chat-completion) puts usage on that last chunk before `data: [DONE]` even when earlier chunks omit it. Empty-choice usage tails belong to other compatibility profiles. Correlate deltas by choice and tool index. Parse each argument object once the call is complete. Reject duplicate IDs, missing names, oversized arguments or invalid sibling calls before committing a batch. Follow [the attempt reducer](providers.md#streaming-without-premature-execution) for cancellation and late frames.
 
 ## Tool-mode continuation
 

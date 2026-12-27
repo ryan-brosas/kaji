@@ -13,6 +13,11 @@ done
 for name in native-guest rust-guest harness providers code-mode plugins tui replay protocol herdr; do
     cargo +stable test --locked --offline --manifest-path "$examples/$name/Cargo.toml" --target-dir "target/$name"
 done
+if [[ $(uname -s) == Linux ]]; then
+    cargo +stable test --locked --offline --manifest-path "$examples/workspace-open/Cargo.toml" --target-dir target/workspace-open
+else
+    echo "Skipping Linux openat2 experiment on this host"
+fi
 python3 "$examples/handoff_test.py" -v
 python3 "$examples/worktrees_test.py" -v
 python3 "$examples/storage_test.py" -v

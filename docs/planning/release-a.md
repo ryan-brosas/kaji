@@ -60,6 +60,8 @@ Use the [command, owner and journal specification](session-admission.md) for A1�
 
 ## A4 — Read real repository evidence
 
+Use the [evidence and provider specification](read-path.md) for A4, A5 and A7. It defines shared acceptance limits and the rollback boundary for each unit.
+
 - [ ] **Depends on** A2's workspace port. Use its memory writer.
 - [ ] **Files** — `rt/src/actions/{mod,dispatch,workspace}.rs`, `rt/src/actions/workspace_tests.rs`, runtime manifest and lockfile. Add `rustix`, `globset` and `blake3` under `local`.
 - [ ] **Change** — publish a closed find, literal grep and read catalog. Bind scoped file handles, source revisions, byte limits, evidence spans, completeness and continuation. Keep journal files outside the checkout.
@@ -89,8 +91,8 @@ Use the [command, owner and journal specification](session-admission.md) for A1�
 
 - [ ] **Depends on** A5. Use the memory writer and fake workspace. The adapter must have no dependency on the guest feature.
 - [ ] **Files** — `rt/src/model/{mod,deepseek}.rs`, `rt/src/composition.rs`, `rt/src/model/deepseek_tests.rs`, runtime manifest and lockfile. Add `deepseek` with `reqwest` and `futures-util`.
-- [ ] **Change** — bind one approved origin, account reference, model revision and tool-capable [DeepSeek profile](deepseek-provider.md). Keep credential resolution in the trusted host. Start with a supported mode whose continuation can survive restart. Block incompatible profiles during preflight. Decode byte chunks into the A5 contract.
-- [ ] **Unit** — replay captured and synthetic SSE with split UTF-8, multiple events per chunk, usage-only tails, missing terminal, auth failure and disconnect after send. Reject a redirected request, unsupported continuation or revoked binding. Scan logs and public events for a synthetic credential sentinel.
+- [ ] **Change** — bind one approved origin, account reference, model revision and tool-capable [DeepSeek profile](deepseek-provider.md). Keep credential resolution in the trusted host. Start with an explicitly non-thinking tool profile whose continuation can survive restart. Block incompatible profiles during preflight. Decode byte chunks into the A5 contract.
+- [ ] **Unit** — replay captured and synthetic SSE with split UTF-8, multiple events per chunk, usage alongside the terminal choice, a separate generic usage-tail case, missing terminal, auth failure and disconnect after send. Reject a redirected request, unsupported continuation or revoked binding. Scan logs and public events for a synthetic credential sentinel.
 - [ ] **Live** — on an approved synthetic project, stream one bounded tool request. Match provider IDs, arguments, usage or explicit unknowns and terminal reason. Stop a second stream. Verify the adapter makes no replacement request, including after reconnect. Keep the live gate open until observed.
 - [ ] **Performance** — measure time from the first complete text frame to its preview on the main assembler. Wrap the same frames as SSE and measure the new decoder at the same cadence, from completion of the first text record. Fail if added p95 processing delay exceeds 50 ms or any reservation produces more than one HTTP submission. Report live latency and cost separately.
 
