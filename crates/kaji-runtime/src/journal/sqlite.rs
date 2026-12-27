@@ -303,17 +303,26 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if tx.execute(
-            "UPDATE project SET head=? WHERE id=1 AND head=? AND epoch=? AND incarnation=?",
-            params![seq, seq - 1, self.epoch.0, self.incarnation.to_be_bytes()],
-        )? != 1
-        {
+        let updated = tx
+            .prepare_cached(
+                "UPDATE project SET head=? WHERE id=1 AND head=? AND epoch=? AND incarnation=?",
+            )?
+            .execute(params![
+                seq,
+                seq - 1,
+                self.epoch.0,
+                self.incarnation.to_be_bytes()
+            ])?;
+        if updated != 1 {
             return Err(Error::Conflict);
         }
-        tx.execute(
-            "INSERT INTO commits(seq,epoch,payload,digest) VALUES(?,?,?,?)",
-            params![seq, self.epoch.0, bytes, digest(seq, self.epoch, bytes)],
-        )?;
+        tx.prepare_cached("INSERT INTO commits(seq,epoch,payload,digest) VALUES(?,?,?,?)")?
+            .execute(params![
+                seq,
+                self.epoch.0,
+                bytes,
+                digest(seq, self.epoch, bytes)
+            ])?;
         #[cfg(test)]
         cut("before", seq);
         tx.commit()?;

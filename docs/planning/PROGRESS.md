@@ -6,6 +6,10 @@
 
 **A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### A9 journal statement reuse
+
+Hosted CI passed on both the [review build](https://github.com/ryan-brosas/kaji/actions/runs/52069185750) and [test-only follow-up](https://github.com/ryan-brosas/kaji/actions/runs/52069411811). On parent `c9802f5` plus this change, the writer reuses rusqlite's connection-local cache for the two fixed statements repeated at every commit. Transaction scope, sync policy, incarnation, epoch and head comparisons are unchanged. Isolated local tests passed (95 runtime unit tests including rollback, stale head, competing writer and crash recovery), as did strict workspace Clippy. The [paired trial](../releases/measurements/statement-cache.jsonl) passed four of six timing comparisons against the explicit-target A8 control. Independent direct and guest failed with p95 53.052 and 29.753 ms versus 26.587 and 22.243 ms. All citation and operation checks passed. The previous private review package is unchanged. Inspect remains opt-in pending review.
+
 ### Private review build and handoff
 
 Production source `d2c8cd912c79b28e61ef93c36da784bd060f4a92`. Operator decision **keep opt-in pending review**. No live inference was attempted. No API key was available. A7 still needs authorized captured frames, a provider-supported non-thinking revision and account, approved synthetic data, price and total spend ceiling, credential injection, streamed tool continuation and cancellation. A9 still needs live direct and guest runs, lost-response reconciliation, performance qualification and acceptance. Do not promote, publish or infer approval. [Install and recovery instructions](../releases/inspect.md).
