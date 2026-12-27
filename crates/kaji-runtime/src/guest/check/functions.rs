@@ -28,6 +28,7 @@ impl<'a> Builder<'a> {
             }
             let mut check = Builder {
                 items: self.items.clone(),
+                payloads: self.payloads.clone(),
                 origin: sig.span().byte_range(),
                 ..Builder::default()
             };

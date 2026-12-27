@@ -325,11 +325,15 @@ impl Vm {
             let op = image.code.get(self.pc).ok_or("invalid_pc")?;
             self.bytes_left = self
                 .bytes_left
-                .checked_sub(op.constant_bytes())
+                .checked_sub(op.constant_bytes(&image.payloads))
                 .ok_or("memory_limit")?;
             let mut next = self.pc + 1;
             let (dst, value) = match *op {
                 Text(dst, ref text) => (dst, Value::Text(text.clone())),
+                Payload(dst, ref name) => {
+                    let value = image.payloads.get(name).ok_or("missing_payload")?;
+                    (dst, Value::Text(value.clone()))
+                }
                 Int(dst, n) => (dst, Value::Int(n)),
                 Bool(dst, b) => (dst, Value::Bool(b)),
                 Unit(dst) => (dst, Value::Unit),

@@ -61,9 +61,41 @@ result with exactly that path. An absent or ungranted path returns
 returns a `Page` starting at the one-based line. Use a count from 1 to 8.
 The usual guest integer literals range from 1 to 65,535. Each read costs
 one child call and reserves 8,192 page bytes, including in `join2`.
-Kaji rechecks the granted revision on resume. Programs using either
-operation use the `ExactV1` image profile. Older programs retain their
-original image format and fingerprints.
+Kaji rechecks the granted revision on resume. Source-only programs using
+either operation use the `ExactV1` image profile. Older programs retain
+their original image format and fingerprints.
+
+## Named strings in a guest request
+
+In a model turn, `fabric_exec` accepts an optional `payloads` object
+alongside the required `source`. A guest can obtain a string by its
+literal name without `.await` or `?`. For example, this request searches
+the granted files for one occurrence of `fn load(`.
+
+```json
+{
+  "source": "{ let q = kaji.payload(\"query\"); Ok(kaji.grep(q).await?) }",
+  "payloads": {"query": "fn load("}
+}
+```
+
+Kaji parses only `source` as code. Payloads may contain quotes, newlines
+and other text. Each use creates an owned `String` and counts against the
+guest memory budget. Tool limits still apply. For example, a multiline
+payload cannot be a grep query. A missing key or invalid argument rejects
+the program before its first tool call. `kaji.file` still requires a path
+literal in source.
+
+Use at most 16 distinct keys of 1–64 ASCII letters, digits, underscores,
+periods or hyphens. Values together may contain up to 8,192 UTF-8 bytes.
+The complete JSON arguments must fit in 65,536 bytes. Keep secrets out
+of payloads because the journal retains the request.
+
+A nonempty map selects the `InputsV1` profile and pins every key and
+value, including unused ones. Changing any of them prevents resuming
+the saved program. Reordering keys has no effect. Omitting `payloads`
+and supplying `{}` are equivalent. The saved-program CLI accepts source
+only, so it cannot supply named strings.
 
 ## File access and output
 
@@ -98,3 +130,12 @@ A host that needs to compare file versions can call
 and returns sorted path and revision pairs. Missing files and incomplete
 scans fail this check. The comparison does not lock files or grant access
 to a subsequent run.
+
+### Repeated calls
+
+Within one turn the third consecutive identical program triggers a
+warning in the next model request. The sixth rejects its entire batch
+before any sibling runs. A different source string or payload value
+resets the count. Display IDs, key order and explicit empty maps do
+not affect it. The counter uses the original batches, including any
+exchanges omitted to fit the context limit. Each new turn starts fresh.

@@ -1,3 +1,5 @@
+#[cfg(feature = "guest")]
+mod repeat;
 use super::*;
 use crate::{
     actions::{Ledger, Page},

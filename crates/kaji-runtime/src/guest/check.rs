@@ -73,6 +73,10 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
             "exact relative path",
             "Use a string literal of at most 128 bytes without glob syntax or traversal.",
         ),
+        "T010" => (
+            "named string payload",
+            "Use kaji.payload with one literal name present in payloads.",
+        ),
         "V001" => (
             "valid instruction",
             "The emitted program could not be verified.",
@@ -194,6 +198,12 @@ enum Ty {
 }
 
 impl Ty {
+    fn text(value: &str) -> Self {
+        let find = crate::actions::valid("find", &serde_json::json!({"glob":value}).to_string());
+        let grep = crate::actions::valid("grep", &serde_json::json!({"query":value}).to_string());
+        Self::Text { find, grep }
+    }
+
     fn unify(&self, rhs: &Self) -> Option<Self> {
         use Ty::*;
         if self == rhs {
@@ -284,6 +294,7 @@ struct Loop {
 #[derive(Default)]
 struct Builder<'a> {
     items: items::Items<'a>,
+    payloads: super::Payloads,
     calls: Vec<functions::Call>,
     expansions: usize,
     expr_depth: usize,
@@ -305,6 +316,10 @@ struct Builder<'a> {
 }
 
 pub(crate) fn compile(source: &str) -> Result<Image> {
+    compile_with_payloads(source, super::Payloads::new())
+}
+
+pub(super) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> Result<Image> {
     if source.len() > 8192 {
         return Err(error("L001", 0..source.len()));
     }
@@ -327,12 +342,15 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
     let declarations: Vec<_> = block.stmts.drain(..count).collect();
     let mut b = Builder {
         items: items::Items::parse(&declarations)?,
+        payloads,
         origin: block.span().byte_range(),
         ..Builder::default()
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(|op| match op {
+    if !b.payloads.is_empty() {
+        b.profile = ir::Profile::InputsV1;
+    } else if b.code.iter().any(|op| match op {
         Op::Call(_, requests) => requests
             .iter()
             .any(|r| matches!(r, Request::File(_) | Request::ReadAt(..))),
@@ -370,8 +388,16 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
         return Err(b.err("T008"));
     }
     let must_handle = b.verify_moves()?;
-    Image::seal(source, b.profile, must_handle, b.code, b.origins, b.cost)
-        .ok_or_else(|| error("V001", 0..source.len()))
+    Image::seal(
+        source,
+        b.payloads,
+        b.profile,
+        must_handle,
+        b.code,
+        b.origins,
+        b.cost,
+    )
+    .ok_or_else(|| error("V001", 0..source.len()))
 }
 
 // A naked awaited request is a Result too, but returning it directly would
@@ -434,7 +460,10 @@ impl Builder<'_> {
     }
     fn emit(&mut self, op: Op) -> usize {
         let pc = self.code.len();
-        self.cost.constant_bytes = self.cost.constant_bytes.saturating_add(op.constant_bytes());
+        self.cost.constant_bytes = self
+            .cost
+            .constant_bytes
+            .saturating_add(op.constant_bytes(&self.payloads));
         self.code.push(op);
         self.origins.push(self.origin.clone());
         self.cost.fuel = self.cost.fuel.saturating_add(1);
@@ -620,11 +649,7 @@ impl Builder<'_> {
                 }
                 Lit::Str(v) if v.suffix().is_empty() => {
                     let s = v.value();
-                    let find =
-                        crate::actions::valid("find", &serde_json::json!({"glob":s}).to_string());
-                    let grep =
-                        crate::actions::valid("grep", &serde_json::json!({"query":s}).to_string());
-                    let r = self.reg(Ty::Text { find, grep });
+                    let r = self.reg(Ty::text(&s));
                     self.emit(Op::Text(r, s));
                     Ok(r)
                 }
@@ -718,6 +743,23 @@ impl Builder<'_> {
             Expr::Await(_) if !self.loans.is_empty() => Err(self.err("T005")),
             Expr::Await(a) => self.awaited(&a.base),
             Expr::Try(t) => self.propagate(&t.expr),
+            Expr::MethodCall(c)
+                if c.method == "payload" && simple(&c.receiver).as_deref() == Some("kaji") =>
+            {
+                if c.turbofish.is_none()
+                    && c.args.len() == 1
+                    && let Expr::Lit(lit) = &c.args[0]
+                    && let Lit::Str(key) = &lit.lit
+                    && key.suffix().is_empty()
+                {
+                    let name = key.value();
+                    let value = self.payloads.get(&name).ok_or_else(|| self.err("T010"))?;
+                    let dst = self.reg(Ty::text(value));
+                    self.emit(Op::Payload(dst, name));
+                    return Ok(dst);
+                }
+                Err(self.err("T010"))
+            }
             Expr::MethodCall(c)
                 if c.method == "is_empty" && c.args.is_empty() && c.turbofish.is_none() =>
             {

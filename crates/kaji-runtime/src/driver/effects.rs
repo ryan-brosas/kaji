@@ -310,9 +310,32 @@ impl Owner {
 
     fn admit_batch(&self, turn: TurnId, mut terminal: Terminal) -> Mutation {
         let journal = self.journal.borrow();
+        #[cfg(feature = "guest")]
+        let Ok(mut repeats) = journal.turn.repeats() else {
+            return Mutation::RejectBatch(turn, terminal.usage, None);
+        };
         for call in &mut terminal.calls {
             #[cfg(feature = "guest")]
+            if repeats.observe(&call.name, &call.arguments).is_err() {
+                return Mutation::RejectBatch(turn, terminal.usage, None);
+            }
+            #[cfg(feature = "guest")]
             if call.name == "fabric_exec" {
+                if repeats.blocked() {
+                    return Mutation::RejectBatch(
+                        turn,
+                        terminal.usage,
+                        Some(crate::session::Diagnostic {
+                            code: "repeat_limit".into(),
+                            start: 0,
+                            end: 0,
+                            expected: "new program or inputs".into(),
+                            hint:
+                                "The sixth consecutive identical call was blocked before dispatch."
+                                    .into(),
+                        }),
+                    );
+                }
                 match crate::guest::validate(&call.arguments) {
                     Ok(image) => call.image = Some(Box::new(image)),
                     Err(diagnostic) => {

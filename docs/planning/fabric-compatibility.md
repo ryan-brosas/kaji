@@ -2,7 +2,7 @@
 
 The upstream reference is [Pi Fabric `da33bf1`][pin]. Kaji coverage starts
 from [the initial audit at `91b6e0d`][base] and follows the linked tests.
-It compares source and test assertions. No side-by-side run is implied.
+Comparisons use source and test assertions unless a run is explicitly listed.
 **Match** covers only the named behavior. **Different** identifies a changed
 contract. **Unsupported** means a guest cannot request the operation.
 **Unverified** means the implementation still needs the indicated evidence.
@@ -18,7 +18,7 @@ revision, one model session cannot drive that sequence.
 
 | Fabric behavior | Kaji evidence | Next comparison |
 | --- | --- | --- |
-| [Program inputs][args] and [repeat guard][repeat] | **Different.** [Guest input](../../crates/kaji-runtime/src/guest/execute.rs) accepts only `source`. The [driver](../../crates/kaji-runtime/src/driver/effects.rs) caps model attempts at eight per turn. | Replay identical code with reordered payload keys. Check warning at three and block at six, then change a value. |
+| [Program inputs][args] and [repeat guard][repeat] | **Match** for string payloads and consecutive repeats within one turn. [Eleven decisions](../../crates/kaji-runtime/src/journal/turn/repeat.rs) matched a Node 24 run at the pin. Warnings begin at three. Kaji rejects the entire batch containing the sixth call. | Compare multiple turns and errors. Kaji applies its own [input limits](../releases/program.md). |
 | [TypeScript][ts] and [Python][py] programs | **Unsupported.** [Saved programs](../../tests/program.rs) use the bounded [Rust language](guest-release-a.md). Both compatibility kernels are deferred. | Translate a typed example into Rust and compare its return value and host calls. |
 | [Type checking][type] before effects | **Match** for rejecting invalid source before dispatch. [Driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) reject recursion and invalid loop bounds before the first read. | Compare error spans and zero calls when the second request has a wrong argument type. |
 | [Model-authored tool calls][tools] | **Unverified** for independent composition on Zro. The [wire test](../../crates/kaji-runtime/src/model/deepseek/tests.rs) checks that the model receives the guest SDK and its program is preserved through the tool response. Earlier live results used named selections. | Capture provider and executed source on an unfamiliar repository. Require a new dependent program and compare file ranges with direct reads. |

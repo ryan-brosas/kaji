@@ -72,6 +72,7 @@ pub(crate) enum Transform {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum Op {
     Text(Reg, String),
+    Payload(Reg, String),
     Int(Reg, u64),
     Bool(Reg, bool),
     Unit(Reg),
@@ -127,6 +128,7 @@ pub(super) enum Profile {
     SharedV1,
     ClosuresV1,
     ExactV1,
+    InputsV1,
 }
 
 impl Profile {
@@ -143,7 +145,11 @@ impl Profile {
     }
 
     pub(super) fn closures(self) -> bool {
-        matches!(self, Self::ClosuresV1 | Self::ExactV1)
+        self == Self::ClosuresV1 || self.exact()
+    }
+
+    fn exact(self) -> bool {
+        matches!(self, Self::ExactV1 | Self::InputsV1)
     }
 }
 
@@ -153,6 +159,8 @@ pub(crate) struct Image {
     #[serde(default, skip_serializing_if = "Profile::legacy")]
     profile: Profile,
     pub(crate) source: String,
+    #[serde(default, skip_serializing_if = "super::Payloads::is_empty")]
+    pub(super) payloads: super::Payloads,
     digest: [u8; 32],
     pub(super) must_handle: Vec<bool>,
     pub(crate) code: Vec<Op>,
@@ -163,6 +171,7 @@ pub(crate) struct Image {
 impl Image {
     pub(super) fn seal(
         source: &str,
+        payloads: super::Payloads,
         profile: Profile,
         must_handle: Vec<bool>,
         code: Vec<Op>,
@@ -172,6 +181,7 @@ impl Image {
         let mut image = Self {
             profile,
             source: source.to_owned(),
+            payloads,
             digest: [0; 32],
             must_handle,
             code,
@@ -192,7 +202,11 @@ impl Image {
             Profile::SharedV1 => "kaji-rust/1 shared-v1 compiler 4 image 4",
             Profile::ClosuresV1 => "kaji-rust/1 closures-v1 compiler 5 image 5",
             Profile::ExactV1 => "kaji-rust/1 exact-v1 compiler 6 image 6",
+            Profile::InputsV1 => "kaji-rust/1 inputs-v1 compiler 7 image 7",
         });
+        if !self.payloads.is_empty() {
+            serde_json::to_writer(&mut hash, &self.payloads).ok()?;
+        }
         serde_json::to_writer(
             &mut hash,
             &(
@@ -214,6 +228,8 @@ impl Image {
         let n = self.must_handle.len();
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
+            && (self.profile == Profile::InputsV1) != self.payloads.is_empty()
+            && super::valid_payloads(&self.payloads)
             && (1..=1024).contains(&n)
             && (1..=4096).contains(&self.code.len())
             && matches!(self.code.last(), Some(Op::Return(_)))
@@ -233,7 +249,7 @@ impl Image {
                 .code
                 .iter()
                 .enumerate()
-                .all(|(pc, op)| op.valid(pc, &self.code, n, self.profile))
+                .all(|(pc, op)| op.valid(pc, &self.code, n, self.profile, &self.payloads))
             && self.checksum() == Some(self.digest)
             && ownership(&self.code, &self.must_handle).is_ok()
     }
@@ -242,8 +258,9 @@ impl Image {
 impl Op {
     // Both admission and the VM charge bytes when guest constants are copied
     // into owned values. Data-dependent receipts incur a separate runtime charge.
-    pub(super) fn constant_bytes(&self) -> usize {
+    pub(super) fn constant_bytes(&self, payloads: &super::Payloads) -> usize {
         match self {
+            Self::Payload(_, name) => payloads.get(name).map_or(0, String::len),
             Self::Text(_, s) | Self::Wrap(_, Tag::Variant(s) | Tag::UnitVariant(s), _) => s.len(),
             Self::Record(_, fields) => fields.iter().map(|(name, _)| name.len()).sum(),
             Self::Call(_, requests) => requests
@@ -257,11 +274,19 @@ impl Op {
         }
     }
 
-    fn valid(&self, pc: usize, code: &[Self], n: usize, profile: Profile) -> bool {
+    fn valid(
+        &self,
+        pc: usize,
+        code: &[Self],
+        n: usize,
+        profile: Profile,
+        payloads: &super::Payloads,
+    ) -> bool {
         use Op::*;
         let forward = |target| pc < target && target < code.len();
         match *self {
             Text(d, ref s) => d < n && s.len() <= 8192,
+            Payload(d, ref name) => d < n && payloads.contains_key(name),
             Int(d, v) => d < n && (1..=65535).contains(&v),
             Bool(d, _) | Unit(d) | Drop(d) | Return(d) => d < n,
             Move(d, r) | Copy(d, r) | Try(d, r) | Push(d, r) => d < n && r < n,
@@ -327,10 +352,8 @@ impl Op {
                 d < n
                     && (1..=2).contains(&requests.len())
                     && requests.iter().all(|req| match *req {
-                        Request::File(ref path) => profile == Profile::ExactV1 && exact_path(path),
-                        Request::ReadAt(a, b, c) => {
-                            profile == Profile::ExactV1 && a < n && b < n && c < n
-                        }
+                        Request::File(ref path) => profile.exact() && exact_path(path),
+                        Request::ReadAt(a, b, c) => profile.exact() && a < n && b < n && c < n,
                         Request::Find(a) | Request::Grep(a) | Request::Lookup(a) => a < n,
                         Request::GrepIn(a, b) | Request::LookupIn(a, b) | Request::Read(a, b) => {
                             a < n && b < n

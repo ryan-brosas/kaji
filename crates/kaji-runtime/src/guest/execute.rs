@@ -1,20 +1,14 @@
 //! Commit the complete waiting set before any child starts.
 use super::{
+    Program,
     ir::Image,
     vm::{Frame, Intent, Step, Vm},
 };
 use crate::actions::{Inspector, Ledger, Page};
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Program {
-    pub(super) source: String,
-}
-
 pub(crate) fn valid(raw: &str) -> bool {
-    raw.len() <= 65536
-        && serde_json::from_str::<Program>(raw).is_ok_and(|program| program.source.len() <= 8192)
+    Program::parse(raw).is_some()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,12 +33,15 @@ pub(crate) fn advance(
     prior: Option<&Progress>,
     image: Option<&Image>,
 ) -> Result<Vec<(Advance, Ledger)>, &'static str> {
-    let program: Program = serde_json::from_str(raw).map_err(|_| "invalid_program")?;
+    let program = Program::parse(raw).ok_or("invalid_program")?;
     // The accepted outer call pins one image for the entire invocation.
     // Legacy calls without it remain inspectable, but cannot start or resume.
     let image = image.ok_or("missing_guest_image")?;
     if image.source != program.source {
         return Err("guest_source_mismatch");
+    }
+    if image.payloads != program.payloads {
+        return Err("guest_payload_mismatch");
     }
     let mut vm = match prior {
         None => Vm::new(image, scope, 32u32.saturating_sub(inspector.calls() as u32))?,
@@ -116,6 +113,76 @@ pub(crate) fn advance(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn restored_payload_search_rejects_any_input_drift_before_dispatch() {
+        use crate::guest::validate;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("demo"), "first\nneedle").unwrap();
+        let mut inspector = Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let source = r#"{ Ok(kaji.grep(kaji.payload("query")).await?) }"#;
+        let raw = json!({"source":source,"payloads":{"extra":"x","query":"needle"}}).to_string();
+        let image = validate(&raw).unwrap();
+        let first = advance(&mut inspector, &raw, "scope", None, Some(&image)).unwrap();
+        let Advance::Suspend(saved) = &first[0].0 else {
+            panic!("expected a pending search")
+        };
+        assert_eq!(saved.waiting[0].arguments, r#"{"query":"needle"}"#);
+        let wire = serde_json::to_vec(&(saved, image)).unwrap();
+        let (saved, image): (Progress, Image) = serde_json::from_slice(&wire).unwrap();
+        for changed in [
+            raw.replace("needle", "first"),
+            raw.replace("\"x\"", "\"y\""),
+        ] {
+            assert_eq!(
+                advance(
+                    &mut inspector,
+                    &changed,
+                    "scope",
+                    Some(&saved),
+                    Some(&image)
+                ),
+                Err("guest_payload_mismatch")
+            );
+            let other = validate(&changed).unwrap();
+            assert_eq!(
+                advance(
+                    &mut inspector,
+                    &changed,
+                    "scope",
+                    Some(&saved),
+                    Some(&other)
+                ),
+                Err("stale_frame")
+            );
+            let mut tampered = image.clone();
+            tampered.payloads = other.payloads;
+            assert!(!tampered.verify());
+            assert_eq!(inspector.calls(), 0);
+        }
+        let reordered = raw.replace(
+            r#""extra":"x","query":"needle""#,
+            r#""query":"needle","extra":"x""#,
+        );
+        assert_ne!(raw, reordered);
+        let next = advance(
+            &mut inspector,
+            &reordered,
+            "scope",
+            Some(&saved),
+            Some(&image),
+        )
+        .unwrap();
+        let Advance::Suspend(settled) = &next[0].0 else {
+            panic!("expected a settled search")
+        };
+        let done = advance(&mut inspector, &raw, "scope", Some(settled), Some(&image)).unwrap();
+        let Advance::Finish(_, pages) = &done[0].0 else {
+            panic!("expected completion")
+        };
+        assert_eq!(pages[0].items[0].line, 2);
+        assert_eq!(inspector.calls(), 1);
+    }
 
     #[test]
     fn resumed_exact_read_revalidates_the_granted_revision_before_dispatch() {
