@@ -343,6 +343,12 @@ target/release/kaji 0.933098 1.279166 [0.846855, 0.783262, 0.747549, 0.990428, 1
 /tmp/main-kaji 1.0613335 1.543748 [1.759839, 1.24779, 1.262612, 0.965731, 0.897911, 1.090077, 1.108794, 0.887496, 0.927906, 1.493855, 1.064698, 1.114312, 0.848899, 1.068815, 1.015355, 1.112489, 1.301249, 0.89752, 1.543748, 1.043256, 1.057969, 1.154381, 0.798343, 1.159959, 1.055825, 0.834086, 1.21445, 0.906003, 0.800226, 1.019792]
 ```
 
+## Implementation readiness
+
+The following handoff records the original dependencies and risks.
+Use [delivery coverage](#delivery-coverage) for current status and
+[release A implementation](#release-a-implementation) for subsequent checks.
+
 1. **Critical path.** Use A2's in-memory owner for A3 disk recovery, A4 confined workspace reads and A5 streaming. A7 can start after A5 independently of A6. A6 requires A3–A5. Integrate via A8, then run A9. Rebase shared manifests and the lockfile between landings. The [roadmap](ROADMAP.md#release-dependencies) contains the independent gates for B–F.
 2. **Reversible decisions.** Module layout, compiled factory selections, queue sizes, performance limits and default tool presentation can change before release with isolated checks. Keep the speculative backends and build accelerators optional. Profile changes apply to new sessions unless a migration is explicitly tested.
 3. **High-cost decisions.** Command identity, event ordering, cursor scope, project fencing, evidence authority, charge accounting and image compatibility outlive a binary. Before committing a durable format, require versioned decode failures, stale-owner rejection, backup and restore, and a non-destructive reader. Preserve closed failures when a compatible continuation is unavailable.
@@ -396,25 +402,7 @@ bash docs/planning/examples/regressions.sh
 
 These checks do not exercise real credentials, live inference, deployed workers or final release latency.
 
-For a link count on the checked-out revision, run this from the repository root. The check covers relative inline links and simple Markdown heading anchors used here. It excludes external URLs. For baseline totals, use the tree at `9ba3e15`.
-
-```sh
-python3 - <<'PY'
-from pathlib import Path
-import re
-n = 0
-for page in Path("docs/planning").rglob("*.md"):
-    for ref in re.findall(r"\]\(([^ )\n]+)\)", page.read_text()):
-        if ":" in ref:
-            continue
-        name, _, anchor = ref.partition("#")
-        dest = page.parent / name if name else page
-        assert dest.exists(), (page, ref)
-        if anchor and dest.suffix == ".md":
-            titles = re.findall(r"^#+ +(.+)$", dest.read_text(), re.M)
-            slugs = {re.sub(r"[^a-z0-9_ -]", "", t.lower()).replace(" ", "-") for t in titles}
-            assert anchor in slugs, (page, ref)
-        n += 1
-print(n, "relative links resolved")
-PY
-```
+The [regression suite](examples/regressions.sh) checks relative inline links
+and simple Markdown heading anchors in the planning guides before running
+the examples. It skips external URLs. For historical totals, use the tree
+at `9ba3e15`.

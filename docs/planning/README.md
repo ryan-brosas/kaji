@@ -6,7 +6,18 @@ These documents describe proposed behavior. The [repository README](../../README
 
 ## Current focus
 
-**Planning handoff.** Read the [implementation-readiness assessment](PROGRESS.md#implementation-readiness) for the first coding task and evidence limits. The [qualification guide](qualification.md) separates the working replay control from the future interactive candidate.
+Start with [delivery coverage](PROGRESS.md#delivery-coverage) for the commands
+available in releases A–F and the evidence still missing. The
+[harness checks](PROGRESS.md#harness-verification) link each local workflow
+to its tests. Replay remains the default and `inspect` needs explicit
+opt-in pending operator review. See [qualification](qualification.md) for
+the build and rollback procedure.
+
+For each change, pick a [release gate](delivery.md#incremental-product-releases),
+check the current CLI or Rust interface against it and reproduce the gap.
+Update the owning guide and the evidence table when the workflow changes.
+Keep isolated experiments, scripted CLI checks and live qualification
+separate. A passing planning example alone leaves the product gate open.
 
 Use the [roadmap](ROADMAP.md) to locate each subsystem, the [backlog](BACKLOG.md) to choose work, the [decision register](DECISIONS.md) to resolve overlapping proposals and the [progress checkpoint](PROGRESS.md) to resume verification.
 
