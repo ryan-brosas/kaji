@@ -4,7 +4,7 @@
 
 **Decision for the standalone harness. Implement the entire code-mode path in Rust.** This covers program intake, declarations, semantic checks, compilation, guest execution, host calls, permissions, progress, results and recovery. A clean installation should run the acceptance suite without Pi, Fabric, Node, Bun, a TypeScript installation, CPython or a linked QuickJS engine. A requested Bash tool still requires its declared external shell. Audit the dependency graph of the code-mode build separately from optional system integrations.
 
-For programs authored in Rust, follow the [native guest plan](native-code-mode.md). The TypeScript pipeline below covers the separate Fabric compatibility profile.
+Release A exposes only the [checked Rust subset](guest-release-a.md) through `fabric_exec`. Follow the [native guest plan](native-code-mode.md) for backend choices. The TypeScript pipeline below covers a separate, deferred Fabric compatibility profile. The compatibility milestones apply only if that profile is selected later.
 
 Keep familiar `fabric_exec` programs as the compatibility target. A Rust implementation can accept TypeScript source. Requiring the model to write Rust and compiling arbitrary programs with Cargo would introduce a separate language and execution contract. The first release should publish an explicit supported language profile, with a plan to expand it against real upstream programs. Full implementation ownership and full upstream language parity are separate milestones.
 

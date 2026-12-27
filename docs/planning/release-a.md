@@ -80,8 +80,10 @@ Use the [evidence and provider specification](read-path.md) for A4, A5 and A7. I
 
 ## A6 — Execute a checked Rust block through the same dispatcher
 
+Use the [A6 language and VM contract](guest-release-a.md). Its mixed grep, join and collector case must compile through one production entry point.
+
 - [ ] **Depends on** A3, A4 and A5. Use the scripted route. No live model required.
-- [ ] **Files** — `rt/src/guest/`, `rt/src/actions/mod.rs`, `rt/src/driver/`, `rt/src/guest/resume_tests.rs`, runtime manifest and lockfile. Add `guest` with `syn` 2 and `proc-macro2`.
+- [ ] **Files** — `rt/src/guest/`, `rt/src/actions/mod.rs`, `rt/src/driver/owner.rs`, `rt/src/journal/sqlite.rs`, `rt/src/guest/resume_tests.rs`, runtime manifest and lockfile. Add `guest` with `syn` 2 and `proc-macro2`.
 - [ ] **Change** — lower supported Rust blocks to one verified image. Support typed locals, bounded collection iteration, branching, error propagation, dependent awaits and a bounded pair of independent reads. Persist the program counter, live values, child IDs and credits. Reject unsupported constructs with source spans. Use the [recursive frontend](guest-frontend.md) and [unified VM](unified-vm.md) as references.
 - [ ] **Unit** — prove bad types and denied capabilities cause zero calls. Exhaust fuel, attempt an invalid move, revoke a grant after suspension, corrupt a frame and reverse join completion order. Require deterministic results and bounded diagnostics.
 - [ ] **Live** — run the same question directly and through `fabric_exec` on disk. Kill after the grep receipt. Resume only the missing read. Repeat with a loop and a pair of independent reads, killing after either child settles. Verify evidence parity and one charged receipt per child. A fixed two-operation checker cannot pass this gate.

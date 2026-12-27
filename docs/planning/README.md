@@ -29,6 +29,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How does the agent stream responses, authenticate and switch providers safely? | [Agent loop and model providers](providers.md) |
 | How do read, write, edit, bash, grep and find work? | [Core tools](core-tools.md) |
 | Can agents write Rust directly, and how do syn, Rune and Rust-to-Wasm compare? | [Rust-native code mode](native-code-mode.md) |
+| Which Rust constructs and tools must work together for the first release? | [Release A guest contract](guest-release-a.md) |
 | Which Rust blocks can agents write, and how do async calls resume? | [The syn interpreter](syn-interpreter.md) |
 | How does syn lower to typed IR, verified bytecode and resumable execution? | [Rust bytecode](rust-bytecode.md) |
 | How do loop back edges preserve ownership and resume partially completed joins? | [Loop bytecode](loop-bytecode.md) |

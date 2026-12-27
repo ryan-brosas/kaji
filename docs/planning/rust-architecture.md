@@ -38,7 +38,7 @@ crates/kaji-runtime/src/
   context/{mod,project}.rs        deterministic prompt and omission manifest
   model/{mod,stream,deepseek}.rs  private adapter interface and protocol conversion
   actions/{mod,dispatch,workspace}.rs      descriptors, policy, dispatch, find/grep/read
-  guest/{mod,check,vm}.rs         verified program, suspension and result projection
+  guest/{mod,check,ir,vm}.rs      verified program, suspension and result projection
 ```
 
 These paths name responsibilities. Start a module as one file and split when the second implementation actually lands. Keep `agent::Provider::next`, `agent::run`, `fabric::Program::run`, existing bounds and `VERSION` compatible. [Replay](../../crates/kaji-runtime/src/agent.rs) counts provider calls. An interactive turn can have several attempts. Give the new adapter its own internal contract.

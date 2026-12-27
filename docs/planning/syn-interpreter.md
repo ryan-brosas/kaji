@@ -24,7 +24,7 @@ The caller supplies an implicit async function returning `Result<(Page, Page), T
 
 ## Language contract
 
-The first column below is a rollout decision for the straight-line fixture. A [separate language experiment](kaji-rust-1.md) exercises bounded loops, matching, a local collector and two concurrent lookups. Only the rows marked **tested** are exercised in the current fixture, within its stated limits.
+The first column distinguishes the straight-line fixture from the [A6 release contract](guest-release-a.md). A [separate language experiment](kaji-rust-1.md) exercises bounded loops, matching, a local collector and two concurrent lookups. The rows marked **tested** refer to the straight-line fixture only.
 
 | Stage | Admit | Semantics |
 |---|---|---|
@@ -32,8 +32,8 @@ The first column below is a rollout decision for the straight-line fixture. A [s
 | **Tested** | String literal, positive integer literal, earlier local | `grep` takes a nonempty query up to 128 UTF-8 bytes. `read` takes a line register and a literal limit from 1 to 8 |
 | **Tested** | Tail `Ok((a, b))` | Two distinct page locals. The SDK returns owned pages. A page cannot move twice |
 | First release | Typed records, field selection, scalar equality, `if/else`, `match` on `Option` and `Result` | Both branches checked, exhaustive patterns and one common output type. Model missing data explicitly |
-| Next | `for hit in hits`, `break`, `continue`, a bounded collector | Iterate an owned bounded list. Charge each iteration and limit accumulated results. No iterator callbacks |
-| Next | `kaji.join2(...)` for independent reads | One special form accepting two immediate read requests. Preserve tuple order and record each effect separately |
+| First release | `for hit in hits`, `break`, `continue`, a bounded collector | Iterate an owned bounded list. Charge each iteration and limit accumulated results. No iterator callbacks |
+| First release | `kaji.join2(...)` for independent reads | One special form accepting two immediate read requests. Preserve tuple order and record each effect separately |
 | Defer | Mutation of local variables, references, generic functions, closures, recursion, arbitrary futures and traits | Require an ownership model and recovery semantics before expanding the profile |
 | Reject | User items, attributes, macros, imports, external paths, casts, unsafe blocks, raw pointers, arbitrary method dispatch, open-ended loops and dynamic compilation | No implicit language fallback. Suggest an available tool or a supported construct |
 

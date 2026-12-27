@@ -16,6 +16,10 @@ After `afdd676`, the [session contract](session-admission.md) distinguishes an a
 
 After `31f11e4`, the [read path](read-path.md) joins A4, A5 and A7. On Linux the three workspace tests distinguish OS resolution from the host link-count rule and demonstrate stale file identity. Five synthetic SSE tests exercise a plain answer, every split of a tool response and termination. The first decoder lost the 17-token usage value on a final choice. After accounting for both wire shapes, the same fixture retains 17 across all split points. Both experiment crates passed isolated formatting and Clippy checks. Neither test exercises a live account. Next, define the release subset for the shared guest VM and reconcile older rollout tables.
 
+## Release A language
+
+After `2c1648a`, the [A6 contract](guest-release-a.md) includes bounded loops and independent read pairs. The unified bytecode filter passed 43 cases, including frame recovery, ownership, diagnostics and resource checks. The new mixed acceptance program still needs a production compiler. The language guide now separates the mandatory subset from later compatibility work. Next, check provenance and the release artifact gates.
+
 ## How to reproduce the offline baseline
 
 From the repository root with the stable toolchain and dependency cache available, run the following commands. Each planning workspace has its own lockfile where applicable. The future feature matrix belongs to the candidate build.

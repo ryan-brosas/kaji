@@ -1,0 +1,86 @@
+# Release A guest contract
+
+[Release A](release-a.md) · [Direct action contract](read-path.md) · [Full language](kaji-rust-1.md) · [Verified VM](unified-vm.md)
+
+**A6 must execute a dependent read, a bounded loop and two independent reads in one general interpreter.** A host recognizing two fixed source shapes cannot pass. The model writes a Rust block. The profile ID is `kaji-rust/1`, with a versioned feature manifest for A. The larger type-system and compatibility guides describe later work.
+
+## What the agent sees
+
+Expose `fabric_exec` with one source string. Bind the language, source size, feature manifest, descriptors, evidence scope and remaining budget in the host. The model may request narrower limits. Reject unknown options and profiles. Never retry source as TypeScript, shell, Cargo input or a more permissive Rust dialect.
+
+| Feature | Required for A | Deferred or rejected |
+|---|---|---|
+| Source | One complete block, immutable locals, UTF-8 literals, positive bounded integer literals, tuples and bounded literal arrays | Items, imports, attributes, macros, paths into host crates, raw pointers, unsafe blocks and arbitrary dispatch |
+| Types | Local inference against concrete SDK signatures. Owned strings, booleans, integers, file and hit handles, pages, bounded lists, pairs, Option and Result | User-defined structs, enums, generic functions, traits, closures and references across suspension |
+| Control | Scalar equality, `if/else`, exhaustive non-guarded patterns over supported types, `?`, early error, final `Ok`, bounded `for`, `break` and `continue` | Unbounded loops, recursion, dynamic iterators, callbacks and detached tasks |
+| State | One mutable form for a capacity-checked local collector. Allow a synchronous push with one consumed item | General reassignment, aliasing a mutable value, retaining a borrow or serializing host objects |
+| Async | Immediate awaited SDK reads and a special two-lane join over independent read-only requests | Stored futures, dynamic fan-out, nested arbitrary async blocks and simultaneous writes |
+
+Emit signatures from the same immutable catalog as direct tools. The following signatures describe guest operations interpreted by Kaji.
+
+| Call | Result and lowering |
+|---|---|
+| `find(glob).await?` | Bounded ordered file handles from one Find. Expose coverage. Iterating a partial page cannot prove global absence |
+| `grep(query).await?` | One unique scoped hit from a complete Grep. A miss, ambiguity or incomplete search yields a typed error. Use an explicit file scope when narrowing is needed |
+| `lookup(query).await?` | A Grep projection returning `Option<Hit>` with the same uniqueness rule. Only a complete miss produces `None` |
+| `grep_in(file, query).await?`, `lookup_in(file, query).await?` | Consume one file handle yielded by Find. Apply the same Grep projection in that file alone, preserving the original grant, generation and completeness checks |
+| `read(hit, lines).await?` | A Read bound to the saved hit and its source digest. A file handle instead starts at line one. Reject limits outside 1–8 |
+| `join2(a, b).await?` | Two immediate request expressions of one result type. Produce two ordered per-lane Results. Outer failure covers invalid admission or unusable continuation |
+| `collector(n)?`, `out.push(item)?` | One local bounded collection, concrete item type fixed by all uses. Neither method performs I/O |
+
+The [dependent example](complete-loop.md#a-question-that-exposes-the-difference) should work on its pinned test file. For repository-wide inspection first resolve an authorized scope. In the [collection exercise](examples/native-guest/collection-guest.rs) two literal pairs produce four searches. Production A must use real scoped evidence and the same dispatcher in both cases. A fixture's first-match lookup over a known unique file does not establish repository-wide uniqueness.
+
+## One A6 acceptance case
+
+This **proposed** test binds a stable, preauthorized fixture containing one definition of each name. Run the exact same operation list directly and compare the cited ranges, policy decisions and charged reads.
+
+```rust
+{
+    let branch = kaji.grep("fn replay(").await?;
+    let test = kaji.grep("fn runs_example(").await?;
+    let mut pages = kaji.collector(2)?;
+    for lane in kaji.join2(kaji.read(branch, 3), kaji.read(test, 3)).await? {
+        match lane {
+            Ok(page) => pages.push(page)?,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(pages)
+}
+```
+
+The static bound is four child operations, two simultaneous reads, two pushes and at most 16 KiB of page text under the [A4 limits](read-path.md#proposed-limits-for-the-acceptance-fixture). Account for provenance, handles, encoding and the collector itself separately. The loop processes **results**. It does not start two fresh reads per iteration. A denial before join admission cannot dispatch either lane. If a lane fails after launch, preserve the other receipt and charges. A protocol-valid error result can settle the outer call without creating a new paid attempt automatically.
+
+## Implementation order and ownership
+
+All production paths below are relative to `crates/kaji-runtime/src/`. Each new guest path stays behind `guest`. Add `syn` and span-enabled `proc-macro2` when step 1 first consumes them.
+
+1. **Parse and check** in `guest/check.rs`. Apply source byte, token and nesting caps before recursive traversal. Initially test 8 KiB source, 1,024 tokens and depth 32. Map spans to original UTF-8 offsets. Resolve names only in the active catalog. Check every branch, including constant-false branches. Require explicit error propagation and unified result shapes. Return stable diagnostic code, range, expected type and a bounded hint. [Repair](guest-diagnostics.md) creates a fresh source identity. A rejected program starts zero operations.
+2. **Lower and verify** in `guest/ir.rs`. Use recursive typed lowering with explicit successor arguments. At joins intersect definitely available owners and union possibly live ones. Consume moved values once, end synchronous loans before await and verify loop back edges to a fixed point. Reject unknown cost bounds and overflow. Sequential costs add, exclusive branches take a per-resource maximum, loops multiply by the input bound, and a join adds both lanes. Recheck allocated bytecode, constants and jump targets on load.
+3. **Suspend** in `guest/vm.rs`. Execute deterministic fuel slices. Charge instructions, owned bytes, output, outstanding reads and call slots independently. Persist only owned values, program counter, live-register map, iterator offsets, dynamic ordinal, lane mask and remaining credits. The verified image binds immutable source, profile, catalog and compiler versions. No host future crosses a journal boundary.
+4. **Integrate** in `driver/owner.rs`, `actions/mod.rs` and `journal/sqlite.rs`. Allocate IDs from the outer call and dynamic ordinals. Commit a waiting frame, both child intents and credit reservations in one compare-and-append. Store each accepted lane receipt under a unique child ID. Advance the frame and settle the outer result only when permitted by the committed lane state. Return one result under the provider's original wire ID.
+5. **Prove recovery** in `guest/resume_tests.rs`. Force the right lane to finish first. Crash after each intent, each receipt and outer settlement. Reopen under a fresh epoch, verify the image and recheck grants. A completed right lane stays charged and only an eligible missing left lane may run. The output order stays left then right. Disallow reinterpreting an old frame using a changed compiler or new catalog.
+
+| Fault injection | Expected observation |
+|---|---|
+| Use a moved hit twice, skip error handling, call an unknown method or exceed a statically known limit | Diagnostic with a source span and zero dispatched children |
+| Put the same definition in two files | Repository grep returns ambiguity. Iterate Find results and call `lookup_in` on each file. Require two distinct path-bound hits. A handle from an earlier workspace generation fails |
+| Return early after both children were admitted | Preserve actual charges and join or reconcile outstanding children |
+| Stop with one missing receipt | Hold the frame and credit balance. Resume only after an explicit command and revalidation |
+| Corrupt the image, change scope or lose the pinned source | Pause with a specific reason. No automatic recompilation of an active invocation |
+| Duplicate a valid lane receipt or change its payload | Reuse the settled outcome once or report a conflict. Never inject the lane twice |
+
+**Rollback.** Withdraw the guest declaration for new sessions, preserve existing frame versions and make suspended sessions inspectable. Direct mode is an explicit new selection. It cannot silently replace an in-flight guest.
+
+## Evidence and expansion
+
+Run the existing [unified tests](examples/native-guest/tests/bytecode/unified.rs) separately from the [two-operation checker](examples/native-guest/src/lib.rs).
+
+```sh
+cargo +stable test --locked --offline --manifest-path docs/planning/examples/native-guest/Cargo.toml \
+  --target-dir target/native-guest --test bytecode unified
+```
+
+The [recursive fixture](examples/native-guest/tests/bytecode/unified/frontend.rs) handles a limited set of SDK shapes including paired lookups. Its `read` takes a single numeric argument. The two-operation checker accepts the dependent grep/read case. Neither compiles the new mixed program above. The A6 merge gate requires both existing examples **and** this new composition via one production entry point. The 43 passing filtered fixture tests at the planning baseline demonstrate separate properties of lowering, accounting, recovery and scheduling.
+
+Expand through separately versioned capabilities. First add richer patterns and collection transforms with deterministic memory bounds. Next admit named data types and nonrecursive functions with bounded monomorphization. Require the [type-system tests](guest-types.md) for ownership and generic inference before closures or local borrows. Keep loans out of durable frames. Larger concurrency requires measured scheduler fairness and recovery parity. [Migration](guest-migration.md) additionally requires fenced remote authority, compatible images and artifact verification. None of these expansions is required for A.
