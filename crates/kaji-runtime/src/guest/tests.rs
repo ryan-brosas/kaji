@@ -86,3 +86,44 @@ fn payload_errors_reject_the_whole_program_before_any_child_is_admitted() {
     assert!(execute::valid(&raw));
     assert_eq!(validate(&raw).unwrap_err().unwrap().code, "T008");
 }
+
+#[test]
+fn fabric_payload_encodings_have_one_image_and_one_identity() {
+    // resolveFabricExecPayloads at da33bf1, tested with Node 24.
+    let source = r#"Ok(kaji.payload("query"))"#;
+    let map = json!({"query":"fn ready(\n\"π\"", "unused":"{}"});
+    let canonical = json!({"source": source, "payloads": map}).to_string();
+    let expected = validate(&canonical).unwrap();
+    for field in ["payloads", "strings"] {
+        let mut value = map.clone();
+        for _ in 0..3 {
+            let raw = json!({"source":source,(field):value}).to_string();
+            assert_eq!(validate(&raw).unwrap(), expected);
+            assert_eq!(fingerprint(&raw).unwrap(), fingerprint(&canonical).unwrap());
+            value = json!(value.to_string());
+        }
+        assert!(!execute::valid(
+            &json!({"source":source,(field):value}).to_string()
+        ));
+    }
+}
+
+#[test]
+fn decoded_payloads_still_reject_duplicate_keys_conflicts_and_oversize_values() {
+    let source = "Ok(1)";
+    for invalid in [
+        r#"{"x":"one","\u0078":"two"}"#.to_owned(),
+        r#"{"x":"value"} trailing"#.to_owned(),
+        json!({"x":42}).to_string(),
+        json!({"x":"π".repeat(4097)}).to_string(),
+        json!({"":"empty key"}).to_string(),
+    ] {
+        for encoded in [invalid.clone(), json!(invalid).to_string()] {
+            let raw = json!({"source":source,"strings":encoded}).to_string();
+            assert!(!execute::valid(&raw));
+            assert!(fingerprint(&raw).is_err());
+        }
+    }
+    let conflict = json!({"source":source, "payloads":{"x":"a"}, "strings":{"x":"b"}});
+    assert!(!execute::valid(&conflict.to_string()));
+}

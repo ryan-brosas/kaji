@@ -81,6 +81,12 @@ the granted files for one occurrence of `fn load(`.
 }
 ```
 
+Send an object in `payloads`. Kaji also accepts Fabric's older `strings`
+name, or a map encoded as JSON once or twice. Only the container is
+decoded. All forms share the same input limits and repeat counter. A
+request containing both field names or duplicate keys is rejected. The
+journal retains the original tool arguments.
+
 Kaji parses only `source` as code. Payloads may contain quotes, newlines
 and other text. Each use creates an owned `String` and counts against the
 guest memory budget. Tool limits still apply. For example, a multiline

@@ -176,7 +176,18 @@ mod tests {
         let Advance::Suspend(settled) = &next[0].0 else {
             panic!("expected a settled search")
         };
-        let done = advance(&mut inspector, &raw, "scope", Some(settled), Some(&image)).unwrap();
+        // The same inputs in Fabric's older encoding can settle the
+        // restored frame without repeating the already completed search.
+        let legacy =
+            json!({"source":source, "strings":r#"{"query":"needle","extra":"x"}"#}).to_string();
+        let done = advance(
+            &mut inspector,
+            &legacy,
+            "scope",
+            Some(settled),
+            Some(&image),
+        )
+        .unwrap();
         let Advance::Finish(_, pages) = &done[0].0 else {
             panic!("expected completion")
         };
