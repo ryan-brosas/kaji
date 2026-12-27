@@ -1,6 +1,6 @@
 # Rust as the language agents write
 
-[Harness](harness.md) · [Fabric port](rust-code-mode.md) · [Core tools](core-tools.md) · [Run the comparison](#run-the-comparison)
+[Harness](harness.md) · [Fabric port](rust-code-mode.md) · [Core tools](core-tools.md) · [Run the comparison](#run-the-comparison) · [Async Rust interpreter](syn-interpreter.md)
 
 **Recommendation. Start with a small Rust expression language parsed by `syn` for interactive turns. Keep real Rust compiled to Wasm as the candidate for reusable programs that need the full language.** Use Rune as a comparison for embedding a mature scripting VM. Rune has Rust-like syntax and dynamic values. It cannot satisfy a requirement that the same guest source compile as Rust.
 
@@ -87,7 +87,7 @@ rustup target add --toolchain stable wasm32-unknown-unknown
 bash docs/planning/examples/native-guest/compare.sh
 ```
 
-The [Rust host and tests](examples/native-guest/src/main.rs) exercise three default tests and two optional backends. The ordinary planning suite includes the default tests only. The Wasm and Rune cases require the optional features and the freshly built Wasm artifact. The fixture is for trusted examples only. Never compile arbitrary model text with this script.
+The [Rust host and tests](examples/native-guest/src/main.rs) exercise three default tests and two optional backends. The ordinary planning suite also runs the [eight async interpreter tests](syn-interpreter.md#run-the-tests). The Wasm and Rune cases require the optional features and the freshly built Wasm artifact. The fixture is for trusted examples only. Never compile arbitrary model text with this script.
 
 | Observed check | Result |
 |---|---|
