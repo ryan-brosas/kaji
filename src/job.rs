@@ -83,7 +83,11 @@ fn command(args: &[&str]) -> io::Result<()> {
         let mut out = io::stdout().lock();
         serde_json::to_writer(
             &mut out,
-            &json!({"committed_microusd":ledger.committed_microusd().to_string(),"ledger":ledger}),
+            &json!({
+                "committed_microusd":ledger.committed_microusd().to_string(),
+                "recovery":ledger.recovery(),
+                "ledger":ledger
+            }),
         )?;
         writeln!(out)?;
         return out.flush();

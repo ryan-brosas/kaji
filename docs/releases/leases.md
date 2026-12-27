@@ -13,6 +13,14 @@ directory outside the checkout and save `controller.ledger().id` with the
 supervisor's configuration. Reopen with `Controller::open(dir, &id)`.
 `lease::show(dir)` reads the last durable state without a provider. Run `kaji job leases DIR` for a read-only JSON summary. The
 `committed_microusd` decimal string sums all holds and final invoices.
+The `recovery` report groups operation keys by missing evidence. Keys in
+`unconfirmed_resources` still need authoritative confirmation of absence.
+Keys in `awaiting_invoice` are absent but retain the quote reservation.
+`incomplete_exports` lists claimed attempts that closed without acknowledging
+an artifact. An attempt can appear there even after its invoice settles.
+These are the last journal observations. Reading the report never polls a
+provider or advances a deadline.
+
 A writer holds the directory lock for its lifetime. Run provider calls on a blocking
 thread and impose timeouts in the adapter. After an unconfirmed journal
 write, drop the controller and reopen it before continuing.
@@ -36,7 +44,12 @@ Do not start a fresh ledger to bypass a hold.
    send, requires inventory reconciliation. Never issue a second create to
    resolve an unknown outcome.
 3. Drive `reconcile(&mut provider, &key)` after restart and periodically
-   with bounded backoff through final billing. Check the deadlines even when
+   with bounded backoff through final billing. Use `reconcile_all(&mut provider)`
+   to visit every unsettled operation once, starting with unconfirmed
+   resources. Inspect each result by operation key. A failed inventory call
+   for one key leaves its hold intact and the pass continues. If the outer
+   call fails, check the profile and reopen the writer before retrying. A
+   pass can already have committed some results. Check the deadlines even when
    the worker disconnects. Kaji starts no polling service.
 4. At `Ready`, authenticate the worker, verify its staged inputs and call
    `claim(&mut provider, &allocation, worker_id)`. Dispatch only on

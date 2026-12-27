@@ -402,4 +402,10 @@ fn supervisor_can_read_lease_holds_without_restarting_a_worker() {
     assert_eq!(result["ledger"]["id"], id);
     assert_eq!(result["committed_microusd"], "0");
     assert_eq!(result["ledger"]["budget_microusd"], 100);
+    assert_eq!(
+        result["recovery"],
+        serde_json::json!({
+            "unconfirmed_resources": [], "awaiting_invoice": [], "incomplete_exports": []
+        })
+    );
 }
