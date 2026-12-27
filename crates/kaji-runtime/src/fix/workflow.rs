@@ -585,8 +585,7 @@ mod tests {
         let _ = decide(dir, &view.digest, Decision::Verify);
     }
 
-    #[test]
-    fn only_an_interrupted_edit_can_be_recovered() {
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         fs::create_dir(&repo).unwrap();
@@ -614,6 +613,86 @@ mod tests {
                     .success()
             );
         }
+        (tmp, repo)
+    }
+
+    #[cfg(feature = "deepseek")]
+    #[tokio::test]
+    async fn interrupted_authoring_never_resends_or_reports_an_incomplete_preview() {
+        use crate::fix::author::{self, Provider};
+        if let Some(dir) = std::env::var_os("KAJI_AUTHOR_CUT_DIR") {
+            let dir = Path::new(&dir);
+            let plan = author::show(dir).unwrap();
+            author::generate(
+                dir,
+                &plan.digest,
+                Provider::Recorded,
+                Some(r#"{"before":"wrong","after":"right"}"#),
+            )
+            .await
+            .unwrap();
+            panic!("did not interrupt generation");
+        }
+        let (tmp, repo) = fixture();
+        // The draft journal appends the hold and reply at 2 and 3.
+        // The separate fix journal starts at 1 with Preparing.
+        for cut in [2, 3, 1] {
+            let dir = tmp.path().join(format!("draft-{cut}"));
+            let argv = ["/usr/bin/grep", "-q", "right", "file"]
+                .map(String::from)
+                .into();
+            let plan = author::draft(
+                &repo,
+                &dir,
+                "file",
+                "Correct the test",
+                argv,
+                Provider::Recorded,
+            )
+            .unwrap();
+            let child=Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","fix::workflow::tests::interrupted_authoring_never_resends_or_reports_an_incomplete_preview"])
+                .env_clear()
+                .env("KAJI_AUTHOR_CUT_DIR",&dir)
+                .env("KAJI_TEST_CUT",format!("after-{cut}")).output().unwrap();
+            assert_eq!(child.status.code(), Some(71), "{child:?}");
+            let evidence = serde_json::to_vec(&author::show(&dir).unwrap()).unwrap();
+            let retry = author::generate(
+                &dir,
+                &plan.digest,
+                Provider::Recorded,
+                Some(r#"{"before":"wrong","after":"substitute"}"#),
+            )
+            .await;
+            let fix = dir.join("fix");
+            match cut {
+                2 => assert!(retry.is_err() && !fix.exists()),
+                3 => assert!(
+                    retry
+                        .unwrap()
+                        .proposal()
+                        .patch
+                        .ends_with("-wrong\n+right\n")
+                ),
+                _ => {
+                    assert!(retry.is_err());
+                    assert!(matches!(
+                        Review::show(&fix).unwrap().steps(),
+                        [Step::Preparing { .. }]
+                    ));
+                }
+            }
+            assert_eq!(
+                evidence,
+                serde_json::to_vec(&author::show(&dir).unwrap()).unwrap()
+            );
+            assert_eq!(fs::read(repo.join("file")).unwrap(), b"wrong\n");
+        }
+    }
+
+    #[test]
+    fn only_an_interrupted_edit_can_be_recovered() {
+        let (tmp, repo) = fixture();
         let patch = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-wrong\n+right\n";
         for cut in [3, 5, 6] {
             let dir = tmp.path().join(format!("state-{cut}"));

@@ -33,7 +33,13 @@ pub fn run(args: &[OsString]) -> ExitCode {
                 .and_then(|value| Helper::Review.write(&value))
         }
         #[cfg(feature = "fix")]
-        [arg] if arg == "job-helper" => Helper::Job.serve(jobs::helper),
+        [arg] if arg == "job-helper" => {
+            Helper::Job.serve(|req| jobs::helper(req, crate::job::Assignment::Proposal))
+        }
+        #[cfg(feature = "author")]
+        [arg, kind] if arg == "job-helper" && kind == "--draft" => {
+            Helper::Job.serve(|req| jobs::helper(req, crate::job::Assignment::Draft))
+        }
         #[cfg(feature = "fix")]
         [cmd, rest @ ..] if cmd == "job" => return jobs::run(rest),
         _ => {

@@ -62,14 +62,14 @@ fn request(action: &str, id: &str, approval: &str, arch: &str) -> Option<Value> 
     )
 }
 
-pub(super) fn helper(req: &Value) -> Option<Value> {
+pub(super) fn helper(req: &Value, assignment: crate::job::Assignment) -> Option<Value> {
     let action = req["action"].as_str()?;
     let id = req["id"].as_str()?;
     let approval = req["digest"].as_str()?;
     if *req != request(action, id, approval, std::env::consts::ARCH)? {
         return None;
     }
-    crate::job::remote(action, id, approval).ok()
+    crate::job::remote(assignment, action, id, approval).ok()
 }
 
 pub(super) fn client(

@@ -18,10 +18,11 @@ struct Job {
     login: tempfile::TempDir,
     dir: PathBuf,
     request: Value,
+    from_draft: bool,
 }
 
 impl Job {
-    fn new() -> Self {
+    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let login = tempfile::tempdir().unwrap();
         let repo = login.path().join("project");
         let dir = login.path().join(".kaji-remote-job");
@@ -50,10 +51,19 @@ impl Job {
                     .success()
             );
         }
+        (login, repo, dir)
+    }
+
+    fn new() -> Self {
+        let (login, repo, dir) = Self::fixture();
         let argv = ["/usr/bin/grep", "-qx", "right", "answer"]
             .map(String::from)
             .into();
         let proposal = fix::propose(&repo, &dir, PATCH.into(), argv).unwrap();
+        Self::bind(login, dir, proposal, false)
+    }
+
+    fn bind(login: tempfile::TempDir, dir: PathBuf, proposal: Review, from_draft: bool) -> Self {
         let request = json!({
             "protocol":"kaji-ssh-job/1","runtime":kaji_runtime::VERSION,"os":"linux","arch":std::env::consts::ARCH,
             "action":"start","id":proposal.session,"digest":proposal.digest,
@@ -62,12 +72,14 @@ impl Job {
             login,
             dir,
             request,
+            from_draft,
         }
     }
 
     fn send(&self, request: &Value, stdout: Stdio) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_kaji"))
             .args(["remote", "job-helper"])
+            .args(self.from_draft.then_some("--draft"))
             .env_clear()
             .current_dir(self.login.path())
             .stdin(Stdio::piped())
@@ -109,7 +121,46 @@ impl Job {
 
 #[test]
 fn lost_start_rejoins_one_verification_and_only_the_host_can_accept() {
-    let job = Job::new();
+    verify(&Job::new(), PATCH);
+}
+
+#[cfg(feature = "author")]
+#[tokio::test]
+async fn only_the_forced_draft_helper_can_verify_the_preview_without_a_model_key() {
+    use fix::author::{self, Provider};
+    let (login, repo, dir) = Job::fixture();
+    let argv = ["/usr/bin/grep", "-qx", "right", "answer"]
+        .map(String::from)
+        .into();
+    let plan = author::draft(
+        &repo,
+        &dir,
+        "answer",
+        "Make it right",
+        argv,
+        Provider::Recorded,
+    )
+    .unwrap();
+    let proposal = author::generate(
+        &dir,
+        &plan.digest,
+        Provider::Recorded,
+        Some(r#"{"before":"wrong","after":"right"}"#),
+    )
+    .await
+    .unwrap();
+    let patch = proposal.proposal().patch.clone();
+    assert!(patch.ends_with("-wrong\n+right\n"));
+    let mut job = Job::bind(login, dir.join("fix"), proposal, false);
+    job.reject("action", json!("start"));
+    job.from_draft = true;
+    job.reject("digest", json!(plan.digest));
+    job.reject("draft", json!(true));
+    verify(&job, &patch);
+    assert_eq!(author::show(&dir).unwrap().digest, plan.digest);
+}
+
+fn verify(job: &Job, patch: &str) {
     assert_eq!(job.ok("show")["status"], "not_submitted");
     job.reject("action", json!("collect"));
     let full = File::options().write(true).open("/dev/full").unwrap();
@@ -161,7 +212,7 @@ fn lost_start_rejoins_one_verification_and_only_the_host_can_accept() {
     assert!(!job.send(&request, full.into()).status.success());
     let collected = job.ok("collect");
     assert_eq!(collected["digest"], accepted.digest);
-    assert_eq!(collected["patch"], PATCH);
+    assert_eq!(collected["patch"], patch);
     assert_eq!(job.ok("collect"), collected);
     assert_eq!(job.ok("start")["status"], "accepted");
     assert_eq!(job.ok("show")["revision"], 8);
