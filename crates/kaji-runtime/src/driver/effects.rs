@@ -67,7 +67,18 @@ impl Session {
 
     /// Load a snapshot without activating a workspace, model, or writer.
     pub async fn inspect(dir: PathBuf, id: SessionId) -> Result<Snapshot, Error> {
-        Writer::view(dir, id).await
+        Writer::view(dir, id, |journal| Ok(journal.snapshot())).await
+    }
+
+    /// Read up to 32 committed events in order, starting after an optional
+    /// cursor. This uses the same private, read-only store as [Self::inspect].
+    /// It never opens a workspace, dispatches a tool or resumes a turn.
+    pub async fn history(
+        dir: PathBuf,
+        id: SessionId,
+        after: Option<Cursor>,
+    ) -> Result<crate::session::HistoryPage, Error> {
+        Writer::view(dir, id, move |journal| journal.history(after.as_ref())).await
     }
 
     async fn workspace(

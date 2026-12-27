@@ -224,10 +224,14 @@ impl Writer {
         Ok((Self { queue, thread }, journal))
     }
 
-    pub(crate) async fn view(dir: PathBuf, expected: SessionId) -> Result<Snapshot, Error> {
+    pub(crate) async fn view<T: Send + 'static>(
+        dir: PathBuf,
+        expected: SessionId,
+        read: impl FnOnce(&Journal) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
         tokio::task::spawn_blocking(move || {
             let (id, rows) = Store::view(&dir, None, Some(expected))?;
-            Ok(restore(id, rows)?.snapshot())
+            read(&restore(id, rows)?)
         })
         .await
         .map_err(|_| Error::Closed)?
@@ -319,6 +323,35 @@ mod tests {
         record.checkpoint.as_mut().unwrap().view.revision = crate::session::Revision(0);
         rows[127] = serde_json::to_vec(&record).unwrap();
         assert!(matches!(restore(id, rows), Err(Error::Conflict)));
+    }
+
+    #[tokio::test]
+    async fn read_only_pages_survive_reopening_across_a_checkpoint() {
+        use crate::session::Session;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let journal = prepare(&dir, 150);
+        let mut events = Vec::new();
+        let mut after = None;
+        loop {
+            let page = Session::history(dir.clone(), journal.id(), after)
+                .await
+                .unwrap();
+            assert!(!page.events.is_empty());
+            assert_eq!(page.events.last().unwrap().cursor, page.next);
+            events.extend(page.events);
+            if !page.more {
+                break;
+            }
+            after = Some(page.next);
+        }
+        assert_eq!(events, journal.events);
+        let other = root.path().join("another");
+        let second = prepare(&other, 3);
+        assert_eq!(
+            Session::history(other, second.id(), Some(events[0].cursor.clone())).await,
+            Err(Error::ExpiredCursor)
+        );
     }
 
     #[test]

@@ -125,17 +125,31 @@ impl Journal {
         Cursor(format!("{position:x}.{tag:016x}"))
     }
 
+    fn position(&self, after: Option<&Cursor>) -> Result<usize, Error> {
+        let Some(cursor) = after else { return Ok(0) };
+        cursor
+            .as_str()
+            .split_once('.')
+            .and_then(|(index, _)| usize::from_str_radix(index, 16).ok())
+            .filter(|&index| index <= self.events.len() && self.cursor(index) == *cursor)
+            .ok_or(Error::ExpiredCursor)
+    }
+
     pub(crate) fn next(&self, after: Option<&Cursor>) -> Result<Option<Committed>, Error> {
-        let mut position = 0;
-        if let Some(cursor) = after {
-            position = cursor
-                .as_str()
-                .split_once('.')
-                .and_then(|(index, _)| usize::from_str_radix(index, 16).ok())
-                .filter(|&index| index <= self.events.len() && self.cursor(index) == *cursor)
-                .ok_or(Error::ExpiredCursor)?;
-        }
-        Ok(self.events.get(position).cloned())
+        Ok(self.events.get(self.position(after)?).cloned())
+    }
+
+    pub(crate) fn history(
+        &self,
+        after: Option<&Cursor>,
+    ) -> Result<crate::session::HistoryPage, Error> {
+        let start = self.position(after)?;
+        let end = (start + RECENT_LIMIT).min(self.events.len());
+        Ok(crate::session::HistoryPage {
+            events: self.events[start..end].to_vec(),
+            next: self.cursor(end),
+            more: end < self.events.len(),
+        })
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {

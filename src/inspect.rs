@@ -10,6 +10,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OPENING: &str = "Where does this CLI reject extra arguments, and which test covers it?";
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
+       kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
 Zro guest navigation accepts only 1–8 Rust (.rs) files.
@@ -18,7 +19,14 @@ Scripted and Zro asks support --pause-after-tool. Resume other recordings with -
 DeepSeek requires an approved KAJI_DEEPSEEK_PROFILE and KAJI_DEEPSEEK_API_KEY.
 Zro requires an approved KAJI_ZRO_PROFILE and KAJI_ZRO_API_KEY.";
 
+#[derive(Default)]
+struct History {
+    after: Option<Cursor>,
+    compact: bool,
+}
+
 struct Args<'a> {
+    history: Option<History>,
     state: PathBuf,
     files: Vec<String>,
     id: Option<SessionId>,
@@ -33,9 +41,17 @@ struct Args<'a> {
 fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut words = args.iter().map(|s| s.to_str());
     let command = words.next()??;
+    let mut history = None;
     let id = match command {
         "ask" => None,
-        "session" if words.next()?? == "show" => Some(words.next()??.parse().ok()?),
+        "session" => {
+            match words.next()?? {
+                "history" => history = Some(History::default()),
+                "show" => {}
+                _ => return None,
+            }
+            Some(words.next()??.parse().ok()?)
+        }
         "resume" => Some(words.next()??.parse().ok()?),
         _ => return None,
     };
@@ -49,6 +65,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 files.push(words.next()??.to_owned())
             }
             "--json" if !json => json = true,
+            "--after" if history.as_ref()?.after.is_none() => {
+                history.as_mut()?.after = Some(words.next()??.parse().ok()?);
+            }
+            "--compact" if !history.as_ref()?.compact => history.as_mut()?.compact = true,
             "--profile" if profile.is_none() && command != "session" => {
                 profile = Some(words.next()??)
             }
@@ -88,6 +108,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         kaji_runtime::program::validate_files(&files).ok()?;
     }
     Some(Args {
+        history,
         state,
         files,
         id,
@@ -139,6 +160,11 @@ fn live_options(variable: &str, guest: bool) -> Result<DeepSeekOptions> {
 
 async fn execute(args: Args<'_>) -> Result<u8> {
     if let Some(id) = args.id {
+        if let Some(history) = args.history {
+            let page = Session::history(args.state, id, history.after).await?;
+            Renderer::new(output::stdout()?, args.json, id).history(&page, history.compact)?;
+            return Ok(0);
+        }
         let view = Session::inspect(args.state.clone(), id).await?;
         if args.profile.is_none()
             || matches!(view.status, Status::Finished(_) | Status::Uncertain(_))

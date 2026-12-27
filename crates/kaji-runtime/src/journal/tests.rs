@@ -174,3 +174,43 @@ fn cursors_are_exclusive_and_scoped_to_one_feed_incarnation() {
         assert_eq!(other.next(Some(&first.cursor)), Err(Error::ExpiredCursor));
     }
 }
+
+#[test]
+fn history_recovers_events_before_the_snapshot_and_preserves_commit_positions() {
+    let mut journal = Journal::new(SessionId(42));
+    let turn = ask(&mut journal);
+    for id in 2..=RECENT_LIMIT as u128 - 1 {
+        journal
+            .submit(
+                CommandId(id),
+                Command::FollowUp {
+                    text: "later".into(),
+                },
+            )
+            .unwrap();
+    }
+    // Two events in the same revision cross the page boundary.
+    journal
+        .submit(CommandId(50), Command::Stop { turn })
+        .unwrap();
+    let first = journal.history(None).unwrap();
+    assert_eq!(first.events.len(), RECENT_LIMIT);
+    assert!(first.more);
+    let second = journal.history(Some(&first.next)).unwrap();
+    assert!(!second.more);
+    assert_eq!(second.events[0].change, Change::StopRequested);
+    assert_eq!(
+        first.events.last().unwrap().revision,
+        second.events[0].revision
+    );
+    assert_eq!([first.events, second.events].concat(), journal.events);
+    let empty = journal.history(Some(&second.next)).unwrap();
+    assert!(empty.events.is_empty() && !empty.more);
+    assert_eq!(empty.next, second.next);
+    assert_eq!(
+        Journal::new(SessionId(43)).history(Some(&first.next)),
+        Err(Error::ExpiredCursor)
+    );
+    let forged = "1.invalid".parse().unwrap();
+    assert_eq!(journal.history(Some(&forged)), Err(Error::ExpiredCursor));
+}

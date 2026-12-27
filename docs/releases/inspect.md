@@ -115,6 +115,30 @@ same state directory, profile, and mode. For a different recording, set
 - Exit 2 indicates usage errors. Exit 1 covers configuration, storage,
   output, and execution failures. Inspect existing state before retrying.
 
+## Page through a session
+
+`session show` includes the latest 32 events. Start at the beginning with
+`session history` to recover older evidence. Both commands use the private
+journal and session ID without activating a provider or reopening source files.
+
+```bash
+"$bin" session history "$id" --state-dir "$state" --compact --json
+"$bin" session history "$id" --state-dir "$state" --json
+```
+
+Each page covers at most 32 committed events. The final `page` record has
+`payload.next` and `payload.more`. For the next page repeat the command with
+`--after CURSOR`, using the exact value of `payload.next`. Save the cursor only
+after processing the entire page. A revision can span two pages. A cursor
+from another session fails. In Rust use `Session::history(dir, id, after)`.
+
+`--compact` folds adjacent progress events in the same turn. Each `fold`
+identifies the first cursor in `payload.first` and the last in `cursor`.
+Repeat the same page without `--compact` to expand all of its folds.
+Source citations, user actions, answers, failures, charges and reported
+token usage stay visible. The view never changes the journal or the
+prompt sent to a model.
+
 ## Read and disclosure limits
 
 By default the CLI grants `src/main.rs` and `tests/cli.rs` under the working
