@@ -318,3 +318,57 @@ fn a_promoted_question_can_start_its_own_path() {
         .unwrap();
     assert_eq!(journal.running().unwrap().1, "promoted\nchild");
 }
+
+#[test]
+fn withdrawal_keeps_fifo_order_and_original_receipts_but_cannot_race_delivery() {
+    let mut journal = Journal::new(SessionId(14));
+    let turn = ask(&mut journal);
+    let steer = |text: &str| Command::Steer {
+        turn,
+        text: text.into(),
+    };
+    let follow = |text: &str| Command::FollowUp { text: text.into() };
+    let withdraw = |id, expected| Command::Withdraw {
+        command: CommandId(id),
+        expected,
+    };
+    let command = steer("remove");
+    let original = journal.submit(CommandId(2), command.clone()).unwrap();
+    journal.submit(CommandId(3), steer("keep")).unwrap();
+    journal.submit(CommandId(4), follow("first")).unwrap();
+    journal.submit(CommandId(5), follow("skip")).unwrap();
+    journal.submit(CommandId(6), follow("last")).unwrap();
+    let queue = journal.pending_inputs();
+    assert_eq!(queue.steering, [CommandId(2), CommandId(3)]);
+    let remove = withdraw(2, queue.revision);
+    let receipt = journal.submit(CommandId(7), remove.clone()).unwrap();
+    assert_eq!(
+        journal.submit(CommandId(8), withdraw(5, queue.revision)),
+        Err(Error::Conflict)
+    );
+    journal
+        .submit(CommandId(8), withdraw(5, journal.head()))
+        .unwrap();
+    assert_eq!(
+        journal.pending_inputs().follow_ups,
+        [CommandId(4), CommandId(6)]
+    );
+    assert_eq!(journal.submit(CommandId(2), command), Ok(original));
+    assert_eq!(journal.submit(CommandId(7), remove), Ok(receipt));
+    let before = journal.head();
+    journal.settle(turn, Ok("answer".into()));
+    assert_eq!(journal.running().unwrap().1, "question\nkeep");
+    for expected in [before, journal.head()] {
+        assert_eq!(
+            journal.submit(CommandId(9), withdraw(3, expected)),
+            Err(Error::Conflict)
+        );
+    }
+    journal.settle(turn, Ok("done".into()));
+    assert_eq!(journal.running().unwrap().1, "first");
+    assert_eq!(
+        journal.submit(CommandId(9), withdraw(4, journal.head())),
+        Err(Error::Conflict)
+    );
+    assert_eq!(journal.pending_inputs().follow_ups, [CommandId(6)]);
+}

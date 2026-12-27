@@ -47,6 +47,11 @@ pub enum Command {
     FollowUp {
         text: String,
     },
+    /// Remove one unconsumed steering instruction or follow-up at this head.
+    Withdraw {
+        command: CommandId,
+        expected: Revision,
+    },
     Stop {
         turn: TurnId,
     },

@@ -72,6 +72,15 @@ impl Session {
         Writer::view(dir, id, None, None, |journal| Ok(journal.snapshot())).await
     }
 
+    /// Inspect both queues at one committed revision without opening the
+    /// workspace, admitting input, or activating a model.
+    pub async fn pending_inputs(
+        dir: PathBuf,
+        id: SessionId,
+    ) -> Result<crate::session::PendingInputs, Error> {
+        Writer::view(dir, id, None, None, |journal| Ok(journal.pending_inputs())).await
+    }
+
     /// Read up to 32 committed events in order, starting after an optional
     /// cursor. This uses the same private, read-only store as [Self::inspect].
     /// It never opens a workspace, dispatches a tool or resumes a turn.

@@ -163,6 +163,15 @@ impl Journal {
         }
     }
 
+    pub(crate) fn pending_inputs(&self) -> crate::session::PendingInputs {
+        crate::session::PendingInputs {
+            revision: self.head(),
+            cursor: self.cursor(self.events.len()),
+            steering: self.steering.iter().map(|(id, _)| *id).collect(),
+            follow_ups: self.follow_ups.iter().map(|(id, _)| *id).collect(),
+        }
+    }
+
     pub(crate) fn receipt(&self, id: CommandId) -> Option<Receipt> {
         self.commands.get(&id).map(|(_, receipt)| receipt.clone())
     }
@@ -245,6 +254,23 @@ impl Journal {
                 self.follow_ups.push_back((id, text.clone()));
                 None
             }
+            Command::Withdraw { command, expected } => {
+                if self.head() != *expected {
+                    return Err(Error::Conflict);
+                }
+                let (original, receipt) = self.commands.get(command).ok_or(Error::Conflict)?;
+                let queue = match original {
+                    Command::Steer { .. } => &mut self.steering,
+                    Command::FollowUp { .. } => &mut self.follow_ups,
+                    _ => return Err(Error::Conflict),
+                };
+                let index = queue
+                    .iter()
+                    .position(|(id, _)| id == command)
+                    .ok_or(Error::Conflict)?;
+                queue.remove(index);
+                receipt.turn
+            }
             Command::Stop { turn } => {
                 if self.status != Status::Running(*turn) {
                     return Err(Error::Conflict);
@@ -264,6 +290,9 @@ impl Journal {
         match &cmd {
             Command::Branch { from, .. } => {
                 self.append(revision, turn, Change::Branched { from: from.clone() });
+            }
+            Command::Withdraw { command, .. } => {
+                self.append(revision, turn, Change::Withdrawn(*command))
             }
             Command::Stop { .. } => self.append(revision, turn, Change::StopRequested),
             Command::Resume { turn, .. } => {

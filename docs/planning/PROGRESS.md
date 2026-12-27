@@ -44,6 +44,10 @@ keeps its staged, unstaged and untracked changes.
   modes after restart. The direct case forces a fold and expands the saved
   report in a different process. A changed file or narrower grant blocks
   expansion. The session snapshot stays unchanged.
+- [Queue inspection and withdrawal](../releases/inspect.md#inspect-and-withdraw-queued-input)
+  keep the held turn intact. [Process tests](../../tests/inspect.rs)
+  replay both withdrawals and reserve caller-selected command IDs that
+  would otherwise conflict with the next resume and stop.
 - [Answer navigation](../releases/inspect.md#revisit-a-completed-answer)
   rebuilds an earlier turn even after the same commit promotes a follow-up.
   [Projection tests](../../crates/kaji-runtime/tests/context.rs) exclude
