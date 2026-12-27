@@ -810,6 +810,7 @@ pub(super) fn integrate(
     parents: [(&str, &str); 2],
     scratch: &Path,
     resolution: Option<String>,
+    disjoint: bool,
 ) -> Result<String> {
     let tmp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -843,6 +844,20 @@ pub(super) fn integrate(
     };
     let left = commit(parents[0])?;
     let right = commit(parents[1])?;
+    if disjoint {
+        let paths = |id: &str| {
+            repo.run(
+                &["diff", "--name-only", "--no-renames", "-z", "HEAD", id],
+                &[],
+            )
+        };
+        let a = paths(&left)?;
+        let a: std::collections::HashSet<_> = utf8(&a)?.split_terminator('\0').collect();
+        let b = paths(&right)?;
+        if utf8(&b)?.split_terminator('\0').any(|p| a.contains(p)) {
+            return Err(Error::other("fix and regression paths overlap"));
+        }
+    }
     let tree = repo.oid(&["merge-tree", "--write-tree", "--no-messages", &left, &right])?;
     let diff = repo.run(
         &[
@@ -858,6 +873,21 @@ pub(super) fn integrate(
     )?;
     require(projected(&repo, &diff)? == tree)?;
     Ok(utf8(&diff)?.to_owned())
+}
+
+// This copy was verified against HEAD by the caller. Apply only the
+// independent test input here. The proposal's private index stays at HEAD.
+pub(super) fn stage_regression(
+    root: &Path,
+    copy: &Path,
+    patch: &[u8],
+    expected: &str,
+) -> Result<()> {
+    let mut repo = Repo::at(root)?;
+    require(projected(&repo, patch)? == expected)?;
+    repo.root = copy.canonicalize()?;
+    repo.run(&["apply", "--whitespace=nowarn", "-"], patch)?;
+    repo.verify_files(expected, false)
 }
 
 pub(super) fn preview(dir: &Path, base: &str, patch: &[u8]) -> Result<String> {

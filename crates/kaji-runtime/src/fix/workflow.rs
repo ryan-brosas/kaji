@@ -237,6 +237,10 @@ impl Review {
 }
 
 impl Proposal {
+    fn regression(&self) -> Option<&Regression> {
+        self.integration.as_ref()?.regression.as_ref()
+    }
+
     fn verify_source(&self) -> Result<()> {
         let m = fs::metadata(&self.source)?;
         if m.dev() != self.device
@@ -303,6 +307,11 @@ impl<'a> Writer<'a> {
             Duration::from_secs(proposal.timeout_seconds),
             |copy| {
                 git::verify_copy(&root, copy, expected)?;
+                if expected == proposal.base.head
+                    && let Some(test) = proposal.regression()
+                {
+                    git::stage_regression(&root, copy, test.patch.as_bytes(), &test.tree)?;
+                }
                 check_window(expires)
             },
             stop,
@@ -330,7 +339,14 @@ impl<'a> Writer<'a> {
         let p = review.proposal();
         let (tree, expires) = review.candidate()?;
         let reproduced = |report: &runner::Report| {
-            !report.success && !report.timed_out && matches!(report.code, Some(1..=124))
+            !report.success
+                && !report.timed_out
+                && !report.truncated
+                && matches!(report.code, Some(1..=124))
+                && p.regression().is_none_or(|test| {
+                    report.stdout.contains(&test.expected_failure)
+                        || report.stderr.contains(&test.expected_failure)
+                })
         };
         let failed = match review.steps() {
             [
@@ -354,6 +370,9 @@ impl<'a> Writer<'a> {
             }
         };
         if !failed {
+            if p.regression().is_some() {
+                return Err(denied("regression did not reproduce the expected failure"));
+            }
             return Err(denied("the original test did not reproduce a failure"));
         }
         review.check_base(self.dir)?;
@@ -478,6 +497,16 @@ pub(super) fn validate_command(argv: &[String]) -> Result<()> {
 pub struct Integration {
     pub parents: [Parent; 2],
     pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regression: Option<Regression>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Regression {
+    pub patch: String,
+    pub tree: String,
+    pub expected_failure: String,
 }
 
 pub(super) enum Origin {
@@ -679,6 +708,33 @@ pub fn integrate(
     child: &Path,
     resolution: Option<String>,
 ) -> Result<Review> {
+    combine(left, right, child, resolution, None)
+}
+
+/// Preview a pending fix and an independent pending regression test. Both
+/// proposals must specify the same command against the same committed base.
+pub fn regression(
+    fix: (&Path, &str),
+    test: (&Path, &str),
+    child: &Path,
+    expected_failure: &str,
+) -> Result<Review> {
+    if expected_failure.trim().is_empty()
+        || expected_failure.len() > 512
+        || expected_failure.contains('\0')
+    {
+        return Err(denied("expected a short failure message"));
+    }
+    combine(fix, test, child, None, Some(expected_failure))
+}
+
+fn combine(
+    left: (&Path, &str),
+    right: (&Path, &str),
+    child: &Path,
+    resolution: Option<String>,
+    failure: Option<&str>,
+) -> Result<Review> {
     let parent = std::path::absolute(child)?
         .parent()
         .ok_or_else(|| denied("missing parent"))?
@@ -688,21 +744,32 @@ pub fn integrate(
         if review.digest != expected || parent.starts_with(dir.canonicalize()?) {
             return Err(denied("stale input or nested integration directory"));
         }
-        review.accepted_patch()?;
-        review.verify_workspace(dir)?;
-        let (tree, _) = review.candidate()?;
-        git::verify_candidate(dir, &review.proposal().base.head, tree)?;
+        if failure.is_some() {
+            review.check_pending(dir)?;
+        } else {
+            review.accepted_patch()?;
+            review.verify_workspace(dir)?;
+            let (tree, _) = review.candidate()?;
+            git::verify_candidate(dir, &review.proposal().base.head, tree)?;
+        }
         Ok(review)
     };
     let a = open(left)?;
     let b = open(right)?;
     a.compatible(&b)?;
-    if a.session == b.session || a.candidate()?.0 == b.candidate()?.0 {
-        return Err(denied("expected two distinct accepted changes"));
+    let first = a.candidate()?.0;
+    let second = b.candidate()?.0;
+    if a.session == b.session || first == second {
+        return Err(denied("expected two distinct changes"));
     }
     let origin = Origin::Integration(Integration {
         parents: [a.receipt(), b.receipt()],
         resolved: resolution.is_some(),
+        regression: failure.map(|message| Regression {
+            patch: b.proposal().patch.clone(),
+            tree: second.to_owned(),
+            expected_failure: message.to_owned(),
+        }),
     });
     let p = a.proposal();
     prepare(&p.source, child, p.argv.clone(), origin, |source| {
@@ -710,12 +777,10 @@ pub fn integrate(
         let patch = git::integrate(
             source,
             &p.base.head,
-            [
-                (a.accepted_patch()?, a.candidate()?.0),
-                (b.accepted_patch()?, b.candidate()?.0),
-            ],
+            [(&p.patch, first), (&b.proposal().patch, second)],
             &parent,
             resolution,
+            failure.is_some(),
         )?;
         Ok((p.base.clone(), patch))
     })

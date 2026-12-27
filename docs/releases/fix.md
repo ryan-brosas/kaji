@@ -157,3 +157,29 @@ ordered receipts and whether the operator supplied the result.
 [Verify and accept](#review-and-verify) it separately. Both commands use
 the new session's current digest. Even a clean merge can break the test.
 Neither parent grants permission to test or export the combination.
+
+## Check an independent regression test
+
+A test-only proposal can reveal the bug before a fix exists. Prepare two
+**pending** proposals with `fix propose`, one for the implementation and
+one for the regression test. Use the same source snapshot and exact test
+command in both. The patches must touch disjoint paths. Inspect both and
+choose a short, specific assertion message expected on the unfixed code.
+
+```sh
+kaji fix regression "$fix" "$fix_digest" "$test" "$test_digest" "$pair" "expected right"
+kaji fix show "$pair"
+kaji fix verify "$pair" PAIR_DIGEST
+```
+
+Review the combined patch, the independent test patch and the expected
+failure before verification. The baseline runs the command on the original
+base plus the test patch in an isolated copy. It must exit with code 1–124
+and include the exact message in stdout or stderr. A passing baseline,
+unrelated failure, timeout or truncated output cannot advance the run.
+Only then does the same command run against the combined changes.
+
+Inspect both reports to confirm why the assertion failed. A matching
+message alone cannot establish causality. Use the latest pair digest
+for acceptance or discard. Both pending inputs remain separate and
+unchanged. The paired workflow never updates the source checkout.

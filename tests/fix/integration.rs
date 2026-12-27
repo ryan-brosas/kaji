@@ -102,6 +102,74 @@ fn same_line_conflict_keeps_both_patches_and_requires_explicit_resolution() {
 }
 
 #[test]
+fn an_independent_regression_must_fail_for_the_expected_reason_then_pass() {
+    let f = Fixture::new();
+    let left = Path::new(&f.state);
+    let right = f.root.with_file_name("test");
+    let combined = f.root.with_file_name("paired");
+    let inputs = ["/usr/bin/python3", "-B", "regression.py"].map(String::from);
+    let a = fix::propose(&f.root, left, PATCH.into(), inputs.to_vec()).unwrap();
+    let test = "--- /dev/null\n+++ b/regression.py\n@@ -0,0 +1 @@\n+assert open('answer').read().strip() == 'right', 'expected right'\n";
+    let b = fix::propose(&f.root, &right, test.into(), inputs.to_vec()).unwrap();
+
+    let run = |dir: &Path, needle: &str| {
+        let args = [
+            a.digest.as_str(),
+            right.to_str().unwrap(),
+            &b.digest,
+            dir.to_str().unwrap(),
+            needle,
+        ];
+        let plan = f.ok("regression", &args);
+        let digest = plan["digest"].as_str().unwrap();
+        let checked = fix::decide(dir, digest, Decision::Verify);
+        let review = Review::show(dir).unwrap();
+        (review, checked.is_ok())
+    };
+    let (failed, passed) = run(&f.root.with_file_name("bad"), "wrong error");
+    assert!(!passed);
+    if matches!(failed.steps().last(), Some(Step::Failed { reason }) if reason == "sandbox unavailable")
+    {
+        assert!(std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none());
+        return;
+    }
+    assert!(matches!(
+        failed.steps(),
+        [.., Step::Baseline { .. }, Step::Failed { reason }]
+            if reason.contains("expected failure")
+    ));
+    let (verified, passed) = run(&combined, "AssertionError: expected right");
+    assert!(passed, "{verified:?}");
+    let [.., Step::Candidate { report }] = verified.steps() else {
+        panic!("missing passing candidate");
+    };
+    assert!(report.success);
+    assert!(verified.accepted_patch().is_err());
+    let done = fix::decide(&combined, &verified.digest, Decision::Accept).unwrap();
+    let patch = done.accepted_patch().unwrap();
+    assert!(patch.contains("+right") && patch.contains("+++ b/regression.py"));
+    assert_eq!(Review::show(left).unwrap().digest, a.digest);
+    assert_eq!(Review::show(&right).unwrap().digest, b.digest);
+    assert!(!f.root.join("regression.py").exists());
+    f.original();
+}
+
+#[test]
+fn overlapping_test_and_fix_inputs_never_create_a_regression_session() {
+    let f = Fixture::new();
+    let left = Path::new(&f.state);
+    let right = f.root.with_file_name("test");
+    let combined = f.root.with_file_name("paired");
+    let a = f.propose();
+    let digest = a["digest"].as_str().unwrap();
+    let b = fix::fork(left, digest, &right, PATCH.replace("+right", "+test")).unwrap();
+    let result = fix::regression((left, digest), (&right, &b.digest), &combined, "error");
+    assert!(result.unwrap_err().to_string().contains("overlap"));
+    assert!(!combined.exists());
+    f.original();
+}
+
+#[test]
 fn a_clean_merge_that_breaks_the_test_cannot_export() {
     let f = Fixture::new();
     let left = Path::new(&f.state);
