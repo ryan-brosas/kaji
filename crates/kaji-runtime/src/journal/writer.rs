@@ -18,6 +18,7 @@ pub(crate) enum Mutation {
     Settle(TurnId, Result<String, String>),
     Prepared(TurnId, u64, usize, String, Ledger),
     Terminal(TurnId, Terminal),
+    Feedback(TurnId, Terminal, Option<crate::session::Diagnostic>),
     ModelFailure(TurnId, String, (u64, u64)),
     RejectBatch(
         TurnId,
@@ -98,6 +99,9 @@ impl Mutation {
                 j.reject_batch(*turn, *usage, diagnostic.clone())?
             }
             Self::Terminal(turn, terminal) => j.terminal(*turn, terminal.clone())?,
+            Self::Feedback(turn, terminal, error) => {
+                j.feedback(*turn, terminal.clone(), error.clone())?
+            }
             Self::Tool(turn, page, ledger) => j.tool(*turn, page.clone(), ledger.clone())?,
             Self::Steer(turn, ledger) => {
                 j.turn_mut().ledger = ledger.clone();
@@ -298,6 +302,46 @@ mod tests {
             db.append(i, &serde_json::to_vec(&commit).unwrap()).unwrap();
         }
         journal
+    }
+
+    #[test]
+    fn correction_replays_without_materializing_a_call_or_refunding_the_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let mut journal = prepare(&dir, 1);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let turn = journal.running().unwrap().0;
+        let reply = Terminal {
+            text: String::new(),
+            usage: Some((120, 10)),
+            calls: vec![crate::model::stream::Call {
+                #[cfg(feature = "guest")]
+                image: None,
+                wire_id: "read-first".into(),
+                name: "read".into(),
+                arguments: r#"{"handle":"unissued","count":1}"#.into(),
+                wire_arguments: None,
+            }],
+        };
+        for i in 1..=2 {
+            let mutations = [
+                Mutation::Prepared(turn, i, 5, "input".into(), Ledger::default()),
+                Mutation::Feedback(turn, reply.clone(), None),
+            ];
+            for mutation in mutations {
+                let commit = mutation.commit(&mut journal).unwrap();
+                rows.push(serde_json::to_vec(&commit).unwrap());
+            }
+            let recovered = restore(id, rows.clone()).unwrap();
+            assert_eq!(recovered.snapshot(), journal.snapshot());
+            assert_eq!(recovered.turn, journal.turn);
+            assert_eq!(recovered.turn.repairs_left(), 2 - i as usize);
+            assert!(recovered.turn.pending().is_none());
+            assert_eq!(recovered.turn.ledger, Ledger::default());
+            assert_eq!(recovered.turn.attempts, i as usize);
+            assert_eq!(recovered.attempt, i);
+            assert!(!recovered.reserved);
+        }
     }
 
     #[test]

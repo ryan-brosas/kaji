@@ -252,7 +252,7 @@ fn prepare(
             Err(e) => Completion::Failure(format!("workspace_{e:?}"), inspector.ledger()),
         };
     }
-    if turn.attempts >= 8 {
+    if turn.attempts >= crate::journal::Turn::MAX_ATTEMPTS {
         return Completion::Failure("attempt_limit".into(), inspector.ledger());
     }
     if inspector.revalidate(turn.pages()).is_err() {
@@ -310,10 +310,41 @@ impl Owner {
 
     fn admit_batch(&self, turn: TurnId, mut terminal: Terminal) -> Mutation {
         let journal = self.journal.borrow();
+        // A failed call cannot become a successful unsupported answer.
+        if terminal.calls.is_empty()
+            && journal.turn.repairs_left() < 2
+            && journal.turn.citations().is_empty()
+        {
+            return Mutation::RejectBatch(turn, terminal.usage, None);
+        }
+        let rejection = |terminal: Terminal, diagnostic| {
+            if journal.is_stopping()
+                || journal.turn.attempts >= crate::journal::Turn::MAX_ATTEMPTS
+                || journal.turn.repairs_left() == 0
+                || !self
+                    .services
+                    .model
+                    .allows_correction(journal.turn.batches.len() + 1)
+            {
+                return Mutation::RejectBatch(turn, terminal.usage, diagnostic);
+            }
+            #[cfg(feature = "guest")]
+            let terminal = {
+                let mut terminal = terminal;
+                for call in &mut terminal.calls {
+                    call.image = None;
+                }
+                terminal
+            };
+            Mutation::Feedback(turn, terminal, diagnostic)
+        };
         #[cfg(feature = "guest")]
         let Ok(mut repeats) = journal.turn.repeats() else {
             return Mutation::RejectBatch(turn, terminal.usage, None);
         };
+        // Finish admission before offering a correction. A terminal failure
+        // in any sibling rules out another send regardless of call order.
+        let mut correction = None;
         for call in &mut terminal.calls {
             #[cfg(feature = "guest")]
             if repeats.observe(&call.name, &call.arguments).is_err() {
@@ -338,6 +369,14 @@ impl Owner {
                 }
                 match crate::guest::validate(&call.arguments) {
                     Ok(image) => call.image = Some(Box::new(image)),
+                    Err(Some(diagnostic))
+                        if !matches!(
+                            diagnostic.code.as_str(),
+                            "L001" | "L002" | "N003" | "T008" | "V001"
+                        ) =>
+                    {
+                        correction.get_or_insert(Some(diagnostic));
+                    }
                     Err(diagnostic) => {
                         return Mutation::RejectBatch(turn, terminal.usage, diagnostic);
                     }
@@ -350,10 +389,13 @@ impl Owner {
                 .validate(&call.name, &call.arguments)
                 .is_err()
             {
-                return Mutation::RejectBatch(turn, terminal.usage, None);
+                correction.get_or_insert(None);
             }
         }
-        Mutation::Terminal(turn, terminal)
+        match correction {
+            Some(diagnostic) => rejection(terminal, diagnostic),
+            None => Mutation::Terminal(turn, terminal),
+        }
     }
     async fn complete(
         &mut self,

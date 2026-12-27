@@ -75,6 +75,26 @@ A missing record leaves usage unknown. If a stream ends before confirmation,
 the session stays `uncertain` even when you see counts. Check the provider
 before starting another paid request.
 
+### Correct a rejected tool call
+
+A confirmed, well-formed batch can fail before dispatch when a reference
+was never issued or a guest program fails a compiler check. In this case
+`batch_rejected` means no sibling ran. The model receives an error for
+each tool call ID and can submit a fresh batch. Guest diagnostics include
+a code and byte range. Rejected source stays in private state.
+
+A turn permits up to two such corrections within the existing attempt,
+call, context and cost ceilings. The next request has a new reservation.
+Recovery and folding cannot reset these counters. A malformed stream,
+an uncertain send, recursion, a resource or verifier failure, or the
+repeat limit still stops the turn. No previously rejected program is patched or executed by the
+host. An unsupported answer after a rejection cannot complete the task.
+
+The final request slot is for an answer. The same applies when a full
+four-call batch would exceed the sixteen-call ceiling. The model still
+sees the paired calls and results in context, with no new tools offered.
+Keep the original binary for sessions using an older wire contract.
+
 ## Stop, inspect, and resume
 
 Run this example in a terminal. Wait for the first tool result, then

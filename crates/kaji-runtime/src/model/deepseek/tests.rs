@@ -720,3 +720,69 @@ async fn edit_wire_is_tool_free_budgeted_and_submitted_exactly_once() {
     server.join().unwrap();
     no_more(listener);
 }
+
+#[test]
+fn exhausted_batch_allowance_omits_tools_only_on_continuation() {
+    for route in [Route::Native, Route::Zro] {
+        let (model, _) = local(route);
+        let mut projection: Value = serde_json::from_slice(&request(1).input).unwrap();
+        projection["tools"] = json!([]);
+        assert!(
+            model
+                .prepare(1, serde_json::to_vec(&projection).unwrap())
+                .is_err()
+        );
+        projection["messages"].as_array_mut().unwrap().extend([
+            json!({"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"find","arguments":"{\"glob\":\"**/*\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"a","content":"{}"})
+        ]);
+        let bytes = model
+            .prepare(2, serde_json::to_vec(&projection).unwrap())
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["messages"], projection["messages"]);
+    }
+}
+
+#[test]
+fn answer_after_seven_tool_free_steers_uses_the_last_request() {
+    let turn = crate::journal::Turn {
+        attempts: 7,
+        ..Default::default()
+    };
+    let bytes = crate::context::for_turn(
+        (crate::session::SessionId(1), TurnId(1)),
+        &turn,
+        "steered",
+        false,
+        6912,
+        None,
+    )
+    .unwrap()
+    .input;
+    for route in [Route::Native, Route::Zro] {
+        let (mut model, _) = local(route);
+        model.options.max_cost_microusd = 320;
+        assert_eq!(
+            model.prepare(1, bytes.clone()).unwrap_err(),
+            "invalid_projection"
+        );
+        let wire: Value =
+            serde_json::from_slice(&model.prepare(8, bytes.clone()).unwrap()).unwrap();
+        assert!(wire.get("tools").is_none());
+        assert_eq!(
+            wire["messages"][1],
+            json!({"role":"user","content":"steered"})
+        );
+        assert_eq!(model.prepare(9, bytes.clone()).unwrap_err(), "cost_limit");
+        let mut invalid: Value = serde_json::from_slice(&bytes).unwrap();
+        invalid["messages"][1]["role"] = json!("assistant");
+        assert_eq!(
+            model
+                .prepare(8, serde_json::to_vec(&invalid).unwrap())
+                .unwrap_err(),
+            "invalid_projection"
+        );
+    }
+}

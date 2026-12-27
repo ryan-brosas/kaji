@@ -41,6 +41,11 @@ pub(crate) trait Model: Send + Sync {
     fn rust_outline(&self) -> bool {
         false
     }
+    /// Whether this provider can continue after a confirmed, schema-valid
+    /// batch failed admission. Normal request limits still apply.
+    fn allows_correction(&self, _next: usize) -> bool {
+        false
+    }
     fn guest(&self) -> bool {
         false
     }

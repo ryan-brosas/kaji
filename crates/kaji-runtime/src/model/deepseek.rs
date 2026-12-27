@@ -67,7 +67,7 @@ impl Route {
     pub(crate) fn bind(self, options: DeepSeekOptions) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
         let (mut binding, model) = self.connect(options)?;
         // Pin the inspection contract separately from tool-free author drafts.
-        binding.extend_from_slice(b"\0programs-v1");
+        binding.extend_from_slice(b"\0programs-v2");
         Ok((binding, Arc::new(model)))
     }
 
@@ -224,6 +224,22 @@ impl DeepSeek {
         } else {
             &actions::CATALOG
         };
+        // Reserve an answer when no full batch plus follow-up can fit.
+        // Steering can consume the entire turn without any tool history.
+        // The attempt number is session-wide, so it can exceed the turn cap.
+        let steered = attempt >= crate::journal::Turn::MAX_ATTEMPTS as u64
+            && matches!(projection.messages.as_slice(), [system, user]
+                if system["role"] == "system" && user["role"] == "user");
+        if projection.tools.is_empty()
+            && projection.catalog_version == actions::VERSION
+            && (steered
+                || projection
+                    .messages
+                    .last()
+                    .is_some_and(|m| m["role"] == "tool"))
+        {
+            return self.wire(projection.messages, None);
+        }
         if projection.catalog_version != actions::VERSION
             || projection.messages.is_empty()
             || !projection
@@ -421,6 +437,9 @@ impl Model for DeepSeek {
         self.route == Route::Zro
     }
 
+    fn allows_correction(&self, _next: usize) -> bool {
+        true
+    }
     fn guest(&self) -> bool {
         self.options.guest
     }
