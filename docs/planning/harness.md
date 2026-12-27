@@ -4,7 +4,7 @@
 
 A developer asks **“Where does Kaji reject extra arguments and which test covers it?”** The agent finds the exit code, gets interrupted, resumes the missing search and answers with both locations. This is the first integration target. It exercises the same decisions needed for an edit and test cycle without giving the model write access.
 
-Build the loop inside [kaji-runtime](../../crates/kaji-runtime/src/lib.rs). Keep the [CLI](../../src/main.rs) responsible for input, rendering and exit status. Today those files expose version information and CLI argument handling. The [standalone Rust experiment](examples/harness/src/main.rs) demonstrates the proposed control flow separately.
+Build the loop inside [kaji-runtime](../../crates/kaji-runtime/src/lib.rs). Keep the [CLI](../../src/main.rs) responsible for input, rendering and exit status. Today `kaji run` supplies one program and input to the [in-memory replay loop](../../crates/kaji-runtime/src/agent.rs). The [standalone Rust experiment](examples/harness/src/main.rs) demonstrates the proposed control flow separately.
 
 ## Four responsibilities
 
@@ -42,7 +42,7 @@ The example reads the repository at compile time. These locations are from the c
 | 1 | User asks the question | Prepare a request with the allowed read catalog |
 | 2 | Attempt 1 reserved | Only its matching terminal response may settle it. An interrupted send requires reconciliation |
 | 3 | Assistant requests two reads in one batch | Recheck permission and start slot 0 |
-| 4 | Slot 0 found `src/main.rs:25` with `ExitCode::from(2)` | Resume at slot 1. A partial batch cannot become the next prompt |
+| 4 | Slot 0 found `src/main.rs:86` with `ExitCode::from(2)` | Resume at slot 1. A partial batch cannot become the next prompt |
 | 5 | Slot 1 found `tests/cli.rs:28` with `rejects_extra_arguments` | Construct a second request with the question, assistant calls and matching results |
 | 6 | Attempt 2 reserved | Stream the explanation to the user |
 | 7 | Final answer cites both locations | Stop scheduling. Reattaching a renderer reads the answer again |
@@ -159,12 +159,12 @@ cargo +stable test --locked --manifest-path "$manifest" --target-dir target/harn
 
 The [driver](examples/harness/src/main.rs) serializes the event list to JSON bytes and reconstructs state on every step. Six tests cover resume after one read, duplicate receipts, revoked access, context overflow, unresolved inference and stop racing completion. Change the second request budget or the read permission in the tests to observe which transition is refused.
 
-The example models one question, a fixed two-call batch and a scripted provider. It measures bytes, searches two compile-time files, and keeps serialized bytes in memory. It does not survive process exit. It has no live inference, guest runtime, general filesystem API or production sandbox. The separate [storage fixture](examples/storage_test.py) exercises persistence. Connecting those behaviors in Rust is the next integration step.
+The example models one question, a fixed two-call batch and a scripted provider. It measures bytes and searches two compile-time files. The executable keeps serialized bytes in memory. The [restart tests](local-recovery.md#run-the-restart-experiment) drive the same decisions through SQLite and reopen a journal after process exit. The separate [storage fixture](examples/storage_test.py) covers the wider persistence contract. Live inference, general filesystem access, guest execution and production sandboxing remain separate milestones.
 
 ## Implementation order
 
 1. Move the turn contract into `kaji-runtime` behind an in-memory store. Adapt the [provider stream cases](examples/providers/src/lib.rs) and [context cases](examples/context.rs) to the same typed records. Require identical committed traces for CLI and headless subscribers.
-2. Replace the byte buffer with the local journal. Kill and reopen a subprocess after each commit in the seven-record trace. Require exactly two accepted reads and one answer. At uncertain sends require a visible reconciliation decision.
+2. Port the [seven-record restart cases](local-recovery.md#the-seven-restart-decisions) to the local runtime journal. Require exactly two accepted reads and one answer on successful recovery. At uncertain sends require a visible reconciliation decision.
 3. Replace fixed searches with bounded workspace search and read actions. Add a distractor file, a private sentinel and a changed checkout. Require accurate citations, zero private bytes and a fresh read on drift.
 4. Compare direct calls with one checked program using the same [evaluation protocol](evals.md). Measure successful answers, provider round trips, model-visible bytes, action count and wall time. Qualify one real streaming provider separately.
 5. Add the reviewed edit and test cycle only after recovery is reliable. A rejected patch must leave the workspace unchanged. An interrupted test command must retain an explicit outcome or a visible unresolved state.

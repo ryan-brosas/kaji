@@ -1,5 +1,8 @@
-//! Local turn fixture. Serialize the whole journal between driver steps.
+//! Local turn fixture. The example uses memory and the restart tests use SQLite.
 use serde::{Deserialize, Serialize};
+
+#[cfg(test)]
+mod recovery;
 
 const QUESTION: &str = "Where does Kaji reject extra arguments and which test covers it?";
 
@@ -9,7 +12,7 @@ enum Read {
     Test,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 enum Event {
     User(String),
     Attempt(usize),
@@ -151,17 +154,30 @@ fn start() -> Vec<u8> {
 fn step(bytes: &mut Vec<u8>, allowed: bool, limit: usize) -> Result<bool, &'static str> {
     let log: Vec<Event> = serde_json::from_slice(bytes).map_err(|_| "invalid journal")?;
     let view = View::replay(&log)?;
+    advance(&view, allowed, limit, provider, |event| {
+        commit(bytes, event)
+    })
+}
+
+// A reservation must commit before inference. A restart sees only durable facts.
+fn advance(
+    view: &View,
+    allowed: bool,
+    limit: usize,
+    infer: impl FnOnce(usize, &str) -> Event,
+    mut append: impl FnMut(Event) -> Result<(), &'static str>,
+) -> Result<bool, &'static str> {
     match view.next() {
         Next::Prepare => {
             let prompt = view.context(limit)?;
             let id = view.attempt + 1;
-            commit(bytes, Event::Attempt(id))?;
-            commit(bytes, provider(id, &prompt))?;
+            append(Event::Attempt(id))?;
+            append(infer(id, &prompt))?;
         }
         Next::Wait(_) => return Err("reconcile inference"),
         Next::Dispatch(slot, call) => {
             let evidence = search(call, allowed)?;
-            commit(bytes, Event::Receipt { slot, evidence })?;
+            append(Event::Receipt { slot, evidence })?;
         }
         Next::Done => return Ok(false),
     }

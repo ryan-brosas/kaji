@@ -1,6 +1,6 @@
 # Delivery plan and release gates
 
-Start from `main`. Keep `feat/offline-replay` as an experiment. Its scripted provider can inspire fixtures. The JSON line filter cannot express Fabric orchestration and should not define the public API. Preserve the current CLI help, version and invalid-argument tests.
+Start from `main`. Preserve the current [offline replay command](../../README.md#run-locally), its bounded text pipeline, help, version and error behavior. Use its scripted provider as a compatibility fixture. Design the session driver around typed model and tool decisions so it can also host Fabric programs.
 
 ## Local harness priorities
 
@@ -8,7 +8,7 @@ Use the [core harness trace](harness.md#the-integration-trace) as the integratio
 
 1. Follow the [agent loop design](agent-loop.md) to build one turn driver for interactive and headless callers. Stream typed events, accept cancellation and record a terminal outcome for each attempt.
 2. Exercise the [read-only tools](core-tools.md) in the loop against the repository question below. Bound context and tool results. Let users inspect why a file or excerpt reached the model.
-3. Resume an interrupted turn from its durable record. Reconcile incomplete effects before continuing. Prove that restart cannot duplicate a completed action.
+3. Resume an interrupted turn from its durable record. Port the [local restart experiment](local-recovery.md#run-the-restart-experiment) to the runtime. Reconcile incomplete effects before continuing. Prove that restart cannot duplicate a completed action.
 4. Add a reviewed edit and test cycle. Show the diff, command decision, test evidence and final workspace state in the same session.
 
 Keep the local acceptance suite runnable with a fake provider and no daemon, network, remote account or external CLI. Use one opt-in real provider for live qualification under the [local credential gate](credentials.md#release-gates). Measure time to first useful output, tool calls, context bytes, correct file citations and recovery after cancellation.

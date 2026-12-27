@@ -17,6 +17,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How do the model, tools, actors and teams work together? | [Runtime design](design.md) |
 | How do I manage actors, teams and workflows in the terminal? | [Terminal experience](tui.md) |
 | When do steering, follow-ups, cancellation and recovery take effect? | [Inside the Rust agent loop](agent-loop.md) |
+| What happens if Kaji exits between a provider request and a committed answer? | [Resuming a local coding session](local-recovery.md) |
 | How does the agent stream responses, authenticate and switch providers safely? | [Agent loop and model providers](providers.md) |
 | How do read, write, edit, bash, grep and find work? | [Core tools](core-tools.md) |
 | Can agents write Rust directly, and how do syn, Rune and Rust-to-Wasm compare? | [Rust-native code mode](native-code-mode.md) |
@@ -84,6 +85,7 @@ The guest language, first live provider and first remote deployment still need v
 - [Rust guest compiler](guest-compiler.md#run-the-rust-example) parses and executes a checked read with Oxc and a Rust interpreter.
 - [Core tool tests](core-tools.md#run-the-example) run six Rust operations through fixed QuickJS programs and direct calls on Linux with Bash.
 - [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.
+- [Local restart experiment](local-recovery.md#run-the-restart-experiment) interrupts all seven SQLite commits on both sides and checks which model requests can be recovered.
 - [Agent loop tests](agent-loop.md#run-the-scheduling-tests) exercise stream interruption, queue delivery, stop races and uncertain effects.
 - [Credential grant exercise](credentials.md#offline-exercise) checks scope, expiry, cancellation and handoff.
 - [Profile sync exercise](profile-sync.md#offline-exercise) checks ownership, local edits, shared skills and worker replacement.
