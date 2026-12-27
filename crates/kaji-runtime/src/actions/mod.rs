@@ -1,6 +1,9 @@
 /// The scripted profile has no filesystem authority.
 pub(crate) trait Workspace: Send + Sync {
     fn target(&self) -> &str;
+    fn inspector(&self) -> Option<&std::sync::Mutex<Inspector>> {
+        None
+    }
 }
 
 pub(crate) struct Memory;
@@ -88,7 +91,7 @@ pub struct Span {
     pub end: usize,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
     pub partial: Vec<Partial>,
@@ -108,3 +111,18 @@ pub enum Partial {
 
 #[cfg(test)]
 mod workspace_tests;
+
+pub(crate) fn valid(name: &str, raw: &str) -> bool {
+    Action::parse(name, raw).is_ok()
+}
+
+pub(crate) use dispatch::Ledger;
+pub(crate) struct Repository(pub std::sync::Mutex<Inspector>);
+impl Workspace for Repository {
+    fn target(&self) -> &str {
+        "repository"
+    }
+    fn inspector(&self) -> Option<&std::sync::Mutex<Inspector>> {
+        Some(&self.0)
+    }
+}

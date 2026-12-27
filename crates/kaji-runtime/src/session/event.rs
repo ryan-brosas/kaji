@@ -47,6 +47,17 @@ pub enum Change {
     Steered(CommandId),
     Resumed(CommandId),
     Reserved(u64),
+    Prepared {
+        bytes: usize,
+        digest: String,
+    },
+    CallsAccepted {
+        count: usize,
+    },
+    Usage {
+        input: u64,
+        output: u64,
+    },
     StopRequested,
     ToolSettled {
         evidence: EvidenceId,

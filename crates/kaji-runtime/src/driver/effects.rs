@@ -1,0 +1,257 @@
+use super::*;
+use crate::{
+    actions::{Inspector, Ledger, Page, Repository},
+    context::project,
+    model::{recorded::Recorded, stream::Terminal},
+    session::{Response, TurnId},
+};
+use std::path::PathBuf;
+
+pub(super) enum Completion {
+    Prepared(Vec<u8>, Ledger),
+    Tool(Page, Ledger),
+    Failure(String, Ledger),
+    Model(Result<Terminal, String>),
+}
+
+impl Session {
+    /// Run a trusted recorded non-thinking profile. An optional private state
+    /// directory outside the repository enables fenced recovery.
+    pub async fn recorded(
+        root: PathBuf,
+        allowed: Vec<String>,
+        responses: Vec<Response>,
+        state: Option<PathBuf>,
+    ) -> Result<Self, Error> {
+        let (inspector, binding) = tokio::task::spawn_blocking({
+            let state = state.clone();
+            let script = serde_json::to_vec(&responses).map_err(|_| Error::Denied)?;
+            move || {
+                let inspector =
+                    Inspector::open(&root, allowed.clone()).map_err(|_| Error::Denied)?;
+                let root = root.canonicalize().map_err(|_| Error::Denied)?;
+                if let Some(dir) = state {
+                    let parent = dir
+                        .parent()
+                        .ok_or(Error::Denied)?
+                        .canonicalize()
+                        .map_err(|_| Error::Denied)?;
+                    if parent.starts_with(&root) {
+                        return Err(Error::Denied);
+                    }
+                }
+                let mut digest = blake3::Hasher::new_derive_key("kaji recorded profile v1");
+                digest.update(root.as_os_str().as_encoded_bytes());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let meta = root.metadata().map_err(|_| Error::Denied)?;
+                    digest.update(&meta.dev().to_le_bytes());
+                    digest.update(&meta.ino().to_le_bytes());
+                }
+                digest.update(&serde_json::to_vec(&allowed).map_err(|_| Error::Denied)?);
+                digest.update(&script);
+                Ok::<_, Error>((inspector, digest.finalize().to_hex().to_string()))
+            }
+        })
+        .await
+        .map_err(|_| Error::Closed)??;
+        let model = Arc::new(Recorded(responses));
+        if let Some(dir) = state {
+            let (writer, mut journal) = Writer::open(dir, binding).await?;
+            if journal.needs_hold() {
+                writer.append(&mut journal, Mutation::Recover).await?;
+            }
+            let mut inspector = inspector;
+            inspector
+                .restore(journal.turn.ledger.clone())
+                .map_err(|_| Error::Denied)?;
+            let profile = Profile::new(Arc::new(Repository(Mutex::new(inspector))), model);
+            return Self::launch(profile, journal.clone(), Some((writer, journal))).await;
+        }
+        Self::start(Profile::new(
+            Arc::new(Repository(Mutex::new(inspector))),
+            model,
+        ))
+        .await
+    }
+}
+
+fn prepare(inspector: &mut Inspector, turn: &crate::journal::Turn, prompt: &str) -> Completion {
+    if let Some(call) = turn.pending() {
+        #[cfg(all(test, target_os = "linux"))]
+        super::restart_tests::trace(&call.wire_id);
+        return match inspector.execute(&call.name, &call.arguments) {
+            Ok(page) => Completion::Tool(page, inspector.ledger()),
+            Err(e) => Completion::Failure(format!("workspace_{e:?}"), inspector.ledger()),
+        };
+    }
+    if turn.attempts >= 8 {
+        return Completion::Failure("attempt_limit".into(), inspector.ledger());
+    }
+    for page in turn.pages() {
+        if inspector.revalidate(page).is_err() {
+            return Completion::Failure("evidence_revoked".into(), inspector.ledger());
+        }
+    }
+    let input = turn
+        .exchanges()
+        .map_err(|_| "invalid_exchange")
+        .and_then(|groups| project(prompt, &groups, 6912, |_| true));
+    match input {
+        Ok(bytes) => Completion::Prepared(bytes, inspector.ledger()),
+        Err(code) => Completion::Failure(code.into(), inspector.ledger()),
+    }
+}
+
+impl Owner {
+    fn send(
+        &self,
+        tasks: &mut JoinSet<Completion>,
+        turn: TurnId,
+        attempt: u64,
+        prompt: String,
+        input: Vec<u8>,
+    ) {
+        let model = self.services.model.clone();
+        let request = Request {
+            turn,
+            attempt,
+            prompt,
+            input,
+            exchange: self.journal.borrow().turn.batches.len(),
+            target: self.services.workspace.target().to_owned(),
+            previews: self.previews.clone(),
+        };
+        tasks.spawn(async move {
+            #[cfg(all(test, target_os = "linux"))]
+            super::restart_tests::trace(&format!("send-{}", request.attempt));
+            #[cfg(all(test, target_os = "linux"))]
+            super::streaming_tests::sent(&request.input);
+            Completion::Model(model.run(request).await)
+        });
+    }
+
+    async fn complete(
+        &mut self,
+        turn: TurnId,
+        result: Option<Completion>,
+        tools: bool,
+    ) -> Result<Option<(String, Vec<u8>)>, Error> {
+        let mutation = match result {
+            Some(Completion::Model(Ok(terminal))) if tools => Mutation::Terminal(turn, terminal),
+            Some(Completion::Model(Ok(terminal))) => Mutation::Settle(turn, Ok(terminal.text)),
+            Some(Completion::Model(Err(code))) if code != "interrupted" => {
+                Mutation::Settle(turn, Err(code))
+            }
+            Some(Completion::Tool(page, ledger)) => Mutation::Tool(turn, page, ledger),
+            Some(Completion::Failure(code, ledger)) => Mutation::Failed(turn, code, ledger),
+            Some(Completion::Prepared(input, ledger)) if !self.journal.borrow().is_stopping() => {
+                if self.journal.borrow().steering_pending() {
+                    Mutation::Steer(turn, ledger)
+                } else {
+                    let (_, prompt) = self.journal.borrow().running().ok_or(Error::Conflict)?;
+                    let attempt = self.journal.borrow().attempt + 1;
+                    let digest = blake3::hash(&input).to_hex().to_string();
+                    self.commit(Mutation::Prepared(
+                        turn,
+                        attempt,
+                        input.len(),
+                        digest,
+                        ledger,
+                    ))
+                    .await?;
+                    return Ok(Some((prompt, input)));
+                }
+            }
+            _ => Mutation::Recover,
+        };
+        self.commit(mutation).await?;
+        Ok(None)
+    }
+
+    pub(super) async fn dispatch(&mut self, tasks: &mut JoinSet<Completion>) -> Result<(), Error> {
+        let mut active = None;
+        let mut previous = match self.journal.borrow().snapshot().status {
+            crate::session::Status::Finished(id) | crate::session::Status::Held(id) => Some(id),
+            _ => None,
+        };
+        let mut attempt = self.journal.borrow().attempt;
+        let mut cancel = self.cancel.child_token();
+        let tools = self.services.workspace.inspector().is_some();
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => break,
+                Some(result) = tasks.join_next(), if active.is_some() => {
+                    let turn = active.take().ok_or(Error::Conflict)?;
+                    if let Some((prompt,input)) = self.complete(turn, result.ok(), tools).await? {
+                        if self.cancel.is_cancelled() { break }
+                        attempt += 1;
+                        self.send(tasks, turn, attempt, prompt, input);
+                        active = Some(turn);
+                    }
+                }
+                Some(stop) = self.stops.recv() => self.admit(stop).await?,
+                Some(request) = self.admissions.recv() => self.admit(request).await?,
+            }
+            if self.journal.borrow().is_stopping() {
+                cancel.cancel();
+                if active.is_some() {
+                    tasks.abort_all();
+                } else {
+                    self.commit(Mutation::Recover).await?;
+                }
+                continue;
+            }
+            if active.is_some() {
+                continue;
+            }
+            let running = self.journal.borrow().running();
+            let Some((turn, prompt)) = running else {
+                continue;
+            };
+            if self.services.check_active().is_err() {
+                break;
+            }
+            cancel = self.cancel.child_token();
+            active = Some(turn);
+            if tools {
+                let reset = previous.is_some_and(|prior| prior != turn);
+                previous = Some(turn);
+                let workspace = self.services.workspace.clone();
+                let state = self.journal.borrow().turn.clone();
+                let token = cancel.clone();
+                tasks.spawn_blocking(move || {
+                    with_inspector(workspace, |i| {
+                        if reset {
+                            i.reset()
+                        }
+                        i.set_cancel(token);
+                        prepare(i, &state, &prompt)
+                    })
+                });
+            } else {
+                attempt += 1;
+                if self.disk.is_some() {
+                    self.commit(Mutation::Reserve(turn, attempt)).await?;
+                    if self.cancel.is_cancelled() {
+                        break;
+                    }
+                }
+                self.send(tasks, turn, attempt, prompt, Vec::new());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn with_inspector(
+    workspace: Arc<dyn crate::actions::Workspace>,
+    work: impl FnOnce(&mut Inspector) -> Completion,
+) -> Completion {
+    match workspace.inspector().and_then(|i| i.lock().ok()) {
+        Some(mut inspector) => work(&mut inspector),
+        None => Completion::Failure("workspace_unavailable".into(), Ledger::default()),
+    }
+}

@@ -24,6 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod effects;
 #[cfg(test)]
 mod hosting_tests;
 
@@ -318,56 +319,8 @@ impl Owner {
         }
         Ok(())
     }
-
-    async fn dispatch(&mut self, tasks: &mut JoinSet<Result<String, String>>) -> Result<(), Error> {
-        let mut active = None;
-        let mut attempt = self.journal.borrow().attempt;
-        loop {
-            tokio::select! {
-                biased;
-                _ = self.cancel.cancelled() => break,
-                Some(result) = tasks.join_next(), if active.is_some() => {
-                    if let Some(turn) = active.take() {
-                        let mutation = match result {
-                            Ok(outcome) => Mutation::Settle(turn, outcome),
-                            Err(_) => Mutation::Recover,
-                        };
-                        self.commit(mutation).await?;
-                    }
-                }
-                Some(stop) = self.stops.recv() => self.admit(stop).await?,
-                Some(request) = self.admissions.recv() => self.admit(request).await?,
-            }
-            let running = if active.is_none() {
-                self.journal.borrow().running()
-            } else {
-                None
-            };
-            if self.journal.borrow().is_stopping() {
-                tasks.abort_all();
-            } else if let Some((turn, prompt)) = running {
-                if self.services.check_active().is_err() {
-                    break;
-                }
-                attempt += 1;
-                if self.disk.is_some() {
-                    self.commit(Mutation::Reserve(turn, attempt)).await?;
-                    if self.cancel.is_cancelled() {
-                        break;
-                    }
-                }
-                let model = self.services.model.clone();
-                let request = Request {
-                    turn,
-                    prompt,
-                    attempt,
-                    target: self.services.workspace.target().to_owned(),
-                    previews: self.previews.clone(),
-                };
-                active = Some(turn);
-                tasks.spawn(async move { model.run(request).await });
-            }
-        }
-        Ok(())
-    }
 }
+#[cfg(all(test, target_os = "linux"))]
+mod restart_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod streaming_tests;

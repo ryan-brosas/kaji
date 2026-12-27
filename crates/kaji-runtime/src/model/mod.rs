@@ -6,11 +6,14 @@ pub(crate) struct Request {
     pub turn: TurnId,
     pub attempt: u64,
     pub prompt: String,
+    pub input: Vec<u8>,
+    pub exchange: usize,
     pub target: String,
     pub previews: broadcast::Sender<Preview>,
 }
 
-pub(crate) type Running<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
+pub(crate) type Running<'a> =
+    Pin<Box<dyn Future<Output = Result<stream::Terminal, String>> + Send + 'a>>;
 pub(crate) trait Model: Send + Sync {
     fn run(&self, request: Request) -> Running<'_>;
 }
@@ -30,7 +33,13 @@ impl Model for Scripted {
                 attempt: request.attempt,
                 text: self.0.clone(),
             });
-            Ok(self.0.clone())
+            Ok(stream::Terminal {
+                text: self.0.clone(),
+                calls: Vec::new(),
+                usage: None,
+            })
         })
     }
 }
+pub(crate) mod recorded;
+pub(crate) mod stream;

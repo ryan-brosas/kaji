@@ -57,3 +57,4 @@ pub trait SessionHandle: Clone + Send + Sync + 'static {
     fn previews(&self) -> Self::Previews;
 }
 pub use crate::driver::Session;
+pub use crate::model::recorded::Response;

@@ -52,31 +52,31 @@ Use the [command, owner and journal specification](session-admission.md) for A1�
 ## A3 — Recover one disk-backed turn
 
 - [x] **Depends on** A2's journal contract. Use the same scripted services.
-- [ ] **Files** — `rt/src/journal/{mod,sqlite,recovery}.rs`, `rt/src/journal/migrations/`, `rt/src/journal/restart_tests.rs`, runtime manifest and lockfile. Add bundled `rusqlite` under `local` and share the optional `serde_json` entry with A5.
+- [x] **Files** — `rt/src/journal/{mod,sqlite,recovery}.rs`, `rt/src/journal/migrations/`, `rt/src/journal/restart_tests.rs`, runtime manifest and lockfile. Add bundled `rusqlite` under `local` and share the optional `serde_json` entry with A5.
 - [x] **Change** — replace the memory writer with a bounded mailbox to a SQLite thread. Transactionally persist command identity, owner epoch, branch head, ordered facts, receipts and checkpoints. Check schema version before writes. Back up before migration and reject a newer schema safely.
 - [x] **Unit** — run identical append, replay and conflict cases against both stores. Inject stale epochs, lost acknowledgements, corruption, disk-full errors, stale cursors and interrupted migrations. Verify snapshot plus tail equals full replay.
-- [ ] **Live** — kill a child process before and after each commit in the [restart matrix](local-recovery.md). Reopen from another process. Completed operations stay settled, an uncertain send stays blocked and a second writer cannot acquire ownership.
-- [ ] **Performance** — compare dispatch counters with the main [recovery fixture](examples/harness/src/recovery.rs) for every crash point. Fail if any settled operation repeats or the owner automatically replaces any uncertain send. Record p95 time to recover a 1,000-event journal on the test disk. Fail above 500 ms.
+- [x] **Live** — kill a child process before and after each commit in the [restart matrix](local-recovery.md). Reopen from another process. Completed operations stay settled, an uncertain send stays blocked and a second writer cannot acquire ownership.
+- [x] **Performance** — compare dispatch counters with the main [recovery fixture](examples/harness/src/recovery.rs) for every crash point. Fail if any settled operation repeats or the owner automatically replaces any uncertain send. Record p95 time to recover a 1,000-event journal on the test disk. Fail above 500 ms.
 
 ## A4 — Read real repository evidence
 
 Use the [evidence and provider specification](read-path.md) for A4, A5 and A7. It defines shared acceptance limits and the rollback boundary for each unit.
 
-- [ ] **Depends on** A2's workspace port. Use its memory writer.
-- [ ] **Files** — `rt/src/actions/{mod,dispatch,workspace}.rs`, `rt/src/actions/workspace_tests.rs`, runtime manifest and lockfile. Add `rustix`, `globset` and `blake3` under `local`.
-- [ ] **Change** — publish a closed find, literal grep and read catalog. Bind scoped file handles, source revisions, byte limits, evidence spans, completeness and continuation. Keep journal files outside the checkout.
+- [x] **Depends on** A2's workspace port. Use its memory writer.
+- [x] **Files** — `rt/src/actions/{mod,dispatch,workspace}.rs`, `rt/src/actions/workspace_tests.rs`, runtime manifest and lockfile. Add `rustix`, `globset` and `blake3` under `local`.
+- [x] **Change** — publish a closed find, literal grep and read catalog. Bind scoped file handles, source revisions, byte limits, evidence spans, completeness and continuation. Keep journal files outside the checkout.
 - [x] **Unit** — force a symlink swap, alias, denied subtree, changed hit, oversized line, missing confinement primitive and cancelled walk. Reject malformed or unauthorized requests before exposing bytes.
-- [ ] **Live** — run the question on a temporary Git tree with shuffled paths. Locate both the rejection and its test. Change the file after grep and require a stale-hit result. Swap in a protocol fake with different contents and prove it opens zero controller files.
+- [x] **Live** — run the question on a temporary Git tree with shuffled paths. Locate both the rejection and its test. Change the file after grep and require a stale-hit result. Swap in a protocol fake with different contents and prove it opens zero controller files.
 - [x] **Performance** — run the [main grep/read trace](examples/harness/src/inspect.rs) against the same known file first. Fail above two logical operations on that trace, any read beyond the configured scan budget or any sentinel byte in returned evidence. Account for physical I/O separately.
 
 ## A5 — Stream a complete scripted conversation
 
-- [ ] **Depends on** A2. Use fake workspace data and the memory journal so this work can proceed before A3 or A4.
-- [ ] **Files** — `rt/src/{context,model,driver}/`, `rt/src/driver/streaming_tests.rs`, runtime manifest and lockfile if needed. Share the same optional `serde_json` entry as A3. Whichever lands first introduces it.
-- [ ] **Change** — freeze one bounded request, reserve an attempt, assemble normalized frames, validate the entire terminal, dispatch accepted calls and project results into the next request. Add steering at safe boundaries, queued follow-ups and a separate stop signal.
-- [ ] **Unit** — port [assembler cases](examples/providers/src/lib.rs). Split every byte boundary, corrupt one sibling call, interrupt after argument completion, overflow the prompt, revoke evidence and duplicate a terminal. Require no premature call, missing tool result or retry of an uncertain send.
-- [ ] **Live** — feed the [dependent-read question](complete-loop.md#a-question-that-exposes-the-difference) as recorded frames through the owner. Observe previews before finish and a committed citation after the second tool result. Repeat with steering before reservation, then stop while output is backpressured.
-- [ ] **Performance** — measure the main direct trace first. Fail above three scripted sends or two logical reads for the fixed uninterrupted trace. Measure rendered request bytes including schemas separately. Fail above the configured input allowance or if the unrelated sentinel reaches any request.
+- [x] **Depends on** A2. Use fake workspace data and the memory journal so this work can proceed before A3 or A4.
+- [x] **Files** — `rt/src/{context,model,driver}/`, `rt/src/driver/streaming_tests.rs`, runtime manifest and lockfile if needed. Share the same optional `serde_json` entry as A3. Whichever lands first introduces it.
+- [x] **Change** — freeze one bounded request, reserve an attempt, assemble normalized frames, validate the entire terminal, dispatch accepted calls and project results into the next request. Add steering at safe boundaries, queued follow-ups and a separate stop signal.
+- [x] **Unit** — port [assembler cases](examples/providers/src/lib.rs). Split every byte boundary, corrupt one sibling call, interrupt after argument completion, overflow the prompt, revoke evidence and duplicate a terminal. Require no premature call, missing tool result or retry of an uncertain send.
+- [x] **Live** — feed the [dependent-read question](complete-loop.md#a-question-that-exposes-the-difference) as recorded frames through the owner. Observe previews before finish and a committed citation after the second tool result. Repeat with steering before reservation, then stop while output is backpressured.
+- [x] **Performance** — measure the main direct trace first. Fail above three scripted sends or two logical reads for the fixed uninterrupted trace. Measure rendered request bytes including schemas separately. Fail above the configured input allowance or if the unrelated sentinel reaches any request.
 
 ## A6 — Execute a checked Rust block through the same dispatcher
 

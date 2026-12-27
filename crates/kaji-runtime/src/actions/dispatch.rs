@@ -2,8 +2,9 @@ use super::{
     Action, Fault, Page, Partial, Read, Span,
     workspace::{Local, Source},
 };
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     hash::{BuildHasher, RandomState},
     path::Path,
     time::{Duration, Instant},
@@ -35,16 +36,44 @@ impl Files for Local {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 enum Reference {
     File(Span),
     Offset(Span),
     Search {
         key: String,
         path: String,
-        digest: blake3::Hash,
+        digest: [u8; 32],
         offset: usize,
     },
+}
+
+/// Trusted checkpoint from this turn's journal. It grants no filesystem
+/// access. Every resumed reference still passes through the current Files.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ledger {
+    refs: BTreeMap<String, Reference>,
+    pages: Vec<[u8; 32]>,
+    calls: usize,
+    remaining: usize,
+}
+
+impl Default for Ledger {
+    fn default() -> Self {
+        Self {
+            refs: BTreeMap::new(),
+            pages: Vec::new(),
+            calls: 0,
+            remaining: BYTES,
+        }
+    }
+}
+
+fn page_digest(page: &Page) -> Result<[u8; 32], Fault> {
+    let data = serde_json::to_vec(page).map_err(|_| Fault::Denied)?;
+    Ok(*blake3::hash(&data).as_bytes())
 }
 
 /// A synchronous, single-turn catalog. Run filesystem operations on a blocking worker.
@@ -52,9 +81,7 @@ pub struct Inspector {
     files: Box<dyn Files>,
     cancel: CancellationToken,
     scope: RandomState,
-    refs: HashMap<String, Reference>,
-    calls: usize,
-    remaining: usize,
+    ledger: Ledger,
 }
 impl Inspector {
     pub fn open(root: &Path, allowed: Vec<String>) -> Result<Self, Fault> {
@@ -65,26 +92,123 @@ impl Inspector {
             files,
             cancel: CancellationToken::new(),
             scope: RandomState::new(),
-            refs: HashMap::new(),
-            calls: 0,
-            remaining: BYTES,
+            ledger: Ledger::default(),
         }
     }
+    pub(crate) fn set_cancel(&mut self, token: CancellationToken) {
+        self.cancel = token;
+    }
+
+    /// The owner calls this only when starting a distinct turn.
+    pub(crate) fn reset(&mut self) {
+        self.ledger = Ledger::default();
+        self.scope = RandomState::new();
+    }
+
+    pub(crate) fn ledger(&self) -> Ledger {
+        self.ledger.clone()
+    }
+
+    pub(crate) fn restore(&mut self, ledger: Ledger) -> Result<(), Fault> {
+        // At most 32 file hits and one continuation per attempted operation.
+        if ledger.calls > 32
+            || ledger.pages.len() > ledger.calls
+            || ledger.refs.len() > ledger.calls * 33
+            || ledger.remaining > BYTES
+        {
+            return Err(Fault::Limit);
+        }
+        if self.ledger != Ledger::default() {
+            return Err(Fault::Stale);
+        }
+        for (handle, reference) in &ledger.refs {
+            let valid = match reference {
+                Reference::File(span) | Reference::Offset(span) => {
+                    span.handle == *handle
+                        && !span.path.is_empty()
+                        && span.path.len() < 4096
+                        && !span.revision.is_empty()
+                        && span.revision.len() <= 256
+                        && span.line > 0
+                        && span.start <= span.end
+                        && span.end <= 1024 * 1024
+                }
+                Reference::Search {
+                    key, path, offset, ..
+                } => {
+                    !key.is_empty()
+                        && key.len() <= 1024
+                        && !path.is_empty()
+                        && path.len() < 4096
+                        && *offset <= 1024 * 1024
+                }
+            };
+            if !valid
+                || handle.len() != 17
+                || !handle.starts_with('r')
+                || !handle[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(Fault::Denied);
+            }
+        }
+        self.ledger = ledger;
+        Ok(())
+    }
+
+    pub(crate) fn revalidate(&mut self, page: &Page) -> Result<(), Fault> {
+        if self.cancel.is_cancelled() {
+            return Err(Fault::Cancelled);
+        }
+        if page.items.len() > 32
+            || page.text.as_ref().is_some_and(|s| s.len() > 8192)
+            || !self.ledger.pages.contains(&page_digest(page)?)
+        {
+            return Err(Fault::Denied);
+        }
+        // Never infer authorization from provider-supplied text or a digest.
+        // Resolve each source once, even for many hits in the same file.
+        let mut sources = HashMap::new();
+        for span in &page.items {
+            if !matches!(self.ledger.refs.get(&span.handle), Some(Reference::File(issued)) if issued == span)
+            {
+                return Err(Fault::Denied);
+            }
+            let source = match sources.entry(&span.path) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(self.source(&span.path, Some(&span.revision))?)
+                }
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            };
+            let observed = source.text.get(span.start..span.end).ok_or(Fault::Stale)?;
+            if source.revision != span.revision
+                || page.text.as_deref().is_some_and(|text| text != observed)
+            {
+                return Err(Fault::Stale);
+            }
+        }
+        if self.cancel.is_cancelled() {
+            return Err(Fault::Cancelled);
+        }
+        Ok(())
+    }
+
     pub fn calls(&self) -> usize {
-        self.calls
+        self.ledger.calls
     }
     pub fn bytes_read(&self) -> usize {
-        BYTES - self.remaining
+        BYTES - self.ledger.remaining
     }
     pub fn cancellation(&self) -> impl Fn() + Send + Sync + use<> {
         let cancel = self.cancel.clone();
         move || cancel.cancel()
     }
     fn token(&self) -> String {
-        format!("r{:016x}", self.scope.hash_one(self.refs.len()))
+        format!("r{:016x}", self.scope.hash_one(self.ledger.refs.len()))
     }
     fn source(&mut self, path: &str, expected: Option<&str>) -> Result<Source, Fault> {
-        let source = self.files.source(path, &mut self.remaining, &self.cancel)?;
+        let source = self
+            .files
+            .source(path, &mut self.ledger.remaining, &self.cancel)?;
         if expected.is_some_and(|r| r != source.revision) {
             return Err(Fault::Stale);
         }
@@ -92,10 +216,10 @@ impl Inspector {
     }
 
     pub fn execute(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
-        if self.calls >= 32 {
+        if self.ledger.calls >= 32 {
             return Err(Fault::Limit);
         }
-        self.calls += 1;
+        self.ledger.calls += 1;
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
@@ -119,7 +243,7 @@ impl Inspector {
             }
             Action::Grep(a) => {
                 let file = match a.file {
-                    Some(handle) => match self.refs.get(&handle) {
+                    Some(handle) => match self.ledger.refs.get(&handle) {
                         Some(Reference::File(span)) => Some(span.clone()),
                         _ => return Err(Fault::Denied),
                     },
@@ -135,6 +259,7 @@ impl Inspector {
         if start.elapsed() > Duration::from_secs(10) {
             return Err(Fault::Limit);
         }
+        self.ledger.pages.push(page_digest(&result)?);
         Ok(result)
     }
 
@@ -148,7 +273,7 @@ impl Inspector {
         start: Instant,
     ) -> Result<Page, Fault> {
         let resume = match after {
-            Some(handle) => match self.refs.get(&handle) {
+            Some(handle) => match self.ledger.refs.get(&handle) {
                 Some(Reference::Search {
                     key: original,
                     path,
@@ -211,7 +336,7 @@ impl Inspector {
             prefix.update(source.revision.as_bytes());
             if seeking {
                 let Some((_, digest, _)) = at else { continue };
-                if prefix.finalize() != *digest {
+                if prefix.finalize().as_bytes() != digest {
                     return Err(Fault::Stale);
                 }
                 seeking = false;
@@ -228,12 +353,12 @@ impl Inspector {
                 }
                 if page.items.len() == 32 {
                     let token = self.token();
-                    self.refs.insert(
+                    self.ledger.refs.insert(
                         token.clone(),
                         Reference::Search {
                             key: key.into(),
                             path,
-                            digest: prefix.finalize(),
+                            digest: *prefix.finalize().as_bytes(),
                             offset,
                         },
                     );
@@ -255,7 +380,8 @@ impl Inspector {
                     start: offset,
                     end: offset + hit.len(),
                 };
-                self.refs
+                self.ledger
+                    .refs
                     .insert(span.handle.clone(), Reference::File(span.clone()));
                 page.items.push(span)
             }
@@ -267,7 +393,7 @@ impl Inspector {
     }
 
     fn read(&mut self, request: Read) -> Result<Page, Fault> {
-        let (mut span, continued) = match self.refs.get(&request.handle) {
+        let (mut span, continued) = match self.ledger.refs.get(&request.handle) {
             Some(Reference::File(s)) => (s.clone(), false),
             Some(Reference::Offset(s)) if request.line.is_none() => (s.clone(), true),
             _ => return Err(Fault::Denied),
@@ -297,7 +423,8 @@ impl Inspector {
             span.end -= 1;
         }
         span.handle = self.token();
-        self.refs
+        self.ledger
+            .refs
             .insert(span.handle.clone(), Reference::File(span.clone()));
         let body = &text[span.start..span.end];
         let mut next = None;
@@ -307,7 +434,8 @@ impl Inspector {
             tail.line += body.bytes().filter(|b| *b == b'\n').count();
             tail.handle = self.token();
             next = Some(tail.handle.clone());
-            self.refs
+            self.ledger
+                .refs
                 .insert(tail.handle.clone(), Reference::Offset(tail));
         }
         Ok(Page {
@@ -323,3 +451,6 @@ impl Inspector {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

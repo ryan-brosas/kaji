@@ -21,3 +21,6 @@ mod journal;
 mod model;
 #[cfg(feature = "local")]
 mod scope;
+
+#[cfg(feature = "local")]
+mod context;

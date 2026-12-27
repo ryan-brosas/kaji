@@ -1,0 +1,173 @@
+//! Replay one scripted response per complete exchange through the normal assembler.
+use super::{
+    Model, Request, Running,
+    stream::{Assembler, Frame},
+};
+use crate::{actions, session::Preview};
+use serde_json::Value;
+use std::borrow::Cow;
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Response {
+    pub text: String,
+    /// Provider call ID, action name and raw JSON arguments in wire order.
+    pub calls: Vec<(String, String, String)>,
+    pub usage: Option<(u64, u64)>,
+    pub interrupted: bool,
+}
+
+pub(crate) struct Recorded(pub Vec<Response>);
+
+// Only use handles visible in the most recent projected exchange. A recording
+// has no access to the workspace or to results omitted from the request.
+fn arguments<'a>(name: &str, raw: &'a str, input: &[u8]) -> Result<Cow<'a, str>, &'static str> {
+    // Validate before parsing into Value, which would collapse duplicate fields.
+    if name != "read" || !actions::valid(name, raw) {
+        return Ok(Cow::Borrowed(raw));
+    }
+    let mut args: Value = serde_json::from_str(raw).map_err(|_| "invalid_call")?;
+    let handle = args["handle"].as_str().ok_or("invalid_call")?;
+    let index = if handle == "$last" {
+        None
+    } else if let Some(index) = handle.strip_prefix("$hit:") {
+        Some(index.parse::<usize>().map_err(|_| "invalid_hit")?)
+    } else {
+        return Ok(Cow::Borrowed(raw));
+    };
+    let request: Value = serde_json::from_slice(input).map_err(|_| "invalid_projection")?;
+    let messages = request["messages"].as_array().ok_or("invalid_projection")?;
+    let first = messages
+        .iter()
+        .rposition(|m| m["role"] != "tool")
+        .map_or(0, |n| n + 1);
+    let latest = &messages[first..];
+    let message = match index {
+        Some(i) => latest.get(i),
+        None => latest.last(),
+    }
+    .ok_or("missing_hit")?;
+    let page: Value =
+        serde_json::from_str(message["content"].as_str().ok_or("invalid_projection")?)
+            .map_err(|_| "invalid_projection")?;
+    let hit = page["items"][0]["handle"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("missing_hit")?;
+    args["handle"] = Value::String(hit.into());
+    Ok(Cow::Owned(args.to_string()))
+}
+
+impl Model for Recorded {
+    fn run(&self, request: Request) -> Running<'_> {
+        Box::pin(async move {
+            let response = self.0.get(request.exchange).ok_or("recording_exhausted")?;
+            let attempt = request.attempt;
+            let mut stream = Assembler::new(attempt);
+            for bytes in response
+                .text
+                .as_bytes()
+                .chunks(response.text.len().div_ceil(2).max(1))
+            {
+                if let Some(text) = stream.push(attempt, Frame::Text(bytes))? {
+                    let _ = request.previews.send(Preview {
+                        turn: request.turn,
+                        attempt,
+                        text: text.into(),
+                    });
+                }
+            }
+            for (index, (id, name, raw)) in response.calls.iter().enumerate() {
+                let index = u32::try_from(index).map_err(|_| "invalid_call_identity")?;
+                stream.push(attempt, Frame::Start(index, id, name))?;
+                let args = arguments(name, raw, &request.input)?;
+                for bytes in args.as_bytes().chunks(args.len().div_ceil(2).max(1)) {
+                    stream.push(attempt, Frame::Delta(index, bytes))?;
+                }
+                stream.push(attempt, Frame::End(index))?;
+            }
+            if let Some((input, output)) = response.usage {
+                stream.push(attempt, Frame::Usage(input, output))?;
+            }
+            tokio::task::yield_now().await;
+            stream.push(
+                attempt,
+                if response.interrupted {
+                    Frame::Interrupted
+                } else {
+                    Frame::Finish
+                },
+            )?;
+            stream.eof(actions::valid).map_err(String::from)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn preview_precedes_terminal_and_interrupted_calls_never_escape() {
+        for interrupted in [false, true] {
+            let recording = Recorded(vec![Response {
+                text: "a界b".into(),
+                calls: vec![("c1".into(), "grep".into(), r#"{"query":"abc"}"#.into())],
+                usage: Some((12, 5)),
+                interrupted,
+            }]);
+            let (previews, mut reader) = tokio::sync::broadcast::channel(4);
+            let mut task = recording.run(Request {
+                turn: crate::session::TurnId(1),
+                attempt: 7,
+                prompt: "inspect".into(),
+                target: "memory".into(),
+                input: vec![],
+                exchange: 0,
+                previews,
+            });
+            tokio::select! {
+                biased;
+                _ = &mut task => panic!("terminal preceded the preview"),
+                first = reader.recv() => assert_eq!(first.unwrap().text, "a"),
+            }
+            let tail = reader.recv().await.unwrap();
+            assert_eq!(tail.attempt, 7);
+            assert_eq!(tail.text, "界b");
+            if interrupted {
+                assert_eq!(task.await.unwrap_err(), "interrupted");
+            } else {
+                let terminal = task.await.unwrap();
+                assert_eq!(terminal.text, "a界b");
+                assert_eq!(terminal.calls[0].arguments, r#"{"query":"abc"}"#);
+                assert_eq!(terminal.usage, Some((12, 5)));
+            }
+        }
+    }
+
+    #[test]
+    fn placeholders_resolve_only_projected_hits_in_the_latest_exchange() {
+        let tool = |handle: &str| json!({"role":"tool","content":json!({"items":[{"handle":handle}]}).to_string()});
+        let request =
+            json!({"messages":[tool("old"),{"role":"assistant"},tool("first"),tool("second")]})
+                .to_string();
+        let resolve = |handle: &str| {
+            let raw = json!({"handle":handle,"count":2}).to_string();
+            arguments("read", &raw, request.as_bytes())
+                .map(|s| serde_json::from_str::<Value>(&s).unwrap())
+        };
+        assert_eq!(
+            resolve("$hit:0").unwrap(),
+            json!({"handle":"first","count":2})
+        );
+        assert_eq!(resolve("$last").unwrap()["handle"], "second");
+        assert_eq!(resolve("$hit:2"), Err("missing_hit"));
+    }
+
+    #[test]
+    fn duplicate_handles_stay_malformed_for_assembly() {
+        let bad = r#"{"handle":"x","handle":"$last","count":1}"#;
+        assert_eq!(arguments("read", bad, b"").unwrap(), bad);
+        assert!(!actions::valid("read", bad));
+    }
+}

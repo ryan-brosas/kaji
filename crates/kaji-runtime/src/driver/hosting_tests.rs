@@ -363,3 +363,75 @@ async fn cancelling_reserved_work_never_authorizes_resend() {
         again.shutdown().await.unwrap();
     }
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn steering_replaces_unsent_request_then_stop_bypasses_full_previews() {
+    use crate::actions::{Inspector, Repository};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("allowed"), "text").unwrap();
+    let inspector = Inspector::open(root.path(), vec!["allowed".into()]).unwrap();
+    let repository = Arc::new(Repository(Mutex::new(inspector)));
+    let started = Arc::new(Notify::new());
+    let session = Session::start(Profile::new(
+        repository.clone(),
+        Arc::new(Waiting(started.clone())),
+    ))
+    .await
+    .unwrap();
+    let client = session.handle();
+    let _previews = client.previews();
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let barrier = tokio::task::spawn_blocking(move || {
+        let _guard = repository.0.lock().unwrap();
+        locked.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    ready.await.unwrap();
+    let turn = client
+        .submit(CommandId(1), ask())
+        .await
+        .unwrap()
+        .turn
+        .unwrap();
+    client
+        .submit(
+            CommandId(2),
+            Command::Steer {
+                turn,
+                text: "include tests".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(session.client.view.borrow().attempt, 0);
+    release.send(()).unwrap();
+    barrier.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    let prepared = crate::context::project("inspect\ninclude tests", &[], 6912, |_| true).unwrap();
+    let snapshot = client.snapshot().await.unwrap();
+    assert_eq!(session.client.view.borrow().attempt, 1);
+    assert!(snapshot.recent.iter().any(|event| event.change
+        == Change::Prepared {
+            bytes: prepared.len(),
+            digest: blake3::hash(&prepared).to_hex().to_string()
+        }));
+    let stop = client
+        .submit(CommandId(3), Command::Stop { turn })
+        .await
+        .unwrap();
+    let mut feed = client.subscribe(Some(stop.cursor));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), feed.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .change,
+        Change::ReconciliationRequired
+    );
+    session.shutdown().await.unwrap();
+}

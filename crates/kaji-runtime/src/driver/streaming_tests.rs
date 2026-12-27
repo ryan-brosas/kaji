@@ -1,0 +1,271 @@
+#![cfg(target_os = "linux")]
+use super::*;
+use crate::session::{Change, Response, Status};
+use std::{cell::RefCell, fs, time::Duration};
+
+const QUESTION: &str = "Does rejects_extra_arguments check stderr or only the exit code?";
+const MARKER: &str = "PRIVATE_UNRELATED_LINE";
+const CLI: &str = include_str!("../../../../tests/cli.rs");
+const QUERY: &str = r#"{"query":"fn rejects_extra_arguments"}"#;
+
+// Tokio's current-thread test runtime sends on the same thread as the test.
+// Only tests opting into capture retain request bytes.
+thread_local! {
+    static SENT: RefCell<Option<Vec<Vec<u8>>>> = const {RefCell::new(None)};
+}
+pub(super) fn sent(input: &[u8]) {
+    SENT.with_borrow_mut(|trace| {
+        if let Some(trace) = trace {
+            trace.push(input.to_vec())
+        }
+    });
+}
+
+fn response(text: &str, calls: &[(&str, &str, &str)]) -> Response {
+    Response {
+        text: text.into(),
+        calls: calls
+            .iter()
+            .map(|&(id, name, args)| (id.into(), name.into(), args.into()))
+            .collect(),
+        usage: Some((50, 10)),
+        interrupted: false,
+    }
+}
+
+async fn run(
+    files: &[(&str, &str)],
+    question: &str,
+    responses: Vec<Response>,
+) -> (Snapshot, crate::journal::Turn, Vec<Vec<u8>>) {
+    let root = tempfile::tempdir().unwrap();
+    let mut allowed = Vec::new();
+    for &(file, contents) in files {
+        let path = root.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+        allowed.push(file.into());
+    }
+    let session = Session::recorded(root.path().into(), allowed, responses, None)
+        .await
+        .unwrap();
+    let client = session.client.clone();
+    let mut previews = client.previews();
+    let mut events = client.subscribe(None);
+    SENT.set(Some(vec![]));
+    client
+        .submit(
+            CommandId(1),
+            Command::Ask {
+                text: question.into(),
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = events.next().await.unwrap().unwrap();
+            if matches!(
+                event.change,
+                Change::Answer { .. } | Change::Failed { .. } | Change::ReconciliationRequired
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("owner did not settle");
+    session.shutdown().await.unwrap();
+    let sent = SENT.take().unwrap();
+    let snapshot = client.snapshot().await.unwrap();
+    let turn = client.view.borrow().turn.clone();
+    assert_eq!(turn.attempts, sent.len());
+    let prepared: Vec<_> = snapshot
+        .recent
+        .iter()
+        .filter_map(|event| match &event.change {
+            Change::Prepared { bytes, digest } => Some((*bytes, digest.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prepared.len(), sent.len());
+    for ((size, digest), input) in prepared.into_iter().zip(&sent) {
+        assert_eq!(size, input.len());
+        assert!(size <= 6912);
+        assert_eq!(digest, blake3::hash(input).to_hex().as_str());
+        assert!(!str::from_utf8(input).unwrap().contains(MARKER));
+    }
+    assert!(!serde_json::to_string(&turn).unwrap().contains(MARKER));
+    let mut text = String::new();
+    while let Some(preview) = previews.next().await.unwrap() {
+        assert!(preview.attempt > 0 && preview.attempt <= sent.len() as u64);
+        text.push_str(&preview.text);
+    }
+    assert!(!text.contains(MARKER));
+    if let Change::Answer { text: answer, .. } = &snapshot.recent.last().unwrap().change {
+        assert_eq!(&text, answer);
+    }
+    (snapshot, turn, sent)
+}
+
+fn citations(snapshot: &Snapshot, reads: usize) {
+    let ids: Vec<_> = snapshot
+        .recent
+        .iter()
+        .filter_map(|event| match event.change {
+            Change::ToolSettled { evidence } => Some(evidence),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), reads * 2);
+    let Change::Answer { cites, .. } = &snapshot.recent.last().unwrap().change else {
+        panic!("{snapshot:?}")
+    };
+    assert_eq!(cites, &ids[reads..]);
+}
+
+#[tokio::test]
+async fn dependent_read_uses_three_bounded_requests_and_two_operations() {
+    let source = format!("{CLI}\n// {MARKER}\n");
+    let (snapshot, turn, sent) = run(
+        &[("tests/cli.rs", &source)],
+        QUESTION,
+        vec![
+            response("", &[("find-test", "grep", QUERY)]),
+            response("", &[("body", "read", r#"{"handle":"$last","count":3}"#)]),
+            response(
+                "The test checks exit code 2 only. It does not assert stderr.",
+                &[],
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(sent.len(), 3);
+    citations(&snapshot, 1);
+    let pages: Vec<_> = turn.pages().collect();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].items[0].line, pages[1].items[0].line);
+    assert_eq!(
+        pages[1].text.as_deref(),
+        Some(
+            "fn rejects_extra_arguments() {\n    assert_eq!(kaji(&[\"--help\", \"extra\"]).status.code(), Some(2));\n}\n"
+        )
+    );
+    for (i, input) in sent.iter().enumerate() {
+        let request: serde_json::Value = serde_json::from_slice(input).unwrap();
+        assert_eq!(request["tools"].as_array().unwrap().len(), 3);
+        let tools: Vec<_> = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .collect();
+        assert_eq!(tools.len(), i);
+        for (tool, page) in tools.iter().zip(&pages) {
+            assert_eq!(tool["content"], serde_json::to_string(page).unwrap());
+        }
+    }
+    println!(
+        "dependent read sends={} tools={} rendered bytes={:?}",
+        sent.len(),
+        pages.len(),
+        sent.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn shuffled_files_yield_two_ordered_citations() {
+    let branch = include_str!("../../../../tests/fixtures/inspect/repo/src/main.rs");
+    let test = include_str!("../../../../tests/fixtures/inspect/repo/tests/cli.rs");
+    let (snapshot, turn, sent) = run(
+        &[("z/branch.rs", branch), ("a/cover.rs", test)],
+        "Where does this CLI reject extra arguments, and which test covers it?",
+        vec![
+            response(
+                "",
+                &[
+                    (
+                        "branch",
+                        "grep",
+                        r#"{"query":"eprintln!(\"Invalid arguments."}"#,
+                    ),
+                    ("test", "grep", QUERY),
+                ],
+            ),
+            response(
+                "",
+                &[
+                    ("branch-body", "read", r#"{"handle":"$hit:0","count":2}"#),
+                    ("test-body", "read", r#"{"handle":"$hit:1","count":3}"#),
+                ],
+            ),
+            response(
+                "The wildcard arm exits with code 2, covered by rejects_extra_arguments.",
+                &[],
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(sent.len(), 3);
+    citations(&snapshot, 2);
+    let pages: Vec<_> = turn.pages().collect();
+    for (i, (path, needle)) in [
+        ("z/branch.rs", "ExitCode::from(2)"),
+        ("a/cover.rs", "Some(2)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(pages[i + 2].items[0].path, path);
+        assert_eq!(pages[i + 2].items[0].line, pages[i].items[0].line);
+        assert!(pages[i + 2].text.as_ref().unwrap().contains(needle));
+    }
+}
+
+#[tokio::test]
+async fn rejected_turns_never_dispatch_even_a_valid_sibling() {
+    let good = ("valid", "grep", QUERY);
+    let bad = ("invalid", "grep", r#"{"query":"one","query":"two"}"#);
+    let mut interrupted = response("looking", &[good]);
+    interrupted.interrupted = true;
+    for (question, reply, error, sends) in [
+        (
+            QUESTION.to_string(),
+            response("", &[good, bad]),
+            Some("invalid_call"),
+            1,
+        ),
+        (QUESTION.to_string(), interrupted, None, 1),
+        (
+            "x".repeat(7200),
+            response("", &[good]),
+            Some("context_limit"),
+            0,
+        ),
+    ] {
+        let (snapshot, turn, sent) = run(&[("tests/cli.rs", CLI)], &question, vec![reply]).await;
+        assert_eq!(sent.len(), sends);
+        assert!(turn.batches.is_empty());
+        assert_eq!(turn.ledger, crate::actions::Ledger::default());
+        assert!(!snapshot.recent.iter().any(|event| matches!(
+            event.change,
+            Change::CallsAccepted { .. } | Change::ToolSettled { .. } | Change::Answer { .. }
+        )));
+        match error {
+            Some(code) => {
+                assert!(matches!(snapshot.status, Status::Held(_)));
+                assert_eq!(
+                    snapshot.recent.last().unwrap().change,
+                    Change::Failed { code: code.into() }
+                );
+            }
+            None => {
+                assert!(matches!(snapshot.status, Status::Uncertain(_)));
+                assert_eq!(
+                    snapshot.recent.last().unwrap().change,
+                    Change::ReconciliationRequired
+                );
+            }
+        }
+    }
+}

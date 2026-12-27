@@ -2,6 +2,10 @@
 //! directory lock after the last acknowledged transaction.
 use super::{Journal, sqlite::Store};
 use crate::session::{Command, CommandId, Committed, Error, Receipt, SessionId, Snapshot, TurnId};
+use crate::{
+    actions::{Ledger, Page},
+    model::stream::Terminal,
+};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, thread};
 use tokio::sync::{mpsc, oneshot};
@@ -12,6 +16,11 @@ pub(crate) enum Mutation {
     Submit(CommandId, Command),
     Reserve(TurnId, u64),
     Settle(TurnId, Result<String, String>),
+    Prepared(TurnId, u64, usize, String, Ledger),
+    Terminal(TurnId, Terminal),
+    Tool(TurnId, Page, Ledger),
+    Steer(TurnId, Ledger),
+    Failed(TurnId, String, Ledger),
     Recover,
 }
 
@@ -30,6 +39,7 @@ struct Commit {
 #[serde(deny_unknown_fields)]
 struct Checkpoint {
     view: Snapshot,
+    turn: super::Turn,
     attempt: u64,
     reserved: bool,
     stopping: bool,
@@ -41,6 +51,7 @@ impl Checkpoint {
     fn capture(j: &Journal) -> Self {
         Self {
             view: j.snapshot(),
+            turn: j.turn.clone(),
             attempt: j.attempt,
             reserved: j.reserved,
             stopping: j.stopping,
@@ -50,6 +61,7 @@ impl Checkpoint {
         }
     }
     fn install(self, j: &mut Journal) -> Result<(), Error> {
+        j.turn = self.turn;
         j.status = self.view.status.clone();
         j.attempt = self.attempt;
         j.reserved = self.reserved;
@@ -70,6 +82,19 @@ impl Mutation {
             Self::Submit(id, cmd) => return j.submit(*id, cmd.clone()).map(Some),
             Self::Reserve(turn, attempt) => j.reserve(*turn, *attempt)?,
             Self::Settle(turn, result) => j.settle(*turn, result.clone()),
+            Self::Prepared(turn, attempt, bytes, digest, ledger) => {
+                j.prepared(*turn, *attempt, *bytes, digest.clone(), ledger.clone())?
+            }
+            Self::Terminal(turn, terminal) => j.terminal(*turn, terminal.clone())?,
+            Self::Tool(turn, page, ledger) => j.tool(*turn, page.clone(), ledger.clone())?,
+            Self::Steer(turn, ledger) => {
+                j.turn.ledger = ledger.clone();
+                j.apply_steering(crate::session::Revision(j.head().0 + 1), *turn);
+            }
+            Self::Failed(turn, code, ledger) => {
+                j.turn.ledger = ledger.clone();
+                j.settle(*turn, Err(code.clone()));
+            }
             Self::Recover => j.recover(),
         }
         Ok(None)

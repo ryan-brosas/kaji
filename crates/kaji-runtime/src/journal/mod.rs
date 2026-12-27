@@ -9,11 +9,14 @@ use std::{
     hash::{BuildHasher, RandomState},
 };
 
+mod turn;
+pub(crate) use turn::Turn;
 const QUEUE_LIMIT: usize = 32;
 const RECENT_LIMIT: usize = 32;
 
 #[derive(Clone)]
 pub(crate) struct Journal {
+    pub(crate) turn: Turn,
     pub(crate) attempt: u64,
     reserved: bool,
     session: SessionId,
@@ -31,6 +34,7 @@ impl Journal {
     pub(crate) fn new(session: SessionId) -> Self {
         Self {
             session,
+            turn: Turn::default(),
             issuer: Some(RandomState::new()),
             attempt: 0,
             reserved: false,
@@ -152,6 +156,7 @@ impl Journal {
         // A turn starts at exactly one event in this append-only branch.
         let turn = TurnId(self.events.len() as u128 + 1);
         self.status = Status::Running(turn);
+        self.turn = Turn::default();
         self.prompt = text;
         turn
     }
@@ -246,6 +251,10 @@ impl Journal {
         }
     }
 
+    pub(crate) fn steering_pending(&self) -> bool {
+        !self.steering.is_empty()
+    }
+
     fn apply_steering(&mut self, revision: Revision, turn: TurnId) {
         if let Some((id, text)) = self.steering.pop_front() {
             self.prompt.push('\n');
@@ -255,15 +264,20 @@ impl Journal {
     }
 
     pub(crate) fn settle(&mut self, turn: TurnId, result: Result<String, String>) {
+        self.finish(turn, result, Revision(self.head().0 + 1));
+    }
+
+    fn finish(&mut self, turn: TurnId, result: Result<String, String>, revision: Revision) {
         if self.status != Status::Running(turn) {
             return;
         }
         self.reserved = false;
         if self.stopping {
-            self.hold();
+            self.stopping = false;
+            self.status = Status::Held(turn);
+            self.append(revision, Some(turn), Change::Stopped);
             return;
         }
-        let revision = Revision(self.head().0 + 1);
         match result {
             Err(code) => {
                 self.status = Status::Held(turn);
@@ -277,7 +291,7 @@ impl Journal {
                     Some(turn),
                     Change::Answer {
                         text,
-                        cites: Vec::new(),
+                        cites: self.turn.citations(),
                     },
                 );
                 if let Some((id, text)) = self.follow_ups.pop_front() {
