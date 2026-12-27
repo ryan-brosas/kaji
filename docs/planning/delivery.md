@@ -7,7 +7,7 @@ Start from `main`. Keep `feat/offline-replay` as an experiment. Its scripted pro
 Use the [core harness trace](harness.md#the-integration-trace) as the integration fixture for releases A and B. The first user is a developer in a repository with a terminal and one provider. The core should also be usable as a Rust library with a scripted provider, temporary workspace and local session store.
 
 1. Follow the [agent loop design](agent-loop.md) to build one turn driver for interactive and headless callers. Stream typed events, accept cancellation and record a terminal outcome for each attempt.
-2. Exercise the read-only tool loop against the repository question below. Bound context and tool results. Let users inspect why a file or excerpt reached the model.
+2. Exercise the [read-only tools](core-tools.md) in the loop against the repository question below. Bound context and tool results. Let users inspect why a file or excerpt reached the model.
 3. Resume an interrupted turn from its durable record. Reconcile incomplete effects before continuing. Prove that restart cannot duplicate a completed action.
 4. Add a reviewed edit and test cycle. Show the diff, command decision, test evidence and final workspace state in the same session.
 
@@ -28,7 +28,7 @@ From a fresh terminal, ask “Where does this CLI reject extra arguments, and wh
 | 5. Program execution | One real checked guest, scoped catalog, bounded concurrency and diagnostics. Read-only tools only | A loop and independent queries fit in one program. Bad types cause zero calls. Infinite loops terminate. A nested denied action stays denied. Compare direct and program results for the same inputs |
 | 6. Integration | Run the opening question with recorded streams in CI and an opt-in live provider locally | Publish the redacted trace, model-visible bytes, latency, call count, usage and observed failures. A mock-only pass is insufficient for the live milestone |
 
-Run the guest checker alongside the first fixtures. Defer remote compatibility experiments until a remote adapter is selected. Each must produce a small reproducer and a decision before its dependent change. Prefer Tokio for scoped async work and bounded channels, Serde for wire records, SQLite for local transactions and a terminal renderer consuming events. These are candidates, not a package list to install upfront.
+Follow the [Rust code mode port](rust-code-mode.md). Run the guest checker alongside the first fixtures. Defer remote compatibility experiments until a remote adapter is selected. Each must produce a small reproducer and a decision before its dependent change. Prefer Tokio for scoped async work and bounded channels, Serde for wire records, SQLite for local transactions and a terminal renderer consuming events. These are candidates, not a package list to install upfront.
 
 ## Incremental product releases
 

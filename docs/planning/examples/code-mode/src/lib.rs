@@ -1,6 +1,8 @@
 //! Fixed, trusted programs only. No OS isolation or real MCP server.
 #[cfg(test)]
 mod tests {
+    mod core_tools;
+
     use rquickjs::{Context, Function, Promise, Runtime};
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -43,6 +45,13 @@ mod tests {
     }
 
     fn run(host: Rc<RefCell<Host>>, body: &'static str) -> rquickjs::Result<String> {
+        run_with(body, move |name, raw| host.borrow_mut().dispatch(name, raw))
+    }
+
+    fn run_with(
+        body: &'static str,
+        dispatch: impl Fn(&str, &str) -> Value + 'static,
+    ) -> rquickjs::Result<String> {
         let runtime = Runtime::new()?;
         runtime.set_memory_limit(8 * 1024 * 1024);
         runtime.set_max_stack_size(512 * 1024);
@@ -51,7 +60,7 @@ mod tests {
         let context = Context::full(&runtime)?;
         context.with(|ctx| {
             let bridge = Function::new(ctx.clone(), move |name: String, raw: String| {
-                host.borrow_mut().dispatch(&name, &raw).to_string()
+                dispatch(&name, &raw).to_string()
             })?;
             ctx.globals().set("bridge", bridge)?;
             let source = format!(

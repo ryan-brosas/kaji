@@ -1,6 +1,6 @@
 # Code mode and tool execution
 
-Proposal · [Planning index](README.md) · [Component ownership](components.md) · [Policy verification and build tooling](verification.md) · [Agent gateway](gateway.md) · [Core harness](harness.md) · [Agent loop](agent-loop.md)
+Proposal · [Planning index](README.md) · [Component ownership](components.md) · [Policy verification and build tooling](verification.md) · [Agent gateway](gateway.md) · [Core harness](harness.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Rust code mode port](rust-code-mode.md)
 
 **One model call can express a small program. Rust authorizes every operation in it.** A developer asks “Which failing checks have a matching regression test in this checkout?” The model can query a CI server once, search local files for just those checks and return a short answer with evidence. The agent loop never needs to carry every CI log or intermediate match.
 
@@ -16,7 +16,7 @@ if (run.isError || !run.structuredContent) return { status: "ci unavailable" }
 const failures = run.structuredContent.checks.slice(0, 8)
 return await Promise.all(failures.map(async check => {
   const matches = await pi.grep({
-    path: "tests", literal: check.name, limit: 2
+    path: "tests", pattern: check.name, literal: true, limit: 2
   })
   return { check: check.name, matches }
 }))
@@ -71,20 +71,20 @@ Keep the first interfaces in `kaji-runtime`. Isolate the checker and guest depen
 | `ExecutionJournal` | Record outer and nested IDs, intent, admission, receipts, errors and unresolved effects |
 | `ResultProjector` | Apply sensitivity, output and context limits separately for guest, model and authorized UI |
 
-Use Tokio for bounded channels, deadlines and subprocess supervision. Keep each QuickJS runtime on its owning thread. Never hold the catalog lock or a database transaction while awaiting a tool. The worker sends a request and returns a promise. A bounded host queue schedules it and writes the response back. Only the owner thread touches guest values. Host handlers receive typed values or validated JSON, never VM pointers.
+Use Tokio for bounded channels, deadlines and subprocess supervision. Keep each Rust guest runtime on its owning thread. Never hold the catalog lock or a database transaction while awaiting a tool. The worker sends a request and returns a promise. A bounded host queue schedules it and writes the response back. Only the owner thread touches guest values. Host handlers receive typed values or validated JSON, never VM pointers.
 
 **Illustrative bridge frames** inside a length-delimited protocol. The host assigns the invocation, binds the worker channel and rejects oversized frames before allocation.
 
 ```json
-{"v":1,"kind":"call","id":4,"ref":"pi.grep","args":{"path":"tests","literal":"retry","limit":2}}
-{"v":1,"kind":"result","id":4,"ok":true,"value":[{"path":"tests/cli.rs","line":18}],"truncated":false}
+{"v":1,"kind":"call","id":4,"ref":"pi.grep","args":{"path":"tests","pattern":"retry","literal":true,"limit":2}}
+{"v":1,"kind":"result","id":4,"ok":true,"value":{"matches":[{"path":"tests/cli.rs","line":18}],"truncated":false}}
 ```
 
 Allow JSON-compatible values only. Reject cycles, non-finite numbers, ambiguous integers and unsupported values explicitly. Large binary values travel through scoped artifact handles. Limit frame depth, count, aggregate bytes and pending promises. Separate protocol output from diagnostics. Never route a guest-supplied server URL or executable directly.
 
 ### Checking TypeScript
 
-The initial candidate is an isolated compiler worker with pinned TypeScript libraries, a virtual input file, a fixed async wrapper and generated ambient declarations. Use semantic and syntax diagnostics. Restrict module resolution to the supplied virtual inputs. Do not load a project's compiler plugins, ambient types or configuration. Emit only on a clean check, preserve source locations and execute exactly the accepted output. Bound checker time and memory independently. If the checker fails, report that failure without executing unchecked code.
+The production target is an isolated Rust compiler worker with a versioned language profile, a virtual input file, a fixed async wrapper and generated ambient declarations. Use semantic and syntax diagnostics. Restrict module resolution to the supplied virtual inputs. Do not load a project's compiler plugins, ambient types or configuration. Emit only on a clean check, preserve source locations and execute exactly the accepted output. Bound checker time and memory independently. If the checker fails, report that failure without executing unchecked code.
 
 A transpiler alone cannot establish type correctness. Even a complete checker cannot validate data that arrives at runtime. Dynamic `tools.call` uses the same scoped catalog, input checks and effect controls as generated methods. Unknown output schemas map to `unknown`. Expose bounded `tools.search` and `tools.describe` so a large tool catalog need not enter every model request. Unknown actions return scoped suggestions. The host must never guess a replacement for a write.
 
@@ -94,7 +94,7 @@ See [sandbox profiles and placement](security.md#sandbox-profiles-and-placement)
 
 | Boundary | Starting design | What still needs enforcement |
 |---|---|---|
-| Guest language | Fresh QuickJS runtime per program. No ambient file, network, environment, module-loading or process APIs | VM limits and an interrupt callback bound ordinary work. Native engine bugs and blocking host calls require independent controls |
+| Guest language | Fresh Rust interpreter state per program. No ambient file, network, environment, module-loading or process APIs | VM limits and an interrupt callback bound ordinary work. Native engine bugs and blocking host calls require independent controls |
 | Worker process | Minimal environment, private IPC, no inherited credentials or workspace handles, unprivileged identity, platform-enforced filesystem and network restrictions | Confirm isolation is effective before accepting untrusted code. A child process alone is insufficient |
 | Host tools | Rust resolves workspace and resources, validates all arguments and rechecks grants on every operation | A permitted shell can perform broad effects. Run it in a separate restricted execution environment with explicit grants |
 | External systems | Pinned MCP server, runner or environment identity and restricted data flows | A remote service may keep running after local cancellation. Reconcile by receipt or report uncertainty |
@@ -146,14 +146,14 @@ Use a deterministic local MCP server with a paged listing, a read-only lookup, a
 | Pi [code mode runtime](https://github.com/earendil-works/pi/tree/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/codemode/src/runtime) and [worker lifetime tests](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/codemode/test/worker-lifetime.test.ts) | Guest/host separation, worker teardown and pending-call cleanup. Pi's JavaScript source format does not itself provide TypeScript checking |
 | Pi [declarations](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/codemode/src/declarations.ts) and [discovery](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/codemode/src/discovery.ts) | Compact method signatures, bounded API lookup and tests for large catalogs |
 | Pi [MCP integration example](https://github.com/earendil-works/pi/tree/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/agent/examples/mcp-codemode), [result schema](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/mcp/src/result-schema.ts) and [transport tests](https://github.com/earendil-works/pi/tree/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/mcp/test) | Translate fixture transcripts, collision cases, content normalization and remote stdio behavior into Rust conformance tests |
-| Fabric [checker](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/type-checker.ts), [QuickJS runtime](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/quickjs-runtime.ts) and [tests](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/quickjs-runtime.test.ts) | Evaluate extracting the checker as a versioned worker. Port guest bridge, payload and deadline cases. Compare native QuickJS in a constrained worker against a Wasm-hosted guest |
+| Fabric [checker](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/type-checker.ts), [QuickJS runtime](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/quickjs-runtime.ts) and [tests](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/quickjs-runtime.test.ts) | Use these implementations as references for a Rust checker and interpreter. Port guest bridge, payload and deadline cases |
 | Fabric [registry](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/core/action-registry.ts), [hosted MCP](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/mcp.ts) and [descriptor cache tests](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/mcp-descriptor-cache.test.ts) | Keep one dispatch path and an explicitly authorized MCP source. Test descriptor replacement and revocation before enabling writes |
 
-Follow the [upstream notice and import process](upstream.md). No Pi or Fabric implementation is vendored here. For deployments requiring a Rust-only installation, measure the size, diagnostics and compatibility of bundling the checker versus a native alternative before choosing the distribution. A typed guest language remains a design choice.
+Follow the [upstream notice and import process](upstream.md). No Pi or Fabric implementation is vendored here. Follow the [full Rust port plan](rust-code-mode.md) for implementation and compatibility gates. QuickJS is a reference fixture.
 
 ## What runs today
 
-The [isolated Cargo fixture](examples/code-mode/src/lib.rs) embeds QuickJS via `rquickjs` and executes fixed JavaScript snippets against a synchronous Rust bridge. It exercises a computed reference, a typed input, a two-call cap, a mock MCP-shaped result, retained receipts and fresh globals. Run it from the repo root.
+The [isolated Cargo fixture](examples/code-mode/src/lib.rs) embeds QuickJS via `rquickjs` and executes fixed JavaScript snippets against a synchronous Rust bridge. It exercises a computed reference, a typed input, a two-call cap, a mock MCP-shaped result, retained receipts and fresh globals. The [core tools fixture](core-tools.md#run-the-example) also runs a fixed Bash check in a temporary workspace. Run from the repo root on Linux with Bash installed.
 
 ```sh
 cargo test --locked --manifest-path docs/planning/examples/code-mode/Cargo.toml --target-dir target/code-mode

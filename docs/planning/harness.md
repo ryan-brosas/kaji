@@ -1,6 +1,6 @@
 # The local Rust harness
 
-[Planning index](README.md) · [Delivery order](delivery.md#local-harness-priorities) · [Run the example](#run-the-example) · [Agent loop](agent-loop.md)
+[Planning index](README.md) · [Delivery order](delivery.md#local-harness-priorities) · [Run the example](#run-the-example) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Rust code mode port](rust-code-mode.md)
 
 A developer asks **“Where does Kaji reject extra arguments and which test covers it?”** The agent finds the exit code, gets interrupted, resumes the missing search and answers with both locations. This is the first integration target. It exercises the same decisions needed for an edit and test cycle without giving the model write access.
 
