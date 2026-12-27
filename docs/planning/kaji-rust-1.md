@@ -1,6 +1,6 @@
 # kaji-rust/1 • collections, control flow and parallel reads
 
-[Interpreter foundations](syn-interpreter.md) · [Tool contracts](core-tools.md) · [Agent loop](agent-loop.md) · [Run the experiment](#run-the-experiment) · [Rust bytecode](rust-bytecode.md)
+[Interpreter foundations](syn-interpreter.md) · [Tool contracts](core-tools.md) · [Agent loop](agent-loop.md) · [Run the experiment](#run-the-experiment) · [Rust bytecode](rust-bytecode.md) · [Loop bytecode](loop-bytecode.md)
 
 **Make iteration sequential and concurrency explicit.** A model should be able to search several files, keep the useful matches and explain a partial failure in one program. Keep the maximum work predictable before admitting the first call. Expose the enabled language features and tool signatures in the current catalog. A saved program declares the profile and features it requires.
 

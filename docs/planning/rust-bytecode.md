@@ -1,6 +1,6 @@
 # From syn to resumable kaji-rust/1 bytecode
 
-[Language](kaji-rust-1.md) · [Interpreter](syn-interpreter.md) · [Agent loop](agent-loop.md) · [Run the experiment](#run-the-experiment)
+[Language](kaji-rust-1.md) · [Interpreter](syn-interpreter.md) · [Agent loop](agent-loop.md) · [Run the experiment](#run-the-experiment) · [Loop bytecode](loop-bytecode.md)
 
 **Compile the whole Rust block before admitting a tool.** Use a typed register plan with explicit branches, ownership transfers and suspension points. Verify the encoded instructions independently. A single VM step runs pure instructions until it needs a host result, reaches a scheduling limit or terminates.
 
@@ -109,7 +109,7 @@ The fixture allows only forward edges, so instruction order is a topological ord
 
 ## Extending the control-flow graph
 
-The [collection and join example](kaji-rust-1.md) is the next translation target. Its current executor has specialized logic. Replace that logic with the following general constructs.
+The [collection and join example](kaji-rust-1.md) now has a [specialized loop VM](loop-bytecode.md). The shared compiler should use the following general constructs.
 
 | Source | IR strategy | Check at verification |
 |---|---|---|

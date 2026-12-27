@@ -1,4 +1,6 @@
 //! Restricted grammar experiment. Only the reviewed example is compiled by rustc.
+#[path = "collections/loop_vm.rs"]
+mod loop_vm;
 use serde::{Deserialize, Serialize};
 use syn::{Block, Expr, Lit, Stmt};
 use tokio::{sync::oneshot, task::JoinSet};
