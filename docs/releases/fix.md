@@ -1,10 +1,10 @@
 # Review a local fix
 
 Build with `cargo build --release --locked --features fix`. This is a separate
-opt-in Linux workflow. It takes a patch you supply. It never uses a model
-or updates your branch. Use a trusted standalone Git checkout, a trusted
-host PATH, and a private local filesystem. Keep the state directory under
-a parent that only you can modify.
+opt-in Linux workflow. Supply a patch or preview one exact text replacement.
+Kaji never uses a model or updates your branch. Use a trusted standalone
+Git checkout, a trusted host PATH, and a private local filesystem.
+Keep the state directory under a parent that only you can modify.
 
 From the repository root, with Kaji on PATH and a test in committed HEAD,
 choose a new directory outside the repository.
@@ -15,6 +15,38 @@ state="$parent/review"
 kaji fix propose "$state" /path/to/change.patch -- /usr/bin/python3 -B tests/check.py
 kaji fix show "$state"
 ```
+
+## Preview one exact replacement
+
+As an alternative to `propose`, use `replace` with a fresh state directory.
+For example, if the committed `answer` file contains the word `wrong` once,
+prepare the two snippets outside the repository. Use `printf` to control
+whether a final newline is part of the match.
+
+```sh
+parent=$(mktemp -d)
+state="$parent/review"
+printf '%s' wrong > "$parent/before"
+printf '%s' right > "$parent/after"
+kaji fix replace "$state" answer "$parent/before" "$parent/after" -- /usr/bin/grep -qx right answer
+kaji fix show "$state"
+```
+
+The target must be a regular file committed at HEAD, at most 1 MiB,
+with no staged or unstaged edits. Give its literal repository-relative
+path. Use UTF-8 text without NUL bytes for the target and both snippet
+files. Snippets are limited to 256 KiB each. Links are rejected.
+The old snippet must be nonempty and occur exactly once, including
+overlapping matches. An empty replacement removes the matched text.
+All bytes outside the match are preserved.
+
+Kaji generates a unified diff using temporary files. The preview records
+that diff and the test arguments. It leaves the original checkout
+unchanged and creates a clean private checkout of HEAD. Tests run only
+after approval. Changing the snippet files later cannot change the
+recorded patch.
+
+## Review and verify
 
 Review the full patch, test arguments, source commit, excluded changes
 and 15-minute deadline (Unix seconds). The command can execute code from
@@ -69,3 +101,18 @@ interrupted during dispatch has an unknown outcome and will never be
 repeated automatically. Inspect the session and any `test-copy-*` leftovers
 before discarding. A stale decision or an expired proposal cannot authorize
 new work. Create a new proposal for a fresh attempt.
+
+## Compare two approaches
+
+Run `kaji fix fork DIR DIGEST NEW_DIR PATCH` to preview an alternative
+against the same committed base and excluded local edits. Supply a complete
+replacement patch, relative to that base. Use a new directory outside the
+parent session and checkout. This leaves the first proposal available and
+records its session ID, revision and digest in the new proposal.
+
+Each branch has its own checkout, approval window, journal and test results.
+Only the proposed command is inherited. Review and authorize each separately.
+Use `kaji fix compare DIR NEW_DIR` for a compact JSON summary of compatible
+branches, including patch identifiers, test exit codes and decisions.
+Use `kaji fix show` on either directory for the full patch and evidence.
+Inspecting a branch never follows paths from a different journal.

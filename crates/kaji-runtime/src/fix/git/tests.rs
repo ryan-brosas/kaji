@@ -274,3 +274,72 @@ fn split_index_keeps_staged_and_unstaged_changes_private() {
         assert_eq!(repo.run(&["show", ":src/file"], &[]).unwrap(), b"staged\n");
     }
 }
+
+fn snippets(dir: &TempDir, old: &str, new: &str) -> (PathBuf, PathBuf) {
+    let before = dir.path().join("before");
+    let after = dir.path().join("after");
+    fs::write(&before, old).unwrap();
+    fs::write(&after, new).unwrap();
+    (before, after)
+}
+
+#[test]
+fn literal_replacement_preserves_bytes_outside_the_match_and_executable_mode() {
+    let (src, repo) = source("--object-format=sha256");
+    let name = "src/π file";
+    let file = src.path().join(name);
+    let original = "\u{feff}keep\r\nremove [.*]\r\n界final";
+    fs::write(&file, original).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    commit(&repo);
+    let dir = tempdir().unwrap();
+    let (before, after) = snippets(&dir, "remove [.*]\r\n界", "");
+    let (base, patch) = replacement(src.path(), name, &before, &after).unwrap();
+    assert_eq!(base, snapshot(src.path()).unwrap());
+    assert!(patch.starts_with("diff --git a/src/π file b/src/π file\n"));
+    create(src.path(), &base.head, dir.path()).unwrap();
+    let tree = preview(dir.path(), &base.head, patch.as_bytes()).unwrap();
+    apply(dir.path(), &base.head, patch.as_bytes(), &tree).unwrap();
+    let copy = dir.path().join("tree").join(name);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "\u{feff}keep\r\nfinal");
+    assert_ne!(copy.metadata().unwrap().mode() & 0o100, 0);
+    assert_eq!(fs::read_to_string(file).unwrap(), original);
+}
+
+#[test]
+fn replacement_refuses_ambiguous_preimages_and_unsupported_files() {
+    let (src, repo) = source("--object-format=sha1");
+    let dir = tempdir().unwrap();
+    let (before, after) = snippets(&dir, "aa", "b");
+    let file = src.path().join("src/file");
+    for bytes in [b"aaa".as_slice(), b"aa aa", b"none", b"aa\0", b"aa\xff"] {
+        fs::write(&file, bytes).unwrap();
+        commit(&repo);
+        assert!(replacement(src.path(), "src/file", &before, &after).is_err());
+    }
+}
+
+#[test]
+fn replacement_refuses_staged_edits_even_if_working_bytes_match_head() {
+    let (src, repo) = source("--object-format=sha1");
+    let dir = tempdir().unwrap();
+    let (before, after) = snippets(&dir, "bug", "fix");
+    let file = src.path().join("src/file");
+    fs::write(&file, "staged").unwrap();
+    repo.run(&["add", "src/file"], &[]).unwrap();
+    fs::write(&file, "bug\n").unwrap();
+    assert!(replacement(src.path(), "src/file", &before, &after).is_err());
+    assert_eq!(repo.run(&["show", ":src/file"], &[]).unwrap(), b"staged");
+}
+
+#[test]
+fn moving_head_before_materialization_invalidates_an_otherwise_applicable_edit() {
+    let (src, repo) = source("--object-format=sha1");
+    let dir = tempdir().unwrap();
+    let (before, after) = snippets(&dir, "bug", "fix");
+    let (snapshot, _) = replacement(src.path(), "src/file", &before, &after).unwrap();
+    fs::write(src.path().join("unrelated"), "new commit").unwrap();
+    commit(&repo);
+    assert!(create(src.path(), &snapshot.head, dir.path()).is_err());
+    assert!(!dir.path().join("tree").exists());
+}

@@ -126,6 +126,8 @@ impl Repo {
                 "core.fsmonitor=false",
                 "-c",
                 "submodule.recurse=false",
+                "-c",
+                "core.quotePath=false",
             ])
             .args(args)
             .process_group(0)
@@ -166,6 +168,12 @@ impl Repo {
         })();
         match result {
             Ok((status, bytes)) if status.success() => Ok(bytes),
+            // A successful --no-index comparison exits 1 for different files.
+            Ok((status, bytes))
+                if status.code() == Some(1) && args.starts_with(&["diff", "--no-index"]) =>
+            {
+                Ok(bytes)
+            }
             Ok(_) => Err(Error::other(format!(
                 "git {} refused the operation",
                 args[0]
@@ -251,6 +259,11 @@ fn copy_index(source: &Path, destination: &Path, hash_len: usize) -> Result<()> 
 }
 
 pub(super) fn snapshot(source: &Path) -> Result<Snapshot> {
+    let (_scratch, repo, head) = source_index(source)?;
+    status(&repo, head, None)
+}
+
+fn source_index(source: &Path) -> Result<(tempfile::TempDir, Repo, String)> {
     let mut repo = Repo::at(source)?;
     let head = repo.source_head()?;
     let scratch = tempfile::Builder::new()
@@ -261,6 +274,10 @@ pub(super) fn snapshot(source: &Path) -> Result<Snapshot> {
     repo.admin = scratch.path().join(".git");
     repo.init(&head)?;
     copy_index(&source_admin, &repo.admin, head.len())?;
+    Ok((scratch, repo, head))
+}
+
+fn status(repo: &Repo, head: String, clean_target: Option<&str>) -> Result<Snapshot> {
     // Exclude sparse, assume-unchanged, unmerged and submodule entries.
     // They cannot be faithfully inventoried by this regular-file adapter.
     let flags = repo.run(&["ls-files", "-sv", "-z"], &[])?;
@@ -295,6 +312,9 @@ pub(super) fn snapshot(source: &Path) -> Result<Snapshot> {
             return Err(invalid());
         };
         let name = fields.nth(6).ok_or_else(invalid)?;
+        if Some(name) == clean_target {
+            return Err(Error::other("replacement target has local changes"));
+        }
         if *x != b'.' {
             dirty.push(format!("staged {} {name:?}", *x as char));
         }
@@ -313,6 +333,73 @@ pub(super) fn snapshot(source: &Path) -> Result<Snapshot> {
         dirty,
         fingerprint: hash.finalize().to_hex().to_string(),
     })
+}
+
+/// Compare private copies of the committed bytes and the exact replacement.
+/// The returned snapshot pins the commit for the rest of the proposal.
+pub(super) fn replacement(
+    source: &Path,
+    name: &str,
+    before: &Path,
+    after: &Path,
+) -> Result<(Snapshot, String)> {
+    require(safe_name(name) && !name.contains('"') && !name.contains(" b/"))?;
+    let before = read_regular(before, super::MAX_PATCH as u64)?;
+    let after = read_regular(after, super::MAX_PATCH as u64)?;
+    let (before, after) = (utf8(&before)?, utf8(&after)?);
+    if before.is_empty() || before == after || before.contains('\0') || after.contains('\0') {
+        return Err(Error::other(
+            "expected distinct text snippets and nonempty old text",
+        ));
+    }
+    let (scratch, mut repo, head) = source_index(source)?;
+    let base = status(&repo, head, Some(name))?;
+    let files = repo.manifest("HEAD")?.0;
+    let &(executable, size) = files
+        .entries
+        .get(name)
+        .ok_or_else(|| Error::other("expected a committed file"))?;
+    require(size <= 1 << 20)?;
+    let original = repo.run(&["cat-file", "blob", &format!("HEAD:{name}")], &[])?;
+    require(!original.contains(&0) && original == read_regular(&repo.root.join(name), size)?)?;
+    let text = utf8(&original)?;
+    // First and last offsets also catch overlapping matches (aa in aaa).
+    let Some(start) = text.find(before).filter(|&i| text.rfind(before) == Some(i)) else {
+        return Err(Error::other("old text must occur exactly once"));
+    };
+    let mut updated = text.to_owned();
+    updated.replace_range(start..start + before.len(), after);
+    repo.root = scratch.path().to_owned();
+    repo.objects = None;
+    let (left, right) = (format!("a/{name}"), format!("b/{name}"));
+    for (file, bytes) in [(&left, text), (&right, updated.as_str())] {
+        let path = repo.root.join(file);
+        fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
+        fs::write(&path, bytes)?;
+        if executable {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let diff = repo.run(
+        &[
+            "diff",
+            "--no-index",
+            "--no-prefix",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            "--",
+            &left,
+            &right,
+        ],
+        &[],
+    )?;
+    let patch = utf8(&diff)?;
+    require(
+        patch.len() <= super::MAX_PATCH
+            && patch.starts_with(&format!("diff --git {left} {right}\n")),
+    )?;
+    Ok((base, patch.to_owned()))
 }
 
 fn safe_name(path: &str) -> bool {
