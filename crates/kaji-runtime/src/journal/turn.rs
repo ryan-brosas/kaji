@@ -10,18 +10,27 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Turn {
     pub batches: Vec<Batch>,
+    #[cfg(feature = "guest")]
+    #[serde(default)]
+    pub guest: Option<crate::guest::execute::Progress>,
     pub ledger: Ledger,
     pub attempts: usize,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Batch {
     calls: Vec<Call>,
+    results: Vec<Outcome>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Outcome {
+    content: String,
     pages: Vec<(EvidenceId, Page)>,
 }
 impl Turn {
     pub fn pending(&self) -> Option<&Call> {
         let batch = self.batches.last()?;
-        batch.calls.get(batch.pages.len())
+        batch.calls.get(batch.results.len())
     }
     pub fn exchanges(&self) -> Result<Vec<Exchange>, Error> {
         self.batches
@@ -35,14 +44,9 @@ impl Turn {
                 let results = batch
                     .calls
                     .iter()
-                    .zip(&batch.pages)
-                    .map(|(c, (_, page))| {
-                        Ok((
-                            c.wire_id.clone(),
-                            serde_json::to_string(page).map_err(|_| Error::Conflict)?,
-                        ))
-                    })
-                    .collect::<Result<_, Error>>()?;
+                    .zip(&batch.results)
+                    .map(|(call, result)| (call.wire_id.clone(), result.content.clone()))
+                    .collect();
                 Ok(Exchange { calls, results })
             })
             .collect()
@@ -50,13 +54,16 @@ impl Turn {
     pub fn pages(&self) -> impl Iterator<Item = &Page> {
         self.batches
             .iter()
-            .flat_map(|b| b.pages.iter().map(|(_, page)| page))
+            .flat_map(|b| &b.results)
+            .flat_map(|o| o.pages.iter().map(|(_, page)| page))
     }
     pub fn citations(&self) -> Vec<EvidenceId> {
         self.batches
             .iter()
-            .flat_map(|b| {
-                b.pages
+            .flat_map(|b| &b.results)
+            .flat_map(|result| {
+                result
+                    .pages
                     .iter()
                     .filter(|(_, page)| page.text.is_some())
                     .map(|(id, _)| *id)
@@ -109,7 +116,7 @@ impl Journal {
             } else {
                 self.turn.batches.push(Batch {
                     calls: terminal.calls,
-                    pages: vec![],
+                    results: vec![],
                 });
                 self.append(revision, Some(turn), Change::CallsAccepted { count });
             }
@@ -126,12 +133,69 @@ impl Journal {
             .batches
             .last_mut()
             .ok_or(Error::Conflict)?
-            .pages
-            .push((evidence, page));
+            .results
+            .push(Outcome {
+                content: serde_json::to_string(&page).map_err(|_| Error::Conflict)?,
+                pages: vec![(evidence, page)],
+            });
         let revision = Revision(self.head().0 + 1);
         self.append(revision, Some(turn), Change::ToolSettled { evidence });
         if self.turn.pending().is_none() {
             self.apply_steering(revision, turn);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "guest")]
+impl Journal {
+    pub(super) fn guest(
+        &mut self,
+        turn: TurnId,
+        change: crate::guest::execute::Advance,
+        ledger: Ledger,
+    ) -> Result<(), Error> {
+        use crate::guest::execute::Advance;
+        if self.status != Status::Running(turn)
+            || self.turn.pending().is_none_or(|c| c.name != "fabric_exec")
+        {
+            return Err(Error::Conflict);
+        }
+        let revision = Revision(self.head().0 + 1);
+        self.turn.ledger = ledger;
+        match change {
+            Advance::Suspend(progress) => {
+                let visible = match progress.settled {
+                    Some(ordinal) => Change::GuestSettled { ordinal },
+                    None => Change::GuestWaiting {
+                        charged: progress.charged,
+                    },
+                };
+                self.turn.guest = Some(progress);
+                self.append(revision, Some(turn), visible);
+            }
+            Advance::Finish(content, pages) => {
+                let mut evidence = Vec::new();
+                for page in pages {
+                    let id = EvidenceId(self.events.len() as u128 + 1);
+                    self.append(revision, Some(turn), Change::ToolSettled { evidence: id });
+                    evidence.push((id, page));
+                }
+                self.turn.guest = None;
+                self.turn
+                    .batches
+                    .last_mut()
+                    .ok_or(Error::Conflict)?
+                    .results
+                    .push(Outcome {
+                        content,
+                        pages: evidence,
+                    });
+                self.append(revision, Some(turn), Change::GuestComplete);
+                if self.turn.pending().is_none() {
+                    self.apply_steering(revision, turn);
+                }
+            }
         }
         Ok(())
     }

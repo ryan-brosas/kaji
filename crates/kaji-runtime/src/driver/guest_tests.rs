@@ -1,0 +1,413 @@
+//! SQLite cuts in a real owner, including both possible first join receipts.
+use super::*;
+use crate::{
+    actions::{Fault, Ledger, Page},
+    session::{Change, Response, Revision, Status},
+};
+use serde_json::json;
+use std::{env, fs, path::Path, time::Duration};
+
+const DEPENDENT: &str = r#"{
+    let line = kaji.grep("fn rejects_extra_arguments").await?;
+    let page = kaji.read(line, 3).await?;
+    Ok(page)
+}"#;
+const MIXED: &str = r#"{
+    let branch = kaji.grep("fn replay(").await?;
+    let test = kaji.grep("fn runs_example(").await?;
+    let mut pages = kaji.collector(2)?;
+    for lane in kaji.join2(kaji.read(branch, 3), kaji.read(test, 3)).await? {
+        match lane {
+            Ok(page) => pages.push(page)?,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(pages)
+}"#;
+
+type Lane = (usize, Result<Page, Fault>, usize, Ledger);
+
+// Only the isolated crash child forces settlement order. Both workers still
+// use the production dispatcher, and each checkpoint is built after ordering.
+pub(crate) fn order(mut lanes: Vec<Lane>) -> Vec<Lane> {
+    if let Ok(first) = env::var("KAJI_GUEST_FIRST") {
+        let first: usize = first.parse().unwrap();
+        lanes.sort_by_key(|lane| lane.0 != first);
+    }
+    lanes
+}
+
+fn fixture() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for (file, contents) in [
+        (
+            "src/main.rs",
+            include_str!("../../../../tests/fixtures/inspect/repo/src/main.rs"),
+        ),
+        ("tests/cli.rs", include_str!("../../../../tests/cli.rs")),
+    ] {
+        let path = root.path().join("repo").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    root
+}
+
+fn ask(mixed: bool) -> Command {
+    Command::Ask {
+        text: if mixed {
+            "Show the first three lines of replay and runs_example."
+        } else {
+            "Does rejects_extra_arguments check stderr or only the exit code?"
+        }
+        .into(),
+    }
+}
+
+fn batch(calls: Vec<(String, String, String)>) -> Response {
+    Response {
+        text: String::new(),
+        calls,
+        usage: Some((80, 12)),
+        interrupted: false,
+    }
+}
+
+async fn open(root: &Path, mixed: bool, guest: Option<&str>) -> Session {
+    let mut script = if let Some(source) = guest {
+        vec![batch(vec![(
+            "block".into(),
+            "fabric_exec".into(),
+            json!({"source":source}).to_string(),
+        )])]
+    } else {
+        let queries = if mixed {
+            vec!["fn replay(", "fn runs_example("]
+        } else {
+            vec!["fn rejects_extra_arguments"]
+        };
+        let mut grep = vec![];
+        let mut read = vec![];
+        for (index, query) in queries.iter().enumerate() {
+            grep.push((
+                format!("grep-{index}"),
+                "grep".into(),
+                json!({"query":query}).to_string(),
+            ));
+            read.push((
+                format!("read-{index}"),
+                "read".into(),
+                json!({"handle":format!("$hit:{index}"),"count":3}).to_string(),
+            ));
+        }
+        vec![batch(grep), batch(read)]
+    };
+    script.push(Response {
+        text: if mixed {
+            "Here are the two requested excerpts."
+        } else {
+            "Only exit code 2 is asserted."
+        }
+        .into(),
+        ..batch(vec![])
+    });
+    let mut paths = vec!["tests/cli.rs".to_owned()];
+    if mixed {
+        paths.push("src/main.rs".to_owned());
+    }
+    let state = root.join(if guest.is_some() { "guest" } else { "direct" });
+    Session::recorded(root.join("repo"), paths, script, Some(state))
+        .await
+        .unwrap()
+}
+
+async fn terminal(client: &Client) -> Change {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut feed = client.subscribe(None);
+        loop {
+            let event = feed.next().await.unwrap().unwrap();
+            if matches!(
+                event.change,
+                Change::Failed { .. } | Change::Answer { .. } | Change::ReconciliationRequired
+            ) {
+                return event.change;
+            }
+        }
+    })
+    .await
+    .expect("guest turn remained in flight")
+}
+
+fn operations(client: &Client) -> usize {
+    serde_json::to_value(&client.view.borrow().turn.ledger).unwrap()["calls"]
+        .as_u64()
+        .unwrap() as usize
+}
+
+fn evidence(client: &Client) -> Vec<Page> {
+    client
+        .view
+        .borrow()
+        .turn
+        .pages()
+        .cloned()
+        .map(|mut page| {
+            // Opaque handles are issued separately by each inspector. Compare
+            // all source identities, offsets, line numbers, coverage and bytes.
+            for span in &mut page.items {
+                span.handle.clear()
+            }
+            page.next = page.next.map(|_| String::new());
+            page
+        })
+        .collect()
+}
+
+async fn compare(root: &Path, mixed: bool) {
+    let children = if mixed { 4 } else { 2 };
+    let guest = open(root, mixed, Some(if mixed { MIXED } else { DEPENDENT })).await;
+    let direct = open(root, mixed, None).await;
+    direct
+        .client
+        .submit(CommandId(1), ask(mixed))
+        .await
+        .unwrap();
+    for (session, sends) in [(&guest, 2), (&direct, 3)] {
+        let change = terminal(&session.client).await;
+        assert!(
+            matches!(&change,Change::Answer{cites,..} if cites.len()==children/2),
+            "{change:?}"
+        );
+        assert_eq!(operations(&session.client), children);
+        assert_eq!(session.client.view.borrow().turn.attempts, sends);
+    }
+    let pages = evidence(&guest.client);
+    assert_eq!(pages.len(), children);
+    assert_eq!(pages, evidence(&direct.client));
+    let exchanges = guest.client.view.borrow().turn.exchanges().unwrap();
+    let [(wire, raw)] = exchanges[0].results.as_slice() else {
+        panic!("expected one outer result")
+    };
+    assert_eq!(wire, "block");
+    let output = serde_json::from_str::<serde_json::Value>(raw).unwrap();
+    for (i, page) in pages[children / 2..].iter().enumerate() {
+        let body = if mixed {
+            &output["Ok"][i]
+        } else {
+            &output["Ok"]
+        };
+        assert_eq!(body["text"], page.text.as_ref().unwrap().as_str());
+    }
+    guest.shutdown().await.unwrap();
+    direct.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn uninterrupted_guest_matches_direct_pages() {
+    for mixed in [false, true] {
+        let dir = fixture();
+        let root = dir.path();
+        let session = open(root, mixed, Some(if mixed { MIXED } else { DEPENDENT })).await;
+        session
+            .client
+            .submit(CommandId(1), ask(mixed))
+            .await
+            .unwrap();
+        let change = terminal(&session.client).await;
+        assert!(matches!(change, Change::Answer { .. }), "{change:?}");
+        assert_eq!(
+            session.client.snapshot().await.unwrap().revision,
+            Revision(if mixed { 13 } else { 10 })
+        );
+        session.shutdown().await.unwrap();
+        compare(root, mixed).await;
+    }
+}
+
+fn history(snapshot: &Snapshot) -> (Vec<u32>, Vec<u32>) {
+    let mut charged = Vec::new();
+    let mut settled = Vec::new();
+    for event in &snapshot.recent {
+        match event.change {
+            Change::GuestWaiting { charged: n } => charged.push(n),
+            Change::GuestSettled { ordinal } => settled.push(ordinal),
+            _ => {}
+        }
+    }
+    (charged, settled)
+}
+
+async fn resume(session: Session, mixed: bool, cut: u64, first: u32) {
+    let client = &session.client;
+    let receipt = client.receipt(CommandId(1)).await.unwrap().unwrap();
+    let turn = receipt.turn.unwrap();
+    let before = client.snapshot().await.unwrap();
+    assert_eq!(before.status, Status::Held(turn));
+    assert_eq!(before.revision, Revision(cut + 1));
+    assert_eq!(
+        client.submit(CommandId(1), ask(mixed)).await.unwrap(),
+        receipt
+    );
+    let (charges, ordinals) = if mixed {
+        (vec![1, 2, 4], vec![0, 1, 2 + first, 3 - first])
+    } else {
+        (vec![1, 2], vec![0, 1])
+    };
+    let waiting = if mixed && cut >= 8 {
+        3
+    } else {
+        usize::from(cut >= 4) + usize::from(cut >= 6)
+    };
+    let settled = usize::from(cut >= 5)
+        + usize::from(cut >= 7)
+        + usize::from(cut >= 9)
+        + usize::from(cut >= 10);
+    assert_eq!(
+        history(&before),
+        (charges[..waiting].to_vec(), ordinals[..settled].to_vec())
+    );
+    let partial_join = mixed && cut == 9;
+    assert_eq!(
+        client.view.borrow().turn.ledger.has_reservation(),
+        partial_join
+    );
+    assert_eq!(operations(client), settled + usize::from(partial_join));
+    let resume = Command::Resume {
+        turn,
+        expected: before.revision,
+    };
+    let accepted = client.submit(CommandId(2), resume.clone()).await.unwrap();
+    let change = terminal(client).await;
+    assert!(matches!(change, Change::Answer { .. }), "{change:?}");
+    assert_eq!(client.submit(CommandId(2), resume).await.unwrap(), accepted);
+    let after = client.snapshot().await.unwrap();
+    let (spent, mut completed) = history(&after);
+    assert_eq!(spent, charges);
+    if cut >= 9 {
+        assert_eq!(completed, ordinals)
+    }
+    completed.sort_unstable();
+    assert_eq!(completed, (0..ordinals.len() as u32).collect::<Vec<_>>());
+    assert_eq!(operations(client), ordinals.len());
+    assert!(!client.view.borrow().turn.ledger.has_reservation());
+    assert_eq!(
+        after
+            .recent
+            .iter()
+            .filter(|row| matches!(row.change, Change::GuestComplete))
+            .count(),
+        1
+    );
+    session.shutdown().await.unwrap();
+}
+
+fn child(root: &Path, mixed: bool, first: u32) -> std::process::Command {
+    let mut cmd = std::process::Command::new(env::current_exe().unwrap());
+    cmd.env_clear()
+        .env("KAJI_MATRIX_ROOT", root)
+        .env("KAJI_GUEST_MIXED", mixed.to_string())
+        .env("KAJI_GUEST_FIRST", first.to_string())
+        .args([
+            "--exact",
+            "driver::guest_tests::guest_restart_matrix",
+            "--nocapture",
+        ])
+        .stdout(std::process::Stdio::null());
+    cmd
+}
+
+#[tokio::test]
+async fn guest_restart_matrix() {
+    if let Some(root) = env::var_os("KAJI_MATRIX_ROOT") {
+        let mixed = env::var("KAJI_GUEST_MIXED").unwrap() == "true";
+        let session = open(
+            Path::new(&root),
+            mixed,
+            Some(if mixed { MIXED } else { DEPENDENT }),
+        )
+        .await;
+        if let Ok(cut) = env::var("KAJI_GUEST_RESUME") {
+            return resume(
+                session,
+                mixed,
+                cut.parse().unwrap(),
+                env::var("KAJI_GUEST_FIRST").unwrap().parse().unwrap(),
+            )
+            .await;
+        }
+        session
+            .client
+            .submit(CommandId(1), ask(mixed))
+            .await
+            .unwrap();
+        panic!("missed crash point: {:?}", terminal(&session.client).await);
+    }
+
+    // Revision 3 admits fabric_exec. Each await then commits a waiting set
+    // followed by one receipt per lane. The final revision settles the block.
+    for (mixed, first, cuts) in [(false, 0, 3..=8), (true, 0, 3..=11), (true, 1, 9..=10)] {
+        for cut in cuts {
+            let dir = fixture();
+            let root = dir.path();
+            let status = child(root, mixed, first)
+                .env("KAJI_TEST_CUT", format!("after-{cut}"))
+                .status()
+                .unwrap();
+            assert_eq!(
+                status.code(),
+                Some(71),
+                "mixed={mixed} first={first} cut={cut}"
+            );
+            let trace = root.join("effects");
+            assert_eq!(fs::read_to_string(&trace).unwrap(), "send-1\n");
+            let status = child(root, mixed, first)
+                .env("KAJI_GUEST_RESUME", cut.to_string())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mixed={mixed} first={first} cut={cut}");
+            assert_eq!(fs::read_to_string(&trace).unwrap(), "send-1\nsend-2\n");
+            compare(root, mixed).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn changed_source_blocks_dependent_read_on_resume() {
+    let dir = fixture();
+    let root = dir.path();
+    let status = child(root, false, 0)
+        .env("KAJI_TEST_CUT", "after-5")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(71));
+    fs::write(root.join("repo/tests/cli.rs"), "unrelated").unwrap();
+    let session = open(root, false, Some(DEPENDENT)).await;
+    let client = &session.client;
+    let view = client.snapshot().await.unwrap();
+    let Status::Held(turn) = view.status else {
+        panic!("expected paused turn")
+    };
+    client
+        .submit(
+            CommandId(2),
+            Command::Resume {
+                turn,
+                expected: view.revision,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal(client).await,
+        Change::Failed {
+            code: "guest_evidence_revoked".into()
+        }
+    );
+    assert_eq!(operations(client), 1);
+    assert_eq!(client.view.borrow().turn.attempts, 1);
+    assert_eq!(
+        history(&client.snapshot().await.unwrap()),
+        (vec![1], vec![0])
+    );
+    session.shutdown().await.unwrap();
+}

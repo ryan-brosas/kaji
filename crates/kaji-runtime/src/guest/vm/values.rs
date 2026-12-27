@@ -1,0 +1,152 @@
+use super::{Check, Intent, Receipt, Tag, Vm};
+use crate::actions::{self, Page, Span};
+use crate::guest::ir::{Literal, Request};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use std::collections::VecDeque;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Value {
+    Text(String),
+    Int(u64),
+    Bool(bool),
+    Unit,
+    Handle(Span),
+    Page(Page),
+    Pair(Box<(Value, Value)>),
+    Tagged(Tag, Option<Box<Value>>),
+    List(VecDeque<Value>),
+    Collector(usize, VecDeque<Value>),
+}
+
+impl Value {
+    pub(super) fn wrap(tag: Tag, item: Value) -> Self {
+        Self::Tagged(tag, Some(Box::new(item)))
+    }
+    pub(super) fn text(self) -> Check<String> {
+        match self {
+            Self::Text(text) => Ok(text),
+            _ => Err("expected_text"),
+        }
+    }
+    fn handle(self) -> Check<String> {
+        match self {
+            Self::Handle(span) => Ok(span.handle),
+            _ => Err("expected_handle"),
+        }
+    }
+    pub(super) fn next(&mut self) -> Check<Option<Value>> {
+        match self {
+            Self::List(items) | Self::Collector(_, items) => Ok(items.pop_front()),
+            _ => Err("expected_iterator"),
+        }
+    }
+    pub(super) fn matches(&self, tags: &[Tag], literal: Option<&Literal>) -> bool {
+        let mut item = Some(self);
+        for tag in tags {
+            let Some(Self::Tagged(actual, inner)) = item else {
+                return false;
+            };
+            if actual != tag {
+                return false;
+            }
+            item = inner.as_deref();
+        }
+        match (literal, item) {
+            (None, _) => true,
+            (Some(Literal::Bool(a)), Some(Self::Bool(b))) => a == b,
+            (Some(Literal::Int(a)), Some(Self::Int(b))) => a == b,
+            (Some(Literal::Text(a)), Some(Self::Text(b))) => a == b,
+            _ => false,
+        }
+    }
+
+    pub(super) fn output(self) -> Check<Json> {
+        Ok(match self {
+            Self::Text(text) => Json::String(text),
+            Self::Int(n) => n.into(),
+            Self::Bool(b) => b.into(),
+            Self::Unit | Self::Tagged(Tag::None, None) => Json::Null,
+            Self::Tagged(Tag::Some, Some(v)) => v.output()?,
+            Self::Tagged(Tag::Ok, Some(v)) => json!({"Ok":v.output()?}),
+            Self::Tagged(Tag::Err, Some(v)) => json!({"Err":v.output()?}),
+            Self::Tagged(..) => return Err("invalid_tag"),
+            Self::List(items) | Self::Collector(_, items) => {
+                Json::Array(items.into_iter().map(Self::output).collect::<Check<_>>()?)
+            }
+            Self::Page(page) => serde_json::to_value(page).map_err(|_| "invalid_page")?,
+            Self::Handle(span) => serde_json::to_value(span).map_err(|_| "invalid_span")?,
+            Self::Pair(pair) => Json::Array(vec![pair.0.output()?, pair.1.output()?]),
+        })
+    }
+
+    pub(super) fn project(request: &Request, receipt: &Receipt) -> Self {
+        let result = match receipt {
+            Err(code) => Err(code.as_str()),
+            Ok(page) => Self::from_page(request, page),
+        };
+        match result {
+            Ok(value) => Self::wrap(Tag::Ok, value),
+            Err(code) => Self::wrap(Tag::Err, Self::Text(code.to_owned())),
+        }
+    }
+
+    fn from_page(request: &Request, page: &Page) -> Check<Self> {
+        if matches!(request, Request::Read(..)) {
+            if page.text.is_none() || page.items.len() != 1 {
+                return Err("invalid_read");
+            }
+            return Ok(Self::Page(page.clone()));
+        }
+        if !page.complete || !page.partial.is_empty() || page.next.is_some() {
+            return Err("incomplete_search");
+        }
+        if matches!(request, Request::Find(_)) {
+            if page.items.len() > crate::guest::ir::FIND_LIMIT {
+                return Err("find_limit");
+            }
+            return Ok(Self::List(
+                page.items.iter().cloned().map(Self::Handle).collect(),
+            ));
+        }
+        let lookup = matches!(request, Request::Lookup(_) | Request::LookupIn(..));
+        match page.items.as_slice() {
+            [] if lookup => Ok(Self::Tagged(Tag::None, None)),
+            [] => Err("missing_hit"),
+            [hit] if lookup => Ok(Self::wrap(Tag::Some, Self::Handle(hit.clone()))),
+            [hit] => Ok(Self::Handle(hit.clone())),
+            _ => Err("ambiguous_hit"),
+        }
+    }
+}
+
+impl Vm {
+    pub(super) fn intent(&mut self, ordinal: u32, request: &Request) -> Check<Intent> {
+        let (name, args) = match *request {
+            Request::Find(glob) => ("find", json!({"glob":self.take(glob)?.text()?})),
+            Request::Grep(q) | Request::Lookup(q) => {
+                ("grep", json!({"query":self.take(q)?.text()?}))
+            }
+            Request::GrepIn(file, q) | Request::LookupIn(file, q) => (
+                "grep",
+                json!({"file":self.take(file)?.handle()?,"query":self.take(q)?.text()?}),
+            ),
+            Request::Read(reference, count) => {
+                let handle = self.take(reference)?.handle()?;
+                let Value::Int(count) = self.take(count)? else {
+                    return Err("expected_count");
+                };
+                ("read", json!({"handle":handle,"count":count}))
+            }
+        };
+        let arguments = args.to_string();
+        if !actions::valid(name, &arguments) {
+            return Err("denied_action");
+        }
+        Ok(Intent {
+            ordinal,
+            name: name.to_owned(),
+            arguments,
+        })
+    }
+}

@@ -4,7 +4,11 @@
 
 ## Release A implementation
 
-**A1–A5 scripted checks passed on Linux. A6 and A7 are next.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. The disk path supports a single scripted session per private project directory. Revert the gated exports to roll back without affecting replay.
+**A1–A6 scripted checks passed on Linux. A7 still needs an approved live profile.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. The disk path supports a single scripted session per private project directory. Revert the gated exports to roll back without affecting replay.
+
+### A6 checked guest
+
+On parent `c4c9afa` plus this increment, the all-feature workspace suites passed in debug and release with 112 runtime tests each. Isolated local tests, formatting and strict Clippy passed. The replay tree is unchanged. Now the `guest` feature lowers the [declared subset](guest-release-a.md#implemented-profile-limits) to a register VM. Owner tests compare direct pages and guest output on real sources. The dependent block used two sends and two logical operations. The mixed loop used two sends, four operations and at most two concurrent reads. The 17 child-process cuts include each waiting set, both first-lane choices, settlement and outer completion. Committed lanes retained their credits and source drift prevented the dependent read. The uncommitted lane can repeat physical I/O. Every read remains subject to the current grant. Disable guest admissions to isolate failures and keep pending images for a compatible reader.
 
 ### A5 streaming and A3–A4 integration
 

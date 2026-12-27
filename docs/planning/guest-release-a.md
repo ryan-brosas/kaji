@@ -4,6 +4,10 @@
 
 **A6 must execute a dependent read, a bounded loop and two independent reads in one general interpreter.** A host recognizing two fixed source shapes cannot pass. The model writes a Rust block. The profile ID is `kaji-rust/1`, with a versioned feature manifest for A. The larger type-system and compatibility guides describe later work.
 
+## Implemented profile limits
+
+The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integers are 1–65,535. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
+
 ## What the agent sees
 
 Expose `fabric_exec` with one source string. Bind the language, source size, feature manifest, descriptors, evidence scope and remaining budget in the host. The model may request narrower limits. Reject unknown options and profiles. Never retry source as TypeScript, shell, Cargo input or a more permissive Rust dialect.

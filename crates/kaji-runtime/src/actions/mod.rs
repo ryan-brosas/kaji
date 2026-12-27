@@ -113,6 +113,10 @@ pub enum Partial {
 mod workspace_tests;
 
 pub(crate) fn valid(name: &str, raw: &str) -> bool {
+    #[cfg(feature = "guest")]
+    if name == "fabric_exec" {
+        return crate::guest::execute::valid(raw);
+    }
     Action::parse(name, raw).is_ok()
 }
 

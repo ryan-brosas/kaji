@@ -24,3 +24,6 @@ mod scope;
 
 #[cfg(feature = "local")]
 mod context;
+
+#[cfg(feature = "guest")]
+mod guest;

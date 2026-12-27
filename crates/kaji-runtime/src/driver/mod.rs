@@ -320,6 +320,8 @@ impl Owner {
         Ok(())
     }
 }
+#[cfg(all(test, target_os = "linux", feature = "guest"))]
+pub(crate) mod guest_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod restart_tests;
 #[cfg(all(test, target_os = "linux"))]

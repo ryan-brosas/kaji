@@ -1,0 +1,401 @@
+//! The VM never invokes a tool. Its caller commits the whole waiting frame
+//! and intent set before dispatching any lane, then journals each settlement.
+#[cfg(test)]
+mod tests;
+mod values;
+
+use super::ir::{Image, Op, Reg, Tag};
+use crate::actions::Page;
+use serde::{Deserialize, Serialize};
+use values::Value;
+
+const QUANTUM: usize = 64;
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+const MAX_OWNED: usize = 1024 * 1024;
+const MAX_OUTPUT: usize = 256 * 1024;
+type Check<T> = Result<T, &'static str>;
+type Receipt = Result<Page, String>;
+type Output = Result<serde_json::Value, String>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Intent {
+    pub(crate) ordinal: u32,
+    pub(crate) name: String,
+    pub(crate) arguments: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Yield,
+    Waiting(Vec<Intent>),
+    Complete(Output),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Vm {
+    version: u8,
+    image: [u8; 32],
+    scope: String,
+    pc: usize,
+    fuel: usize,
+    bytes_left: usize,
+    limit: u32,
+    registers: Vec<Option<Value>>,
+    pending: Vec<Intent>,
+    receipts: Vec<Option<Receipt>>,
+    terminal: Option<Output>,
+}
+
+// Include the actual bytecode as well as the source and catalog digest.
+// This catches changes made after the image passed the compiler's verifier.
+fn fingerprint(image: &Image) -> Check<[u8; 32]> {
+    let bytes = serde_json::to_vec(image).map_err(|_| "invalid_image")?;
+    Ok(*blake3::hash(&bytes).as_bytes())
+}
+
+impl Vm {
+    pub(crate) fn new(image: &Image, scope: &str, remaining: u32) -> Check<Self> {
+        if !image.verify() || scope.is_empty() || scope.len() > 1024 {
+            return Err("invalid_image");
+        }
+        if remaining > 32
+            || image.cost.children > remaining as usize
+            || image.cost.parallel > 2
+            || image.cost.fuel > 100_000
+        {
+            return Err("guest_budget");
+        }
+        Ok(Self {
+            version: 1,
+            image: fingerprint(image)?,
+            scope: scope.to_owned(),
+            pc: 0,
+            fuel: image.cost.fuel,
+            bytes_left: MAX_OWNED,
+            limit: remaining,
+            registers: vec![None; image.registers],
+            pending: Vec::new(),
+            receipts: Vec::new(),
+            terminal: None,
+        })
+    }
+
+    pub(crate) fn charged(&self) -> u32 {
+        self.receipts.len() as u32
+    }
+
+    pub(crate) fn pages(&self) -> impl Iterator<Item = &Page> {
+        self.receipts
+            .iter()
+            .flatten()
+            .filter_map(|r| r.as_ref().ok())
+    }
+
+    pub(crate) fn save(&self) -> Check<Vec<u8>> {
+        let mut bytes = serde_json::to_vec(self).map_err(|_| "invalid_frame")?;
+        if bytes.len() > MAX_FRAME {
+            return Err("frame_limit");
+        }
+        bytes.extend_from_slice(blake3::hash(&bytes).as_bytes());
+        Ok(bytes)
+    }
+
+    /// Re-execute only pure transitions using recorded receipts. Comparing the
+    /// canonical state checks register provenance, outstanding lanes, program
+    /// counter and fuel together without giving the loader an I/O capability.
+    pub(crate) fn restore(image: &Image, scope: &str, frame: &[u8]) -> Check<Self> {
+        if !(32..=MAX_FRAME + 32).contains(&frame.len()) {
+            return Err("frame_limit");
+        }
+        let (bytes, sum) = frame.split_at(frame.len() - 32);
+        if blake3::hash(bytes).as_bytes() != sum {
+            return Err("invalid_frame");
+        }
+        let saved: Self = serde_json::from_slice(bytes).map_err(|_| "invalid_frame")?;
+        if saved.version != 1
+            || saved.image != fingerprint(image)?
+            || saved.scope != scope
+            || saved.receipts.len() > 32
+        {
+            return Err("stale_frame");
+        }
+        let mut vm = Self::new(image, scope, saved.limit)?;
+        loop {
+            if vm.fuel == saved.fuel && vm == saved {
+                return Ok(vm);
+            }
+            if vm.fuel < saved.fuel || vm.terminal.is_some() {
+                return Err("invalid_frame");
+            }
+            if let Step::Waiting(intents) = vm.run(image)? {
+                for intent in intents {
+                    if let Some(Some(receipt)) = saved.receipts.get(intent.ordinal as usize) {
+                        vm.settle(intent.ordinal, receipt.clone())?;
+                    }
+                }
+                if vm
+                    .pending
+                    .iter()
+                    .any(|i| vm.receipts[i.ordinal as usize].is_none())
+                    && vm != saved
+                {
+                    return Err("invalid_frame");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn settle(&mut self, ordinal: u32, outcome: Receipt) -> Check<()> {
+        let slot = self
+            .receipts
+            .get_mut(ordinal as usize)
+            .ok_or("unknown_child")?;
+        if let Some(prior) = slot {
+            return if *prior == outcome {
+                Ok(())
+            } else {
+                Err("receipt_conflict")
+            };
+        }
+        if !self.pending.iter().any(|i| i.ordinal == ordinal) {
+            return Err("unknown_child");
+        }
+        match &outcome {
+            Ok(page)
+                if page.items.len() > 32 || page.text.as_ref().is_some_and(|t| t.len() > 8192) =>
+            {
+                return Err("page_limit");
+            }
+            Err(code) if code.len() > 256 => return Err("diagnostic_limit"),
+            _ => {}
+        }
+        // Charge retained receipts once, independently of the instruction
+        // budget. Repeated delivery of the same receipt returns above.
+        let size = serde_json::to_vec(&outcome)
+            .map_err(|_| "invalid_receipt")?
+            .len();
+        self.bytes_left = self.bytes_left.checked_sub(size).ok_or("memory_limit")?;
+        *slot = Some(outcome);
+        Ok(())
+    }
+
+    fn take(&mut self, r: Reg) -> Check<Value> {
+        self.registers
+            .get_mut(r)
+            .and_then(Option::take)
+            .ok_or("invalid_move")
+    }
+
+    fn get(&self, r: Reg) -> Check<&Value> {
+        self.registers
+            .get(r)
+            .and_then(Option::as_ref)
+            .ok_or("missing_value")
+    }
+
+    fn put(&mut self, r: Reg, value: Value) -> Check<()> {
+        let slot = self.registers.get_mut(r).ok_or("invalid_register")?;
+        if slot.is_some() {
+            return Err("occupied_register");
+        }
+        *slot = Some(value);
+        Ok(())
+    }
+
+    fn complete(&mut self, result: Value) -> Check<Step> {
+        let output = match result {
+            Value::Tagged(Tag::Ok, Some(value)) => Ok(value.output()?),
+            Value::Tagged(Tag::Err, Some(value)) => Err(value.text()?),
+            _ => return Err("invalid_return"),
+        };
+        if serde_json::to_vec(&output)
+            .map_err(|_| "invalid_output")?
+            .len()
+            > MAX_OUTPUT
+        {
+            return Err("output_limit");
+        }
+        self.terminal = Some(output.clone());
+        Ok(Step::Complete(output))
+    }
+
+    pub(crate) fn run(&mut self, image: &Image) -> Check<Step> {
+        if self.image != fingerprint(image)? {
+            return Err("stale_image");
+        }
+        if let Some(output) = &self.terminal {
+            return Ok(Step::Complete(output.clone()));
+        }
+        if !self.pending.is_empty() {
+            let missing: Vec<_> = self
+                .pending
+                .iter()
+                .filter(|i| self.receipts[i.ordinal as usize].is_none())
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                return Ok(Step::Waiting(missing));
+            }
+            let Some(Op::Call(dst, requests)) = image.code.get(self.pc) else {
+                return Err("invalid_pc");
+            };
+            let mut results = Vec::new();
+            for (request, intent) in requests.iter().zip(&self.pending) {
+                let receipt = self.receipts[intent.ordinal as usize]
+                    .as_ref()
+                    .ok_or("missing_receipt")?;
+                results.push(Value::project(request, receipt));
+            }
+            let value = if results.len() == 1 {
+                results.pop().ok_or("missing_receipt")?
+            } else {
+                Value::wrap(Tag::Ok, Value::List(results.into()))
+            };
+            self.put(*dst, value)?;
+            self.pending.clear();
+            self.pc += 1;
+        }
+        self.execute(image)
+    }
+
+    fn execute(&mut self, image: &Image) -> Check<Step> {
+        use Op::*;
+        for _ in 0..QUANTUM {
+            self.fuel = self.fuel.checked_sub(1).ok_or("fuel_exhausted")?;
+            let op = image.code.get(self.pc).ok_or("invalid_pc")?;
+            let mut next = self.pc + 1;
+            let (dst, value) = match *op {
+                Text(dst, ref text) => {
+                    self.bytes_left = self
+                        .bytes_left
+                        .checked_sub(text.len())
+                        .ok_or("memory_limit")?;
+                    (dst, Value::Text(text.clone()))
+                }
+                Int(dst, n) => (dst, Value::Int(n)),
+                Bool(dst, b) => (dst, Value::Bool(b)),
+                Unit(dst) => (dst, Value::Unit),
+                Move(dst, src) => (dst, self.take(src)?),
+                Copy(dst, src) => match self.get(src)? {
+                    v @ (Value::Bool(_) | Value::Int(_)) => (dst, v.clone()),
+                    _ => return Err("invalid_copy"),
+                },
+                Drop(src) => {
+                    self.registers
+                        .get_mut(src)
+                        .ok_or("invalid_register")?
+                        .take();
+                    self.pc = next;
+                    continue;
+                }
+                Array(dst, ref regs) => (
+                    dst,
+                    Value::List(regs.iter().map(|&r| self.take(r)).collect::<Check<_>>()?),
+                ),
+                Pair(dst, a, b) => (dst, Value::Pair(Box::new((self.take(a)?, self.take(b)?)))),
+                Split(a, b, src) => {
+                    let Value::Pair(pair) = self.take(src)? else {
+                        return Err("expected_pair");
+                    };
+                    self.put(a, pair.0)?;
+                    (b, pair.1)
+                }
+                Equal(dst, a, b, negated) => {
+                    (dst, Value::Bool((self.take(a)? == self.take(b)?) ^ negated))
+                }
+                Jump(target) => {
+                    self.pc = target;
+                    continue;
+                }
+                Unless(src, target) => {
+                    let Value::Bool(flag) = self.take(src)? else {
+                        return Err("expected_bool");
+                    };
+                    self.pc = if flag { next } else { target };
+                    continue;
+                }
+                Next(dst, src, exit) => {
+                    let value = self
+                        .registers
+                        .get_mut(src)
+                        .and_then(Option::as_mut)
+                        .ok_or("missing_iterator")?;
+                    let Some(item) = value.next()? else {
+                        self.pc = exit;
+                        continue;
+                    };
+                    (dst, item)
+                }
+                Try(dst, src) => match self.take(src)? {
+                    Value::Tagged(Tag::Ok, Some(item)) => (dst, *item),
+                    error @ Value::Tagged(Tag::Err, _) => return self.complete(error),
+                    _ => return Err("expected_result"),
+                },
+                Wrap(dst, tag, src) => (
+                    dst,
+                    Value::Tagged(tag, src.map(|r| self.take(r).map(Box::new)).transpose()?),
+                ),
+                Test(src, ref tags, ref literal, mismatch) => {
+                    if !self.get(src)?.matches(tags, literal.as_ref()) {
+                        next = mismatch;
+                    }
+                    self.pc = next;
+                    continue;
+                }
+                Unwrap(dst, src, tag, mismatch) => {
+                    if !self.get(src)?.matches(&[tag], None) {
+                        self.pc = mismatch;
+                        continue;
+                    }
+                    let Value::Tagged(_, Some(value)) = self.take(src)? else {
+                        return Err("invalid_pattern");
+                    };
+                    (dst, *value)
+                }
+                Call(_, ref requests) => {
+                    if !(1..=2).contains(&requests.len())
+                        || self.receipts.len() + requests.len() > self.limit as usize
+                    {
+                        return Err("child_limit");
+                    }
+                    let first = self.charged();
+                    let pending = requests
+                        .iter()
+                        .enumerate()
+                        .map(|(i, req)| self.intent(first + i as u32, req))
+                        .collect::<Check<Vec<_>>>()?;
+                    self.receipts
+                        .resize(self.receipts.len() + pending.len(), None);
+                    self.pending = pending;
+                    return Ok(Step::Waiting(self.pending.clone()));
+                }
+                Collector(dst, cap) if (1..=32).contains(&cap) => {
+                    (dst, Value::Collector(cap, Default::default()))
+                }
+                Collector(..) => return Err("capacity_limit"),
+                Push(dst, src) => {
+                    let item = self.take(src)?;
+                    let Some(Some(Value::Collector(cap, items))) = self.registers.get_mut(dst)
+                    else {
+                        return Err("expected_collector");
+                    };
+                    if items.len() >= *cap {
+                        return Err("capacity_limit");
+                    }
+                    items.push_back(item);
+                    self.pc = next;
+                    continue;
+                }
+                Return(src) => {
+                    let result = self.take(src)?;
+                    return self.complete(result);
+                }
+            };
+            self.put(dst, value)?;
+            self.pc = next;
+        }
+        Ok(Step::Yield)
+    }
+}

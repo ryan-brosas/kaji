@@ -1,0 +1,168 @@
+use super::*;
+
+impl Builder {
+    pub(super) fn propagate(&mut self, expr: &Expr) -> Result<Reg> {
+        if let Expr::MethodCall(call) = expr {
+            let name = simple(&call.receiver).ok_or_else(|| self.err("S001"))?;
+            if call.turbofish.is_some() || call.args.len() != 1 {
+                return Err(self.err("S001"));
+            }
+            if name == "kaji" && call.method == "collector" {
+                let Expr::Lit(l) = &call.args[0] else {
+                    return Err(self.err("T002"));
+                };
+                let Lit::Int(n) = &l.lit else {
+                    return Err(self.err("T002"));
+                };
+                let cap = n.base10_parse::<usize>().map_err(|_| self.err("T008"))?;
+                if !n.suffix().is_empty()
+                    || self.collector.is_some()
+                    || !self.loops.is_empty()
+                    || !(1..=32).contains(&cap)
+                {
+                    return Err(self.err("T008"));
+                }
+                self.collector = Some((cap, Ty::Unknown));
+                let dst = self.reg(Ty::Collector);
+                self.emit(Op::Collector(dst, cap));
+                return Ok(dst);
+            }
+            if call.method == "push" {
+                let b = *self.names.get(&name).ok_or_else(|| self.err("N001"))?;
+                if !b.mutable || self.ty(b.reg) != &Ty::Collector {
+                    return Err(self.err("T002"));
+                }
+                let item = self.expr(&call.args[0])?;
+                let Some((cap, old)) = &self.collector else {
+                    return Err(self.err("T001"));
+                };
+                if self.ty(item) == &Ty::Collector {
+                    return Err(self.err("T002"));
+                }
+                let ty = old.unify(self.ty(item)).ok_or_else(|| self.err("T002"))?;
+                self.collector = Some((*cap, ty));
+                self.cost.pushes = self
+                    .cost
+                    .pushes
+                    .checked_add(1)
+                    .ok_or_else(|| self.err("T008"))?;
+                self.emit(Op::Push(b.reg, item));
+                return Ok(self.unit());
+            }
+            return Err(error("A001", expr.span().byte_range()));
+        }
+        let result = self.expr(expr)?;
+        let Ty::Result(item) = self.ty(result).clone() else {
+            return Err(self.err("T003"));
+        };
+        let dst = self.reg(*item);
+        self.emit(Op::Try(dst, result));
+        Ok(dst)
+    }
+
+    pub(super) fn awaited(&mut self, expr: &Expr) -> Result<Reg> {
+        let (requests, ty) = if let Expr::MethodCall(join) = expr
+            && join.method == "join2"
+        {
+            if join.turbofish.is_some()
+                || simple(&join.receiver).as_deref() != Some("kaji")
+                || join.args.len() != 2
+            {
+                return Err(self.err("S001"));
+            }
+            let start = self.code.len();
+            let (a, ta) = self.request(&join.args[0])?;
+            let (b, tb) = self.request(&join.args[1])?;
+            if self.code[start..]
+                .iter()
+                .any(|op| matches!(op, Op::Call(..) | Op::Push(..) | Op::Collector(..)))
+            {
+                return Err(self.err("S001"));
+            }
+            let item = ta.unify(&tb).ok_or_else(|| self.err("T002"))?;
+            (vec![a, b], Ty::List(Ty::Result(item.into()).into(), 2))
+        } else {
+            let (request, ty) = self.request(expr)?;
+            (vec![request], ty)
+        };
+        let count = requests.len();
+        let pages = requests
+            .iter()
+            .filter(|r| matches!(r, Request::Read(..)))
+            .count();
+        self.cost = self
+            .cost
+            .add(Cost {
+                children: count,
+                parallel: count,
+                page_bytes: pages * 8192,
+                ..Cost::default()
+            })
+            .ok_or_else(|| self.err("T008"))?;
+        let dst = self.reg(Ty::Result(ty.into()));
+        self.emit(Op::Call(dst, requests));
+        Ok(dst)
+    }
+
+    fn request(&mut self, expr: &Expr) -> Result<(Request, Ty)> {
+        let Expr::MethodCall(call) = expr else {
+            return Err(self.err("S001"));
+        };
+        if call.turbofish.is_some() || simple(&call.receiver).as_deref() != Some("kaji") {
+            return Err(self.err("S001"));
+        }
+        let name = call.method.to_string();
+        let args = &call.args;
+        let out = || {
+            if name.starts_with("lookup") {
+                Ty::Option(Ty::Hit.into())
+            } else {
+                Ty::Hit
+            }
+        };
+        match (name.as_str(), args.len()) {
+            ("find" | "grep" | "lookup", 1) => {
+                let r = self.query(&args[0], name == "find")?;
+                Ok(match name.as_str() {
+                    "find" => (Request::Find(r), Ty::List(Ty::File.into(), ir::FIND_LIMIT)),
+                    "grep" => (Request::Grep(r), out()),
+                    _ => (Request::Lookup(r), out()),
+                })
+            }
+            ("grep_in" | "lookup_in", 2) => {
+                let file = self.expr(&args[0])?;
+                if self.ty(file) != &Ty::File {
+                    return Err(self.err("T002"));
+                }
+                let q = self.query(&args[1], false)?;
+                Ok((
+                    if name == "grep_in" {
+                        Request::GrepIn(file, q)
+                    } else {
+                        Request::LookupIn(file, q)
+                    },
+                    out(),
+                ))
+            }
+            ("read", 2) => {
+                let hit = self.expr(&args[0])?;
+                let lines = self.expr(&args[1])?;
+                if !matches!(self.ty(hit), Ty::Hit | Ty::File)
+                    || !matches!(self.ty(lines), Ty::Int(1..=8))
+                {
+                    return Err(self.err("T002"));
+                }
+                Ok((Request::Read(hit, lines), Ty::Page))
+            }
+            _ => Err(error("S001", call.method.span().byte_range())),
+        }
+    }
+
+    fn query(&mut self, expr: &Expr, glob: bool) -> Result<Reg> {
+        let r = self.expr(expr)?;
+        match self.ty(r) {
+            Ty::Text { find, grep } if if glob { *find } else { *grep } => Ok(r),
+            _ => Err(self.err("T002")),
+        }
+    }
+}

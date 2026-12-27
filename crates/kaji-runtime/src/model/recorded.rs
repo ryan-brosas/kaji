@@ -58,6 +58,12 @@ fn arguments<'a>(name: &str, raw: &'a str, input: &[u8]) -> Result<Cow<'a, str>,
 }
 
 impl Model for Recorded {
+    fn guest(&self) -> bool {
+        self.0
+            .iter()
+            .flat_map(|r| &r.calls)
+            .any(|(_, name, _)| name == "fabric_exec")
+    }
     fn run(&self, request: Request) -> Running<'_> {
         Box::pin(async move {
             let response = self.0.get(request.exchange).ok_or("recording_exhausted")?;
@@ -97,7 +103,11 @@ impl Model for Recorded {
                     Frame::Finish
                 },
             )?;
-            stream.eof(actions::valid).map_err(String::from)
+            stream
+                .eof(|name, raw| {
+                    (name == "fabric_exec") == self.guest() && actions::valid(name, raw)
+                })
+                .map_err(String::from)
         })
     }
 }

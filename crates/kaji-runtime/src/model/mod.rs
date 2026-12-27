@@ -15,6 +15,9 @@ pub(crate) struct Request {
 pub(crate) type Running<'a> =
     Pin<Box<dyn Future<Output = Result<stream::Terminal, String>> + Send + 'a>>;
 pub(crate) trait Model: Send + Sync {
+    fn guest(&self) -> bool {
+        false
+    }
     fn run(&self, request: Request) -> Running<'_>;
 }
 

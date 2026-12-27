@@ -135,3 +135,161 @@ fn invalid_or_exhausted_checkpoint_never_grants_additional_reads() {
     target.restore(empty).unwrap();
     assert_eq!(target.revalidate(&hits), Err(Fault::Limit));
 }
+
+#[cfg(feature = "guest")]
+mod pair {
+    use super::*;
+    use std::sync::{Mutex, mpsc};
+
+    // The right worker drops the last sender on thread exit, after its result
+    // has been queued. This enforces reverse settlement without sleeps.
+    struct RightFirst {
+        sender: Mutex<Option<mpsc::Sender<()>>>,
+        done: Mutex<mpsc::Receiver<()>>,
+        cancel_left: bool,
+    }
+
+    impl Files for RightFirst {
+        fn files(&self, _: &CancellationToken) -> Result<(Vec<String>, bool), Fault> {
+            panic!("paired reads must use issued handles")
+        }
+        fn source(
+            &self,
+            path: &str,
+            remaining: &mut usize,
+            cancel: &CancellationToken,
+        ) -> Result<Source, Fault> {
+            thread_local! {
+                static DONE:std::cell::OnceCell<mpsc::Sender<()>>=const{std::cell::OnceCell::new()};
+            }
+            if path == "right.rs" {
+                DONE.with(|done| {
+                    done.set(self.sender.lock().unwrap().take().unwrap())
+                        .unwrap()
+                });
+            } else {
+                assert_eq!(path, "src.rs");
+                assert_eq!(
+                    self.done
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                );
+                if self.cancel_left {
+                    cancel.cancel();
+                    return Err(Fault::Cancelled);
+                }
+            }
+            *remaining -= DATA.len();
+            Ok(Source {
+                text: DATA.into(),
+                revision: "v1".into(),
+            })
+        }
+    }
+
+    fn prepared(cancel_left: bool) -> (Inspector, [String; 2]) {
+        let mut i = inspector(DATA, "v1");
+        let hits = i.execute("grep", GREP).unwrap();
+        let mut right = hits.items[1].clone();
+        right.path = "right.rs".into();
+        i.ledger
+            .refs
+            .insert(right.handle.clone(), Reference::File(right));
+        let (tx, rx) = mpsc::channel();
+        i.files = std::sync::Arc::new(RightFirst {
+            sender: Mutex::new(Some(tx)),
+            done: Mutex::new(rx),
+            cancel_left,
+        });
+        let args =
+            std::array::from_fn(|n| json!({"handle":hits.items[n].handle,"count":1}).to_string());
+        (i, args)
+    }
+
+    #[test]
+    fn right_settles_first_and_only_the_missing_lane_can_resume() {
+        let (mut i, [left, right]) = prepared(false);
+        let replies = i.pair([("read", &left), ("read", &right)]).unwrap();
+        let [(1, Ok(first), checkpoint), (0, Ok(last), complete)] = replies.as_slice() else {
+            panic!("wrong completion order: {replies:?}")
+        };
+        assert_eq!(first.items[0].path, "right.rs");
+        assert_eq!(last.items[0].path, "src.rs");
+        assert_eq!(checkpoint.calls, 3);
+        assert_eq!(checkpoint.pages.len(), 2);
+        assert!(checkpoint.refs.contains_key(&first.items[0].handle));
+        assert!(!checkpoint.refs.contains_key(&last.items[0].handle));
+        assert_eq!(complete, &i.ledger());
+        assert_eq!(complete.calls, 3);
+        assert_eq!(complete.pages.len(), 3);
+        assert!(!i.has_reservation());
+        assert_eq!(i.bytes_read(), 3 * DATA.len());
+
+        let mut resumed = inspector(DATA, "v1");
+        let saved = serde_json::to_vec(checkpoint).unwrap();
+        resumed
+            .restore(serde_json::from_slice(&saved).unwrap())
+            .unwrap();
+        assert!(resumed.has_reservation());
+        assert_eq!(resumed.resume_lane("read", &right), Err(Fault::Denied));
+        assert_eq!(resumed.execute("read", &left), Err(Fault::Denied));
+        assert_eq!(resumed.resume_lane("read", &left).unwrap().text, last.text);
+        assert_eq!(resumed.resume_lane("read", &left), Err(Fault::Denied));
+        assert_eq!(resumed.calls(), 3);
+        assert_eq!(resumed.bytes_read(), 4 * DATA.len());
+        assert!(!resumed.has_reservation());
+    }
+
+    #[test]
+    fn cancellation_after_right_settlement_preserves_its_page_and_both_charges() {
+        let (mut i, [left, right]) = prepared(true);
+        let replies = i.pair([("read", &left), ("read", &right)]).unwrap();
+        assert!(matches!(
+            replies.as_slice(),
+            [(1, Ok(_), _), (0, Err(Fault::Cancelled), _)]
+        ));
+        assert_eq!(i.calls(), 3);
+        assert_eq!(i.bytes_read(), 2 * DATA.len());
+        assert_eq!(i.ledger.pages.len(), 2);
+        assert!(!i.has_reservation());
+    }
+
+    #[test]
+    fn admission_resolves_both_handles_before_io() {
+        let mut i = inspector(DATA, "v1");
+        assert_eq!(
+            i.pair([
+                ("grep", GREP),
+                ("read", r#"{"handle":"unknown","count":1}"#)
+            ]),
+            Err(Fault::Denied)
+        );
+        assert_eq!(i.calls(), 2);
+        assert_eq!(i.bytes_read(), 0);
+        i.ledger.calls = 31;
+        assert_eq!(i.pair([("grep", GREP); 2]), Err(Fault::Limit));
+        assert_eq!(i.calls(), 31);
+        assert_eq!(i.bytes_read(), 0);
+    }
+
+    #[test]
+    fn scans_share_the_remaining_bytes_without_overspending() {
+        let mut i = inspector(DATA, "v1");
+        i.ledger.remaining = 2 * DATA.len() - 1;
+        let replies = i
+            .pair([("find", r#"{"glob":"*.rs"}"#), ("grep", GREP)])
+            .unwrap();
+        for (n, result, _) in replies {
+            let page = result.unwrap();
+            if n == 0 {
+                assert_eq!(page.items.len(), 1)
+            } else {
+                assert_eq!(page.partial, [Partial::SourceLimit]);
+            }
+        }
+        assert_eq!(i.ledger.remaining, DATA.len() - 1);
+        assert_eq!(i.calls(), 2);
+    }
+}

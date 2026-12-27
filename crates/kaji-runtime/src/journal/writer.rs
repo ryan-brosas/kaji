@@ -21,6 +21,8 @@ pub(crate) enum Mutation {
     Tool(TurnId, Page, Ledger),
     Steer(TurnId, Ledger),
     Failed(TurnId, String, Ledger),
+    #[cfg(feature = "guest")]
+    Guest(TurnId, crate::guest::execute::Advance, Ledger),
     Recover,
 }
 
@@ -95,6 +97,8 @@ impl Mutation {
                 j.turn.ledger = ledger.clone();
                 j.settle(*turn, Err(code.clone()));
             }
+            #[cfg(feature = "guest")]
+            Self::Guest(turn, change, ledger) => j.guest(*turn, change.clone(), ledger.clone())?,
             Self::Recover => j.recover(),
         }
         Ok(None)

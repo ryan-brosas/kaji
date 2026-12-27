@@ -8,6 +8,8 @@ use crate::{
 use std::path::PathBuf;
 
 pub(super) enum Completion {
+    #[cfg(feature = "guest")]
+    Guest(Vec<(crate::guest::execute::Advance, Ledger)>),
     Prepared(Vec<u8>, Ledger),
     Tool(Page, Ledger),
     Failure(String, Ledger),
@@ -23,6 +25,14 @@ impl Session {
         responses: Vec<Response>,
         state: Option<PathBuf>,
     ) -> Result<Self, Error> {
+        if !cfg!(feature = "guest")
+            && responses
+                .iter()
+                .flat_map(|r| &r.calls)
+                .any(|(_, name, _)| name == "fabric_exec")
+        {
+            return Err(Error::Denied);
+        }
         let (inspector, binding) = tokio::task::spawn_blocking({
             let state = state.clone();
             let script = serde_json::to_vec(&responses).map_err(|_| Error::Denied)?;
@@ -77,8 +87,28 @@ impl Session {
     }
 }
 
-fn prepare(inspector: &mut Inspector, turn: &crate::journal::Turn, prompt: &str) -> Completion {
+fn prepare(
+    inspector: &mut Inspector,
+    turn: &crate::journal::Turn,
+    prompt: &str,
+    guest: bool,
+    scope: &str,
+) -> Completion {
+    #[cfg(not(feature = "guest"))]
+    let _ = (scope, guest);
     if let Some(call) = turn.pending() {
+        #[cfg(feature = "guest")]
+        if call.name == "fabric_exec" {
+            return match crate::guest::execute::advance(
+                inspector,
+                &call.arguments,
+                &format!("{scope}:{}", call.wire_id),
+                turn.guest.as_ref(),
+            ) {
+                Ok(changes) => Completion::Guest(changes),
+                Err(code) => Completion::Failure(code.into(), inspector.ledger()),
+            };
+        }
         #[cfg(all(test, target_os = "linux"))]
         super::restart_tests::trace(&call.wire_id);
         return match inspector.execute(&call.name, &call.arguments) {
@@ -97,7 +127,13 @@ fn prepare(inspector: &mut Inspector, turn: &crate::journal::Turn, prompt: &str)
     let input = turn
         .exchanges()
         .map_err(|_| "invalid_exchange")
-        .and_then(|groups| project(prompt, &groups, 6912, |_| true));
+        .and_then(|groups| {
+            #[cfg(feature = "guest")]
+            if guest {
+                return crate::context::guest_request(prompt, &groups, 6912);
+            }
+            project(prompt, &groups, 6912, |_| true)
+        });
     match input {
         Ok(bytes) => Completion::Prepared(bytes, inspector.ledger()),
         Err(code) => Completion::Failure(code.into(), inspector.ledger()),
@@ -139,6 +175,13 @@ impl Owner {
         tools: bool,
     ) -> Result<Option<(String, Vec<u8>)>, Error> {
         let mutation = match result {
+            #[cfg(feature = "guest")]
+            Some(Completion::Guest(changes)) => {
+                for (advance, ledger) in changes {
+                    self.commit(Mutation::Guest(turn, advance, ledger)).await?;
+                }
+                return Ok(None);
+            }
             Some(Completion::Model(Ok(terminal))) if tools => Mutation::Terminal(turn, terminal),
             Some(Completion::Model(Ok(terminal))) => Mutation::Settle(turn, Ok(terminal.text)),
             Some(Completion::Model(Err(code))) if code != "interrupted" => {
@@ -222,13 +265,19 @@ impl Owner {
                 let workspace = self.services.workspace.clone();
                 let state = self.journal.borrow().turn.clone();
                 let token = cancel.clone();
+                let guest = self.services.model.guest();
+                let scope = format!(
+                    "{}:{turn}:{}",
+                    self.journal.borrow().id(),
+                    state.batches.len()
+                );
                 tasks.spawn_blocking(move || {
                     with_inspector(workspace, |i| {
                         if reset {
                             i.reset()
                         }
                         i.set_cancel(token);
-                        prepare(i, &state, &prompt)
+                        prepare(i, &state, &prompt, guest, &scope)
                     })
                 });
             } else {

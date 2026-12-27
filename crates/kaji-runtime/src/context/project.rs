@@ -58,6 +58,11 @@ enum Message<'a> {
 }
 
 fn valid_page(name: &str, raw: &str) -> bool {
+    #[cfg(feature = "guest")]
+    if name == "fabric_exec" {
+        return raw.len() <= 256 * 1024
+            && serde_json::from_str::<Result<Value, String>>(raw).is_ok();
+    }
     let Ok(page) = serde_json::from_str::<Page>(raw) else {
         return false;
     };
@@ -140,7 +145,7 @@ impl io::Write for Render {
 #[derive(Serialize)]
 struct Request<'a> {
     catalog_version: u8,
-    tools: [Value; 3],
+    tools: Vec<Value>,
     messages: Vec<Message<'a>>,
     omitted_for_budget: usize,
 }
@@ -151,12 +156,39 @@ pub(crate) fn project(
     limit: usize,
     authorized: impl Fn(&str) -> bool,
 ) -> Result<Vec<u8>, &'static str> {
+    render(prompt, exchanges, limit, authorized, tools().into())
+}
+
+#[cfg(feature = "guest")]
+pub(crate) fn guest_request(
+    prompt: &str,
+    exchanges: &[Exchange],
+    limit: usize,
+) -> Result<Vec<u8>, &'static str> {
+    render(
+        prompt,
+        exchanges,
+        limit,
+        |_| true,
+        vec![
+            json!({"type":"function","function":{"name":"fabric_exec","description":"Run one checked kaji-rust/1 block over scoped find, grep and read operations.","parameters":{"type":"object","required":["source"],"additionalProperties":false,"properties":{"source":{"type":"string","maxLength":8192}}}}}),
+        ],
+    )
+}
+
+fn render(
+    prompt: &str,
+    exchanges: &[Exchange],
+    limit: usize,
+    authorized: impl Fn(&str) -> bool,
+    catalog: Vec<Value>,
+) -> Result<Vec<u8>, &'static str> {
     if prompt.len() > limit || exchanges.len() > 8 {
         return Err("context_limit");
     }
     let mut request = Request {
         catalog_version: actions::VERSION,
-        tools: tools(),
+        tools: catalog,
         messages: vec![
             Message::System { content: SYSTEM },
             Message::User { content: prompt },

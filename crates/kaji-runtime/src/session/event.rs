@@ -58,6 +58,13 @@ pub enum Change {
         input: u64,
         output: u64,
     },
+    GuestWaiting {
+        charged: u32,
+    },
+    GuestSettled {
+        ordinal: u32,
+    },
+    GuestComplete,
     StopRequested,
     ToolSettled {
         evidence: EvidenceId,

@@ -58,6 +58,10 @@ pub(crate) struct Ledger {
     pages: Vec<[u8; 32]>,
     calls: usize,
     remaining: usize,
+    /// Only present between the first and second settlements of a paired call.
+    #[cfg(feature = "guest")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserved_lane: Option<[u8; 32]>,
 }
 
 impl Default for Ledger {
@@ -67,6 +71,8 @@ impl Default for Ledger {
             pages: Vec::new(),
             calls: 0,
             remaining: BYTES,
+            #[cfg(feature = "guest")]
+            reserved_lane: None,
         }
     }
 }
@@ -76,9 +82,25 @@ fn page_digest(page: &Page) -> Result<[u8; 32], Fault> {
     Ok(*blake3::hash(&data).as_bytes())
 }
 
+// Resolve every caller-supplied handle before any operation can start.
+enum Prepared {
+    Read {
+        request: Read,
+        span: Span,
+        continued: bool,
+    },
+    Scan {
+        glob: Option<globset::GlobMatcher>,
+        query: Option<String>,
+        file: Option<Span>,
+        key: String,
+        resume: Option<(String, [u8; 32], usize)>,
+    },
+}
+
 /// A synchronous, single-turn catalog. Run filesystem operations on a blocking worker.
 pub struct Inspector {
-    files: Box<dyn Files>,
+    files: std::sync::Arc<dyn Files>,
     cancel: CancellationToken,
     scope: RandomState,
     ledger: Ledger,
@@ -89,7 +111,7 @@ impl Inspector {
     }
     pub(super) fn new(files: Box<dyn Files>) -> Self {
         Self {
-            files,
+            files: files.into(),
             cancel: CancellationToken::new(),
             scope: RandomState::new(),
             ledger: Ledger::default(),
@@ -117,6 +139,10 @@ impl Inspector {
             || ledger.remaining > BYTES
         {
             return Err(Fault::Limit);
+        }
+        #[cfg(feature = "guest")]
+        if ledger.has_reservation() && (ledger.calls < 2 || ledger.pages.len() >= ledger.calls) {
+            return Err(Fault::Denied);
         }
         if self.ledger != Ledger::default() {
             return Err(Fault::Stale);
@@ -216,30 +242,42 @@ impl Inspector {
     }
 
     pub fn execute(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
+        #[cfg(feature = "guest")]
+        if self.has_reservation() {
+            return Err(Fault::Denied);
+        }
         if self.ledger.calls >= 32 {
             return Err(Fault::Limit);
         }
         self.ledger.calls += 1;
+        let request = self.prepare(name, raw)?;
+        self.run(request)
+    }
+
+    fn prepare(&self, name: &str, raw: &str) -> Result<Prepared, Fault> {
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
-        let start = Instant::now();
-        let result = match Action::parse(name, raw)? {
-            Action::Read(a) => self.read(a),
+        let (glob, query, file, key, after) = match Action::parse(name, raw)? {
+            Action::Read(request) => {
+                let (span, continued) = match self.ledger.refs.get(&request.handle) {
+                    Some(Reference::File(s)) => (s.clone(), false),
+                    Some(Reference::Offset(s)) if request.line.is_none() => (s.clone(), true),
+                    _ => return Err(Fault::Denied),
+                };
+                return Ok(Prepared::Read {
+                    request,
+                    span,
+                    continued,
+                });
+            }
             Action::Find(a) => {
                 let glob = globset::GlobBuilder::new(&a.glob)
                     .literal_separator(true)
                     .build()
                     .map_err(|_| Fault::Denied)?
                     .compile_matcher();
-                self.scan(
-                    Some(glob),
-                    None,
-                    None,
-                    &format!("find:{}", a.glob),
-                    a.after,
-                    start,
-                )
+                (Some(glob), None, None, format!("find:{}", a.glob), a.after)
             }
             Action::Grep(a) => {
                 let file = match a.file {
@@ -250,8 +288,48 @@ impl Inspector {
                     None => None,
                 };
                 let key = format!("grep:{:?}:{}", file.as_ref().map(|s| &s.handle), a.query);
-                self.scan(None, Some(&a.query), file, &key, a.after, start)
+                (None, Some(a.query), file, key, a.after)
             }
+        };
+        let resume = match after {
+            Some(handle) => match self.ledger.refs.get(&handle) {
+                Some(Reference::Search {
+                    key: original,
+                    path,
+                    digest,
+                    offset,
+                }) if original == &key => Some((path.clone(), *digest, *offset)),
+                _ => return Err(Fault::Denied),
+            },
+            None => None,
+        };
+        Ok(Prepared::Scan {
+            glob,
+            query,
+            file,
+            key,
+            resume,
+        })
+    }
+
+    fn run(&mut self, request: Prepared) -> Result<Page, Fault> {
+        if self.cancel.is_cancelled() {
+            return Err(Fault::Cancelled);
+        }
+        let start = Instant::now();
+        let result = match request {
+            Prepared::Read {
+                request,
+                span,
+                continued,
+            } => self.read(request, span, continued),
+            Prepared::Scan {
+                glob,
+                query,
+                file,
+                key,
+                resume,
+            } => self.scan(glob, query.as_deref(), file, &key, resume, start),
         }?;
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
@@ -269,21 +347,9 @@ impl Inspector {
         query: Option<&str>,
         file: Option<Span>,
         key: &str,
-        after: Option<String>,
+        resume: Option<(String, [u8; 32], usize)>,
         start: Instant,
     ) -> Result<Page, Fault> {
-        let resume = match after {
-            Some(handle) => match self.ledger.refs.get(&handle) {
-                Some(Reference::Search {
-                    key: original,
-                    path,
-                    digest,
-                    offset,
-                }) if original == key => Some((path.clone(), *digest, *offset)),
-                _ => return Err(Fault::Denied),
-            },
-            None => None,
-        };
         let (names, complete) = match &file {
             Some(span) => (vec![span.path.clone()], true),
             None => self.files.files(&self.cancel)?,
@@ -392,12 +458,7 @@ impl Inspector {
         Ok(page)
     }
 
-    fn read(&mut self, request: Read) -> Result<Page, Fault> {
-        let (mut span, continued) = match self.ledger.refs.get(&request.handle) {
-            Some(Reference::File(s)) => (s.clone(), false),
-            Some(Reference::Offset(s)) if request.line.is_none() => (s.clone(), true),
-            _ => return Err(Fault::Denied),
-        };
+    fn read(&mut self, request: Read, mut span: Span, continued: bool) -> Result<Page, Fault> {
         let source = self.source(&span.path, Some(&span.revision))?;
         let text = &source.text;
         if !continued {
@@ -449,6 +510,104 @@ impl Inspector {
             },
             next,
         })
+    }
+}
+
+#[cfg(feature = "guest")]
+impl Ledger {
+    pub(crate) fn has_reservation(&self) -> bool {
+        self.reserved_lane.is_some()
+    }
+}
+
+#[cfg(feature = "guest")]
+type Settlement = (usize, Result<Page, Fault>, Ledger);
+
+#[cfg(feature = "guest")]
+fn lane_key((name, raw): (&str, &str)) -> [u8; 32] {
+    let mut digest = blake3::Hasher::new_derive_key("kaji guest paired operation v1");
+    digest.update(&(name.len() as u64).to_le_bytes());
+    digest.update(name.as_bytes());
+    digest.update(raw.as_bytes());
+    *digest.finalize().as_bytes()
+}
+
+#[cfg(feature = "guest")]
+impl Inspector {
+    pub(crate) fn has_reservation(&self) -> bool {
+        self.ledger.has_reservation()
+    }
+
+    pub(crate) fn resume_lane(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
+        if self.ledger.reserved_lane != Some(lane_key((name, raw))) {
+            return Err(Fault::Denied);
+        }
+        let request = self.prepare(name, raw)?;
+        self.ledger.reserved_lane = None;
+        self.run(request)
+    }
+
+    pub(crate) fn pair(&mut self, calls: [(&str, &str); 2]) -> Result<Vec<Settlement>, Fault> {
+        if self.has_reservation() {
+            return Err(Fault::Denied);
+        }
+        if self.ledger.calls > 30 {
+            return Err(Fault::Limit);
+        }
+        self.ledger.calls += 2;
+        let [left, right] = calls.map(|(name, raw)| self.prepare(name, raw));
+        let requests = [left?, right?];
+        let keys = calls.map(lane_key);
+        // Disjoint byte allowances prevent concurrent scans overspending the turn.
+        // Neither worker mutates the parent's handles or publishes a page.
+        let budget = self.ledger.remaining;
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        std::thread::scope(|scope| {
+            for (index, request) in requests.into_iter().enumerate() {
+                let allowance = budget / 2 + if index == 0 { budget % 2 } else { 0 };
+                let mut lane = Self {
+                    files: self.files.clone(),
+                    cancel: self.cancel.clone(),
+                    scope: RandomState::new(),
+                    ledger: Ledger {
+                        remaining: allowance,
+                        ..Ledger::default()
+                    },
+                };
+                let sender = tx.clone();
+                let spawn = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let result = lane.run(request);
+                    let _ = sender.send((
+                        index,
+                        result,
+                        allowance - lane.ledger.remaining,
+                        lane.ledger,
+                    ));
+                });
+                if spawn.is_err() {
+                    let _ = tx.send((index, Err(Fault::Unsupported), 0, Ledger::default()));
+                }
+            }
+        });
+        drop(tx);
+        let outcomes: Vec<_> = rx.into_iter().collect();
+        #[cfg(all(test, target_os = "linux"))]
+        let outcomes = crate::driver::guest_tests::order(outcomes);
+        // Both workers have already spent their physical bytes at this point,
+        // even if only the first settlement survives a subsequent process exit.
+        for (_, _, used, _) in &outcomes {
+            self.ledger.remaining -= used;
+        }
+        let mut settled = Vec::with_capacity(2);
+        for (index, result, _, lane) in outcomes {
+            if result.is_ok() {
+                self.ledger.refs.extend(lane.refs);
+                self.ledger.pages.extend(lane.pages);
+            }
+            self.ledger.reserved_lane = settled.is_empty().then_some(keys[1 - index]);
+            settled.push((index, result, self.ledger()));
+        }
+        Ok(settled)
     }
 }
 
