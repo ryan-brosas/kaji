@@ -93,16 +93,16 @@ impl Journal {
         if self.reserved
             && let Status::Running(turn) = self.status
         {
-            self.stopping = false;
-            self.status = Status::Uncertain(turn);
-            self.append(
-                Revision(self.head().0 + 1),
-                Some(turn),
-                Change::ReconciliationRequired,
-            );
+            self.reconcile(turn, Revision(self.head().0 + 1));
         } else {
             self.hold()
         }
+    }
+
+    fn reconcile(&mut self, turn: TurnId, revision: Revision) {
+        self.stopping = false;
+        self.status = Status::Uncertain(turn);
+        self.append(revision, Some(turn), Change::ReconciliationRequired);
     }
 
     fn head(&self) -> Revision {

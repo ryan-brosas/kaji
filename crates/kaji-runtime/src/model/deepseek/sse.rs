@@ -24,7 +24,8 @@ pub(crate) struct Decoder {
     slots: Vec<u32>,
     usage: Option<Usage>,
     progress: usize,
-    ended: bool,
+    // Even a rejected choice can be followed by a Zro usage trailer.
+    outcome: Option<Result<(), &'static str>>,
     done: bool,
     failed: bool,
     route: Route,
@@ -45,7 +46,7 @@ impl Decoder {
             slots: Vec::new(),
             usage: None,
             progress: 0,
-            ended: false,
+            outcome: None,
             done: false,
             failed: false,
             route: Route::Native,
@@ -131,7 +132,7 @@ impl Decoder {
 
     fn event(&mut self, preview: &mut impl FnMut(&str)) -> Result<(), &'static str> {
         if self.data == "[DONE]" {
-            if !self.ended {
+            if self.outcome.is_none() {
                 return Err("missing_finish");
             }
             self.assembler.push(self.attempt, Frame::Finish)?;
@@ -162,10 +163,10 @@ impl Decoder {
             return Err("response_mismatch");
         }
         self.response = chunk.id;
-        if self.route == Route::Zro && self.ended && chunk.choices.is_empty() {
+        if self.route == Route::Zro && self.outcome.is_some() && chunk.choices.is_empty() {
             return self.account(chunk.usage.ok_or("missing_usage")?);
         }
-        if self.ended || chunk.choices.len() != 1 {
+        if self.outcome.is_some() || chunk.choices.len() != 1 {
             return Err("unexpected_choice");
         }
         let choice = chunk.choices.into_iter().next().ok_or("missing_choice")?;
@@ -218,18 +219,18 @@ impl Decoder {
             }
         }
         if let Some(reason) = choice.finish_reason {
-            match (reason.as_str(), self.slots.is_empty()) {
-                ("stop", true) => {}
+            self.outcome = Some(match (reason.as_str(), self.slots.is_empty()) {
+                ("stop", true) => Ok(()),
                 ("tool_calls", false) => {
                     for &slot in &self.slots {
                         self.assembler.push(self.attempt, Frame::End(slot))?;
                     }
+                    Ok(())
                 }
-                ("length", _) => return Err("length_stop"),
-                ("content_filter", _) => return Err("refusal"),
+                ("length", _) => Err("length_stop"),
+                ("content_filter", _) => Err("refusal"),
                 _ => return Err("unsupported_terminal"),
-            }
-            self.ended = true;
+            });
             self.progress += 1;
         }
         Ok(())
@@ -255,6 +256,7 @@ impl Decoder {
         if self.failed || !self.done {
             return Err("interrupted");
         }
+        self.outcome.ok_or("interrupted")??;
         self.assembler.eof(validate)
     }
 }

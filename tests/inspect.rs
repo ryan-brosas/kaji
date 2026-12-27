@@ -186,6 +186,99 @@ fn scripted_sessions_replay_the_same_two_sources_without_resending() {
     }
 }
 
+#[tokio::test]
+async fn failed_or_interrupted_usage_survives_reopening_and_cli_inspection() {
+    use kaji_runtime::session::{
+        Change, Command, CommandId, Feed, Response, Session, SessionHandle,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    for (interrupted, decision, status) in [
+        (false, "failed", "held"),
+        (true, "reconciliation_required", "uncertain"),
+    ] {
+        let state = dir.path().join(status);
+        let open = || {
+            Session::recorded(
+                root.clone(),
+                vec!["src/main.rs".into()],
+                vec![Response {
+                    text: String::new(),
+                    calls: vec![("a".into(), "grep".into(), "{".into())],
+                    usage: Some((37, 5)),
+                    interrupted,
+                }],
+                Some(state.clone()),
+            )
+        };
+        let owner = open().await.unwrap();
+        let id = owner.id().to_string();
+        let handle = owner.handle();
+        let mut events = handle.subscribe(None);
+        handle
+            .submit(
+                CommandId(1),
+                Command::Ask {
+                    text: QUESTION.into(),
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let event = events.next().await.unwrap().unwrap();
+                if matches!(
+                    event.change,
+                    Change::Failed { .. } | Change::ReconciliationRequired
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let snapshot = handle.snapshot().await.unwrap();
+        owner.shutdown().await.unwrap();
+        let recovered = open().await.unwrap();
+        assert_eq!(recovered.handle().snapshot().await.unwrap(), snapshot);
+        recovered.shutdown().await.unwrap();
+
+        let output = run(
+            &root,
+            &[
+                "session",
+                "show",
+                &id,
+                "--state-dir",
+                state.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        let records = rows(&output);
+        let kinds: Vec<_> = records
+            .iter()
+            .map(|r| r["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "accepted", "reserved", "prepared", "usage", decision, "status"
+            ]
+        );
+        assert_eq!(
+            records[3]["payload"],
+            serde_json::json!({"input":37,"output":5})
+        );
+        assert_eq!(records[3]["revision"], records[4]["revision"]);
+        assert_eq!(records[5]["payload"]["status"], status);
+        if !interrupted {
+            assert_eq!(records[4]["payload"]["code"], "invalid_call");
+        }
+    }
+    unchanged(&root);
+}
+
 #[test]
 fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
     let temp = tempfile::tempdir().unwrap();
@@ -220,7 +313,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
             );
             assert!(!records.iter().any(|r| matches!(
                 r["kind"].as_str(),
-                Some("answer" | "tool_settled" | "guest_waiting")
+                Some("answer" | "tool_settled" | "guest_waiting" | "usage")
             )));
             records
         };

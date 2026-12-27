@@ -165,12 +165,22 @@ fn cache_splits_cannot_inflate_total_usage() {
 }
 
 #[test]
+fn rejected_choices_cannot_release_an_answer_or_accept_a_second_choice() {
+    for (reason, error) in [("length", "length_stop"), ("content_filter", "refusal")] {
+        let end = json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+        let wire = format!("{TEXT}data: {end}\n\n");
+        assert_eq!(decode([wire.as_bytes()]), Err("interrupted"));
+        assert_eq!(decode([wire.as_bytes(), DONE.as_bytes()]), Err(error));
+        assert!(decode([wire.as_bytes(), STOP.as_bytes(), DONE.as_bytes()]).is_err());
+    }
+}
+
+#[test]
 fn invalid_output_cannot_be_repaired_by_appending_a_terminal() {
     for frame in [
         "data: {\"choices\":[],\"choices\":[]}\n\n",
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\",\"content\":\"b\"}}]}\n\n",
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"PRIVATE\"}}]}\n\n",
-        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
         "data: {\"choices\":[{\"index\":1,\"delta\":{}}]}\n\n",
         "data: {\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n",

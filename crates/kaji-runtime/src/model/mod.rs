@@ -12,8 +12,21 @@ pub(crate) struct Request {
     pub previews: broadcast::Sender<Preview>,
 }
 
+/// Only a fixed reason and validated counters may escape a failed attempt.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub(crate) code: &'static str,
+    pub(crate) usage: Option<(u64, u64)>,
+}
+
+impl From<&'static str> for Failure {
+    fn from(code: &'static str) -> Self {
+        Self { code, usage: None }
+    }
+}
+
 pub(crate) type Running<'a> =
-    Pin<Box<dyn Future<Output = Result<stream::Terminal, String>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<stream::Terminal, Failure>> + Send + 'a>>;
 pub(crate) trait Model: Send + Sync {
     fn label(&self) -> &'static str {
         "injected"

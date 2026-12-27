@@ -98,6 +98,24 @@ impl Journal {
         self.append(self.head(), Some(turn), Change::Prepared { bytes, digest });
         Ok(())
     }
+
+    // Token counts can arrive before stream completion. Commit them
+    // alongside the decision so replay never sees half of the outcome.
+    pub(super) fn model_failure(
+        &mut self,
+        turn: TurnId,
+        code: &str,
+        usage: (u64, u64),
+    ) -> Result<(), Error> {
+        let revision = self.record_usage(turn, Some(usage))?;
+        if code == "interrupted" {
+            self.reconcile(turn, revision);
+        } else {
+            self.finish(turn, Err(code.into()), revision);
+        }
+        Ok(())
+    }
+
     pub(super) fn reject_batch(
         &mut self,
         turn: TurnId,

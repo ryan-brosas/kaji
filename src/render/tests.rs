@@ -115,6 +115,17 @@ fn snapshot_preserves_two_citations_then_answer_and_reports_high_water() {
 }
 
 #[test]
+fn rejected_completions_expose_only_their_public_reason() {
+    for code in ["length_stop", "refusal"] {
+        let failure = event("c1", Change::Failed { code: code.into() });
+        let json = render(true, |r| r.event(&failure).unwrap());
+        assert_eq!(records(&json)[0]["payload"]["code"], code);
+        let text = render(false, |r| r.event(&failure).unwrap());
+        assert_eq!(text.trim(), format!("Failed  {code}"));
+    }
+}
+
+#[test]
 fn escaped_controls_cannot_add_records_and_private_failures_stay_private() {
     let untrusted = "café\n\r\x1b[31m\u{9b}m\u{202e}\u{2028}";
     for json in [true, false] {

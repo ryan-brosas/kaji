@@ -269,6 +269,8 @@ fn public_failure(code: &str) -> &str {
         | "invalid_image"
         | "invalid_guest_output"
         | "invalid_usage"
+        | "length_stop"
+        | "refusal"
         | "empty_terminal"
         | "missing_terminal"
         | "incomplete_call"

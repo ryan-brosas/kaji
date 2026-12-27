@@ -328,6 +328,14 @@ async fn rejected_turns_never_dispatch_even_a_valid_sibling() {
     ] {
         let (snapshot, turn, sent) = run(&[("tests/cli.rs", CLI)], &question, vec![reply]).await;
         assert_eq!(sent.len(), sends);
+        let usage = snapshot
+            .recent
+            .iter()
+            .filter_map(|event| match event.change {
+                Change::Usage { input, output } => Some((input, output)),
+                _ => None,
+            });
+        assert!(usage.eq(std::iter::repeat_n((50, 10), sends)));
         assert!(turn.batches.is_empty());
         assert_eq!(turn.ledger, crate::actions::Ledger::default());
         assert!(!snapshot.recent.iter().any(|event| matches!(

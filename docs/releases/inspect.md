@@ -68,6 +68,13 @@ ready events together. Read complete lines and drain stdout promptly.
 A blocked output write times out after 500 ms. Inspect the journal if
 output ends early.
 
+A `usage` record reports validated input and output token counts. A rejected
+response can still incur charges. When the adapter reports counts with a
+failure, the journal saves them in the same revision as the decision.
+A missing record leaves usage unknown. If a stream ends before confirmation,
+the session stays `uncertain` even when you see counts. Check the provider
+before starting another paid request.
+
 ## Stop, inspect, and resume
 
 Run this example in a terminal. Wait for the first tool result, then
@@ -231,7 +238,8 @@ and use a fresh state directory.
    `cargo +stable build --locked --offline --release -p kaji --no-default-features --target-dir target/replay`.
    Use `target/replay/release/kaji run examples/members.json Cargo.toml`.
 4. Use an older inspector only after verifying schema and guest image
-   compatibility. Diagnose backups in a separate directory. Reconcile
-   external attempts newer than the backup. Never run concurrent writers
-   or rewind billing records.
+   compatibility. Journals with the new `ModelFailure` record require a
+   reader that understands usage on failed attempts. Diagnose backups in
+   a separate directory. Reconcile external attempts newer than the backup.
+   Never run concurrent writers or rewind billing records.
 5. Repeat the failing case and a clean restart before admitting new work.

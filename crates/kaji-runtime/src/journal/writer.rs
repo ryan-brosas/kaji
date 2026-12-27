@@ -18,6 +18,7 @@ pub(crate) enum Mutation {
     Settle(TurnId, Result<String, String>),
     Prepared(TurnId, u64, usize, String, Ledger),
     Terminal(TurnId, Terminal),
+    ModelFailure(TurnId, String, (u64, u64)),
     RejectBatch(
         TurnId,
         Option<(u64, u64)>,
@@ -92,6 +93,7 @@ impl Mutation {
             Self::Prepared(turn, attempt, bytes, digest, ledger) => {
                 j.prepared(*turn, *attempt, *bytes, digest.clone(), ledger.clone())?
             }
+            Self::ModelFailure(turn, code, usage) => j.model_failure(*turn, code, *usage)?,
             Self::RejectBatch(turn, usage, diagnostic) => {
                 j.reject_batch(*turn, *usage, diagnostic.clone())?
             }

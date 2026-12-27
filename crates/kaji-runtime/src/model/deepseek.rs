@@ -5,7 +5,7 @@ mod sse;
 mod tests;
 mod zro;
 
-use super::{Model, Request, Running, stream::Terminal};
+use super::{Failure, Model, Request, Running, stream::Terminal};
 use crate::{
     actions,
     session::{Error, Preview},
@@ -254,10 +254,10 @@ impl DeepSeek {
         &self,
         request: Request,
         credential: impl FnOnce() -> Option<String>,
-    ) -> Result<Terminal, &'static str> {
+    ) -> Result<Terminal, Failure> {
         let cancel = &self.options.revocation;
         if cancel.is_cancelled() {
-            return Err("binding_revoked");
+            return Err("binding_revoked".into());
         }
         let mut request = request;
         let body = std::mem::take(&mut request.input);
@@ -285,28 +285,34 @@ impl DeepSeek {
         .build()
         .map_err(|_| "invalid_request")?;
         if cancel.is_cancelled() {
-            return Err("binding_revoked");
+            return Err("binding_revoked".into());
         }
         if self.last_send.fetch_max(request.attempt, Ordering::Relaxed) >= request.attempt {
-            return Err("already_submitted");
+            return Err("already_submitted".into());
         }
-        tokio::select! {
+        // Keep the decoder outside the cancellable I/O future. A validated
+        // usage frame can precede a timeout, a bad call or a missing [DONE].
+        let mut decoder = sse::Decoder::new(request.attempt);
+        decoder.require_model(&self.options.revision, self.route);
+        let received = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(UNCERTAIN),
-            result = timeout(DEADLINE,self.send(post,request,&blocks)) => {
-                let mut terminal=result.map_err(|_|UNCERTAIN)??;
-                blocks.expand(&mut terminal)?;
-                Ok(terminal)
+            result = timeout(DEADLINE, self.send(post, request, &mut decoder)) => {
+                result.unwrap_or(Err(UNCERTAIN))
             },
-        }
+        };
+        let usage = decoder.usage();
+        received
+            .and_then(|()| self.finish(decoder, &blocks))
+            .map_err(|code| Failure { code, usage })
     }
 
     async fn send(
         &self,
         post: reqwest::Request,
         request: Request,
-        blocks: &zro::Blocks,
-    ) -> Result<Terminal, &'static str> {
+        decoder: &mut sse::Decoder,
+    ) -> Result<(), &'static str> {
         let mut deadline = Instant::now() + IDLE;
         let response = timeout_at(deadline, self.client.execute(post))
             .await
@@ -327,8 +333,6 @@ impl DeepSeek {
             return Err(UNCERTAIN);
         }
         let mut stream = response.bytes_stream();
-        let mut decoder = sse::Decoder::new(request.attempt);
-        decoder.require_model(&self.options.revision, self.route);
         while let Some(result) = timeout_at(deadline, stream.next())
             .await
             .map_err(|_| UNCERTAIN)?
@@ -346,33 +350,41 @@ impl DeepSeek {
                         text: piece.into(),
                     });
                 })
-                .map_err(|reason| match reason {
-                    "length_stop" | "refusal" => reason,
-                    _ => UNCERTAIN,
-                })?;
+                .map_err(|_| UNCERTAIN)?;
             if decoder.progress() != before {
                 deadline = Instant::now() + IDLE;
             }
         }
-        // Never continue automatically if the provider reports a charge
-        // outside the operator's verified cold-request bound.
-        if decoder.exceeds_cost(self.options.request_bound_microusd) {
+        Ok(())
+    }
+
+    fn finish(
+        &self,
+        decoder: sse::Decoder,
+        blocks: &zro::Blocks,
+    ) -> Result<Terminal, &'static str> {
+        let over_budget = decoder.exceeds_cost(self.options.request_bound_microusd);
+        let cache = decoder.cache_split();
+        let mut terminal = decoder.finish(|name, args| {
+            self.options.guest == (name == "fabric_exec") && blocks.permits(name, args)
+        })?;
+        // Only a complete stream can settle a reservation, even over budget.
+        if over_budget {
             return Err("cost_limit");
         }
-        if let Some((input, output)) = decoder.usage() {
+        if let Some((input, output)) = terminal.usage {
             if input > INPUT || output > OUTPUT {
                 return Err("usage_limit");
             }
             // The cache split is a subset of input. Never add it a second time.
-            if let Some((hits, misses)) = decoder.cache_split()
+            if let Some((hits, misses)) = cache
                 && hits.checked_add(misses) != Some(input)
             {
                 return Err("inconsistent_usage");
             }
         }
-        decoder.finish(|name, args| {
-            self.options.guest == (name == "fabric_exec") && blocks.permits(name, args)
-        })
+        blocks.expand(&mut terminal)?;
+        Ok(terminal)
     }
 }
 
@@ -398,10 +410,6 @@ impl Model for DeepSeek {
         self.options.guest
     }
     fn run(&self, request: Request) -> Running<'_> {
-        Box::pin(async move {
-            self.submit_prepared(request, || std::env::var(self.route.credential_env()).ok())
-                .await
-                .map_err(String::from)
-        })
+        Box::pin(self.submit_prepared(request, || std::env::var(self.route.credential_env()).ok()))
     }
 }

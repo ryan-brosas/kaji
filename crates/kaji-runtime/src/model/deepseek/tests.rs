@@ -311,7 +311,9 @@ impl DeepSeek {
         credential: impl FnOnce() -> Option<String>,
     ) -> Result<Terminal, &'static str> {
         request.input = self.prepare(request.attempt, request.input)?;
-        self.submit_prepared(request, credential).await
+        self.submit_prepared(request, credential)
+            .await
+            .map_err(|failure| failure.code)
     }
 }
 
@@ -334,12 +336,7 @@ async fn run_owner(model: DeepSeek) -> Vec<Change> {
             self.0.prepare(attempt, projection)
         }
         fn run(&self, request: Request) -> Running<'_> {
-            Box::pin(async move {
-                self.0
-                    .submit_prepared(request, credential)
-                    .await
-                    .map_err(String::from)
-            })
+            Box::pin(self.0.submit_prepared(request, credential))
         }
     }
     let workspace = Inspector::simulated();
@@ -432,6 +429,80 @@ fn zro_reply(mut socket: TcpStream, id: &str, delta: Value, reason: &str) {
     let usage = json!({"model":ZRO_MODEL,"id":id,"choices":[],"usage":{"prompt_tokens":150,"completion_tokens":30,"total_tokens":180,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":0}}});
     let body = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
     write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+}
+
+#[tokio::test]
+async fn rejected_responses_keep_usage_and_never_dispatch_a_sibling() {
+    let call = |index, args: &str| {
+        json!({
+            "index":index, "id":format!("id-{index}"), "type":"function",
+            "function":{"name":"grep","arguments":args}
+        })
+    };
+    let calls = json!({"tool_calls":[call(0, r#"{"query":"remote_only"}"#), call(1, "{")]});
+    for route in [Route::Native, Route::Zro] {
+        for (delta, reason, error) in [
+            (calls.clone(), "tool_calls", "invalid_call"),
+            (json!({}), "stop", "empty_terminal"),
+            (json!({"content":"partial"}), "length", "length_stop"),
+            (json!({}), "content_filter", "refusal"),
+        ] {
+            let (model, listener) = local(route);
+            let server = serve(&listener, move |mut socket, _| {
+                if route == Route::Zro {
+                    return zro_reply(socket, "one", delta, reason);
+                }
+                let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":delta,"finish_reason":reason}],
+                    "usage":{"prompt_tokens":150,"completion_tokens":30}});
+                let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            });
+            let changes = run_owner(model).await;
+            server.join().unwrap();
+            no_more(listener);
+            assert!(
+                matches!(changes.as_slice(), [
+                Change::Accepted(_), Change::Reserved(1), Change::Prepared { .. },
+                Change::Usage { input: 150, output: 30 }, Change::Failed { code }
+            ] if code == error),
+                "{changes:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn reported_cost_cannot_settle_a_truncated_zro_stream() {
+    for complete in [false, true] {
+        let (model, listener) = local(Route::Zro);
+        let server = serve(&listener, move |mut socket, _| {
+            let answer = json!({"id":"one","model":ZRO_MODEL,"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]});
+            let usage = json!({"id":"one","model":ZRO_MODEL,"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":3,"cost":0.1}});
+            let done = if complete { "data: [DONE]\n\n" } else { "" };
+            let body = format!("data: {answer}\n\ndata: {usage}\n\n{done}");
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        });
+        let changes = run_owner(model).await;
+        server.join().unwrap();
+        no_more(listener);
+        let decision = if complete {
+            Change::Failed {
+                code: "cost_limit".into(),
+            }
+        } else {
+            Change::ReconciliationRequired
+        };
+        assert_eq!(
+            &changes[3..],
+            [
+                Change::Usage {
+                    input: 40,
+                    output: 3
+                },
+                decision
+            ]
+        );
+    }
 }
 
 #[tokio::test]

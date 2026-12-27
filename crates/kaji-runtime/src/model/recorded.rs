@@ -1,6 +1,6 @@
 //! Replay one scripted response per complete exchange through the normal assembler.
 use super::{
-    Model, Request, Running,
+    Failure, Model, Request, Running,
     stream::{Assembler, Frame},
 };
 use crate::{actions, session::Preview};
@@ -144,19 +144,19 @@ impl Model for Recorded {
                 stream.push(attempt, Frame::Usage(input, output))?;
             }
             tokio::task::yield_now().await;
-            stream.push(
-                attempt,
-                if response.interrupted {
-                    Frame::Interrupted
-                } else {
-                    Frame::Finish
-                },
-            )?;
+            let usage = stream.usage();
+            let failure = |code| Failure { code, usage };
+            let end = if response.interrupted {
+                Frame::Interrupted
+            } else {
+                Frame::Finish
+            };
+            stream.push(attempt, end).map_err(failure)?;
             stream
                 .eof(|name, raw| {
                     (name == "fabric_exec") == self.guest() && actions::valid(name, raw)
                 })
-                .map_err(String::from)
+                .map_err(failure)
         })
     }
 }
@@ -197,7 +197,7 @@ mod tests {
             assert_eq!(tail.attempt, 7);
             assert_eq!(tail.text, "界b");
             if interrupted {
-                assert_eq!(task.await.unwrap_err(), "interrupted");
+                assert_eq!(task.await.unwrap_err().code, "interrupted");
             } else {
                 let terminal = task.await.unwrap();
                 assert_eq!(terminal.text, "a界b");

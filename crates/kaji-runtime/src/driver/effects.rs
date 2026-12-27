@@ -4,7 +4,7 @@ use crate::model::deepseek::Route;
 use crate::{
     actions::{Inspector, Ledger, Page, Repository},
     context::project,
-    model::{recorded::Recorded, stream::Terminal},
+    model::{Failure, recorded::Recorded, stream::Terminal},
     session::{Change, ModelProfile, OpenOptions, Response, Target, TurnId},
 };
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ pub(super) enum Completion {
     Prepared(Vec<u8>, Ledger),
     Tool(Page, Ledger),
     Failure(String, Ledger),
-    Model(Result<Terminal, String>),
+    Model(Result<Terminal, Failure>),
 }
 
 impl Session {
@@ -280,9 +280,11 @@ impl Owner {
             }
             Some(Completion::Model(Ok(terminal))) if tools => self.admit_batch(turn, terminal),
             Some(Completion::Model(Ok(terminal))) => Mutation::Settle(turn, Ok(terminal.text)),
-            Some(Completion::Model(Err(code))) if code != "interrupted" => {
-                Mutation::Settle(turn, Err(code))
-            }
+            Some(Completion::Model(Err(failure))) => match (failure.code, failure.usage) {
+                (code, Some(usage)) => Mutation::ModelFailure(turn, code.into(), usage),
+                ("interrupted", None) => Mutation::Recover,
+                (code, None) => Mutation::Settle(turn, Err(code.into())),
+            },
             Some(Completion::Tool(page, ledger)) => Mutation::Tool(turn, page, ledger),
             Some(Completion::Failure(code, ledger)) => Mutation::Failed(turn, code, ledger),
             Some(Completion::Prepared(input, ledger)) if !self.journal.borrow().is_stopping() => {

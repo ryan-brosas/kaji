@@ -6,6 +6,22 @@
 
 **A1–A6 and A8 scripted checks passed after review. The Zro live fixture passed in both modes. A9 remains opt-in pending operator review.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### Failure accounting in A5 and A7
+
+When a provider reports token counts before a response fails validation,
+the owner records the verified counts and the failure or reconciliation
+decision in one revision. A length stop or content filter can still have
+a Zro usage trailer. An absent completion marker leaves the reservation
+unresolved, including when the reported cost exceeds its bound.
+
+[Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+exercise both wire formats with malformed siblings, empty answers, length
+stops and refusals. The [CLI regression](../../tests/inspect.rs) reopens
+a recorded session and checks the saved counts and status in a separate
+process. These checks use synthetic data. Earlier sessions keep their
+recorded history, including missing usage. Four unknown charges from the
+earlier Zro trial still require provider reconciliation.
+
 ### Zro opt-in profile
 
 The [Zro profile](../releases/inspect.md#zro-setup) pins DeepSeek V4.1 Flash 1214 and has separate host credentials and session bindings. Offline tests exercise direct and guest tool continuation, the exact request digest, streamed usage, interrupted sends and rejection of cross-provider resume. The native DeepSeek route retains its dated revision and terminal-choice usage rules. The operator-approved Zro trial used synthetic data only. It grants no approval for other accounts or runs.
