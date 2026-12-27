@@ -586,6 +586,30 @@ impl Repo {
         Ok(())
     }
 
+    // Pack only the selected revisions. Never copy repository configuration,
+    // extra objects or links from the source into the receiving workspace.
+    fn pack_from(&mut self, source: &Repo, revisions: &str) -> Result<()> {
+        fs::create_dir(self.admin.join("info"))?;
+        fs::write(self.admin.join("info/attributes"), RAW_ATTRS)?;
+        self.objects = Some(source.admin.join("objects"));
+        for revision in revisions.lines() {
+            self.manifest(revision)?;
+        }
+        self.run(
+            &[
+                "pack-objects",
+                "--revs",
+                "--no-reuse-object",
+                "--threads=1",
+                "--window=0",
+                ".git/objects/pack/pack",
+            ],
+            revisions.as_bytes(),
+        )?;
+        self.objects = None;
+        Ok(())
+    }
+
     fn checked_index(&self, base: &str) -> Result<String> {
         self.check_admin(base)?;
         let tree = self.oid(&["write-tree"])?;
@@ -605,24 +629,7 @@ pub(super) fn create(source: &Path, base: &str, dir: &Path) -> Result<()> {
     fs::create_dir(&root)?;
     let mut repo = Repo::at(&root)?;
     repo.init(base)?;
-    fs::create_dir(repo.admin.join("info"))?;
-    fs::write(repo.admin.join("info/attributes"), RAW_ATTRS)?;
-    repo.objects = Some(src.admin.join("objects"));
-    repo.manifest("HEAD")?;
-    // The shallow boundary prevents traversal into earlier history. Direct
-    // pack output to our own repository, never a remote or a local clone.
-    repo.run(
-        &[
-            "pack-objects",
-            "--revs",
-            "--no-reuse-object",
-            "--threads=1",
-            "--window=0",
-            ".git/objects/pack/pack",
-        ],
-        format!("{base}\n").as_bytes(),
-    )?;
-    repo.objects = None;
+    repo.pack_from(&src, &format!("{base}\n"))?;
     repo.run(&["fsck", "--strict", "--full"], &[])?;
     repo.run(&["read-tree", "--reset", "-u", "HEAD"], &[])?;
     verify_base(dir, base)
@@ -670,6 +677,34 @@ pub(super) fn verify_copy(root: &Path, copied: &Path, expected: &str) -> Result<
     require(copied.symlink_metadata()?.is_dir())?;
     repo.root = copied.canonicalize()?;
     repo.verify_files(&target, false)
+}
+
+/// Supply the exact staged delta to Contour. A synthetic commit points to
+/// the original base tree without exposing history, commit text or identities.
+pub(super) fn stage_delta(root: &Path, copy: &Path, base: &str, expected: &str) -> Result<()> {
+    let src = Repo::at(root)?;
+    src.check_admin(base)?;
+    // The source commit itself will be omitted from the sandbox. Check its
+    // object identity here before trusting the referenced tree.
+    src.run(&["fsck", "--strict", "--full"], &[])?;
+    let tree = src.base_tree()?;
+    config(expected)?;
+    let mut staged = Repo::at(copy)?;
+    staged.init(base)?;
+    staged.pack_from(&src, &format!("{tree}\n{expected}\n"))?;
+    let who = "Kaji <local@kaji.invalid> 0 +0000";
+    let head = staged.run(
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        format!("tree {tree}\nauthor {who}\ncommitter {who}\n\nBase\n").as_bytes(),
+    )?;
+    let head = utf8(&head)?.trim_end();
+    config(head)?;
+    for name in ["HEAD", "shallow"] {
+        fs::write(staged.admin.join(name), format!("{head}\n"))?;
+    }
+    staged.run(&["read-tree", expected], &[])?;
+    staged.run(&["fsck", "--strict", "--full"], &[])?;
+    require(staged.base_tree()? == tree && staged.checked_index(head)? == expected)
 }
 
 // Only headers contain paths. Count each side of a hunk so a deletion
