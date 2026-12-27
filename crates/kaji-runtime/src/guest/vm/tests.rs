@@ -300,3 +300,28 @@ fn pure_loop_can_resume_between_iterations_without_new_effects() {
     assert!(yielded);
     assert_eq!(vm.charged(), 0);
 }
+
+#[test]
+fn live_and_persisted_frames_have_the_same_wire_format_and_authority() {
+    let image = compile(DEPENDENT).unwrap();
+    let mut vm = Vm::new(&image, "fixture", 2).unwrap();
+    waiting(&mut vm, &image);
+    let live = vm.snapshot().unwrap();
+    let encoded = serde_json::to_vec(&live).unwrap();
+    assert_eq!(encoded, serde_json::to_vec(&vm.save().unwrap()).unwrap());
+    let decoded: Frame = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(live, decoded);
+    assert!(live.0.live.is_some());
+    assert!(decoded.0.live.is_none());
+    let mut changed = image.clone();
+    changed.code.clear();
+    for frame in [live, decoded] {
+        assert_eq!(frame.resume(&image, "fixture").unwrap(), vm);
+        assert_eq!(frame.resume(&image, "other"), Err("stale_frame"));
+        assert_eq!(frame.resume(&changed, "fixture"), Err("stale_frame"));
+    }
+    let mut bytes = vm.save().unwrap();
+    bytes[0] ^= 1;
+    let corrupt: Frame = serde_json::from_value(serde_json::to_value(bytes).unwrap()).unwrap();
+    assert_eq!(corrupt.resume(&image, "fixture"), Err("invalid_frame"));
+}

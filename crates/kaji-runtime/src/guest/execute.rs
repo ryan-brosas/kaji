@@ -1,7 +1,7 @@
 //! Commit the complete waiting set before any child starts.
 use super::{
     ir::Image,
-    vm::{Intent, Step, Vm},
+    vm::{Frame, Intent, Step, Vm},
 };
 use crate::actions::{Inspector, Ledger, Page};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ pub(crate) fn valid(raw: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Progress {
-    frame: Vec<u8>,
+    frame: Frame,
     waiting: Vec<Intent>,
     pub charged: u32,
     pub settled: Option<u32>,
@@ -49,7 +49,7 @@ pub(crate) fn advance(
     let mut vm = match prior {
         None => Vm::new(image, scope, 32u32.saturating_sub(inspector.calls() as u32))?,
         Some(saved) => {
-            let vm = Vm::restore(image, scope, &saved.frame)?;
+            let vm = saved.frame.resume(image, scope)?;
             if saved.charged != vm.charged() || !vm.unsettled().eq(&saved.waiting) {
                 return Err("guest_intent_mismatch");
             }
@@ -72,7 +72,7 @@ pub(crate) fn advance(
     };
     if prior.is_none_or(|saved| saved.waiting.is_empty()) {
         let frame = Progress {
-            frame: vm.save()?,
+            frame: vm.snapshot()?,
             charged: vm.charged(),
             waiting: intents,
             settled: None,
@@ -101,7 +101,7 @@ pub(crate) fn advance(
         waiting.retain(|intent| intent.ordinal != ordinal);
         changes.push((
             Advance::Suspend(Progress {
-                frame: vm.save()?,
+                frame: vm.snapshot()?,
                 waiting: waiting.clone(),
                 charged: vm.charged(),
                 settled: Some(ordinal),
@@ -140,6 +140,7 @@ mod tests {
         let mut no_intent = restored.clone();
         no_intent.waiting.clear();
         for (progress, pinned, expected) in [
+            (saved, Some(&bad), "stale_frame"),
             (&restored, None, "missing_guest_image"),
             (&restored, Some(&bad), "stale_frame"),
             (&no_intent, Some(&image), "guest_intent_mismatch"),

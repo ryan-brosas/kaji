@@ -48,6 +48,49 @@ pub(crate) struct Vm {
     terminal: Option<Output>,
 }
 
+// Only a frame created by this VM can carry an in-memory continuation.
+// Clones share one immutable snapshot. The journal still stores only the
+// canonical bytes, so every decoded frame must pass full replay validation.
+#[derive(Debug, Clone)]
+pub(super) struct Frame(std::sync::Arc<Snapshot>);
+
+#[derive(Debug)]
+struct Snapshot {
+    bytes: Vec<u8>,
+    live: Option<Vm>,
+}
+
+impl PartialEq for Frame {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.bytes == other.0.bytes
+    }
+}
+
+impl Serialize for Frame {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.bytes.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Frame {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        let bytes = Vec::deserialize(decoder)?;
+        Ok(Self(Snapshot { bytes, live: None }.into()))
+    }
+}
+
+impl Frame {
+    pub(super) fn resume(&self, image: &Image, scope: &str) -> Check<Vm> {
+        let Some(vm) = &self.0.live else {
+            return Vm::restore(image, scope, &self.0.bytes);
+        };
+        if vm.scope != scope || vm.image != fingerprint(image)? {
+            return Err("stale_frame");
+        }
+        Ok(vm.clone())
+    }
+}
+
 // Include the actual bytecode as well as the source and catalog digest.
 // This catches changes made after the image passed the compiler's verifier.
 fn fingerprint(image: &Image) -> Check<[u8; 32]> {
@@ -101,6 +144,16 @@ impl Vm {
             .iter()
             .flatten()
             .filter_map(|r| r.as_ref().ok())
+    }
+
+    pub(super) fn snapshot(&self) -> Check<Frame> {
+        Ok(Frame(
+            Snapshot {
+                bytes: self.save()?,
+                live: Some(self.clone()),
+            }
+            .into(),
+        ))
     }
 
     pub(crate) fn save(&self) -> Check<Vec<u8>> {
