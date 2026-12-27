@@ -6,6 +6,23 @@
 
 **A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### A9 hosted comparison at 3e4dc1c
+
+**Six of six passed on the [fresh Linux runner](https://github.com/ryan-brosas/kaji/actions/runs/52081937483/job/161040541472).** [Raw hosted samples](../releases/measurements/3e4dc1c-hosted.jsonl) compare `da30424` (A8) and `3e4dc1c` with explicit x86-64 Linux release targets, separate builds on the same runner, networking disabled, fixture tree `4b89ac3fb4c4cee71a577c82ebbeae8b2d0c2297`, five warmups and 30 alternating pairs for each case. All 360 measured invocations passed the answer, citation, unchanged-checkout and accounting checks. Recomputed the 29th sorted sample for each p95. Negative changes mean faster first useful output.
+
+| Case | Mode | A8 p95 ms | Candidate p95 ms | Change |
+|---|---|---:|---:|---:|
+| Independent | Direct | 5.580 | 5.423 | −2.8% |
+| Independent | Guest | 7.919 | 5.128 | −35.2% |
+| Dependent | Direct | 2.618 | 2.524 | −3.6% |
+| Dependent | Guest | 4.033 | 3.265 | −19.0% |
+| Ambiguous | Direct | 3.383 | 3.213 | −5.0% |
+| Ambiguous | Guest | 8.039 | 5.241 | −34.8% |
+
+The original independent direct, dependent guest and ambiguous guest failures also met the limit in a [300-pair local diagnostic](../releases/measurements/3e4dc1c-300-pairs.jsonl) against A8. Dependent direct measured 21.309 ms versus 17.157 ms (+24.2%) there. All 3,600 measured processes passed the correctness checks. The 30-pair local comparison below had different misses. Keep the failed runs and the threshold. These results support a hosted pass for this revision only. They do not establish a stable tail on shared overlay storage or qualify live inference.
+
+Private Linux archive `target/qualification/kaji-0.1.0-inspect-3e4dc1c-x86_64-unknown-linux-gnu.tar.gz`, SHA-256 `9179f5dde51d3192ad9375d8bce8563aa5470c8c0762f0008c8fb83ef89b2c85`. Verified checksums and E2E after extraction. Replay startup measured 6.705 ms p95 against a 7.483 ms limit. The public default remains replay pending operator review. The separate live provider gates still need an authorized profile, budget and credentials.
+
 ### A9 guest continuation timing
 
 The [hosted rerun](https://github.com/ryan-brosas/kaji/actions/runs/52080197156/job/161034871848) on `b9c597b` retained [all 360 measured invocations](../releases/measurements/revalidation-hosted.jsonl). Only dependent guest failed, at p95 5.606 ms vs 4.706 ms. The median improved from 4.328 to 3.662 ms. Both hosted correctness jobs passed.
