@@ -291,3 +291,26 @@ fn interrupted_worker_is_uncertain_and_cannot_be_relaunched() {
     );
     assert_eq!(job.show()["review"], interrupted["review"]);
 }
+
+#[test]
+fn supervisor_can_read_lease_holds_without_restarting_a_worker() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let controller = fix::lease::Controller::create(dir.path(), "fixture", 100).unwrap();
+    let id = controller.ledger().id.clone();
+    drop(controller);
+    let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .env_clear()
+        .args(["job", "leases"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["ledger"]["id"], id);
+    assert_eq!(result["committed_microusd"], "0");
+    assert_eq!(result["ledger"]["budget_microusd"], 100);
+}

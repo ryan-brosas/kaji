@@ -24,6 +24,7 @@ const HELP: &str = "Run an approved local fix verification after disconnecting
   kaji job start DIR DIGEST
   kaji job show DIR ID
   kaji job collect DIR ID
+  kaji job leases DIR
 
 Review 'kaji fix show DIR' before starting. Use the proposal digest for start.
 ID is the fix session ID. Repeating start never retries an uncertain test.
@@ -76,6 +77,16 @@ fn inspect(dir: &Path) -> io::Result<Review> {
 }
 
 fn command(args: &[&str]) -> io::Result<()> {
+    if let ["leases", dir] = args {
+        let ledger = fix::lease::show(Path::new(dir))?;
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(
+            &mut out,
+            &json!({"committed_microusd":ledger.committed_microusd().to_string(),"ledger":ledger}),
+        )?;
+        writeln!(out)?;
+        return out.flush();
+    }
     let [op @ ("start" | "show" | "collect" | "--worker"), dir, key] = args else {
         return Err(Error::new(ErrorKind::InvalidInput, "see kaji job --help"));
     };
