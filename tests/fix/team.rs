@@ -30,6 +30,93 @@ fn ok(board: &Path, verb: &str, request: Option<&Value>) -> Value {
 }
 
 #[test]
+fn verification_slots_survive_replay_and_release_until_the_fix_settles() {
+    use kaji_runtime::fix::{self, Decision, Review};
+
+    let f = Fixture::new();
+    let first = f.propose();
+    let left = Path::new(&f.state);
+    let right = f.root.with_file_name("other-fix");
+    let second = fix::propose(
+        &f.root,
+        &right,
+        super::PATCH.into(),
+        vec!["/usr/bin/false".into()],
+    )
+    .unwrap();
+    let dir = f.root.with_file_name("team");
+    let init = ok(
+        &dir,
+        "create",
+        Some(&json!({
+            "id":"start","lead":"lee","peers":["ada","bob"],"attempts":3,
+            "verifications":{"total":2,"concurrent":1},
+            "tasks":[{"id":"a","requires":[]},{"id":"b","requires":[]}]
+        })),
+    );
+    let req = |actor: &str, expected: u64, action: Value| {
+        json!({"id":format!("req-{expected}"),"board":init["board"],
+            "actor":actor,"expected":expected,"action":action})
+    };
+    let send = |r: &Value| ok(&dir, "send", Some(r));
+    let denied = |r: &Value| {
+        let out = cli(&dir, "send", Some(r)).output().unwrap();
+        assert!(!out.status.success(), "{r}");
+    };
+    send(&req("ada", 1, json!({"type":"claim","task":"a"})));
+    send(&req("bob", 2, json!({"type":"claim","task":"b"})));
+    send(&req(
+        "ada",
+        3,
+        json!({"type":"plan","task":"a","epoch":1,"text":"first",
+            "fix_dir":left,"digest":first["digest"]}),
+    ));
+    send(&req(
+        "bob",
+        4,
+        json!({"type":"plan","task":"b","epoch":1,"text":"second",
+            "fix_dir":right,"digest":second.digest}),
+    ));
+    let approve = |rev, task: &str, plan| {
+        req(
+            "lee",
+            rev,
+            json!({"type":"approve","task":task,"epoch":1,"plan":plan}),
+        )
+    };
+    let request = approve(5, "a", 4);
+    assert_eq!(send(&request), send(&request));
+    denied(&approve(6, "b", 5));
+    send(&req(
+        "lee",
+        6,
+        json!({"type":"release","task":"a","epoch":1}),
+    ));
+    denied(&approve(7, "b", 5));
+    let settle = |digest: &str| {
+        req(
+            "lee",
+            7,
+            json!({"type":"settle","plan":4,"digest":digest}),
+        )
+    };
+    let view = Review::show(left).unwrap();
+    view.request_stop(left).unwrap();
+    denied(&settle(&view.digest));
+    let result = fix::decide(left, &view.digest, Decision::Verify).unwrap();
+    let release = settle(&result.digest);
+    let receipt = send(&release);
+    assert_eq!(receipt["settled"]["session"], first["session"]);
+    assert_eq!(send(&release), receipt);
+    send(&approve(8, "b", 5));
+    let state = ok(&dir, "show", None);
+    assert_eq!(state["verifications"]["remaining"], 0);
+    assert_eq!(state["verifications"]["active"], json!([5]));
+    assert_eq!(state["tasks"]["a"]["status"], "ready");
+    f.original();
+}
+
+#[test]
 fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     let f = Fixture::new();
     let dir = f.root.with_file_name("team");
@@ -38,6 +125,7 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
         "create",
         Some(&json!({
             "id":"start","lead":"lead","peers":["ada","bob","cy"],"attempts":4,
+            "verifications":{"total":2,"concurrent":1},
             "tasks":[{"id":"patch","requires":[],"reviewer":"cy"},{"id":"followup","requires":["patch"]}]
         })),
     );
@@ -174,7 +262,10 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     review_candidate(&f);
     let accepted = f.ok("accept", &[tested["digest"].as_str().unwrap()]);
     let decision = |kind: &str| json!({"type":kind,"task":"patch","epoch":1,"plan":5,"digest":accepted["digest"]});
+    assert_eq!(show()["verifications"]["active"], json!([5]));
     send(&request("submit", owner, 6, decision("request_review")));
+    assert_eq!(show()["verifications"]["active"], json!([]));
+    assert_eq!(show()["verifications"]["remaining"], 1);
     assert_eq!(show()["tasks"]["followup"]["status"], "blocked");
     let review = request("inspect", "cy", 7, decision("review"));
     let ack = send(&review);

@@ -65,10 +65,10 @@ impl Plan {
     fn accepted(
         &self,
         digest: &str,
-        observe: impl FnOnce(&Path, bool) -> Result<Artifact>,
+        observe: impl FnOnce(&Path, Evidence) -> Result<Artifact>,
     ) -> Result<Artifact> {
         require(valid_digest(digest), "invalid fix digest")?;
-        let proof = observe(&self.fix_dir, true)?;
+        let proof = observe(&self.fix_dir, Evidence::Accepted)?;
         require(
             proof.session == self.proposal.session
                 && proof.proposal_hash == self.proposal.proposal_hash
@@ -86,6 +86,7 @@ impl Board {
             lead,
             peers,
             attempts,
+            verifications,
             tasks,
         } = initial;
         require(
@@ -100,6 +101,13 @@ impl Board {
             (1..=16).contains(&tasks.len()) && (tasks.len()..=32).contains(&(attempts as usize)),
             "invalid task count or attempt budget",
         )?;
+        if let Some(limits) = &verifications {
+            require(
+                (1..=32).contains(&limits.total)
+                    && (1..=limits.total).contains(&limits.concurrent),
+                "invalid verification limits",
+            )?;
+        }
         let mut graph = BTreeMap::new();
         for Task {
             id,
@@ -154,6 +162,11 @@ impl Board {
             peers,
             attempts,
             remaining: attempts,
+            verifications: verifications.map(|limits| Verifications {
+                remaining: limits.total,
+                limits,
+                active: Vec::new(),
+            }),
             tasks: graph,
             log: Vec::new(),
         })
@@ -220,7 +233,7 @@ impl Board {
     pub(super) fn apply(
         &mut self,
         request: Request,
-        observe: impl FnOnce(&Path, bool) -> Result<Artifact>,
+        observe: impl FnOnce(&Path, Evidence) -> Result<Artifact>,
     ) -> Result<&Receipt> {
         require(
             request.board == self.board && request.expected == self.revision,
@@ -240,6 +253,8 @@ impl Board {
         let mut proposal = None;
         let mut verified = None;
         let mut completion = None;
+        let mut settled = None;
+        let mut finished = None;
         match &request.action {
             Action::Message { to, text } => {
                 require(to != actor && self.member(to), "invalid message recipient")?;
@@ -296,7 +311,7 @@ impl Board {
                         && valid_digest(digest),
                     "invalid fix location or digest",
                 )?;
-                let proof = observe(fix_dir, false)?;
+                let proof = observe(fix_dir, Evidence::Pending)?;
                 require(proof.digest == *digest, "stale fix proposal")?;
                 // Keep reservations across release. A revision may reuse a preview
                 // only within the original task and epoch.
@@ -311,6 +326,12 @@ impl Board {
                             .as_ref()
                             .is_some_and(|p| p.session == proof.session)
                     {
+                        require(
+                            self.verifications
+                                .as_ref()
+                                .is_none_or(|v| !v.active.contains(&prior.revision)),
+                            "verification still reserved",
+                        )?;
                         require(
                             id == task && claimed == epoch,
                             "fix session already reserved",
@@ -347,16 +368,54 @@ impl Board {
             }
             Action::Approve { task, epoch, plan } => {
                 require(lead, "only the lead can approve a plan")?;
+                if let Some(v) = &self.verifications {
+                    require(v.remaining > 0, "verification budget exhausted")?;
+                    require(
+                        v.active.len() < v.limits.concurrent as usize,
+                        "verification slots busy",
+                    )?;
+                }
                 let work = self.task(task)?;
                 require(work.status == Status::Submitted, "plan submission required")?;
                 let pending = work.current_plan(*epoch, *plan)?;
-                let proof = observe(&pending.fix_dir, false)?;
+                let proof = observe(&pending.fix_dir, Evidence::Pending)?;
                 require(
                     proof == pending.proposal,
                     "fix changed since plan submission",
                 )?;
                 work.status = Status::Approved;
+                if let Some(v) = &mut self.verifications {
+                    v.remaining -= 1;
+                    v.active.push(*plan);
+                }
                 proposal = Some(proof);
+            }
+            Action::Settle { plan, digest } => {
+                require(lead, "only the lead can settle a verification")?;
+                require(
+                    self.verifications
+                        .as_ref()
+                        .is_some_and(|v| v.active.contains(plan)),
+                    "no active verification",
+                )?;
+                let row = self
+                    .log
+                    .iter()
+                    .find(|r| r.revision == *plan)
+                    .ok_or_else(|| denied("missing reserved plan"))?;
+                let Action::Plan { fix_dir, .. } = &row.request.action else {
+                    return Err(denied("missing plan location"));
+                };
+                let proof = observe(fix_dir, Evidence::Settled)?;
+                require(
+                    proof.digest == *digest
+                        && row.proposal.as_ref().is_some_and(|p| {
+                            p.session == proof.session && p.proposal_hash == proof.proposal_hash
+                        }),
+                    "settlement differs from reserved proposal",
+                )?;
+                settled = Some(proof);
+                finished = Some(*plan);
             }
             Action::RequestReview {
                 task,
@@ -375,6 +434,7 @@ impl Board {
                 approved.verified = Some(proof.clone());
                 work.status = Status::AwaitingReview;
                 verified = Some(proof);
+                finished = Some(*plan);
             }
             Action::Review {
                 task,
@@ -423,11 +483,15 @@ impl Board {
                     work.reviewer.is_none() || approved.verified.as_ref() == Some(&proof),
                     "fix changed since review",
                 )?;
+                finished = Some(approved.revision);
                 work.status = Status::Completed;
                 work.completion = Some(proof.clone());
                 completion = Some(proof);
                 self.unblock();
             }
+        }
+        if let (Some(v), Some(plan)) = (&mut self.verifications, finished) {
+            v.active.retain(|id| *id != plan);
         }
         self.revision = revision;
         self.log.push(Receipt {
@@ -435,6 +499,7 @@ impl Board {
             request,
             proposal,
             verified,
+            settled,
             completion,
         });
         self.log
