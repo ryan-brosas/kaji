@@ -149,7 +149,7 @@ These sources are mostly TypeScript. The reusable assets are contracts, scenario
 
 ## 7. What to build first
 
-1. In `kaji-runtime` add `composition` for typed factories and profile validation, `scope` for cancellation and cleanup, and `dispatch` for action contracts. Keep the CLI responsible for selecting a profile and rendering events. Avoid a crate per component.
+1. In `kaji-runtime` add `composition` for typed factories and profile validation, `scope` for cancellation and cleanup, and `actions::dispatch` for action contracts. Follow the [release A module layout](rust-architecture.md#target-source-tree). Keep the CLI responsible for selecting a profile and rendering events.
 2. Prove `workspace.local` and a fake remote workspace serve one identical search action. Inspect the graph, remove search and verify both the declaration and guidance disappear. Exercise denial through direct and guest paths.
 3. Add an asynchronous activation that opens a resource and then fails. Use barriers to force cancellation between acquisition and publication. Assert no leaked listener, task or resource. Inject cleanup failure and verify quarantine. Do this before exposing third-party providers.
 4. Add the driver, actual model adapter and checked guest as independent factories. Keep the same dispatch contract for team tools later. Add hot replacement only after the restart-based graph meets these tests.

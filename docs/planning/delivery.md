@@ -19,6 +19,8 @@ Reserve the remaining integration sections for later work. A new integration bel
 
 ## First milestone • ask a repository question
 
+Use the [Rust package and interface design](rust-architecture.md) for boundaries and the [release A checklist](release-a.md) for landing order. The six outcomes below are cumulative. Several can progress in parallel after the in-memory owner works.
+
 From a fresh terminal, ask “Where does this CLI reject extra arguments, and which test covers it?” One real streaming provider chooses a checked program, searches the workspace, reads the relevant lines and returns a cited answer. The user can interrupt, inspect calls, and resume the session. A headless invocation exercises the same driver. No model credentials are needed to run the test suite.
 
 | Change | Deliverable | Merge evidence |

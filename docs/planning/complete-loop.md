@@ -67,7 +67,7 @@ Start with modules in one library. Keep the owner in the foreground process for 
 
 ### Rust interfaces and ownership
 
-A small proposed interface for both clients is enough to express the lifecycle.
+This sketch expresses the lifecycle for both clients. The [release A public interface](rust-architecture.md#public-rust-interface) makes the sendable futures, feed types and snapshot recovery explicit. The [implementation sequence](release-a.md) assigns each boundary to a change and a verification step.
 
 ```rust
 enum Command {

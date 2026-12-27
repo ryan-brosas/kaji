@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 examples=docs/planning/examples
 mkdir -p target/evals
+rustdoc +stable --edition 2024 --test docs/planning/rust-architecture.md
 for name in guest_types composition context orchestration security environments external_actors profile_sync credential_grants; do
     echo "Testing $name"
     rustc +stable --edition 2024 --test -D warnings "$examples/$name.rs" -o "target/evals/$name"

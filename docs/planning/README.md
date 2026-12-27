@@ -6,7 +6,9 @@ These documents describe proposed behavior. The [repository README](../../README
 
 ## Current focus
 
-Start with [the first complete Rust harness loop](complete-loop.md). It follows one question through streaming, direct tools or checked Rust, a SQLite restart and a cited answer. The [core harness walkthrough](harness.md) explains the underlying turn contract. The [local milestones](delivery.md#local-harness-priorities) define what must work before release.
+Start with the [Rust crate architecture](rust-architecture.md) and [release A implementation sequence](release-a.md). They map the first usable local harness to the existing CLI and library, their public interfaces, Cargo features and nine independently verifiable changes.
+
+Follow [one complete loop](complete-loop.md) through streaming, direct tools or checked Rust, a SQLite restart and a cited answer. The [core harness walkthrough](harness.md) explains the turn contract. The [local milestones](delivery.md#local-harness-priorities) define what must work before release.
 
 The remote worker, mobile Hub, external client and fleet plans below are optional integrations. Keep their dependencies out of the local execution path.
 
@@ -14,6 +16,8 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 
 | Question | Plan |
 |---|---|
+| Which Rust package owns each interface and dependency? | [Crate architecture](rust-architecture.md) |
+| What can land in parallel, and how do we qualify the first usable release? | [Release A implementation sequence](release-a.md) |
 | How do the model, tools, actors and teams work together? | [Runtime design](design.md) |
 | How do I manage actors, teams and workflows in the terminal? | [Terminal experience](tui.md) |
 | When do steering, follow-ups, cancellation and recovery take effect? | [Inside the Rust agent loop](agent-loop.md) |
