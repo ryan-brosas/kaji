@@ -15,6 +15,50 @@ The [current delivery table](PROGRESS.md#delivery-coverage) tracks working
 features and open gates for A–F. The [Fabric comparison](fabric-compatibility.md)
 maps upstream behavior to Rust tests and records known differences.
 
+### Delivery gate evidence
+
+Read this with the [release checklist](release-a.md) and the [A–F outcomes](delivery.md#incremental-product-releases).
+**Local** means the linked behavior runs in the opt-in build. **Partial**
+means the product covers only part of the gate. **Experiment** means the
+linked code runs outside the product. **Deferred** needs an operator decision
+or an external qualification. Every item in the last column remains open.
+
+| First milestone | Product path and evidence | Remaining proof |
+|---|---|---|
+| 1. Behavior fixtures | Local · [Session records](../../crates/kaji-runtime/src/session/command.rs), [fixture and citations](../../tests/inspect.rs), [request contents](../../crates/kaji-runtime/src/driver/streaming_tests.rs) | Keep both recorded routes deterministic when changing the grants or fixture |
+| 2. Component hosting | Partial · [Compiled bindings and cleanup tests](../../crates/kaji-runtime/src/composition.rs) validate the fixed workspace and model pair | General dependency paths and cycles are a [design fixture](examples/composition.rs) |
+| 3. Read-only dispatch | Partial · [Dispatcher tests](../../crates/kaji-runtime/src/actions/dispatch/tests.rs) cover grants and cancellation. [SSH tests](../../tests/remote.rs) use a prepared reviewer | Qualify a second workspace behind the same read interface, including isolation and interrupted calls |
+| 4. Conversation | Local · [Session owner](../../crates/kaji-runtime/src/session/mod.rs), [recovery cuts](../../crates/kaji-runtime/src/driver/restart_tests.rs) and [CLI](../../tests/inspect.rs) | Repeat cross-client interruption checks on changes to the owner |
+| 5. Programs | Local · [Checked guest](../../crates/kaji-runtime/src/guest/execute.rs) and [direct comparison](../../crates/kaji-runtime/src/driver/guest_tests.rs) | Retain zero-dispatch diagnostics and both join completion orders. See [language limits](guest-release-a.md) |
+| 6. Integration | Partial · [Scripted pairs](../../tests/inspect.rs), [Zro evaluation](PROGRESS.md#model-authored-zro-evaluation) and [hosted timings](PROGRESS.md#a9-hosted-comparison-at-35fae22) | Deferred · reconcile usage, review redacted stream capture, qualify target storage and secure A9 operator acceptance. Replay stays the default |
+
+The following rows follow [delivery](delivery.md#external-client-access) in order.
+Use the [offline checks](PROGRESS.md#harness-verification) for product
+changes. The [planning suite](examples/regressions.sh) checks examples
+and links. Keep [policy and compiler experiments](verification.md) separate
+from runtime qualification. Example passes do not establish product or live coverage.
+
+| Gate | Evidence today | Remaining proof |
+|---|---|---|
+| [Gateway](gateway.md#release-gates) | Local · [stdio server](../../src/mcp.rs) and [isolated bindings](../../tests/mcp.rs) | Durable workflow receipts, pinned clients, remote continuity and distribution |
+| [Profile sync](profile-sync.md#release-gates) | Experiment · [single-resource updates](examples/profile_sync.rs) | Qualify inventory, isolated profiles, rollback on existing installations and fleet recovery in order |
+| [Mesh](mesh.md#delivery-gates) | Partial · [team state](../../crates/kaji-runtime/src/fix/team/state.rs), [peer delivery](../../tests/peer.rs) and [competing claims](../../tests/fix/team.rs) | Native wakeups, adapter reconciliation, cross-host delivery and a shared model budget |
+| [External actors](external-agents.md#qualification-order) | Experiment · [protocols](examples/external_actors.rs) | Qualify Pi, Codex, Claude Code, OpenCode and managed bridges separately before a mixed team |
+| [Persistent terminals](herdr.md#adoption-gates) | Experiment · [Core protocol](examples/herdr/) | Schema, lifetime and observation before takeover or remote operation |
+| [Git workspaces](workspaces.md#delivery-gates) | Partial · [candidate workflow](../../crates/kaji-runtime/src/fix/workflow.rs), [conflicts and integration](../../tests/fix/integration.rs), [discard](../../tests/work.rs) | Multi-file model proposals, handoff across hosts and protected publication |
+| [Execution hosts](environments.md#delivery-gates) | Partial · [SSH job reconnect](../../tests/remote_job.rs) and [simulated lease failures](../../crates/kaji-runtime/src/fix/lease/tests.rs) | Deferred · operator-owned VPS, then independent expiry, teardown, billing and production load |
+| [Daemon](daemon.md#delivery-gates) | Experiment · [protocol](examples/protocol/). [Detached jobs](../../tests/job.rs) have a narrower lifecycle | Shared codec, IPC ownership races, Hub conformance, worker expiry and upgrade under load |
+| [Storage](storage.md#release-gates) | Partial · [local journal](../../crates/kaji-runtime/src/journal/sqlite.rs) and [restart tests](../../crates/kaji-runtime/src/journal/restart_tests.rs) | Branches, artifact pinning, sync, remote continuity and fenced backup restore |
+| [Observability](observability.md#release-evidence) | Partial · [cursor inspection](../../tests/inspect.rs), [recovery measurements](../releases/measurements/35fae22-recovery.jsonl) | Cross-epoch replay, filtered exports and slow-subscriber measurements |
+| [Security](security.md#release-gates) | Partial · [scope](../../crates/kaji-runtime/src/scope.rs), [approval checks](../../tests/fix/author.rs) and [Linux isolation](../../crates/kaji-runtime/src/fix/runner/tests.rs) | Equivalent plugin admission, multi-device decisions, remote revocation and operational review |
+| [Plugins](plugins.md#delivery-gates) | Partial · [explicit review skills](../../tests/review.rs) and [catalog turnover](../../src/mcp/profile.rs) | Trusted package parity, multiple renderers and distribution during a live lease |
+| [Terminal](tui.md#release-evidence) | Partial · [CLI](../../src/inspect.rs), [team commands](../../src/team.rs). [TUI](examples/tui/) is a preview | Keyboard team walkthrough, remote decisions and large transcript measurements |
+| [Providers](providers.md#implementation-sequence-and-evidence) | Partial · [DeepSeek family](../../crates/kaji-runtime/src/model/deepseek.rs) and [stream tests](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs) | [Other protocol fixtures](examples/providers/) need runtime conversion, credential lifecycle and failure recovery before automatic switching |
+| [Tool execution](code-mode.md#delivery-gates) | Partial · [runtime VM](../../crates/kaji-runtime/src/guest/vm.rs) and [MCP imports](../../tests/import.rs) | Cross-client parity and resource measurements. Writes remain a [separate approval flow](../releases/work.md) |
+| [Context](context.md#evidence-and-release-gates) | Partial · [projection](../../crates/kaji-runtime/src/context/project.rs) and [revalidated expansion](../../crates/kaji-runtime/tests/context.rs) | Conversation branch isolation, recall quality, aggregate fan-out cost and migration |
+| [Orchestration](orchestration.md) | Partial · [one review](../../tests/review.rs), [tested patch join](../../tests/fix/team.rs) and [lost launch reply](../../tests/remote_job.rs) | Reconcile the whole graph after lead loss before automatic reassignment |
+| [Mobile and web](hub.md#release-gates) | Experiment · [Hub mockup](examples/hub.html) and [handoff fixture](examples/handoff_test.py) | Authenticated viewer and control, [continuity](continuity.md), [migration](guest-migration.md#integration-gates), [transport](guest-transport.md#integration-gates) and [HTTPS](guest-gateway.md#integration-gates) before hosted operation |
+
 ### Planning baseline at `9ba3e15`
 
 These are the owners of the 56 top-level planning guides present at `9ba3e15`. The evidence column records the prototypes available at that revision. Each last column names a missing integration or a deliberately later gate. The [index](README.md) remains the entry point for individual questions.
