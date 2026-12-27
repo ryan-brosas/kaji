@@ -121,6 +121,13 @@ pub enum Action {
         to: String,
         text: String,
     },
+    Processed {
+        message: u64,
+    },
+    Reply {
+        message: u64,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

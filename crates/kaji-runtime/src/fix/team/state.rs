@@ -182,27 +182,33 @@ impl Board {
             self.member(actor) && self.board == board && after <= self.revision,
             "unknown member or invalid inbox cursor",
         )?;
-        let entries =
+        let sent = |revision: u64| {
             self.log
                 .iter()
-                .filter(|r| {
-                    r.revision > after
-                        && match &r.request.action {
-                            Action::Message { to, .. } => to == actor,
-                            Action::Plan { .. } | Action::Complete { .. } => self.lead == actor,
-                            Action::RequestReview { task, .. } => self
-                                .tasks
-                                .get(task)
-                                .is_some_and(|work| work.reviewer.as_deref() == Some(actor)),
-                            Action::Approve { plan, .. }
-                            | Action::Reject { plan, .. }
-                            | Action::Review { plan, .. } => self.log.iter().any(|prior| {
-                                prior.revision == *plan && prior.request.actor == actor
-                            }),
-                            _ => false,
+                .any(|r| r.revision == revision && r.request.actor == actor)
+        };
+        let entries = self
+            .log
+            .iter()
+            .filter(|r| {
+                r.revision > after
+                    && match &r.request.action {
+                        Action::Message { to, .. } => to == actor,
+                        Action::Plan { .. } | Action::Complete { .. } => self.lead == actor,
+                        Action::RequestReview { task, .. } => self
+                            .tasks
+                            .get(task)
+                            .is_some_and(|work| work.reviewer.as_deref() == Some(actor)),
+                        Action::Processed { message } | Action::Reply { message, .. } => {
+                            sent(*message)
                         }
-                })
-                .collect();
+                        Action::Approve { plan, .. }
+                        | Action::Reject { plan, .. }
+                        | Action::Review { plan, .. } => sent(*plan),
+                        _ => false,
+                    }
+            })
+            .collect();
         Ok(Inbox {
             board: &self.board,
             revision: self.revision,
@@ -258,6 +264,26 @@ impl Board {
             Action::Message { to, text } => {
                 require(to != actor && self.member(to), "invalid message recipient")?;
                 content(text)?;
+            }
+            Action::Processed { message } | Action::Reply { message, .. } => {
+                let addressed = self.log.iter().any(|r| {
+                    r.revision == *message
+                        && matches!(&r.request.action, Action::Message { to, .. } if to == actor)
+                });
+                require(addressed, "expected a direct message to this member")?;
+                let processed = self.log.iter().any(|r| {
+                    matches!(&r.request.action, Action::Processed { message: id } if id == message)
+                });
+                let answered = self.log.iter().any(|r| {
+                    matches!(&r.request.action, Action::Reply { message: id, .. } if id == message)
+                });
+                if let Action::Reply { text, .. } = &request.action {
+                    require(processed, "process the message before replying")?;
+                    content(text)?;
+                    require(!answered, "message already answered")?;
+                } else {
+                    require(!processed, "message already processed")?;
+                }
             }
             Action::Claim { task } => {
                 require(
