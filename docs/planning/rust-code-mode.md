@@ -1,8 +1,10 @@
 # Porting Pi Fabric code mode to Rust
 
-[Core tools](core-tools.md) · [Execution protocol](code-mode.md) · [Harness](harness.md) · [Upstream process](upstream.md) · [Compiler and guest runtime](guest-compiler.md)
+[Core tools](core-tools.md) · [Execution protocol](code-mode.md) · [Harness](harness.md) · [Upstream process](upstream.md) · [Compiler and guest runtime](guest-compiler.md) · [Rust guest language comparison](native-code-mode.md)
 
 **Decision for the standalone harness. Implement the entire code-mode path in Rust.** This covers program intake, declarations, semantic checks, compilation, guest execution, host calls, permissions, progress, results and recovery. A clean installation should run the acceptance suite without Pi, Fabric, Node, Bun, a TypeScript installation, CPython or a linked QuickJS engine. A requested Bash tool still requires its declared external shell. Audit the dependency graph of the code-mode build separately from optional system integrations.
+
+For programs authored in Rust, follow the [native guest plan](native-code-mode.md). The TypeScript pipeline below covers the separate Fabric compatibility profile.
 
 Keep familiar `fabric_exec` programs as the compatibility target. A Rust implementation can accept TypeScript source. Requiring the model to write Rust and compiling arbitrary programs with Cargo would introduce a separate language and execution contract. The first release should publish an explicit supported language profile, with a plan to expand it against real upstream programs. Full implementation ownership and full upstream language parity are separate milestones.
 

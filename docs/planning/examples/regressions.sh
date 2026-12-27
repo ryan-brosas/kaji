@@ -9,7 +9,7 @@ for name in composition context orchestration security environments external_act
     rustc +stable --edition 2024 --test -D warnings "$examples/$name.rs" -o "target/evals/$name"
     "target/evals/$name"
 done
-for name in rust-guest harness providers code-mode plugins tui replay protocol herdr; do
+for name in native-guest rust-guest harness providers code-mode plugins tui replay protocol herdr; do
     cargo +stable test --locked --offline --manifest-path "$examples/$name/Cargo.toml" --target-dir "target/$name"
 done
 python3 "$examples/handoff_test.py" -v

@@ -19,6 +19,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | When do steering, follow-ups, cancellation and recovery take effect? | [Inside the Rust agent loop](agent-loop.md) |
 | How does the agent stream responses, authenticate and switch providers safely? | [Agent loop and model providers](providers.md) |
 | How do read, write, edit, bash, grep and find work? | [Core tools](core-tools.md) |
+| Can agents write Rust directly, and how do syn, Rune and Rust-to-Wasm compare? | [Rust-native code mode](native-code-mode.md) |
 | How do we port the full Fabric code-mode pipeline to Rust? | [Rust port](rust-code-mode.md) |
 | Which Rust crates implement parsing, checking, compilation and execution? | [Guest compiler and runtime](guest-compiler.md) |
 | How does a checked program call native tools and MCP servers? | [Code mode and tool execution](code-mode.md) |
@@ -49,10 +50,11 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 
 Answer a real repository question through a streaming model and a checked, read-only program. Show the evidence behind the answer, let the user interrupt and resume, and exercise the same driver from the terminal and headless client.
 
-The guest language, first live provider and first remote deployment still need validation. Checked TypeScript and an operator-controlled Linux VPS are candidates. Treat Codex Cloud as a hosted task integration until its adapter can demonstrate the capabilities required for a full session move.
+The guest language, first live provider and first remote deployment still need validation. Start guest evaluation with checked Rust blocks. Keep TypeScript for Fabric compatibility. An operator-controlled Linux VPS is a remote candidate. Treat Codex Cloud as a hosted task integration until its adapter can demonstrate the capabilities required for a full session move.
 
 ## Design experiments
 
+- [Rust guest language comparison](native-code-mode.md#run-the-comparison) runs a checked Rust block and optional Rune and Wasmi tests.
 - [Rust guest compiler](guest-compiler.md#run-the-rust-example) parses and executes a checked read with Oxc and a Rust interpreter.
 - [Core tool tests](core-tools.md#run-the-example) run six Rust operations through fixed QuickJS programs and direct calls on Linux with Bash.
 - [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.

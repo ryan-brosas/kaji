@@ -1,0 +1,5 @@
+pub fn main() {
+    let line = grep("fn rejects_extra_arguments");
+    let page = read(line, 3);
+    page
+}

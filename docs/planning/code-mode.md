@@ -1,6 +1,6 @@
 # Code mode and tool execution
 
-Proposal · [Planning index](README.md) · [Component ownership](components.md) · [Policy verification and build tooling](verification.md) · [Agent gateway](gateway.md) · [Core harness](harness.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Rust code mode port](rust-code-mode.md) · [Compiler and guest runtime](guest-compiler.md)
+Proposal · [Planning index](README.md) · [Component ownership](components.md) · [Policy verification and build tooling](verification.md) · [Agent gateway](gateway.md) · [Core harness](harness.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Rust code mode port](rust-code-mode.md) · [Compiler and guest runtime](guest-compiler.md) · [Rust guest language comparison](native-code-mode.md)
 
 **One model call can express a small program. Rust authorizes every operation in it.** A developer asks “Which failing checks have a matching regression test in this checkout?” The model can query a CI server once, search local files for just those checks and return a short answer with evidence. The agent loop never needs to carry every CI log or intermediate match.
 
@@ -8,7 +8,7 @@ Proposal · [Planning index](README.md) · [Component ownership](components.md) 
 
 Advertise `fabric_exec` to a capable model along with a small catalog summary. Direct mode remains available for simple models and diagnostics. The outer tool accepts a program body and optional named JSON payloads. The host determines actor, project, workspace, policy, time and cost ceilings. A caller may request smaller limits. It cannot supply its own grants or switch the target by passing an extra property.
 
-Proposed TypeScript guest program. The CI tool is a hypothetical MCP binding whose output schema declares `checks`.
+The [native guest profile](native-code-mode.md) accepts checked Rust blocks. This example targets the TypeScript compatibility profile. The CI tool is a hypothetical MCP binding whose output schema declares `checks`.
 
 ```ts
 const run = await mcp.ci.failed_checks({ revision: payloads.revision })
