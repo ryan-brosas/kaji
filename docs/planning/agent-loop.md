@@ -1,6 +1,6 @@
 # Inside the Rust agent loop
 
-[Core harness](harness.md) · [Provider protocol](providers.md) · [Action execution](code-mode.md) · [Session storage](storage.md) · [Rust scheduling tests](#run-the-scheduling-tests) · [Core tools](core-tools.md) · [Async Rust interpreter](syn-interpreter.md) · [Loops and parallel reads](kaji-rust-1.md)
+[Core harness](harness.md) · [Provider protocol](providers.md) · [Action execution](code-mode.md) · [Session storage](storage.md) · [Rust scheduling tests](#run-the-scheduling-tests) · [Core tools](core-tools.md) · [Async Rust interpreter](syn-interpreter.md) · [Loops and parallel reads](kaji-rust-1.md) · [Compiler diagnostics](guest-diagnostics.md)
 
 **One session owner decides what can happen next.** Model streams, tool tasks, timers and terminal input can progress concurrently. Each sends a typed input back to that owner. Only an accepted transition may start another effect.
 

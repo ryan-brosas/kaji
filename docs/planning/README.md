@@ -26,6 +26,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How do the compiler and loop VM share one typed IR and recover from SQLite? | [Unified guest VM](unified-vm.md) |
 | How can one recursive compiler lower supported syn trees into the unified IR? | [General Rust frontend](guest-frontend.md) |
 | How do inference, generics, closures and loans interact with durable tool calls? | [Guest type system](guest-types.md) |
+| How do agents locate compiler errors, repair a draft and recompile safely? | [Diagnostics and source maps](guest-diagnostics.md) |
 | How do loops, matching, collections, errors and parallel reads work together? | [kaji-rust/1 language](kaji-rust-1.md) |
 | How do we port the full Fabric code-mode pipeline to Rust? | [Rust port](rust-code-mode.md) |
 | Which Rust crates implement parsing, checking, compilation and execution? | [Guest compiler and runtime](guest-compiler.md) |
@@ -68,6 +69,7 @@ The guest language, first live provider and first remote deployment still need v
 - [Unified VM crash matrix](unified-vm.md#run-the-crash-matrix) interrupts SQLite transitions before and after commit.
 - [Collection and join tests](kaji-rust-1.md#run-the-experiment) check bounded loops and ordered results under reversed completion.
 - [Type checker constraints](guest-types.md#run-the-experiment) cover generic calls, nominal identity, field moves and live loans.
+- [Compiler repair tests](guest-diagnostics.md#run-the-experiment) check source ranges, bounded repairs and suspension locations.
 - [Rust guest compiler](guest-compiler.md#run-the-rust-example) parses and executes a checked read with Oxc and a Rust interpreter.
 - [Core tool tests](core-tools.md#run-the-example) run six Rust operations through fixed QuickJS programs and direct calls on Linux with Bash.
 - [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.

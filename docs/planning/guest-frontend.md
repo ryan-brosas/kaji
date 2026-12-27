@@ -1,6 +1,6 @@
 # A general source compiler for kaji-rust/1
 
-[Planning index](README.md) · [Language profile](kaji-rust-1.md) · [Unified VM](unified-vm.md) · [Recursive compiler and tests](examples/native-guest/tests/bytecode/unified/frontend.rs) · [Guest type system](guest-types.md)
+[Planning index](README.md) · [Language profile](kaji-rust-1.md) · [Unified VM](unified-vm.md) · [Recursive compiler and tests](examples/native-guest/tests/bytecode/unified/frontend.rs) · [Guest type system](guest-types.md) · [Compiler diagnostics](guest-diagnostics.md)
 
 **Choose the lowering rule by AST node and expected type.** A program can combine any supported nodes that satisfy scope, type, ownership, control-flow and resource constraints. Adding a second loop or putting a join inside a branch should never require a new frontend. Keep one entry point for Kaji's code-mode tool, one verified image format and one continuation protocol.
 
@@ -97,7 +97,7 @@ Compute upper bounds on the typed graph before allocation. Add sequential costs,
 
 ## Diagnostics and rollout
 
-Keep an origin table from byte ranges to node IDs, IR operations, emitted PC ranges and suspended call sites. Return stable diagnostic codes with the primary span, related definition or move, expected and actual types and a short repair. For a moved value, point at both the use and the consuming edge. For an unsupported method, list only authorized signatures. The experiment returns static errors and lacks this source map.
+Keep an origin table from byte ranges to node IDs, IR operations, emitted PC ranges and suspended call sites. Return stable diagnostic codes with the primary span, related definition or move, expected and actual types and a short repair. For a moved value, point at both the use and the consuming edge. For an unsupported method, list only authorized signatures. The [diagnostics experiment](guest-diagnostics.md) records expression ranges per emitted word and reports selected structured errors. Full causal chains and durable maps remain planned.
 
 1. Run both original programs through the recursive compiler and compare outputs against the adapters. Exercise mixed source, renamed bindings, independent ranges, nested branches, reordered arms, misses and invalid moves. Run the crash matrix using the recursively compiled collection image.
 2. Add a bounded generator for well-typed trees and a separate mutation suite for invalid trees. Compare ordered requests, effects, failures and output against a reference evaluator. Require alpha-renaming and harmless parentheses to preserve behavior. Require rejected trees to create zero operation rows.

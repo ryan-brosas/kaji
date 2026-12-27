@@ -1,5 +1,10 @@
 //! Recursive source lowering for the trusted VM fixtures.
 use super::*;
+use std::ops::Range;
+use syn::spanned::Spanned;
+#[path = "diagnostics.rs"]
+mod diagnostics;
+use diagnostics::{Diagnostic, inspect};
 use std::collections::BTreeMap;
 use syn::{Block, Expr, Lit, Pat, Stmt, visit::Visit};
 
@@ -79,44 +84,31 @@ struct Loop {
     breaks: Vec<usize>,
 }
 struct Builder {
+    origin: Range<usize>,
+    origins: Vec<Range<usize>>,
+    problem: Option<Diagnostic>,
     p: Plan,
     names: BTreeMap<String, Local>,
     loops: Vec<Option<Loop>>,
 }
 pub(super) fn compile(src: &str) -> Result<Verified> {
-    if src.len() > 4096 {
-        return Err("source limit");
-    }
-    let block = syn::parse_str::<Block>(src).map_err(|_| "syntax")?;
-    let mut check = Check(true);
-    check.visit_block(&block);
-    if !check.0 {
-        return Err("attribute or generic");
-    }
-    let mut b = Builder {
-        p: Plan {
-            types: vec![],
-            pool: vec![],
-            ranges: BTreeMap::new(),
-            code: vec![],
-            output: Page,
-        },
-        names: BTreeMap::new(),
-        loops: vec![],
-    };
-    let Some((Stmt::Expr(t, None), rest)) = block.stmts.split_last() else {
-        return Err("missing result");
-    };
-    b.stmts(rest)?;
-    let r = b.value(unary(t, "Ok")?)?;
-    b.p.output = b.kind(r);
-    if !matches!(b.p.output, Page | Out) {
-        return Err("output");
-    }
-    b.emit(Op::Return(r))?;
-    verify(assemble(b.p))
+    inspect(src).map(|m| m.program).map_err(|d| d.code)
 }
 impl Builder {
+    fn lower(&mut self, block: &Block) -> Result<()> {
+        let Some((Stmt::Expr(t, None), rest)) = block.stmts.split_last() else {
+            return Err("missing result");
+        };
+        self.stmts(rest)?;
+        let r = self.value(unary(t, "Ok")?)?;
+        self.p.output = self.kind(r);
+        if !matches!(self.p.output, Page | Out) {
+            return Err("output");
+        }
+        self.origin = t.span().byte_range();
+        self.emit(Op::Return(r))?;
+        Ok(())
+    }
     fn kind(&self, r: R) -> Kind {
         self.p.types[r as usize]
     }
@@ -136,6 +128,7 @@ impl Builder {
         if pc >= 128 {
             return Err("code limit");
         }
+        self.origins.push(self.origin.clone());
         self.p.code.push(op);
         Ok(pc)
     }
@@ -176,6 +169,10 @@ impl Builder {
         if name(&c.receiver)? != "kaji" {
             return Err("receiver");
         }
+        if !wait && c.args.len() == 1 && (c.method == "read" || c.method == "exists") {
+            self.problem = Some(Diagnostic::missing_await(c));
+            return Err("missing await");
+        }
         let (k, n) = match (c.method.to_string().as_str(), wait, c.args.len()) {
             ("read", true, 1) => (Page, number(&c.args[0])?),
             ("exists", true, 1) => {
@@ -202,6 +199,12 @@ impl Builder {
         Ok(d)
     }
     fn value(&mut self, e: &Expr) -> Result<R> {
+        let parent = std::mem::replace(&mut self.origin, e.span().byte_range());
+        let result = self.value_inner(e)?;
+        self.origin = parent;
+        Ok(result)
+    }
+    fn value_inner(&mut self, e: &Expr) -> Result<R> {
         match e {
             Expr::Paren(x) => self.value(&x.expr),
             Expr::Path(_) => {
@@ -222,7 +225,17 @@ impl Builder {
                 self.emit(Op::Assign(dst, a))?;
                 let skip = self.emit(Op::Jump(0))?;
                 self.patch(test);
-                let b = self.value(&x.else_branch.as_ref().ok_or("missing else")?.1)?;
+                let other = &x.else_branch.as_ref().ok_or("missing else")?.1;
+                let b = self.value(other)?;
+                if self.kind(a) != self.kind(b) {
+                    self.problem = Some(Diagnostic::branches(
+                        &x.then_branch,
+                        other,
+                        self.kind(a),
+                        self.kind(b),
+                    ));
+                    return Err("branch mismatch");
+                }
                 self.emit(Op::Assign(dst, b))?;
                 self.patch(skip);
                 Ok(dst)
@@ -273,6 +286,12 @@ impl Builder {
         Ok(())
     }
     fn effect(&mut self, e: &Expr) -> Result<()> {
+        let parent = std::mem::replace(&mut self.origin, e.span().byte_range());
+        self.effect_inner(e)?;
+        self.origin = parent;
+        Ok(())
+    }
+    fn effect_inner(&mut self, e: &Expr) -> Result<()> {
         match e {
             Expr::Block(b) if b.label.is_none() => self.scoped(&b.block),
             Expr::If(x) => {

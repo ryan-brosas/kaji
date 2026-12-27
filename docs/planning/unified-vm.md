@@ -1,6 +1,6 @@
 # One typed IR, bytecode VM and SQLite checkpoint protocol
 
-[Language](kaji-rust-1.md) · [Branch compiler](rust-bytecode.md) · [Loop VM](loop-bytecode.md) · [Session storage](storage.md) · [Run the crash matrix](#run-the-crash-matrix) · [General Rust frontend](guest-frontend.md) · [Guest type system](guest-types.md)
+[Language](kaji-rust-1.md) · [Branch compiler](rust-bytecode.md) · [Loop VM](loop-bytecode.md) · [Session storage](storage.md) · [Run the crash matrix](#run-the-crash-matrix) · [General Rust frontend](guest-frontend.md) · [Guest type system](guest-types.md) · [Compiler diagnostics](guest-diagnostics.md)
 
 **Use one register machine for every interactive Rust block.** A conditional read, a bounded loop and a suspended join should all resume through the same instruction pointer, ownership rules and operation ledger. The local Rust harness owns the journal. Each guest invocation belongs to one outer tool call in the [agent loop](agent-loop.md).
 
@@ -163,7 +163,7 @@ cargo +stable fetch --locked --manifest-path "$manifest"
 cargo +stable test --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test bytecode unified -- --nocapture
 ```
 
-The eleven tests cover both existing source shapes, a mixed IR program, ownership failures at merges, invalid loop targets and query pairs, stale database revisions and a subprocess crash matrix.
+The unified tests cover [source diagnostics and repair](guest-diagnostics.md#run-the-experiment), both existing source shapes, a mixed IR program, ownership failures at merges, invalid loop targets and query pairs, stale database revisions and a subprocess crash matrix.
 
 The uninterrupted collection run takes **44 transactions** after initialization. For every transition, a fresh child exits without running Rust destructors immediately before or after commit. The parent opens the same database, checks the exact committed revision, runs the remaining instructions and compares the transition suffix and final value with the baseline. It also checks for four settled operation rows, the complete event count and a successful SQLite integrity check. All **88 abrupt exits** recovered in the local exercise.
 

@@ -204,6 +204,7 @@ dependencies = [
 name = "kaji-native-guest"
 version = "0.0.0"
 dependencies = [
+ "proc-macro2",
  "rune",
  "rusqlite",
  "serde",
