@@ -32,7 +32,9 @@ impl Slots {
     fn step(&mut self, op: &Op) -> Result<(), &'static str> {
         use Op::*;
         match *op {
-            Text(d, _) | Int(d, _) | Bool(d, _) | Unit(d) | Collector(d, _) => self.put(d)?,
+            Text(d, _) | Payload(d, _) | Int(d, _) | Bool(d, _) | Unit(d) | Collector(d, _) => {
+                self.put(d)?
+            }
             Move(d, r) | Try(d, r) | Unwrap(d, r, _, _) | Transform(d, r, _) => {
                 self.take(r)?;
                 self.put(d)?;

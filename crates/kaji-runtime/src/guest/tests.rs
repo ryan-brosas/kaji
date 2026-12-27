@@ -1,0 +1,88 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn payload_identity_pins_values_and_source_but_ignores_map_order_and_encoding() {
+    let plain = r#"{"source":"{ Ok(1) }"}"#;
+    let empty = r#"{"payloads":{},"source":"{ Ok(1) }"}"#;
+    assert_eq!(fingerprint(plain).unwrap(), fingerprint(empty).unwrap());
+    let legacy = check::compile("{ Ok(1) }").unwrap();
+    assert_eq!(validate(empty).unwrap(), legacy);
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("payloads")
+            .is_none()
+    );
+
+    let raw = r#"{"source":"{ Ok(1) }","payloads":{"a":"x","b":"y"}}"#;
+    let reordered = r#"{"payloads":{"b":"y","\u0061":"\u0078"}, "source":"{ Ok(1) }"}"#;
+    let id = fingerprint(raw).unwrap();
+    assert_eq!(id, fingerprint(reordered).unwrap());
+    assert_eq!(validate(raw).unwrap(), validate(reordered).unwrap());
+    for changed in [
+        raw.replace('x', "z"),
+        raw.replace("Ok", " Ok"),
+        raw.replace("\"b\"", "\"B\""),
+    ] {
+        assert_ne!(id, fingerprint(&changed).unwrap());
+    }
+}
+
+#[test]
+fn payload_shape_and_utf8_limits_apply_to_all_request_entry_points() {
+    let many: Payloads = (0..17).map(|i| (i.to_string(), String::new())).collect();
+    for bad in [
+        r#"{"source":"{ Ok(1) }","payloads":{"a":"x","\u0061":"y"}}"#.into(),
+        r#"{"source":"{ Ok(1) }","payloads":{},"payloads":{}}"#.into(),
+        r#"{"source":"{ Ok(1) }","payloads":null}"#.into(),
+        r#"{"source":"{ Ok(1) }","payloads":{"x":1}}"#.into(),
+        r#"{"source":"{ Ok(1) }","payloads":{"":""}}"#.into(),
+        r#"{"source":"{ Ok(1) }","payloads":{"bad/name":"x"}}"#.into(),
+        json!({"source":"{ Ok(1) }","payloads":{"k".repeat(65):"x"}}).to_string(),
+        json!({"source":"{ Ok(1) }","payloads":many}).to_string(),
+        json!({"source":"{ Ok(1) }","payloads":{"a":"é".repeat(4096),"b":"x"}}).to_string(),
+    ] {
+        assert!(!execute::valid(&bad));
+        assert!(fingerprint(&bad).is_err());
+        assert!(validate(&bad).is_err());
+    }
+}
+
+#[test]
+fn payload_is_owned_data_and_never_parsed_as_guest_source() {
+    let source = r#"{ fn input() -> String { kaji.payload("v") } Ok(input()) }"#;
+    let value = "\"; kaji.grep(\"other\").await?;\n//\0";
+    let raw = json!({"source":source, "payloads":{"v":value}}).to_string();
+    let image = validate(&raw).unwrap();
+    assert_eq!(image.source, source);
+    assert_eq!(image.cost.constant_bytes, value.len());
+    let mut vm = vm::Vm::new(&image, "scope", 0).unwrap();
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        vm::Step::Complete(Ok(json!(value)))
+    );
+    assert_eq!(vm.charged(), 0);
+}
+
+#[test]
+fn payload_errors_reject_the_whole_program_before_any_child_is_admitted() {
+    for (expr, code) in [
+        (r#"kaji.payload("missing")"#, "T010"),
+        (r#"kaji.payload(kaji.payload("q"))"#, "T010"),
+        (r#"kaji.grep(kaji.payload("q")).await?"#, "T002"),
+        (r#"kaji.file(kaji.payload("q")).await?"#, "T009"),
+    ] {
+        let source = format!(r#"{{ let f=kaji.file("a").await?; Ok({expr}) }}"#);
+        let raw = json!({"source":source,"payloads":{"q":"bad\nquery"}}).to_string();
+        assert_eq!(validate(&raw).unwrap_err().unwrap().code, code);
+    }
+
+    let source = format!(
+        r#"{{ for a in [{}] {{ for b in [1,2,3,4,5] {{ let s=kaji.payload("v"); }} }} Ok(1) }}"#,
+        "1,".repeat(32)
+    );
+    let raw = json!({"source":source,"payloads":{"v":"x".repeat(8192)}}).to_string();
+    assert!(execute::valid(&raw));
+    assert_eq!(validate(&raw).unwrap_err().unwrap().code, "T008");
+}

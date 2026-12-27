@@ -172,6 +172,7 @@ pub(crate) fn project(
     authorized: impl Fn(&str) -> bool,
 ) -> Result<Vec<u8>, &'static str> {
     Ok(render(
+        SYSTEM,
         prompt,
         exchanges,
         limit,
@@ -183,7 +184,8 @@ pub(crate) fn project(
 }
 
 #[cfg(feature = "guest")]
-const GUEST_HELP: &str = r#"Write one complete read-only Rust block in source, including braces. Use only this kaji-rust/1 SDK. End with Ok(value). Call each operation with .await? inside your block. Return read pages for citations. Seek further evidence if needed.
+const GUEST_HELP: &str = r#"Write one complete read-only Rust block in source, including braces. Use only this kaji-rust/1 SDK. End with Ok(value). Use .await? for file operations. Return read pages for citations. Seek further evidence if needed.
+Optional payloads hold up to 16 strings (8192 UTF-8 bytes total). Use kaji.payload("name") as a String without await. Supply the literal key in payloads.
 kaji.find("**/*") lists granted files (at most 8 matches, narrow the glob if needed). Return the list to see paths and partial outlines. No variables or handles persist between programs.
 kaji.file("path") resolves one exact granted relative file. kaji.read_at(file, line, count) reads from a 1-based line. For outlines use path, line and count. kaji.grep("literal") needs one unique hit. kaji.grep_in(file, "literal") limits the search. lookup and lookup_in return Option on misses. kaji.read(hit, count) reads from a hit. Counts are 1..=8. Consume each handle once.
 Use let bindings, bounded for loops, typed helpers and one collector. Use .push(item)? on a collector. No imports, macros or indexing. Limit 32 child calls per turn.
@@ -217,7 +219,14 @@ static GUEST_TOOLS: LazyLock<[Value; 1]> = LazyLock::new(|| {
                 "type":"object",
                 "required":["source"],
                 "additionalProperties":false,
-                "properties":{"source":{"type":"string","maxLength":8192}}
+                "properties":{
+                    "source":{"type":"string","maxLength":8192},
+                    "payloads":{
+                        "type":"object","maxProperties":16,
+                        "propertyNames":{"pattern":"^[A-Za-z0-9_.-]{1,64}$"},
+                        "additionalProperties":{"type":"string","maxLength":8192}
+                    }
+                }
             }
         }
     })]
@@ -230,6 +239,7 @@ pub(crate) fn guest_request(
     limit: usize,
 ) -> Result<Vec<u8>, &'static str> {
     Ok(render(
+        SYSTEM,
         prompt,
         exchanges,
         limit,
@@ -268,7 +278,15 @@ pub(crate) fn for_turn(
         TOOLS.as_slice()
     };
     let groups = turn.exchanges().map_err(|_| "invalid_exchange")?;
+    #[cfg(feature = "guest")]
+    let warning = turn
+        .repeats()?
+        .warning()
+        .map(|note| format!("{SYSTEM}{note}"));
+    #[cfg(not(feature = "guest"))]
+    let warning: Option<String> = None;
     render(
+        warning.as_deref().unwrap_or(SYSTEM),
         prompt,
         &groups,
         limit,
@@ -284,6 +302,7 @@ pub(crate) fn for_turn(
 }
 
 fn render(
+    system: &str,
     prompt: &str,
     exchanges: &[Exchange],
     limit: usize,
@@ -299,7 +318,7 @@ fn render(
         tools: catalog,
         messages: vec![
             Message::System {
-                content: SYSTEM.into(),
+                content: system.into(),
             },
             Message::User { content: prompt },
         ],
@@ -346,7 +365,7 @@ fn render(
         );
         if limit - out.bytes.len() >= note.len() + 256 {
             request.messages[0] = Message::System {
-                content: format!("{SYSTEM}{note}").into(),
+                content: format!("{system}{note}").into(),
             };
             out.bytes.clear();
             serde_json::to_writer(&mut out, &request).map_err(|_| "context_limit")?;
@@ -386,7 +405,12 @@ mod tests {
         let request: Value = serde_json::from_slice(&opening).unwrap();
         let function = &request["tools"][0]["function"];
         assert_eq!(function["name"], "fabric_exec");
+        assert_eq!(function["parameters"]["required"], json!(["source"]));
+        let payloads = &function["parameters"]["properties"]["payloads"];
+        assert_eq!(payloads["maxProperties"], 16);
+        assert_eq!(payloads["additionalProperties"]["type"], "string");
         let help = function["description"].as_str().unwrap();
+        assert!(help.contains(r#"kaji.payload("name")"#));
         let examples: Vec<_> = help.split("\n\n").skip(1).collect();
         assert_eq!(examples.len(), 2);
         for (source, pages) in examples.into_iter().zip([1, 2]) {

@@ -605,3 +605,70 @@ async fn resume_after_miss(program: &str, source: &str) {
     assert!(pages[3].text.as_ref().unwrap().starts_with("fn replay("));
     session.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn repeats_across_exchanges_warn_then_reject_the_whole_sixth_batch() {
+    let dir = fixture();
+    let source = r#"{ Ok(kaji.find("**/*.rs").await?) }"#;
+    let call = |i| {
+        (
+            format!("call-{i}"),
+            "fabric_exec".into(),
+            json!({"source":source}).to_string(),
+        )
+    };
+    let mut script: Vec<_> = (1..=5).map(|i| batch(vec![call(i)])).collect();
+    script.push(batch(vec![
+        call(6),
+        (
+            "sibling".into(),
+            "fabric_exec".into(),
+            json!({"source":DEPENDENT}).to_string(),
+        ),
+    ]));
+    let session = Session::recorded(
+        dir.path().join("repo"),
+        vec!["tests/cli.rs".into()],
+        script,
+        Some(dir.path().join("repeats")),
+    )
+    .await
+    .unwrap();
+    let client = &session.client;
+    client.submit(CommandId(1), ask(false)).await.unwrap();
+    assert!(matches!(terminal(client).await, Change::Failed { .. }));
+    let snapshot = client.snapshot().await.unwrap();
+    assert!(
+        snapshot.recent.iter().any(
+            |event| matches!(&event.change,Change::GuestRejected(d) if d.code=="repeat_limit")
+        ),
+        "{snapshot:?}"
+    );
+    assert_eq!(operations(client), 5);
+    let turn = client.view.borrow().turn.clone();
+    assert_eq!(turn.batches.len(), 5);
+    let project = |limit| {
+        crate::context::for_turn(
+            (session.id(), crate::session::TurnId(1)),
+            &turn,
+            "why?",
+            true,
+            limit,
+            None,
+        )
+        .unwrap()
+    };
+    let full = project(65536);
+    let folded = project(full.input.len() - 1);
+    assert!(folded.fold.is_some());
+    for request in [full, folded] {
+        let wire: serde_json::Value = serde_json::from_slice(&request.input).unwrap();
+        assert!(
+            wire["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("5 times")
+        );
+    }
+    session.shutdown().await.unwrap();
+}
