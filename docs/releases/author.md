@@ -25,6 +25,12 @@ provider payload. A recorded reply can come from your own offline model.
 It must be a single UTF-8 JSON object, at most 16 KiB, with only the
 string fields `before` and `after`. The old text must match exactly once.
 
+To withdraw a ready draft, use `kaji fix draft-cancel "$draft" DRAFT_DIGEST`.
+Check for `cancelled` with `fix draft-show`. The decision survives restart
+and blocks both paid generation and recorded replies. A reserved send may
+already have reached the provider. Cancellation is refused after reservation,
+including when the outcome is unknown.
+
 Generation produces a [private proposal](fix.md#review-and-verify). The
 operator selects the file and command. The model has no tools. Its reply
 cannot change the grant, launch a command or approve a patch. Treat the

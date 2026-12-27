@@ -106,6 +106,22 @@ impl Repo {
 }
 
 #[test]
+fn withdrawing_a_plan_prevents_late_authorization_after_restart() {
+    let repo = Repo::new();
+    let auth = repo.plan(task(true));
+    assert!(!repo.call("cancel", &["wrong"]).status.success());
+    let cancelled = repo.ok("cancel", &[&auth]);
+    assert_eq!(cancelled["events"], json!([{"stage":"cancelled"}]));
+    assert_eq!(repo.ok("cancel", &[&auth]), cancelled);
+    assert!(!repo.call("run", &[&auth]).status.success());
+    assert_eq!(repo.ok("show", &[]), cancelled);
+    for child in ["lead", "draft", "reviewer"] {
+        assert!(!repo.home.path().join("state").join(child).exists());
+    }
+    assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
+}
+
+#[test]
 fn one_task_investigates_edits_tests_and_delegates_before_acceptance() {
     let repo = Repo::new();
     // Replay the shape of a live investigation on a different package.
@@ -156,6 +172,7 @@ Ok(out)"#;
     }
     assert_eq!(report["fix"]["digest"], events[4]["digest"]);
     assert_eq!(events[6]["verdict"]["approved"], true);
+    assert!(!repo.call("cancel", &[&auth]).status.success());
     assert_eq!(repo.ok("run", &[&auth]), report);
     assert!(!repo.call("patch", &[]).status.success());
     assert!(!repo.call("accept", &[&auth]).status.success());

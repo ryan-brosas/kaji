@@ -17,6 +17,24 @@ pub(super) fn draft(f: &Fixture) -> Value {
 }
 
 #[test]
+fn a_cancelled_draft_cannot_send_or_materialize_a_late_reply() {
+    let f = Fixture::new();
+    let plan = draft(&f);
+    let digest = plan["digest"].as_str().unwrap();
+    assert!(!f.call("draft-cancel", &["stale"]).status.success());
+    let cancelled = f.ok("draft-cancel", &[digest]);
+    assert_eq!(cancelled["outcome"]["status"], "cancelled");
+    assert_eq!(cancelled, f.ok("draft-cancel", &[digest]));
+    fs::write(&f.patch, r#"{"before":"wrong","after":"right"}"#).unwrap();
+    let late = f.call("generate", &[digest, "--reply", &f.patch]);
+    assert!(!late.status.success());
+    assert!(String::from_utf8_lossy(&late.stderr).contains("cancelled"));
+    assert_eq!(cancelled, f.ok("draft-show", &[]));
+    assert!(!PathBuf::from(&f.state).join("fix").exists());
+    f.original();
+}
+
+#[test]
 fn only_the_approved_file_is_disclosed_and_the_model_cannot_approve_or_execute() {
     let f = Fixture::new();
     let plan = draft(&f);
@@ -47,6 +65,7 @@ fn only_the_approved_file_is_disclosed_and_the_model_cannot_approve_or_execute()
     assert_eq!(proposal["steps"][1]["step"], "proposed");
     fs::write(&f.patch, r#"{"before":"wrong","after":"changed"}"#).unwrap();
     assert_eq!(f.ok("generate", &[digest, "--reply", &f.patch]), proposal);
+    assert!(!f.call("draft-cancel", &[digest]).status.success());
     assert_eq!(f.ok("draft-show", &[])["outcome"]["status"], "received");
     let mut f = f;
     f.state.push_str("/fix");
@@ -170,6 +189,7 @@ fn a_dropped_edit_connection_needs_reconciliation_and_cannot_be_resent() {
     let proxy = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
     let shown = f.ok("draft-show", &[]);
     assert_eq!(shown["outcome"]["status"], "unconfirmed");
+    assert!(!f.call("draft-cancel", &[args[0]]).status.success());
     assert!(!call("generate", &args).status.success());
     proxy.set_nonblocking(true).unwrap();
     assert_eq!(

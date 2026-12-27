@@ -11,6 +11,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
 
   kaji work plan DIR TASK.json
   kaji work run DIR AUTHORIZATION
+  kaji work cancel DIR AUTHORIZATION
   kaji work show DIR
   kaji work accept DIR REVIEW_DIGEST
   kaji work discard DIR REVIEW_DIGEST
@@ -57,6 +58,7 @@ fn command(args: &[&str]) -> io::Result<()> {
             .build()?
             .block_on(work::run(Path::new(dir), authorization))?,
         ["show", dir] => work::show(Path::new(dir))?,
+        ["cancel", dir, authorization] => work::cancel(Path::new(dir), authorization)?,
         ["accept", dir, digest] => work::accept(Path::new(dir), digest)?,
         ["discard", dir, digest] => work::discard(Path::new(dir), digest)?,
         ["patch", dir] => {
