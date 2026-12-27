@@ -236,6 +236,24 @@ impl DeepSeek {
                         fields.remove("start");
                         fields.remove("end");
                     }
+                    // A byte cursor cannot take a line override. For whole
+                    // lines, expose the equivalent file-relative read using
+                    // the handle issued with this page. Leave scan cursors
+                    // and the journal's byte continuation untouched.
+                    if let Some(text) = page["text"].as_str()
+                        && page["next"].is_string()
+                        && text.ends_with('\n')
+                    {
+                        let span = &page["items"][0];
+                        let line = span["line"]
+                            .as_u64()
+                            .and_then(|n| n.checked_add(text.lines().count() as u64))
+                            .ok_or("invalid_projection")?;
+                        page["next_read"] = json!({"handle":span["handle"],"line":line,"count":actions::MAX_READ_LINES});
+                        page.as_object_mut()
+                            .ok_or("invalid_projection")?
+                            .remove("next");
+                    }
                     message["content"] = Value::String(page.to_string());
                 }
             }

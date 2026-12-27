@@ -20,7 +20,7 @@ const SYSTEM: &str = "Answer the user's repository question using cited evidence
 fn instructions(guest: bool) -> String {
     let mut system = SYSTEM.to_owned();
     if !guest {
-        system.push_str(" First use find or grep. Never use a path as a handle. To continue a partial read, use next as handle without line.");
+        system.push_str(" Start with find or grep. Never use paths as handles. Continue reads with the next_read arguments.");
     }
     system
 }

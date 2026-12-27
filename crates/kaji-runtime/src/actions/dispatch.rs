@@ -116,12 +116,17 @@ enum Prepared {
 // Leave room for the catalog and conversation in a 6,400-byte projection.
 // Count JSON string escapes twice (page text inside tool message content).
 // Select whole lines before issuing the page, so its evidence stays exact.
-const MODEL_TEXT_LIMIT: usize = 2560;
+const MODEL_TEXT_TARGET: usize = 2560;
 fn model_read_len(text: &str, count: usize) -> Result<usize, Fault> {
-    let mut remaining = MODEL_TEXT_LIMIT;
+    let mut remaining = MODEL_TEXT_TARGET;
     let mut bytes = 0;
     for line in text.split_inclusive('\n').take(count) {
-        if line.len() > remaining {
+        // Keep a single long line when it fits the physical page. The
+        // request renderer still enforces the full projection limit.
+        if bytes == 0 && line.len() > 8192 {
+            return Err(Fault::Limit);
+        }
+        if bytes > 0 && line.len() > remaining {
             break;
         }
         let cost = line
@@ -133,14 +138,11 @@ fn model_read_len(text: &str, count: usize) -> Result<usize, Fault> {
                 _ => 1,
             })
             .sum::<usize>();
-        if cost > remaining {
+        if bytes > 0 && cost > remaining {
             break;
         }
-        remaining -= cost;
+        remaining = remaining.saturating_sub(cost);
         bytes += line.len();
-    }
-    if bytes == 0 && !text.is_empty() {
-        return Err(Fault::Limit);
     }
     Ok(bytes)
 }

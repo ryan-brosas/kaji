@@ -393,12 +393,13 @@ fn model_page_budget_counts_both_layers_of_json_escaping() {
         .unwrap()
         .len()
         - serde_json::to_string(&json!("").to_string()).unwrap().len();
-    let text = format!("{sample}{}", "x".repeat(MODEL_TEXT_LIMIT - cost));
+    let text = format!("{sample}{}", "x".repeat(MODEL_TEXT_TARGET - cost));
     assert_eq!(model_read_len(&text, 2), Ok(text.len()));
     assert_eq!(model_read_len(&(text + "x"), 2), Ok(sample.len()));
     assert_eq!(
-        model_read_len(&"x".repeat(MODEL_TEXT_LIMIT + 1), 1),
-        Err(Fault::Limit)
+        model_read_len(&format!("{}\nnext", "x".repeat(4200)), 2),
+        Ok(4201)
     );
+    assert_eq!(model_read_len(&"x".repeat(8193), 1), Err(Fault::Limit));
     assert_eq!(model_read_len("", 1), Ok(0));
 }
