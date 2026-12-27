@@ -46,10 +46,12 @@ keeps its staged, unstaged and untracked changes.
   operator. The current report and the SSH response keep their prior scope.
 - [Patch integration](../../tests/fix/integration.rs) exercises clean and
   conflicting pairs on a dirty checkout. An additional clean merge fails
-  its own test despite two passing parents. Both inputs require acceptance
-  against one base and command. The operator resolves conflicts. The
-  [regression-only input](workspaces.md), publication and remote workspace
-  qualification remain open.
+  its own test despite two passing parents. For a separate
+  [regression test](../releases/fix.md#check-an-independent-regression-test),
+  the test alone must reproduce the expected failure before the combined
+  changes can pass. Both paths use one base and command. The operator
+  resolves conflicts. Publication and remote workspace qualification
+  remain open.
 - [Local job tests](../../tests/job.rs) stop a reserved job before launch,
   then exercise both test phases. A detached process holds a lock on the
   staged file. The lock must be free when the worker reports `stopped`.

@@ -237,6 +237,10 @@ impl Review {
 }
 
 impl Proposal {
+    fn regression(&self) -> Option<&Regression> {
+        self.integration.as_ref()?.regression.as_ref()
+    }
+
     fn verify_source(&self) -> Result<()> {
         let m = fs::metadata(&self.source)?;
         if m.dev() != self.device
@@ -303,6 +307,11 @@ impl<'a> Writer<'a> {
             Duration::from_secs(proposal.timeout_seconds),
             |copy| {
                 git::verify_copy(&root, copy, expected)?;
+                if expected == proposal.base.head
+                    && let Some(test) = proposal.regression()
+                {
+                    git::stage_regression(&root, copy, test.patch.as_bytes(), &test.tree)?;
+                }
                 check_window(expires)
             },
             stop,
@@ -330,7 +339,17 @@ impl<'a> Writer<'a> {
         let p = review.proposal();
         let (tree, expires) = review.candidate()?;
         let reproduced = |report: &runner::Report| {
-            !report.success && !report.timed_out && matches!(report.code, Some(1..=124))
+            !report.success
+                && !report.timed_out
+                && !report.truncated
+                && matches!(report.code, Some(1..=124))
+                && p.regression().is_none_or(|test| {
+                    report
+                        .stdout
+                        .lines()
+                        .chain(report.stderr.lines())
+                        .any(|line| line == test.expected_failure)
+                })
         };
         let failed = match review.steps() {
             [
@@ -354,6 +373,9 @@ impl<'a> Writer<'a> {
             }
         };
         if !failed {
+            if p.regression().is_some() {
+                return Err(denied("regression did not reproduce the expected failure"));
+            }
             return Err(denied("the original test did not reproduce a failure"));
         }
         review.check_base(self.dir)?;
@@ -478,6 +500,16 @@ pub(super) fn validate_command(argv: &[String]) -> Result<()> {
 pub struct Integration {
     pub parents: [Parent; 2],
     pub resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regression: Option<Regression>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Regression {
+    pub patch: String,
+    pub tree: String,
+    pub expected_failure: String,
 }
 
 pub(super) enum Origin {
@@ -646,6 +678,9 @@ pub struct Parent {
 pub fn fork(dir: &Path, expected: &str, child: &Path, patch: String) -> Result<Review> {
     let (_guard, review) = Writer::open(dir, expected)?;
     let p = review.proposal();
+    if p.regression().is_some() {
+        return Err(denied("pair a new fix with the original regression test"));
+    }
     if !matches!(
         review.steps.last(),
         Some(Step::Proposed { .. } | Step::Candidate { .. } | Step::Failed { .. } | Step::Accepted)
@@ -679,6 +714,33 @@ pub fn integrate(
     child: &Path,
     resolution: Option<String>,
 ) -> Result<Review> {
+    combine(left, right, child, resolution, None)
+}
+
+/// Preview a pending fix and an independent pending regression test. Both
+/// proposals must specify the same command against the same committed base.
+pub fn regression(
+    fix: (&Path, &str),
+    test: (&Path, &str),
+    child: &Path,
+    expected_failure: &str,
+) -> Result<Review> {
+    if expected_failure.trim().is_empty()
+        || expected_failure.len() > 512
+        || expected_failure.contains(['\0', '\r', '\n'])
+    {
+        return Err(denied("expected a short failure message"));
+    }
+    combine(fix, test, child, None, Some(expected_failure))
+}
+
+fn combine(
+    left: (&Path, &str),
+    right: (&Path, &str),
+    child: &Path,
+    resolution: Option<String>,
+    failure: Option<&str>,
+) -> Result<Review> {
     let parent = std::path::absolute(child)?
         .parent()
         .ok_or_else(|| denied("missing parent"))?
@@ -688,21 +750,35 @@ pub fn integrate(
         if review.digest != expected || parent.starts_with(dir.canonicalize()?) {
             return Err(denied("stale input or nested integration directory"));
         }
-        review.accepted_patch()?;
-        review.verify_workspace(dir)?;
-        let (tree, _) = review.candidate()?;
-        git::verify_candidate(dir, &review.proposal().base.head, tree)?;
+        if review.proposal().regression().is_some() {
+            return Err(denied("cannot drop an independent regression baseline"));
+        }
+        if failure.is_some() {
+            review.check_pending(dir)?;
+        } else {
+            review.accepted_patch()?;
+            review.verify_workspace(dir)?;
+            let (tree, _) = review.candidate()?;
+            git::verify_candidate(dir, &review.proposal().base.head, tree)?;
+        }
         Ok(review)
     };
     let a = open(left)?;
     let b = open(right)?;
     a.compatible(&b)?;
-    if a.session == b.session || a.candidate()?.0 == b.candidate()?.0 {
-        return Err(denied("expected two distinct accepted changes"));
+    let first = a.candidate()?.0;
+    let second = b.candidate()?.0;
+    if a.session == b.session || first == second {
+        return Err(denied("expected two distinct changes"));
     }
     let origin = Origin::Integration(Integration {
         parents: [a.receipt(), b.receipt()],
         resolved: resolution.is_some(),
+        regression: failure.map(|message| Regression {
+            patch: b.proposal().patch.clone(),
+            tree: second.to_owned(),
+            expected_failure: message.to_owned(),
+        }),
     });
     let p = a.proposal();
     prepare(&p.source, child, p.argv.clone(), origin, |source| {
@@ -710,12 +786,10 @@ pub fn integrate(
         let patch = git::integrate(
             source,
             &p.base.head,
-            [
-                (a.accepted_patch()?, a.candidate()?.0),
-                (b.accepted_patch()?, b.candidate()?.0),
-            ],
+            [(&p.patch, first), (&b.proposal().patch, second)],
             &parent,
             resolution,
+            failure.is_some(),
         )?;
         Ok((p.base.clone(), patch))
     })
@@ -916,6 +990,47 @@ pub(super) mod tests {
                 serde_json::to_vec(&author::show(&dir).unwrap()).unwrap()
             );
             assert_eq!(fs::read(repo.join("file")).unwrap(), b"wrong\n");
+        }
+    }
+
+    #[test]
+    fn resume_rechecks_the_recorded_regression_diagnostic() {
+        let (tmp, repo) = fixture();
+        let left = tmp.path().join("fix");
+        let right = tmp.path().join("test");
+        let argv = ["/usr/bin/python3", "-B", "check.py"].map(String::from);
+        let patch = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-wrong\n+right\n";
+        let check = "--- /dev/null\n+++ b/check.py\n@@ -0,0 +1 @@\n+assert open('file').read().strip() == 'right', 'boundary'\n";
+        let a = propose(&repo, &left, patch.into(), argv.to_vec()).unwrap();
+        let b = propose(&repo, &right, check.into(), argv.to_vec()).unwrap();
+        for (name, reason, matches) in [
+            ("unexpected", "boundary", false),
+            ("matched", "AssertionError: boundary", true),
+        ] {
+            let dir = tmp.path().join(name);
+            regression((&left, &a.digest), (&right, &b.digest), &dir, reason).unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "fix::workflow::tests::interrupted_decision"])
+                .env("KAJI_FIX_TEST_DIR", &dir)
+                .env("KAJI_TEST_CUT", "after-4")
+                .output()
+                .unwrap();
+            let saved = Review::show(&dir).unwrap();
+            if matches!(saved.steps().last(), Some(Step::Failed { reason }) if reason == "sandbox unavailable")
+                && std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none()
+            {
+                return;
+            }
+            assert_eq!(out.status.code(), Some(71), "{saved:?} {out:?}");
+            assert_eq!(saved.revision, 4);
+            let resumed = decide(&dir, &saved.digest, Decision::Resume);
+            if matches {
+                assert_eq!(resumed.unwrap().revision, 7);
+            } else {
+                assert!(resumed.is_err());
+                assert_eq!(Review::show(&dir).unwrap().digest, saved.digest);
+                assert_eq!(fs::read(dir.join("tree/file")).unwrap(), b"wrong\n");
+            }
         }
     }
 
