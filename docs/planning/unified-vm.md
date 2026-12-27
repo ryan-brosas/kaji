@@ -1,6 +1,6 @@
 # One typed IR, bytecode VM and SQLite checkpoint protocol
 
-[Language](kaji-rust-1.md) · [Branch compiler](rust-bytecode.md) · [Loop VM](loop-bytecode.md) · [Session storage](storage.md) · [Run the crash matrix](#run-the-crash-matrix) · [General Rust frontend](guest-frontend.md) · [Guest type system](guest-types.md) · [Compiler diagnostics](guest-diagnostics.md) · [Resources and effects](guest-resources.md)
+[Language](kaji-rust-1.md) · [Branch compiler](rust-bytecode.md) · [Loop VM](loop-bytecode.md) · [Session storage](storage.md) · [Run the crash matrix](#run-the-crash-matrix) · [General Rust frontend](guest-frontend.md) · [Guest type system](guest-types.md) · [Compiler diagnostics](guest-diagnostics.md) · [Resources and effects](guest-resources.md) · [Async guest runtime](guest-async.md)
 
 **Use one register machine for every interactive Rust block.** A conditional read, a bounded loop and a suspended join should all resume through the same instruction pointer, ownership rules and operation ledger. The local Rust harness owns the journal. Each guest invocation belongs to one outer tool call in the [agent loop](agent-loop.md).
 
@@ -167,12 +167,12 @@ The unified tests cover [source diagnostics and repair](guest-diagnostics.md#run
 
 The uninterrupted collection run takes **44 transactions** after initialization. For every transition, a fresh child exits without running Rust destructors immediately before or after commit. The parent opens the same database, checks the exact committed revision, runs the remaining instructions and compares the transition suffix and final value with the baseline. It also checks for four settled operation rows, the complete event count and a successful SQLite integrity check. All **88 abrupt exits** recovered in the local exercise.
 
-These are process-exit tests around commits. They do not interrupt SQLite inside a commit, simulate power loss, test faulty storage or demonstrate exactly-once execution of external actions. The test host delivers reads sequentially in reverse lane order. See the [separate async experiment](loop-bytecode.md) for concurrent scheduling. Trusted fixtures use assertions for invalid frames and host failures. The production loader must reject bad inputs without panicking.
+These are process-exit tests around commits. They do not interrupt SQLite inside a commit, simulate power loss, test faulty storage or demonstrate exactly-once execution of external actions. The crash matrix delivers reads sequentially in reverse lane order. The [Tokio supervisor experiment](guest-async.md#run-the-experiment) runs concurrent reads through the same VM commit path. The [loop VM](loop-bytecode.md) remains a separate reference. Trusted fixtures use assertions for invalid frames and host failures. The production loader must reject bad inputs without panicking.
 
 ## Integration order
 
 1. Keep the two reference VMs until the shared compiler matches their accepted outputs and rejected inputs. Extend the [recursive compiler](guest-frontend.md) with generated mixed programs and compare effect traces.
 2. Move the register verifier and frame loader behind one private verified-program API. Add negative tests for corrupted PCs, lane bindings, impossible register combinations, malformed constants and incompatible versions.
-3. Connect the async supervisor to the SQLite operation rows. Race independent writers, cancellation and lost replies. Test both lane orders, failures and revocation between admissions.
+3. Extend the [async prototype](guest-async.md) with durable dispatch claims and a dedicated writer. Race independent writers, cancellation and lost replies. Test both lane orders, failures and revocation between admissions.
 4. Exercise disk-full and lock contention, interrupted migration and crash recovery of a reviewed edit. Require a visible unresolved state whenever the target cannot prove its outcome.
 5. Measure transaction count, WAL bytes, checkpoint size and resume latency. Batch pure instructions only after differential tests preserve results, budgets and admitted effects.

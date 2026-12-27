@@ -221,6 +221,12 @@ impl Limits {
     }
 }
 
+pub(super) fn admitted_fixture(v: &Verified) -> Limits {
+    let l = limits();
+    l.admit(v).unwrap();
+    l
+}
+
 fn limits() -> Limits {
     Limits {
         calls: 4,

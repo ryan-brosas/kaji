@@ -28,6 +28,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How do inference, generics, closures and loans interact with durable tool calls? | [Guest type system](guest-types.md) |
 | How do agents locate compiler errors, repair a draft and recompile safely? | [Diagnostics and source maps](guest-diagnostics.md) |
 | How does the guest bound work, enforce capabilities and replay deterministically? | [Resources and effects](guest-resources.md) |
+| How does Tokio schedule, cancel and move a suspended guest between workers? | [Async guest runtime](guest-async.md) |
 | How do loops, matching, collections, errors and parallel reads work together? | [kaji-rust/1 language](kaji-rust-1.md) |
 | How do we port the full Fabric code-mode pipeline to Rust? | [Rust port](rust-code-mode.md) |
 | Which Rust crates implement parsing, checking, compilation and execution? | [Guest compiler and runtime](guest-compiler.md) |
@@ -72,6 +73,7 @@ The guest language, first live provider and first remote deployment still need v
 - [Type checker constraints](guest-types.md#run-the-experiment) cover generic calls, nominal identity, field moves and live loans.
 - [Compiler repair tests](guest-diagnostics.md#run-the-experiment) check source ranges, bounded repairs and suspension locations.
 - [Resource and effect tests](guest-resources.md#run-the-experiment) check static bounds, live grants, durable credits and receipt order.
+- [Async runtime tests](guest-async.md#run-the-experiment) exercise cooperative turns, cancellation, conflicting receipts and worker handoff during a join.
 - [Rust guest compiler](guest-compiler.md#run-the-rust-example) parses and executes a checked read with Oxc and a Rust interpreter.
 - [Core tool tests](core-tools.md#run-the-example) run six Rust operations through fixed QuickJS programs and direct calls on Linux with Bash.
 - [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.

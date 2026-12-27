@@ -1,4 +1,6 @@
 //! Trusted fixtures. A single register machine with SQLite-backed transitions.
+#[path = "unified/async_runtime.rs"]
+mod async_runtime;
 #[path = "unified/frontend.rs"]
 mod frontend;
 #[path = "unified/resources.rs"]
@@ -392,12 +394,9 @@ fn step(
     limits: Option<&resources::Limits>,
     reverse: bool,
 ) -> Result<String> {
-    let (rev, mut f) = load(db);
+    let (rev, f) = load(db);
     assert!(f.done.is_none());
     f.validate(v);
-    let image = &v.image;
-    let [op, a, b, c] = image.words[f.pc];
-    let (x, y) = (a as usize, b as usize);
     let mut reply = None;
     if let Some(p) = &f.pending {
         for i in 0..p.width {
@@ -428,6 +427,21 @@ fn step(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
+    commit_step(tx, v, limits, rev, f, reply)
+}
+
+// Both the inline oracle and supervised worker commit the same VM transitions.
+fn commit_step(
+    tx: rusqlite::Transaction<'_>,
+    v: &Verified,
+    limits: Option<&resources::Limits>,
+    rev: usize,
+    mut f: Frame,
+    reply: Option<(usize, usize, V)>,
+) -> Result<String> {
+    let image = &v.image;
+    let [op, a, b, c] = image.words[f.pc];
+    let (x, y) = (a as usize, b as usize);
     let kind;
     if let Some((group, lane, value)) = reply {
         kind = "receipt";

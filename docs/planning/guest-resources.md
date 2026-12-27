@@ -1,6 +1,6 @@
 # Resources and effects in kaji-rust/1
 
-[Planning index](README.md) · [Type system](guest-types.md) · [Unified VM](unified-vm.md) · [Security](security.md) · [Run the experiment](#run-the-experiment)
+[Planning index](README.md) · [Type system](guest-types.md) · [Unified VM](unified-vm.md) · [Security](security.md) · [Run the experiment](#run-the-experiment) · [Async guest runtime](guest-async.md)
 
 **Compute a conservative bound before execution, reserve shared capacity at admission and recheck authority at dispatch.** These checks answer different questions. Can this program fit? Is capacity still available? May this actor perform this exact operation now?
 
