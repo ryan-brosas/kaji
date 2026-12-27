@@ -13,6 +13,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work run DIR AUTHORIZATION
   kaji work show DIR
   kaji work accept DIR REVIEW_DIGEST
+  kaji work discard DIR REVIEW_DIGEST
   kaji work patch DIR
 
 Use a new DIR and a host task file outside the checkout. Review the plan
@@ -57,6 +58,7 @@ fn command(args: &[&str]) -> io::Result<()> {
             .block_on(work::run(Path::new(dir), authorization))?,
         ["show", dir] => work::show(Path::new(dir))?,
         ["accept", dir, digest] => work::accept(Path::new(dir), digest)?,
+        ["discard", dir, digest] => work::discard(Path::new(dir), digest)?,
         ["patch", dir] => {
             let report = work::show(Path::new(dir))?;
             return io::stdout()

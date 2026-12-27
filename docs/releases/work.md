@@ -88,7 +88,7 @@ with the provider. An interrupted test with no result cannot resume
 automatically. A committed failing baseline can resume without running
 that test again. A completed task reopens without another model request.
 
-## Accept and export
+## Accept or discard
 
 Review the actual diff, test results and reviewer evidence in `work show`.
 Use the **reviewed report digest**, distinct from the initial authorization.
@@ -98,9 +98,23 @@ kaji work accept "$state" "$digest"
 kaji work patch "$state" > reviewed.patch
 ```
 
-A negative verdict blocks `work accept`. The nested journals remain local
-operator data. Do not independently change the child sessions through the
-standalone commands. A conflicting child decision can invalidate the
+A negative verdict blocks `work accept`. With either verdict, you can
+instead discard the reviewed candidate using the same report digest.
+
+```sh
+kaji work discard "$state" "$digest"
+```
+
+Discard removes the private candidate tree and keeps the evidence in
+the journals. It remains available after the run authorization expires
+or your checkout changes. An unexpected file in the tree blocks cleanup.
+Preserve your changes separately and restore the private tree before
+retrying. If interrupted at `discarding`, repeat the command with the
+original digest recorded in that event's `approval`. A pending or completed
+discard blocks acceptance and export.
+
+The nested journals remain local operator data. Do not independently
+change the child sessions through the standalone commands. A conflicting child decision can invalidate the
 parent. Export writes a unified diff to stdout. Kaji leaves the original
 checkout untouched and makes no commit or network publication.
 
@@ -113,6 +127,6 @@ with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --features inspect,auth
 the process between child and parent commits.
 
 Rust callers can use `kaji_runtime::fix::work` with `fix,guest,deepseek`.
-Use `plan`, `run`, `show`, `accept` and `Work::accepted_patch`. To revoke
-live requests, supply a fresh process-local cancellation token to
+Use `plan`, `run`, `show`, `accept`, `discard` and `Work::accepted_patch`.
+To revoke live requests, supply a fresh process-local cancellation token to
 `run_with_revocation` and keep a clone. Tokens do not survive serialization.

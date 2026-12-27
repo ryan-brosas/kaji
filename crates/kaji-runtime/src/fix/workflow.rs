@@ -481,7 +481,7 @@ pub(super) fn decide_with(
     dir: &Path,
     expected: &str,
     decision: Decision,
-    before_accept: impl FnOnce() -> Result<()>,
+    before_decision: impl FnOnce() -> Result<()>,
 ) -> Result<Review> {
     let (mut w, review) = Writer::open(dir, expected)?;
     let last = review.steps.last();
@@ -512,10 +512,13 @@ pub(super) fn decide_with(
         }
         (Decision::Accept, _) => {
             review.check_candidate(dir)?;
-            before_accept()?;
+            before_decision()?;
             w.append(Step::Accepted)?;
         }
-        (Decision::Discard, _) => w.discard(&review)?,
+        (Decision::Discard, _) => {
+            before_decision()?;
+            w.discard(&review)?;
+        }
         _ => {
             return Err(denied(
                 "decision unavailable, inspect the session before taking further action",

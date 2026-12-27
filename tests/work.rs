@@ -162,6 +162,7 @@ Ok(out)"#;
     let digest = report["digest"].as_str().unwrap();
     let accepted = repo.ok("accept", &[digest]);
     assert_eq!(accepted, repo.ok("accept", &[digest]));
+    assert!(!repo.call("discard", &[digest]).status.success());
     assert_eq!(accepted, repo.ok("run", &[&auth]));
     let patch = repo.call("patch", &[]);
     assert!(patch.status.success());
@@ -186,6 +187,57 @@ fn independent_review_can_withhold_a_tested_patch() {
             .success()
     );
     assert!(!repo.call("patch", &[]).status.success());
+}
+
+#[test]
+fn discard_after_either_verdict_is_final_and_preserves_the_checkout() {
+    for approved in [true, false] {
+        let repo = Repo::new();
+        let auth = repo.plan(task(approved));
+        let report = repo.ok("run", &[&auth]);
+        let digest = report["digest"].as_str().unwrap();
+        let tree = repo.home.path().join("state/draft/fix/tree");
+        assert!(!repo.call("discard", &[&auth]).status.success());
+        assert_eq!(report, repo.ok("show", &[]));
+        assert!(tree.is_dir());
+
+        fs::write(repo.root.join(FILE), "my new work").unwrap();
+        let done = repo.ok("discard", &[digest]);
+        assert_eq!(done["events"][7]["stage"], "discarding");
+        assert_eq!(done["events"][8]["stage"], "discarded");
+        assert_eq!(done["events"][8]["digest"], done["fix"]["digest"]);
+        assert_eq!(done["fix"]["steps"][8]["step"], "cleaned");
+        assert!(!tree.exists());
+        assert!(!repo.call("accept", &[digest]).status.success());
+        assert!(!repo.call("patch", &[]).status.success());
+        assert_eq!(done, repo.ok("discard", &[digest]));
+        assert_eq!(done, repo.ok("run", &[&auth]));
+        assert_eq!(fs::read(repo.root.join(FILE)).unwrap(), b"my new work");
+    }
+}
+
+#[test]
+fn discard_preserves_unexpected_files_and_retries_cleanup_once() {
+    let repo = Repo::new();
+    let auth = repo.plan(task(true));
+    let report = repo.ok("run", &[&auth]);
+    let digest = report["digest"].as_str().unwrap();
+    let tree = repo.home.path().join("state/draft/fix/tree");
+    let extra = tree.join("extra");
+    fs::write(&extra, "keep me").unwrap();
+    assert!(!repo.call("discard", &[digest]).status.success());
+    assert_eq!(fs::read_to_string(&extra).unwrap(), "keep me");
+    let pending = repo.ok("show", &[]);
+    assert_eq!(pending["events"][7]["stage"], "discarding");
+    assert_eq!(pending["fix"]["steps"][7]["step"], "discarded");
+    assert!(!repo.call("accept", &[digest]).status.success());
+    assert!(!repo.call("discard", &["stale"]).status.success());
+    assert_eq!(pending, repo.ok("run", &[&auth]));
+    fs::remove_file(extra).unwrap();
+    let done = repo.ok("discard", &[digest]);
+    assert!(!tree.exists());
+    assert_eq!(done["fix"]["revision"], 9);
+    assert_eq!(done, repo.ok("discard", &[digest]));
 }
 
 #[test]
@@ -251,5 +303,7 @@ fn a_discarded_candidate_cannot_record_an_acceptance_intent() {
             .status
             .success()
     );
+    let digest = reviewed["digest"].as_str().unwrap();
+    assert!(!repo.call("discard", &[digest]).status.success());
     assert_eq!(repo.ok("show", &[])["events"], reviewed["events"]);
 }

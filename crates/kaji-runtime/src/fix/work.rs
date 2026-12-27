@@ -95,13 +95,19 @@ enum Event {
     Accepted {
         digest: String,
     },
+    Discarding {
+        approval: String,
+    },
+    Discarded {
+        digest: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
 pub struct Work {
     /// Stable approval for running one plan. Recovery uses this same value.
     pub authorization: String,
-    /// Commit-specific digest for the operator's final acceptance.
+    /// Commit-specific digest for the operator's final decision.
     pub digest: String,
     plan: Plan,
     events: Vec<Event>,
@@ -311,7 +317,13 @@ pub async fn run_with_revocation(
     loop {
         if matches!(
             events.last(),
-            Some(Event::Reviewed { .. } | Event::Accepting { .. } | Event::Accepted { .. })
+            Some(
+                Event::Reviewed { .. }
+                    | Event::Accepting { .. }
+                    | Event::Accepted { .. }
+                    | Event::Discarding { .. }
+                    | Event::Discarded { .. }
+            )
         ) {
             break;
         }
@@ -510,6 +522,42 @@ pub fn accept(dir: &Path, expected: &str) -> Result<Work> {
     };
     writer.append(Event::Accepted {
         digest: accepted.digest,
+    })?;
+    drop(writer);
+    show(dir)
+}
+
+/// Discard a reviewed candidate even after a veto or an expired run grant.
+/// Only the original reviewed digest can resume interrupted cleanup.
+pub fn discard(dir: &Path, expected: &str) -> Result<Work> {
+    let (mut writer, work) = Writer::open(dir)?;
+    let verified = verification(&work.events)?;
+    let starting = match work.events.as_slice() {
+        [.., Event::Reviewed { .. }] if work.digest == expected => true,
+        [.., Event::Discarding { approval }] if approval == expected => false,
+        [.., Event::Discarding { approval }, Event::Discarded { .. }] if approval == expected => {
+            return Ok(work);
+        }
+        _ => return Err(Error::other("stale or unavailable review")),
+    };
+    let current = work.fix.ok_or_else(|| Error::other("missing fix"))?;
+    let fix = dir.join("draft/fix");
+    let cleaned = match (starting, current.steps().last()) {
+        (false, Some(Step::Cleaned)) => current,
+        (false, Some(Step::Discarded)) => {
+            workflow::decide(&fix, &current.digest, Decision::Discard)?
+        }
+        _ => workflow::decide_with(&fix, verified, Decision::Discard, || {
+            if starting {
+                writer.append(Event::Discarding {
+                    approval: expected.to_owned(),
+                })?;
+            }
+            Ok(())
+        })?,
+    };
+    writer.append(Event::Discarded {
+        digest: cleaned.digest,
     })?;
     drop(writer);
     show(dir)

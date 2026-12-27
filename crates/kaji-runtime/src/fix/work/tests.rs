@@ -61,6 +61,47 @@ fn live_plan_must_fund_both_investigations_and_the_edit() {
 }
 
 #[tokio::test]
+async fn interrupted_discard_resumes_only_the_original_decision() {
+    if let Some(path) = env::var_os("KAJI_WORK_DIR") {
+        discard(Path::new(&path), &env::var("KAJI_WORK_DISCARD").unwrap()).unwrap();
+        panic!("did not interrupt discard");
+    }
+    let (tmp, repo) = workflow::tests::fixture();
+    let dir = tmp.path().join("work");
+    let work = plan(&repo, &dir, recorded()).unwrap();
+    let reviewed = run(&dir, &work.authorization).await.unwrap();
+    let digest = &reviewed.digest;
+    // Stop after parent intent, child discard and child cleanup in turn.
+    for (key, cut, revision) in [
+        ("KAJI_TEST_CUT", "after-9", 7),
+        ("KAJI_TEST_CUT", "after-8", 8),
+        ("KAJI_WORK_CUT", "discarded", 9),
+    ] {
+        let out = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fix::work::tests::interrupted_discard_resumes_only_the_original_decision",
+            ])
+            .env("KAJI_WORK_DIR", &dir)
+            .env("KAJI_WORK_DISCARD", digest)
+            .env(key, cut)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(71), "{cut} {out:?}");
+        let pending = show(&dir).unwrap();
+        assert_eq!(pending.events.len(), 8);
+        assert_eq!(pending.fix.unwrap().revision, revision);
+        assert!(accept(&dir, digest).is_err());
+        assert!(discard(&dir, &pending.digest).is_err());
+    }
+    let done = discard(&dir, digest).unwrap();
+    assert_eq!(done.events.len(), 9);
+    assert!(done.accepted_patch().is_err());
+    assert!(!dir.join("draft/fix/tree").exists());
+    assert_eq!(discard(&dir, digest).unwrap().digest, done.digest);
+}
+
+#[tokio::test]
 async fn restart_at_each_child_boundary_keeps_one_edit_and_one_test_pair() {
     if let Some(path) = env::var_os("KAJI_WORK_DIR") {
         let dir = Path::new(&path);
