@@ -1,7 +1,10 @@
 use crate::{
     actions::Memory,
     composition::{Profile, Services},
-    journal::Journal,
+    journal::{
+        Journal,
+        writer::{Mutation, Writer},
+    },
     model::{Request, Scripted},
     session::{
         Command, CommandId, Committed, Cursor, Error, Feed, Preview, Receipt, SessionHandle,
@@ -33,7 +36,7 @@ pub struct Session {
     id: SessionId,
     client: Client,
     cancel: CancellationToken,
-    owner: Option<JoinHandle<()>>,
+    owner: Option<JoinHandle<Result<(), Error>>>,
 }
 
 impl Session {
@@ -46,8 +49,45 @@ impl Session {
     async fn start(profile: Profile) -> Result<Self, Error> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = SessionId(NEXT.fetch_add(1, Ordering::Relaxed).into());
-        let cancel = CancellationToken::new();
         let writer = (profile.writer)(id).map_err(|_| Error::Closed)?;
+        Self::launch(profile, writer, None).await
+    }
+
+    fn binding(answer: &str) -> String {
+        format!("scripted-v1:{}", blake3::hash(answer.as_bytes()))
+    }
+
+    /// Open or recover one scripted session in a private directory. Opening
+    /// never sends a request. Pending reservations require reconciliation.
+    pub async fn scripted_at(dir: std::path::PathBuf, answer: String) -> Result<Self, Error> {
+        let (writer, mut state) = Writer::open(dir, Self::binding(&answer)).await?;
+        if state.needs_hold() {
+            writer.append(&mut state, Mutation::Recover).await?;
+        }
+        let disk = Some((writer, state.clone()));
+        Self::launch(
+            Profile::new(Arc::new(Memory), Arc::new(Scripted(answer))),
+            state,
+            disk,
+        )
+        .await
+    }
+
+    /// Read without activating a profile, acquiring ownership or migrating.
+    pub async fn inspect_scripted(
+        dir: std::path::PathBuf,
+        answer: &str,
+    ) -> Result<Snapshot, Error> {
+        Writer::inspect(dir, Self::binding(answer)).await
+    }
+
+    async fn launch(
+        profile: Profile,
+        writer: Journal,
+        disk: Option<(Writer, Journal)>,
+    ) -> Result<Self, Error> {
+        let id = writer.id();
+        let cancel = CancellationToken::new();
         let services = profile.activate(&cancel).await.map_err(|_| Error::Denied)?;
         let (journal, view) = watch::channel(writer);
         let (commands, admissions) = mpsc::channel(ADMISSIONS);
@@ -62,6 +102,7 @@ impl Session {
             previews: previews.downgrade(),
         };
         let owner = Owner {
+            disk,
             pending,
             services,
             journal,
@@ -92,7 +133,7 @@ impl Session {
             .take()
             .ok_or(Error::Closed)?
             .await
-            .map_err(|_| Error::Unconfirmed)
+            .map_err(|_| Error::Unconfirmed)?
     }
 }
 impl Drop for Session {
@@ -213,6 +254,7 @@ impl Feed<Preview> for Previews {
 }
 
 struct Owner {
+    disk: Option<(Writer, Journal)>,
     pending: Pending,
     services: Services,
     journal: watch::Sender<Journal>,
@@ -222,44 +264,98 @@ struct Owner {
     cancel: CancellationToken,
 }
 impl Owner {
-    fn admit(&self, request: Admission) {
-        self.journal.send_modify(|journal| {
-            let result = journal.submit(request.id, request.command);
-            let _ = request.reply.send(Some(result));
-        });
+    async fn commit(&mut self, mutation: Mutation) -> Result<Option<Receipt>, Error> {
+        // The private reducer may advance while SQLite is writing. Its
+        // projection is never observable until the transaction commits.
+        if let Some((writer, state)) = &mut self.disk {
+            writer.append(state, mutation.clone()).await?;
+        }
+        let mut result = Ok(None);
+        self.journal
+            .send_modify(|view| result = mutation.apply(view));
+        result
+    }
+
+    async fn admit(&mut self, request: Admission) -> Result<(), Error> {
+        let result = self
+            .commit(Mutation::Submit(request.id, request.command))
+            .await
+            .and_then(|receipt| receipt.ok_or(Error::Unconfirmed));
+        let fatal = matches!(result, Err(Error::Closed | Error::Unconfirmed));
+        let _ = request.reply.send(Some(result));
         if let Ok(mut pending) = self.pending.lock() {
             pending.remove(&request.id);
         }
+        if fatal {
+            Err(Error::Unconfirmed)
+        } else {
+            Ok(())
+        }
     }
 
-    async fn run(mut self) {
+    async fn run(mut self) -> Result<(), Error> {
+        let result = self.drive().await;
+        if let Some((writer, _)) = self.disk.take() {
+            writer.close().await?;
+        }
+        result
+    }
+
+    async fn drive(&mut self) -> Result<(), Error> {
         // One JoinSet entry reserves the model's completion independently of
         // preview capacity. Only the owner can start another attempt.
         let mut tasks = JoinSet::new();
+        let result = self.dispatch(&mut tasks).await;
+        self.admissions.close();
+        self.stops.close();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.clear();
+        }
+        tasks.shutdown().await;
+        result?;
+        if self.journal.borrow().needs_hold() {
+            self.commit(Mutation::Recover).await?;
+        }
+        Ok(())
+    }
+
+    async fn dispatch(&mut self, tasks: &mut JoinSet<Result<String, String>>) -> Result<(), Error> {
         let mut active = None;
-        let mut attempt = 0;
+        let mut attempt = self.journal.borrow().attempt;
         loop {
             tokio::select! {
                 biased;
                 _ = self.cancel.cancelled() => break,
                 Some(result) = tasks.join_next(), if active.is_some() => {
                     if let Some(turn) = active.take() {
-                        let outcome = result.unwrap_or_else(|_| Err("model_task_lost".into()));
-                        self.journal.send_modify(|j| j.settle(turn, outcome));
+                        let mutation = match result {
+                            Ok(outcome) => Mutation::Settle(turn, outcome),
+                            Err(_) => Mutation::Recover,
+                        };
+                        self.commit(mutation).await?;
                     }
                 }
-                Some(stop) = self.stops.recv() => self.admit(stop),
-                Some(request) = self.admissions.recv() => self.admit(request),
+                Some(stop) = self.stops.recv() => self.admit(stop).await?,
+                Some(request) = self.admissions.recv() => self.admit(request).await?,
             }
+            let running = if active.is_none() {
+                self.journal.borrow().running()
+            } else {
+                None
+            };
             if self.journal.borrow().is_stopping() {
                 tasks.abort_all();
-            } else if active.is_none()
-                && let Some((turn, prompt)) = self.journal.borrow().running()
-            {
+            } else if let Some((turn, prompt)) = running {
                 if self.services.check_active().is_err() {
                     break;
                 }
                 attempt += 1;
+                if self.disk.is_some() {
+                    self.commit(Mutation::Reserve(turn, attempt)).await?;
+                    if self.cancel.is_cancelled() {
+                        break;
+                    }
+                }
                 let model = self.services.model.clone();
                 let request = Request {
                     turn,
@@ -272,14 +368,6 @@ impl Owner {
                 tasks.spawn(async move { model.run(request).await });
             }
         }
-        self.admissions.close();
-        self.stops.close();
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.clear();
-        }
-        tasks.shutdown().await;
-        self.journal.send_modify(|j| {
-            j.hold();
-        });
+        Ok(())
     }
 }

@@ -12,9 +12,12 @@ use std::{
 const QUEUE_LIMIT: usize = 32;
 const RECENT_LIMIT: usize = 32;
 
+#[derive(Clone)]
 pub(crate) struct Journal {
+    pub(crate) attempt: u64,
+    reserved: bool,
     session: SessionId,
-    issuer: RandomState,
+    issuer: Option<RandomState>,
     events: Vec<Committed>,
     commands: HashMap<CommandId, (Command, Receipt)>,
     status: Status,
@@ -28,7 +31,9 @@ impl Journal {
     pub(crate) fn new(session: SessionId) -> Self {
         Self {
             session,
-            issuer: RandomState::new(),
+            issuer: Some(RandomState::new()),
+            attempt: 0,
+            reserved: false,
             events: Vec::new(),
             commands: HashMap::new(),
             status: Status::Idle,
@@ -36,6 +41,54 @@ impl Journal {
             prompt: String::new(),
             steering: VecDeque::new(),
             follow_ups: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn id(&self) -> SessionId {
+        self.session
+    }
+
+    fn persistent(session: SessionId) -> Self {
+        let mut journal = Self::new(session);
+        journal.issuer = None;
+        journal
+    }
+
+    pub(crate) fn reserve(&mut self, turn: TurnId, attempt: u64) -> Result<(), Error> {
+        if self.reserved
+            || self.stopping
+            || self.status != Status::Running(turn)
+            || self.attempt.checked_add(1) != Some(attempt)
+        {
+            return Err(Error::Conflict);
+        }
+        self.attempt = attempt;
+        self.reserved = true;
+        self.append(
+            Revision(self.head().0 + 1),
+            Some(turn),
+            Change::Reserved(attempt),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn needs_hold(&self) -> bool {
+        matches!(self.status, Status::Running(_))
+    }
+
+    pub(crate) fn recover(&mut self) {
+        if self.reserved
+            && let Status::Running(turn) = self.status
+        {
+            self.stopping = false;
+            self.status = Status::Uncertain(turn);
+            self.append(
+                Revision(self.head().0 + 1),
+                Some(turn),
+                Change::ReconciliationRequired,
+            );
+        } else {
+            self.hold()
         }
     }
 
@@ -48,7 +101,14 @@ impl Journal {
     // The issuer lives for exactly one in-memory feed. A cursor never
     // authorizes access, and positions from other feeds must not replay.
     fn cursor(&self, position: usize) -> Cursor {
-        let tag = self.issuer.hash_one((self.session, position));
+        let Some(issuer) = &self.issuer else {
+            let mut hash =
+                blake3::Hasher::new_derive_key("kaji scripted local single-branch feed v1");
+            hash.update(&self.session.0.to_le_bytes());
+            hash.update(&(position as u64).to_le_bytes());
+            return Cursor(format!("{position:x}.{}", hash.finalize().to_hex()));
+        };
+        let tag = issuer.hash_one((self.session, position));
         Cursor(format!("{position:x}.{tag:016x}"))
     }
 
@@ -198,6 +258,7 @@ impl Journal {
         if self.status != Status::Running(turn) {
             return;
         }
+        self.reserved = false;
         if self.stopping {
             self.hold();
             return;
@@ -230,6 +291,7 @@ impl Journal {
     pub(crate) fn hold(&mut self) {
         if let Status::Running(turn) = self.status {
             self.stopping = false;
+            self.reserved = false;
             self.status = Status::Held(turn);
             self.append(Revision(self.head().0 + 1), Some(turn), Change::Stopped);
         }
@@ -238,3 +300,11 @@ impl Journal {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod recovery;
+#[cfg(test)]
+mod restart_tests;
+pub(crate) mod sqlite;
+
+pub(crate) mod writer;

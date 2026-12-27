@@ -4,7 +4,17 @@
 
 ## Release A implementation
 
-**A1 and A2 verified. A3 is next.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. Disk encoding, ownership and authorization remain open. Revert the gated exports to roll back without affecting replay.
+**A1 and A2 verified. A3 storage landed. The multi-step owner gate remains open.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. The disk path supports a single scripted session per private project directory. Revert the gated exports to roll back without affecting replay.
+
+### A3 storage increment
+
+From `7d4d9b6`, the gated `Session::scripted_at` owner and `inspect_scripted` reader support local Linux private storage. A bounded writer thread commits admissions, attempt reservations, outcomes and checkpoints. Restoring an unsettled reservation blocks further sends. A copied project directory cannot start an owner. Six process exits exercised the session itself and 14 exercised the SQLite store with the two-search fixture. Only the storage fixture currently handles two tool slots. Repeat those cuts through the production driver once the multi-call path is connected. No power-loss or provider delivery claim. Preserve the directory and use a compatible inspector for rollback.
+
+Release workspace tests with all features, locked default tests, strict Clippy and formatting passed. The replay dependency tree is unchanged. Ran `cargo test -p kaji-runtime --release --locked --features local recover_thousand_events -- --ignored --nocapture` with five warmups on the Cloud overlay filesystem. Median 7.564 ms, nearest-rank p95 11.196 ms against 500 ms. Raw microseconds follow.
+
+```
+recovery microseconds [8232, 7286, 7867, 8794, 6883, 7279, 6819, 9666, 6754, 9590, 7795, 7024, 8121, 6794, 12060, 7535, 7594, 7607, 6870, 7834, 7776, 6507, 7184, 6074, 9939, 6188, 11196, 6685, 6278, 9263]
+```
 
 ### A2 evidence
 

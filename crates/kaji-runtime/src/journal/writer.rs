@@ -1,0 +1,293 @@
+//! Only this thread owns the connection. Closing the mailbox releases the
+//! directory lock after the last acknowledged transaction.
+use super::{Journal, sqlite::Store};
+use crate::session::{Command, CommandId, Committed, Error, Receipt, SessionId, Snapshot, TurnId};
+use serde::{Deserialize, Serialize};
+use std::{path::PathBuf, thread};
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Mutation {
+    Submit(CommandId, Command),
+    Reserve(TurnId, u64),
+    Settle(TurnId, Result<String, String>),
+    Recover,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Commit {
+    version: u8,
+    revision: u64,
+    mutation: Mutation,
+    receipt: Option<Receipt>,
+    events: Vec<Committed>,
+    checkpoint: Option<Checkpoint>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint {
+    view: Snapshot,
+    attempt: u64,
+    reserved: bool,
+    stopping: bool,
+    prompt: String,
+    steering: std::collections::VecDeque<(CommandId, String)>,
+    follow_ups: std::collections::VecDeque<(CommandId, String)>,
+}
+impl Checkpoint {
+    fn capture(j: &Journal) -> Self {
+        Self {
+            view: j.snapshot(),
+            attempt: j.attempt,
+            reserved: j.reserved,
+            stopping: j.stopping,
+            prompt: j.prompt.clone(),
+            steering: j.steering.clone(),
+            follow_ups: j.follow_ups.clone(),
+        }
+    }
+    fn install(self, j: &mut Journal) -> Result<(), Error> {
+        j.status = self.view.status.clone();
+        j.attempt = self.attempt;
+        j.reserved = self.reserved;
+        j.stopping = self.stopping;
+        j.prompt = self.prompt;
+        j.steering = self.steering;
+        j.follow_ups = self.follow_ups;
+        if j.snapshot() != self.view {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+}
+
+impl Mutation {
+    pub(crate) fn apply(&self, j: &mut Journal) -> Result<Option<Receipt>, Error> {
+        match self {
+            Self::Submit(id, cmd) => return j.submit(*id, cmd.clone()).map(Some),
+            Self::Reserve(turn, attempt) => j.reserve(*turn, *attempt)?,
+            Self::Settle(turn, result) => j.settle(*turn, result.clone()),
+            Self::Recover => j.recover(),
+        }
+        Ok(None)
+    }
+
+    fn commit(self, j: &mut Journal) -> Result<Commit, Error> {
+        let before = j.head().0;
+        let offset = j.events.len();
+        let receipt = self.apply(j)?;
+        if j.head().0 != before + 1 {
+            return Err(Error::Conflict);
+        }
+        Ok(Commit {
+            version: 1,
+            revision: before + 1,
+            mutation: self,
+            receipt,
+            events: j.events[offset..].to_vec(),
+            checkpoint: (j.head().0.is_multiple_of(128)).then(|| Checkpoint::capture(j)),
+        })
+    }
+}
+
+fn restore(id: u128, rows: Vec<Vec<u8>>) -> Result<Journal, Error> {
+    let mut journal = Journal::persistent(SessionId(id));
+    let checkpoint = rows.len() / 128 * 128;
+    for (index, bytes) in rows.into_iter().enumerate() {
+        let saved: Commit = serde_json::from_slice(&bytes).map_err(|_| Error::Conflict)?;
+        if saved.version != 1 || saved.revision != index as u64 + 1 {
+            return Err(Error::Conflict);
+        }
+        if index < checkpoint {
+            // Retained feed and receipt identities survive projection checkpoints.
+            if let Mutation::Submit(id, command) = saved.mutation {
+                let receipt = saved.receipt.ok_or(Error::Conflict)?;
+                if receipt.command != id
+                    || journal.commands.insert(id, (command, receipt)).is_some()
+                {
+                    return Err(Error::Conflict);
+                }
+            }
+            journal.events.extend(saved.events);
+            if index + 1 == checkpoint {
+                saved
+                    .checkpoint
+                    .ok_or(Error::Conflict)?
+                    .install(&mut journal)?;
+            }
+        } else if saved.mutation.clone().commit(&mut journal)? != saved {
+            return Err(Error::Conflict);
+        }
+    }
+    Ok(journal)
+}
+
+struct Request {
+    commit: Commit,
+    reply: oneshot::Sender<Result<(), Error>>,
+}
+
+pub(crate) struct Writer {
+    queue: mpsc::Sender<Request>,
+    thread: thread::JoinHandle<()>,
+}
+impl Writer {
+    pub(crate) async fn open(dir: PathBuf, binding: String) -> Result<(Self, Journal), Error> {
+        let (queue, mut requests) = mpsc::channel::<Request>(8);
+        let (ready, rx) = oneshot::channel();
+        let thread = thread::Builder::new()
+            .name("kaji-journal".into())
+            .spawn(move || {
+                let open = || -> Result<(Store, Journal), Error> {
+                    let db = Store::open(&dir, &binding)?;
+                    let journal = restore(db.incarnation(), db.load()?)?;
+                    Ok((db, journal))
+                };
+                let (mut db, journal) = match open() {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let _ = ready.send(Err(e));
+                        return;
+                    }
+                };
+                if ready.send(Ok(journal)).is_err() {
+                    return;
+                }
+                while let Some(Request { commit, reply }) = requests.blocking_recv() {
+                    let result = serde_json::to_vec(&commit)
+                        .map_err(|_| Error::Conflict)
+                        .and_then(|bytes| db.append(commit.revision - 1, &bytes));
+                    let failed = result.is_err();
+                    let _ = reply.send(result);
+                    if failed {
+                        // Retain the lock while the owner drains active tasks.
+                        while let Some(request) = requests.blocking_recv() {
+                            let _ = request.reply.send(Err(Error::Closed));
+                        }
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| Error::Closed)?;
+        let journal = rx.await.map_err(|_| Error::Closed)??;
+        Ok((Self { queue, thread }, journal))
+    }
+
+    pub(crate) async fn inspect(dir: PathBuf, binding: String) -> Result<Snapshot, Error> {
+        tokio::task::spawn_blocking(move || {
+            let (id, rows) = Store::inspect(&dir, &binding)?;
+            Ok(restore(id, rows)?.snapshot())
+        })
+        .await
+        .map_err(|_| Error::Closed)?
+    }
+
+    pub(crate) async fn append(
+        &self,
+        journal: &mut Journal,
+        mutation: Mutation,
+    ) -> Result<Option<Receipt>, Error> {
+        let commit = mutation.commit(journal)?;
+        let receipt = commit.receipt.clone();
+        let (reply, rx) = oneshot::channel();
+        self.queue
+            .send(Request { commit, reply })
+            .await
+            .map_err(|_| Error::Closed)?;
+        // Any store-level failure invalidates the speculative writer view.
+        // Admission conflicts were already returned by the reducer above.
+        rx.await
+            .map_err(|_| Error::Unconfirmed)?
+            .map_err(|_| Error::Unconfirmed)?;
+        Ok(receipt)
+    }
+
+    pub(crate) async fn close(self) -> Result<(), Error> {
+        drop(self.queue);
+        tokio::task::spawn_blocking(move || self.thread.join())
+            .await
+            .map_err(|_| Error::Unconfirmed)?
+            .map_err(|_| Error::Unconfirmed)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn prepare(dir: &std::path::Path, n: u64) -> Journal {
+        let mut db = Store::open(dir, "benchmark").unwrap();
+        let mut journal = Journal::persistent(SessionId(db.incarnation()));
+        for i in 0..n {
+            let mutation = match i % 3 {
+                0 => Mutation::Submit(
+                    CommandId(i.into()),
+                    Command::Ask {
+                        text: "inspect".into(),
+                    },
+                ),
+                1 => Mutation::Reserve(journal.running().unwrap().0, i / 3 + 1),
+                _ => Mutation::Settle(journal.running().unwrap().0, Ok("done".into())),
+            };
+            let commit = mutation.commit(&mut journal).unwrap();
+            db.append(i, &serde_json::to_vec(&commit).unwrap()).unwrap();
+        }
+        journal
+    }
+
+    #[test]
+    fn checkpoint_and_tail_match_full_projection() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let journal = prepare(&dir, 150);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let mut record: Commit = serde_json::from_slice(&rows[127]).unwrap();
+        let mut recovered = restore(id, rows.clone()).unwrap();
+        assert_eq!(recovered.snapshot(), journal.snapshot());
+        assert_eq!(recovered.commands, journal.commands);
+        assert_eq!(recovered.running(), journal.running());
+        let follow = Mutation::Submit(
+            CommandId(999),
+            Command::Ask {
+                text: "another".into(),
+            },
+        );
+        assert_eq!(
+            follow.clone().commit(&mut recovered).unwrap(),
+            follow.commit(&mut journal.clone()).unwrap()
+        );
+        record.checkpoint.as_mut().unwrap().view.revision = crate::session::Revision(0);
+        rows[127] = serde_json::to_vec(&record).unwrap();
+        assert!(matches!(restore(id, rows), Err(Error::Conflict)));
+    }
+
+    #[tokio::test]
+    #[ignore = "host-sensitive release benchmark"]
+    async fn recover_thousand_events() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let expected = prepare(&dir, 1000).snapshot();
+        let mut samples = Vec::new();
+        for i in 0..35 {
+            let start = std::time::Instant::now();
+            let (writer, journal) = Writer::open(dir.clone(), "benchmark".into()).await.unwrap();
+            let elapsed = start.elapsed().as_micros();
+            assert_eq!(journal.snapshot(), expected);
+            writer.close().await.unwrap();
+            if i >= 5 {
+                samples.push(elapsed);
+            }
+        }
+        println!("recovery microseconds {samples:?}");
+        samples.sort_unstable();
+        println!(
+            "median {} p95 {} us",
+            (samples[14] + samples[15]) / 2,
+            samples[28]
+        );
+        assert!(samples[28] <= 500_000);
+    }
+}

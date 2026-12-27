@@ -51,10 +51,10 @@ Use the [command, owner and journal specification](session-admission.md) for A1�
 
 ## A3 — Recover one disk-backed turn
 
-- [ ] **Depends on** A2's journal contract. Use the same scripted services.
+- [x] **Depends on** A2's journal contract. Use the same scripted services.
 - [ ] **Files** — `rt/src/journal/{mod,sqlite,recovery}.rs`, `rt/src/journal/migrations/`, `rt/src/journal/restart_tests.rs`, runtime manifest and lockfile. Add bundled `rusqlite` under `local` and share the optional `serde_json` entry with A5.
-- [ ] **Change** — replace the memory writer with a bounded mailbox to a SQLite thread. Transactionally persist command identity, owner epoch, branch head, ordered facts, receipts and checkpoints. Check schema version before writes. Back up before migration and reject a newer schema safely.
-- [ ] **Unit** — run identical append, replay and conflict cases against both stores. Inject stale epochs, lost acknowledgements, corruption, disk-full errors, stale cursors and interrupted migrations. Verify snapshot plus tail equals full replay.
+- [x] **Change** — replace the memory writer with a bounded mailbox to a SQLite thread. Transactionally persist command identity, owner epoch, branch head, ordered facts, receipts and checkpoints. Check schema version before writes. Back up before migration and reject a newer schema safely.
+- [x] **Unit** — run identical append, replay and conflict cases against both stores. Inject stale epochs, lost acknowledgements, corruption, disk-full errors, stale cursors and interrupted migrations. Verify snapshot plus tail equals full replay.
 - [ ] **Live** — kill a child process before and after each commit in the [restart matrix](local-recovery.md). Reopen from another process. Completed operations stay settled, an uncertain send stays blocked and a second writer cannot acquire ownership.
 - [ ] **Performance** — compare dispatch counters with the main [recovery fixture](examples/harness/src/recovery.rs) for every crash point. Fail if any settled operation repeats or the owner automatically replaces any uncertain send. Record p95 time to recover a 1,000-event journal on the test disk. Fail above 500 ms.
 

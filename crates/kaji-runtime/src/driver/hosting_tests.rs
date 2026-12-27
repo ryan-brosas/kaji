@@ -203,3 +203,163 @@ async fn shutdown_drains_active_model_and_retries_bypass_full_queue() {
     assert_eq!(client.commands.capacity(), ADMISSIONS);
     assert!(client.pending.lock().unwrap().is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn scripted_crash_boundaries() {
+    use std::{env, path::PathBuf, process};
+    const ANSWER: &str = "persisted";
+    if let Some(dir) = env::var_os("KAJI_TEST_PROJECT") {
+        let session = Session::scripted_at(PathBuf::from(dir), ANSWER.into())
+            .await
+            .unwrap();
+        let handle = session.handle();
+        let mut events = handle.subscribe(None);
+        handle.submit(CommandId(7), ask()).await.unwrap();
+        while let Some(event) = events.next().await.unwrap() {
+            assert!(!matches!(event.change, Change::Answer { .. }), "missed cut");
+        }
+        panic!("owner closed before cut");
+    }
+    for cut in [
+        "before-1", "after-1", "before-2", "after-2", "before-3", "after-3",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let status = process::Command::new(env::current_exe().unwrap())
+            .env_clear()
+            .env("KAJI_TEST_PROJECT", &dir)
+            .env("KAJI_TEST_CUT", cut)
+            .args([
+                "--exact",
+                "driver::hosting_tests::scripted_crash_boundaries",
+            ])
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(71), "{cut}");
+        let previous = Session::inspect_scripted(dir.clone(), ANSWER)
+            .await
+            .unwrap();
+        let session = Session::scripted_at(dir.clone(), ANSWER.into())
+            .await
+            .unwrap();
+        let client = session.handle();
+        let view = client.snapshot().await.unwrap();
+        assert_eq!(
+            Session::inspect_scripted(dir.clone(), ANSWER)
+                .await
+                .unwrap(),
+            view
+        );
+        assert!(matches!(
+            Session::scripted_at(dir.clone(), ANSWER.into()).await,
+            Err(Error::Busy)
+        ));
+        if cut == "before-1" {
+            assert_eq!(view.status, Status::Idle);
+            assert_eq!(client.receipt(CommandId(7)).await.unwrap(), None);
+        } else {
+            let original = client.receipt(CommandId(7)).await.unwrap().unwrap();
+            assert_eq!(client.submit(CommandId(7), ask()).await.unwrap(), original);
+            assert_eq!(
+                client
+                    .submit(
+                        CommandId(7),
+                        Command::Ask {
+                            text: "other".into()
+                        }
+                    )
+                    .await,
+                Err(Error::Conflict)
+            );
+            let turn = original.turn.unwrap();
+            match cut {
+                "after-1" | "before-2" => {
+                    assert_eq!(view.status, Status::Held(turn));
+                    let command = Command::Resume {
+                        turn,
+                        expected: view.revision,
+                    };
+                    let receipt = client.submit(CommandId(8), command.clone()).await.unwrap();
+                    let mut events = client.subscribe(Some(receipt.cursor.clone()));
+                    assert!(matches!(
+                        events.next().await.unwrap().unwrap().change,
+                        Change::Reserved(1)
+                    ));
+                    assert!(matches!(
+                        events.next().await.unwrap().unwrap().change,
+                        Change::Answer { .. }
+                    ));
+                    assert_eq!(client.submit(CommandId(8), command).await.unwrap(), receipt);
+                }
+                "after-2" | "before-3" => {
+                    assert_eq!(view.status, Status::Uncertain(turn));
+                    assert_eq!(
+                        client
+                            .submit(
+                                CommandId(8),
+                                Command::Resume {
+                                    turn,
+                                    expected: view.revision
+                                }
+                            )
+                            .await,
+                        Err(Error::Conflict)
+                    );
+                    assert_eq!(client.snapshot().await.unwrap(), view);
+                }
+                _ => {
+                    assert_eq!(view.status, Status::Finished(turn));
+                    assert_eq!(view, previous);
+                }
+            }
+        }
+        let expected = client.snapshot().await.unwrap();
+        session.shutdown().await.unwrap();
+        assert_eq!(
+            Session::inspect_scripted(dir.clone(), "wrong").await,
+            Err(Error::Denied)
+        );
+        let again = Session::scripted_at(dir, ANSWER.into()).await.unwrap();
+        assert_eq!(again.handle().snapshot().await.unwrap(), expected);
+        again.shutdown().await.unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn cancelling_reserved_work_never_authorizes_resend() {
+    for explicit in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let binding = Session::binding("test");
+        let (writer, journal) = Writer::open(dir.clone(), binding).await.unwrap();
+        let started = Arc::new(Notify::new());
+        let profile = Profile::new(Arc::new(Memory), Arc::new(Waiting(started.clone())));
+        let session = Session::launch(profile, journal.clone(), Some((writer, journal)))
+            .await
+            .unwrap();
+        let client = session.handle();
+        let _preview = client.previews();
+        let turn = client
+            .submit(CommandId(1), ask())
+            .await
+            .unwrap()
+            .turn
+            .unwrap();
+        started.notified().await;
+        if explicit {
+            client
+                .submit(CommandId(2), Command::Stop { turn })
+                .await
+                .unwrap();
+        }
+        session.shutdown().await.unwrap();
+        let again = Session::scripted_at(dir, "test".into()).await.unwrap();
+        assert_eq!(
+            again.handle().snapshot().await.unwrap().status,
+            Status::Uncertain(turn)
+        );
+        again.shutdown().await.unwrap();
+    }
+}

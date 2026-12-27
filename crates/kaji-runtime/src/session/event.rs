@@ -46,6 +46,7 @@ pub enum Change {
     Promoted(CommandId),
     Steered(CommandId),
     Resumed(CommandId),
+    Reserved(u64),
     StopRequested,
     ToolSettled {
         evidence: EvidenceId,
