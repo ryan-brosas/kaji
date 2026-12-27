@@ -52,8 +52,9 @@ Do not start a fresh ledger to bypass a hold.
    requirements.
 
 If an allocation reappears while its invoice is pending, the supervisor
-quarantines the attempt. Reconcile the provider inventory before authorizing
-a new placement.
+quarantines the attempt. That blocks new placements, worker claims and
+artifact admission for later attempts of the same task, including after
+restart. Reconcile every earlier allocation before continuing.
 
 ## Cleanup and provider obligations
 

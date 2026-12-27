@@ -294,7 +294,11 @@ fn interrupted_worker_is_uncertain_and_cannot_be_relaunched() {
 
 #[test]
 fn supervisor_can_read_lease_holds_without_restarting_a_worker() {
-    let dir = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let controller = fix::lease::Controller::create(dir.path(), "fixture", 100).unwrap();
     let id = controller.ledger().id.clone();
     drop(controller);

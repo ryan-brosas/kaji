@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 const PAYLOAD: &[u8] = b"verified job report";
@@ -16,7 +17,10 @@ struct Cloud {
 impl Cloud {
     fn new() -> Self {
         Self {
-            root: tempfile::tempdir().unwrap(),
+            root: tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap(),
             account: "account-1",
             quote: 40,
             lost_reply: false,
@@ -326,4 +330,63 @@ fn contradictory_inventory_is_quarantined_across_restart() {
     let c = cloud.reopen(c);
     assert_eq!(c.ledger().leases[&key].phase, Phase::Quarantined);
     assert_eq!(cloud.deletes, 0);
+}
+
+#[test]
+fn every_unresolved_predecessor_fences_newer_dispatch_export_and_replacement() {
+    for already_claimed in [false, true] {
+        let mut cloud = Cloud::new();
+        let mut c = cloud.start();
+        let first = cloud.ready(&mut c);
+        cloud.confirm(&first.operation, None);
+        assert_eq!(
+            c.reconcile(&mut cloud, &first.operation).unwrap(),
+            Phase::AwaitingInvoice
+        );
+
+        cloud.quote = 10;
+        let second = c
+            .reserve(
+                &mut cloud,
+                Plan {
+                    epoch: 2,
+                    quote_microusd: 10,
+                    ..plan()
+                },
+            )
+            .unwrap();
+        assert_eq!(c.reconcile(&mut cloud, &second).unwrap(), Phase::Ready);
+        let current = c.ledger().leases[&second].allocation.clone().unwrap();
+        if already_claimed {
+            assert!(c.claim(&mut cloud, &current, "new").unwrap());
+        }
+        cloud.observed = Inventory::Present(first.clone());
+        assert!(c.reconcile(&mut cloud, &first.operation).is_err());
+        let mut c = cloud.reopen(c);
+        cloud.observed = Inventory::Present(current.clone());
+        if already_claimed {
+            let hash = blake3::hash(PAYLOAD).to_hex();
+            assert!(
+                c.export(&mut cloud, &second, "new", &hash, PAYLOAD)
+                    .is_err()
+            );
+        } else {
+            assert!(c.claim(&mut cloud, &current, "new").is_err());
+        }
+        cloud.confirm(&second, Some(10));
+        assert_eq!(c.reconcile(&mut cloud, &second).unwrap(), Phase::Settled);
+        let third = Plan {
+            epoch: 3,
+            quote_microusd: 10,
+            ..plan()
+        };
+        assert!(c.reserve(&mut cloud, third.clone()).is_err());
+        assert_eq!(cloud.creates, 2);
+        cloud.confirm(&first.operation, Some(40));
+        assert_eq!(
+            c.reconcile(&mut cloud, &first.operation).unwrap(),
+            Phase::Settled
+        );
+        c.reserve(&mut cloud, third).unwrap();
+    }
 }

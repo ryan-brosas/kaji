@@ -118,6 +118,17 @@ impl Ledger {
             .sum()
     }
 
+    // A previously absent allocation can reappear after its successor
+    // has been reserved or claimed. Fence every later epoch in that task.
+    fn predecessors_clear(&self, plan: &Plan) -> bool {
+        self.leases
+            .values()
+            .filter(|l| l.plan.task == plan.task && l.plan.epoch < plan.epoch)
+            .all(|l| {
+                l.exported.is_none() && matches!(l.phase, Phase::AwaitingInvoice | Phase::Settled)
+            })
+    }
+
     fn key(&self, plan: &Plan) -> String {
         format!("{}:{}:{}", self.id, plan.task, plan.epoch)
     }
@@ -275,14 +286,8 @@ impl Controller {
             .filter(|l| l.plan.task == plan.task)
             .max_by_key(|l| l.plan.epoch);
         require(
-            match prior {
-                None => plan.epoch == 1,
-                Some(l) => {
-                    l.plan.epoch.checked_add(1) == Some(plan.epoch)
-                        && l.exported.is_none()
-                        && matches!(l.phase, Phase::AwaitingInvoice | Phase::Settled)
-                }
-            },
+            prior.map_or(Some(1), |l| l.plan.epoch.checked_add(1)) == Some(plan.epoch)
+                && self.ledger.predecessors_clear(&plan),
             "stale or competing lease",
         )?;
         require(
@@ -395,7 +400,9 @@ impl Controller {
             return Ok(false);
         }
         require(
-            lease.phase == Phase::Ready && self.reconcile(provider, key)? == Phase::Ready,
+            lease.phase == Phase::Ready
+                && self.ledger.predecessors_clear(&lease.plan)
+                && self.reconcile(provider, key)? == Phase::Ready,
             "lease unavailable",
         )?;
         self.check_quote(provider, &lease.plan)?;
@@ -428,6 +435,7 @@ impl Controller {
         }
         require(
             lease.phase == Phase::Claimed
+                && self.ledger.predecessors_clear(&lease.plan)
                 && self.reconcile(provider, key)? == Phase::Claimed
                 && (self.clock)()? < lease.plan.export_before,
             "export window closed",
