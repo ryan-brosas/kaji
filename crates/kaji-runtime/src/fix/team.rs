@@ -1,0 +1,296 @@
+//! Operator-driven local team board. Each accepted command is one journal row.
+//! Names identify roles chosen by the trusted operator. They do not authenticate callers.
+mod state;
+#[cfg(test)]
+mod tests;
+
+use super::{Review, Step};
+use crate::{
+    journal::sqlite::Store,
+    session::{SessionId, Target},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    io::{Error, ErrorKind, Result},
+    path::{Path, PathBuf},
+};
+
+const PROFILE: &str = "kaji/team/1";
+pub const MAX_REQUEST: usize = 16 * 1024;
+const MAX_LOG: usize = 128;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Create {
+    pub id: String,
+    pub lead: String,
+    pub peers: Vec<String>,
+    pub attempts: u32,
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    pub id: String,
+    pub requires: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub id: String,
+    pub board: String,
+    pub expected: u64,
+    pub actor: String,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Claim {
+        task: String,
+    },
+    Release {
+        task: String,
+        epoch: u32,
+    },
+    Plan {
+        task: String,
+        epoch: u32,
+        text: String,
+        fix_dir: PathBuf,
+        digest: String,
+    },
+    Reject {
+        task: String,
+        epoch: u32,
+        plan: u64,
+        reason: String,
+    },
+    Approve {
+        task: String,
+        epoch: u32,
+        plan: u64,
+    },
+    Complete {
+        task: String,
+        epoch: u32,
+        fix_dir: PathBuf,
+        digest: String,
+    },
+    Message {
+        to: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub session: String,
+    pub digest: String,
+    /// Hash of the complete proposal, including the base, patch and command.
+    pub proposal_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Receipt {
+    pub revision: u64,
+    #[serde(flatten)]
+    pub request: Request,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion: Option<Artifact>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Board {
+    pub board: String,
+    pub revision: u64,
+    pub id: String,
+    pub lead: String,
+    pub peers: Vec<String>,
+    pub attempts: u32,
+    pub remaining: u32,
+    pub tasks: BTreeMap<String, Work>,
+    pub log: Vec<Receipt>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Work {
+    pub requires: Vec<String>,
+    pub status: Status,
+    pub owner: Option<String>,
+    pub epoch: u32,
+    pub plan: Option<Plan>,
+    pub completion: Option<Artifact>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Plan {
+    pub revision: u64,
+    pub text: String,
+    pub fix_dir: PathBuf,
+    pub proposal: Artifact,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Blocked,
+    Ready,
+    Claimed,
+    Submitted,
+    Approved,
+    Completed,
+}
+
+fn denied(reason: &'static str) -> Error {
+    Error::new(ErrorKind::PermissionDenied, reason)
+}
+
+fn require(ok: bool, reason: &'static str) -> Result<()> {
+    if ok { Ok(()) } else { Err(denied(reason)) }
+}
+
+fn bounded(value: &impl Serialize) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(value)?;
+    require(bytes.len() <= MAX_REQUEST, "team request too large")?;
+    Ok(bytes)
+}
+
+// Only the fix journal supplies evidence. Neither a caller's report nor a
+// message saying that a test passed is an acceptance decision.
+fn evidence(dir: &Path, accepted: bool) -> Result<Artifact> {
+    let review = Review::show(dir)?;
+    if accepted {
+        review.accepted_patch()?;
+        let [
+            Step::Preparing { .. },
+            Step::Proposed { .. },
+            Step::TestingBase,
+            Step::Baseline { report: base },
+            Step::Applying,
+            Step::TestingCandidate,
+            Step::Candidate { report: candidate },
+            Step::Accepted,
+        ] = review.steps()
+        else {
+            return Err(denied("incomplete fix verification"));
+        };
+        require(
+            !base.success
+                && !base.timed_out
+                && matches!(base.code, Some(1..=124))
+                && candidate.success
+                && !candidate.timed_out
+                && candidate.code == Some(0),
+            "fix verification failed",
+        )?;
+    } else {
+        require(
+            matches!(
+                review.steps(),
+                [Step::Preparing { .. }, Step::Proposed { .. }]
+            ),
+            "expected a pending fix proposal",
+        )?;
+    }
+    let proposal_hash = blake3::hash(&serde_json::to_vec(review.proposal())?)
+        .to_hex()
+        .to_string();
+    Ok(Artifact {
+        session: review.session,
+        digest: review.digest,
+        proposal_hash,
+    })
+}
+
+/// Create one immutable graph. Replaying the same creation returns the
+/// original revision-one view, even when later requests have committed.
+pub fn create(dir: &Path, request: Create) -> Result<Board> {
+    let bytes = bounded(&request)?;
+    let mut board = Board::new(request)?;
+    let mut store = match Store::acquire(dir, PROFILE, Some(Target::New)) {
+        Ok(store) => store,
+        Err(crate::session::Error::Conflict) => {
+            let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+            if let Some(first) = rows.first() {
+                require(first == &bytes, "board already exists")?;
+                board.board = id.to_string();
+                return Ok(board);
+            }
+            // A process may have died after creating the store but before
+            // appending the initial graph. append(0) still fences this race.
+            Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
+                .map_err(Error::other)?
+        }
+        Err(error) => return Err(Error::other(error)),
+    };
+    store.append(0, &bytes).map_err(Error::other)?;
+    board.board = store.incarnation().to_string();
+    Ok(board)
+}
+
+fn replay(id: u128, rows: Vec<Vec<u8>>) -> Result<Board> {
+    require(rows.len() <= MAX_LOG + 1, "team history limit exceeded")?;
+    let mut rows = rows.into_iter();
+    let first = rows.next().ok_or_else(|| denied("missing team graph"))?;
+    let mut board = Board::new(serde_json::from_slice(&first)?)?;
+    board.board = id.to_string();
+    // A receipt records the observed fix identity. Reopening the board never
+    // reads an external directory or re-runs a decision against newer inputs.
+    for row in rows {
+        let (request, proof): (Request, Option<Artifact>) = serde_json::from_slice(&row)?;
+        let receipt = board.apply(request, |_, _| {
+            proof.clone().ok_or_else(|| denied("missing team evidence"))
+        })?;
+        require(
+            receipt.proof() == proof.as_ref(),
+            "unexpected team evidence",
+        )?;
+    }
+    Ok(board)
+}
+
+/// Read the durable graph, current task states and serial message history.
+pub fn show(dir: &Path) -> Result<Board> {
+    let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+    replay(id, rows)
+}
+
+impl Receipt {
+    fn proof(&self) -> Option<&Artifact> {
+        self.completion.as_ref().or(self.proposal.as_ref())
+    }
+}
+
+/// Submit one request. Retry an unconfirmed write with the original request
+/// ID and unchanged payload, including its original expected revision.
+pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
+    let bytes = bounded(&request)?;
+    let id = request
+        .board
+        .parse::<u128>()
+        .map_err(|_| denied("invalid board"))?;
+    let mut store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
+        .map_err(Error::other)?;
+    let mut board = replay(id, store.load().map_err(Error::other)?)?;
+    if let Some(prior) = board.log.iter().find(|r| r.request.id == request.id) {
+        require(
+            serde_json::to_vec(&prior.request)? == bytes,
+            "team request ID reused",
+        )?;
+        return Ok(prior.clone());
+    }
+    let receipt = board.apply(request, evidence)?;
+    let row = serde_json::to_vec(&(&receipt.request, receipt.proof()))?;
+    store
+        .append(receipt.request.expected, &row)
+        .map_err(Error::other)?;
+    Ok(receipt.clone())
+}

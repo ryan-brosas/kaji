@@ -208,3 +208,6 @@ fn discard_preserves_dirty_or_replaced_workspaces_and_interrupted_copies() {
         f.original();
     }
 }
+
+#[path = "fix/team.rs"]
+mod team;
