@@ -20,6 +20,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How does the agent stream responses, authenticate and switch providers safely? | [Agent loop and model providers](providers.md) |
 | How do read, write, edit, bash, grep and find work? | [Core tools](core-tools.md) |
 | How do we port the full Fabric code-mode pipeline to Rust? | [Rust port](rust-code-mode.md) |
+| Which Rust crates implement parsing, checking, compilation and execution? | [Guest compiler and runtime](guest-compiler.md) |
 | How does a checked program call native tools and MCP servers? | [Code mode and tool execution](code-mode.md) |
 | Where do GDP Wired, Bend 2 and Prism Forge fit? | [Policy verification and Rust builds](verification.md) |
 | How do actors delegate, share work, exchange messages and accept evidence? | [Actors, teams, mesh and workflows](orchestration.md) |
@@ -52,6 +53,7 @@ The guest language, first live provider and first remote deployment still need v
 
 ## Design experiments
 
+- [Rust guest compiler](guest-compiler.md#run-the-rust-example) parses and executes a checked read with Oxc and a Rust interpreter.
 - [Core tool tests](core-tools.md#run-the-example) run six Rust operations through fixed QuickJS programs and direct calls on Linux with Bash.
 - [Core harness exercise](harness.md#run-the-example) follows a repository question through two reads, recovery and a cited answer.
 - [Agent loop tests](agent-loop.md#run-the-scheduling-tests) exercise stream interruption, queue delivery, stop races and uncertain effects.

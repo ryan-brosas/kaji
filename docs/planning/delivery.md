@@ -28,7 +28,7 @@ From a fresh terminal, ask “Where does this CLI reject extra arguments, and wh
 | 5. Program execution | One real checked guest, scoped catalog, bounded concurrency and diagnostics. Read-only tools only | A loop and independent queries fit in one program. Bad types cause zero calls. Infinite loops terminate. A nested denied action stays denied. Compare direct and program results for the same inputs |
 | 6. Integration | Run the opening question with recorded streams in CI and an opt-in live provider locally | Publish the redacted trace, model-visible bytes, latency, call count, usage and observed failures. A mock-only pass is insufficient for the live milestone |
 
-Follow the [Rust code mode port](rust-code-mode.md). Run the guest checker alongside the first fixtures. Defer remote compatibility experiments until a remote adapter is selected. Each must produce a small reproducer and a decision before its dependent change. Prefer Tokio for scoped async work and bounded channels, Serde for wire records, SQLite for local transactions and a terminal renderer consuming events. These are candidates, not a package list to install upfront.
+Follow the [Rust code mode port](rust-code-mode.md). Run the [Rust compiler fixture](guest-compiler.md#run-the-rust-example) alongside the first harness tests. Defer remote compatibility experiments until a remote adapter is selected. Each must produce a small reproducer and a decision before its dependent change. Prefer Tokio for scoped async work and bounded channels, Serde for wire records, SQLite for local transactions and a terminal renderer consuming events. These are candidates, not a package list to install upfront.
 
 ## Incremental product releases
 

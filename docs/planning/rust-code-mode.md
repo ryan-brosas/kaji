@@ -1,6 +1,6 @@
 # Porting Pi Fabric code mode to Rust
 
-[Core tools](core-tools.md) · [Execution protocol](code-mode.md) · [Harness](harness.md) · [Upstream process](upstream.md)
+[Core tools](core-tools.md) · [Execution protocol](code-mode.md) · [Harness](harness.md) · [Upstream process](upstream.md) · [Compiler and guest runtime](guest-compiler.md)
 
 **Decision for the standalone harness. Implement the entire code-mode path in Rust.** This covers program intake, declarations, semantic checks, compilation, guest execution, host calls, permissions, progress, results and recovery. A clean installation should run the acceptance suite without Pi, Fabric, Node, Bun, a TypeScript installation, CPython or a linked QuickJS engine. A requested Bash tool still requires its declared external shell. Audit the dependency graph of the code-mode build separately from optional system integrations.
 
@@ -56,4 +56,4 @@ The worker cannot choose an operation ID or mint a grant. The host allocates the
 - **Expansion.** Add dynamic schemas, MCP, parallel calls, progress, saved programs and additional kernels. Track each upstream case as matching, intentionally changed, unsupported or untested. Include Pi's additional `ls` and PowerShell surfaces in the inventory.
 - **Distribution.** Build and run offline on a clean target with only declared system facilities. Inspect linked dependencies and launched processes. Measure cold start, warm check time, peak memory, diagnostic quality, successful tasks and duplicate effects. Keep the upstream and QuickJS reference fixtures outside the shipped dependency graph.
 
-The existing [QuickJS test bridge](examples/code-mode/src/lib.rs) proves a Rust host can serve guest calls. It still embeds a C engine and executes fixed JavaScript. The production Rust checker, compiler and VM are planned work. Full TypeScript semantics are a substantial compiler project. Use the compatibility matrix to decide which additional constructs justify that cost.
+The existing [QuickJS test bridge](examples/code-mode/src/lib.rs) proves a Rust host can serve guest calls. It still embeds a C engine and executes fixed JavaScript. The [Rust prototype](guest-compiler.md#run-the-rust-example) now checks and executes a narrow read-only profile. Production coverage and isolation remain planned work. Full TypeScript semantics are a substantial compiler project. Use the compatibility matrix to decide which additional constructs justify that cost.

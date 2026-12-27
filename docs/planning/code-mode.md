@@ -1,6 +1,6 @@
 # Code mode and tool execution
 
-Proposal · [Planning index](README.md) · [Component ownership](components.md) · [Policy verification and build tooling](verification.md) · [Agent gateway](gateway.md) · [Core harness](harness.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Rust code mode port](rust-code-mode.md)
+Proposal · [Planning index](README.md) · [Component ownership](components.md) · [Policy verification and build tooling](verification.md) · [Agent gateway](gateway.md) · [Core harness](harness.md) · [Agent loop](agent-loop.md) · [Core tools](core-tools.md) · [Rust code mode port](rust-code-mode.md) · [Compiler and guest runtime](guest-compiler.md)
 
 **One model call can express a small program. Rust authorizes every operation in it.** A developer asks “Which failing checks have a matching regression test in this checkout?” The model can query a CI server once, search local files for just those checks and return a short answer with evidence. The agent loop never needs to carry every CI log or intermediate match.
 
