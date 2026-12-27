@@ -10,6 +10,8 @@ Keep familiar `fabric_exec` programs as the compatibility target. A Rust impleme
 
 ## Port inventory
 
+See the [Fabric compatibility ledger](fabric-compatibility.md) for the pinned upstream behaviors, current Rust coverage and missing comparisons. The table below describes the target.
+
 | Fabric responsibility | Rust implementation | Proof |
 |---|---|---|
 | [Program arguments](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/fabric-exec-arguments.ts), payload keys and repeat guard | Parse bounded code, typed named payloads and requested limits. Normalize once. Apply the turn's repeat and cost guards | Oversized inputs fail before checking. A payload change affects the repeat decision |
