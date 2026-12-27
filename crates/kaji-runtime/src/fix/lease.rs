@@ -129,13 +129,8 @@ impl Ledger {
                 Phase::AwaitingInvoice => report.awaiting_invoice.push(key.clone()),
                 _ => report.unconfirmed_resources.push(key.clone()),
             }
-            if lease.worker.is_some()
-                && lease.exported.is_none()
-                && matches!(
-                    lease.phase,
-                    Phase::Releasing | Phase::AwaitingInvoice | Phase::Settled
-                )
-            {
+            let missing = lease.worker.is_some() && lease.exported.is_none();
+            if missing && lease.phase != Phase::Claimed {
                 report.incomplete_exports.push(key.clone());
             }
         }

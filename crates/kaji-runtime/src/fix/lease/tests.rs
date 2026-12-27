@@ -393,15 +393,23 @@ fn contradictory_inventory_is_quarantined_across_restart() {
     let mut c = cloud.start();
     let allocation = cloud.ready(&mut c);
     let key = allocation.operation.clone();
+    assert!(c.claim(&mut cloud, &allocation, "ada").unwrap());
+    assert!(c.ledger().recovery().incomplete_exports.is_empty());
     cloud.confirm(&key, None);
     assert_eq!(
         c.reconcile(&mut cloud, &key).unwrap(),
         Phase::AwaitingInvoice
     );
+    let missing = c.ledger().recovery().incomplete_exports;
+    assert_eq!(missing, [key.as_str()]);
     cloud.observed = Inventory::Present(allocation);
     assert!(c.reconcile(&mut cloud, &key).is_err());
     let c = cloud.reopen(c);
     assert_eq!(c.ledger().leases[&key].phase, Phase::Quarantined);
+    let report = c.ledger().recovery();
+    assert_eq!(report.incomplete_exports, missing);
+    assert_eq!(report.unconfirmed_resources, [key.as_str()]);
+    assert!(report.awaiting_invoice.is_empty());
     assert_eq!(cloud.deletes, 0);
 }
 
