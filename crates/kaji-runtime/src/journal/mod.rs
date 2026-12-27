@@ -307,6 +307,17 @@ impl Journal {
         }
     }
 
+    // Preparation renders before charging the attempt. A reserved request
+    // (including the cut immediately before Answer) and a finished answer
+    // both include that charge. Undo it only in the private projection.
+    pub(crate) fn input_turn(&self) -> std::borrow::Cow<'_, Turn> {
+        let mut turn = std::borrow::Cow::Borrowed(self.turn.as_ref());
+        if (self.reserved || matches!(self.status, Status::Finished(_))) && turn.attempts > 0 {
+            turn.to_mut().attempts -= 1;
+        }
+        turn
+    }
+
     pub(crate) fn steering_pending(&self) -> bool {
         !self.steering.is_empty()
     }
