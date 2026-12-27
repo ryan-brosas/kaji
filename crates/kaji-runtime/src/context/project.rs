@@ -215,7 +215,7 @@ const GUEST_HELP: &str = r#"Write one complete read-only Rust block in source, i
 Optional payloads hold up to 16 strings (8192 UTF-8 bytes total). Use kaji.payload("name") as a String without await. Supply the literal key in payloads.
 kaji.find("**/*") lists granted files (at most 8 matches, narrow the glob if needed). Return the list to see paths and partial outlines. Variables and handles expire after each program.
 kaji.file("path") resolves one exact granted relative file. kaji.read_at(file, line, count) reads from a 1-based line. For outlines use path, line and count. kaji.grep("literal") needs one unique hit. kaji.grep_in(file, "literal") limits the search. lookup and lookup_in return Option on misses. kaji.read(hit, count) reads from a hit. Counts are 1..=64. Prefer focused excerpts. Consume each handle once.
-Use sequential reads or join2 only. For multiple pages use kaji.collector(n)? and .push(page)?. No imports, arrays, macros or indexing. Limit 32 child calls per turn.
+Handle each join2 lane. Use kaji.collector(n)?, .push(page)?, .len() and .is_empty(). No imports, macros or indexing. Limit 32 child calls per turn.
 
 {
     let f = kaji.file("lib.rs").await?;

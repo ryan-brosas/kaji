@@ -355,13 +355,17 @@ impl Vm {
                     };
                     (dst, Value::Int(span.line as u64))
                 }
-                IsEmpty(dst, src) => {
-                    let empty = match self.get(src)? {
-                        Value::Text(text) => text.is_empty(),
-                        Value::List(items) => items.is_empty(),
+                IsEmpty(dst, src) | Measure { dst, src, .. } => {
+                    let len = match self.get(src)? {
+                        Value::Text(text) => text.len(),
+                        Value::List(items) | Value::Collector(_, items) => items.len(),
                         _ => return Err("expected_sequence"),
                     };
-                    (dst, Value::Bool(empty))
+                    if matches!(op, Measure { empty: false, .. }) {
+                        (dst, Value::Int(len as u64))
+                    } else {
+                        (dst, Value::Bool(len == 0))
+                    }
                 }
                 Drop(src) => {
                     self.registers

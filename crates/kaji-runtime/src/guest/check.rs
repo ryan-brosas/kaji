@@ -186,6 +186,8 @@ enum Ty {
     Unit,
     Bool,
     Int(u64),
+    // A length can be zero, unlike the positive integers accepted by read.
+    Length,
     Text { find: bool, grep: bool },
     Error,
     File,
@@ -213,6 +215,7 @@ impl Ty {
         Some(match (self, rhs) {
             (Never | Unknown, t) | (t, Never | Unknown) => t.clone(),
             (Int(a), Int(b)) => Int(*a.max(b)),
+            (Length, Int(_)) | (Int(_), Length) => Length,
             (Text { find: a, grep: b }, Text { find: c, grep: d }) => Text {
                 find: *a && *c,
                 grep: *b && *d,
@@ -275,7 +278,7 @@ impl Ty {
     }
 
     fn copyable(&self) -> bool {
-        matches!(self, Self::Bool | Self::Int(_))
+        matches!(self, Self::Bool | Self::Int(_) | Self::Length)
     }
 }
 
@@ -367,7 +370,9 @@ pub(super) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if !b.payloads.is_empty() {
+    if b.code.iter().any(|op| matches!(op, Op::Measure { .. })) {
+        b.profile = ir::Profile::LengthsV1;
+    } else if !b.payloads.is_empty() {
         b.profile = ir::Profile::InputsV1;
     } else if b.code.iter().any(|op| match op {
         Op::Call(_, requests) => requests
@@ -776,8 +781,10 @@ impl Builder<'_> {
             Expr::Binary(b) if matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) => {
                 let left = self.expr(&b.left)?;
                 let right = self.expr(&b.right)?;
-                if !matches!(self.ty(left), Ty::Bool | Ty::Int(_) | Ty::Text { .. })
-                    || self.ty(left).unify(self.ty(right)).is_none()
+                if !matches!(
+                    self.ty(left),
+                    Ty::Bool | Ty::Int(_) | Ty::Length | Ty::Text { .. }
+                ) || self.ty(left).unify(self.ty(right)).is_none()
                 {
                     return Err(self.err("T002"));
                 }
@@ -802,14 +809,24 @@ impl Builder<'_> {
                 Ok(dst)
             }
             Expr::MethodCall(c)
-                if c.method == "is_empty" && c.args.is_empty() && c.turbofish.is_none() =>
+                if (c.method == "is_empty" || c.method == "len")
+                    && c.args.is_empty()
+                    && c.turbofish.is_none() =>
             {
-                let src = self.shared_name(&c.receiver)?;
-                if !matches!(self.ty(src), Ty::Text { .. } | Ty::List(..)) {
+                let binding = self
+                    .local_place(&c.receiver)?
+                    .ok_or_else(|| error("T005", c.receiver.span().byte_range()))?;
+                let src = binding.reg;
+                if !matches!(self.ty(src), Ty::Text { .. } | Ty::List(..) | Ty::Collector) {
                     return Err(self.err("T002"));
                 }
-                let dst = self.reg(Ty::Bool);
-                self.emit(Op::IsEmpty(dst, src));
+                let empty = c.method == "is_empty";
+                let dst = self.reg(if empty { Ty::Bool } else { Ty::Length });
+                if empty && binding.access == Access::Shared {
+                    self.emit(Op::IsEmpty(dst, src));
+                } else {
+                    self.emit(Op::Measure { dst, src, empty });
+                }
                 Ok(dst)
             }
             Expr::MethodCall(_) => Err(self.err("A001")),

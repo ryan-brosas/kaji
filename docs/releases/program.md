@@ -36,6 +36,25 @@ The example returns the line from `lib.rs`. Run it with only
 `--file other.rs` and the search returns `missing_hit`. Granting a
 program file as input to the CLI does not add it to the search.
 
+## Count matches
+
+Save this as `count.kaji` and run `kaji program run count.kaji --file lib.rs`
+with the file from the first example. Both lookups run. Only `load` matches,
+so the result contains `[false, 1]`. A failed search propagates its error.
+
+```rust
+{
+    let mut hits = kaji.collector(2)?;
+    for query in ["load", "save"] {
+        if let Some(hit) = kaji.lookup(query).await? { hits.push(hit)?; }
+    }
+    Ok((hits.is_empty(), hits.len()))
+}
+```
+
+The [length methods](../planning/guest-release-a.md#lengthsv1) leave the
+collector available for more pushes or for returning the hits.
+
 ## Read a known location
 
 When a function name also appears in comments, select its file and line

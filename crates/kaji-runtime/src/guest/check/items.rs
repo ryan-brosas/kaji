@@ -438,7 +438,7 @@ impl Builder<'_> {
         Ok((name, labels.into_iter().zip(regs).collect()))
     }
 
-    fn local_place(&self, expr: &Expr) -> Result<Option<Binding>> {
+    pub(super) fn local_place(&self, expr: &Expr) -> Result<Option<Binding>> {
         match expr {
             Expr::Paren(p) => self.local_place(&p.expr),
             Expr::Field(f) => self.local_field(f),

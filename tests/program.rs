@@ -177,3 +177,27 @@ fn missing_malformed_and_directory_grants_never_widen_access() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("file grants"));
     }
 }
+
+#[test]
+fn sequence_lengths_count_only_confirmed_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = r#"{
+        let mut hits = kaji.collector(2)?;
+        for query in ["load", "save"] {
+            if let Some(hit) = kaji.lookup(query).await? { hits.push(hit)?; }
+        }
+        Ok((hits.is_empty(), hits.len()))
+    }"#;
+    fs::write(root.join("count.kaji"), source).unwrap();
+    assert_eq!(
+        report(root, &["check", "count.kaji"], 0)["bounds"]["calls"],
+        2
+    );
+    for (text, n) in [("no match", 0), ("load", 1), ("load\nsave", 2)] {
+        fs::write(root.join("a"), text).unwrap();
+        let result = report(root, &["run", "count.kaji", "--file", "a"], 0);
+        assert_eq!(result["result"]["Ok"], serde_json::json!([n == 0, n]));
+        assert_eq!(result["calls"], 2);
+    }
+}
