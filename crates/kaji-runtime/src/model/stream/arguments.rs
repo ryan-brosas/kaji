@@ -3,9 +3,24 @@
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::{collections::HashSet, fmt};
 
-pub(super) fn valid(name: &str, raw: &str) -> bool {
+fn unique(raw: &str) -> bool {
     let mut decoder = serde_json::Deserializer::from_str(raw);
-    if decoder.deserialize_map(Check).is_err() || decoder.end().is_err() {
+    decoder.deserialize_map(Check).is_ok() && decoder.end().is_ok()
+}
+
+/// Decode a JSON object only when every key at every level is unambiguous.
+/// Callers bound frame sizes before invoking this function.
+#[cfg(feature = "guest")]
+pub fn decode_object(bytes: &[u8]) -> Option<serde_json::Value> {
+    let raw = str::from_utf8(bytes).ok()?;
+    if !unique(raw) {
+        return None;
+    }
+    serde_json::from_str(raw).ok()
+}
+
+pub(super) fn valid(name: &str, raw: &str) -> bool {
+    if !unique(raw) {
         return false;
     }
     if name == "fabric_exec" {

@@ -1,5 +1,6 @@
 //! Check and run saved kaji-rust/1 source without a model or a session.
 //! The host supplies fresh file grants for each invocation.
+pub use crate::model::stream::decode_object;
 use crate::{
     actions::{Fault, Inspector, Page},
     guest::{check::compile, execute, ir::Image},
@@ -7,6 +8,9 @@ use crate::{
 };
 use serde::Serialize;
 use std::{fmt, path::Path};
+
+#[cfg(all(feature = "deepseek", target_os = "linux"))]
+pub mod import;
 
 /// Open a regular program with no symlink traversal at the final component.
 /// Bind the source bytes and identity for later revocation checks.
