@@ -85,7 +85,9 @@ impl Builder<'_> {
             {
                 return Err(self.err("S001"));
             }
-            let item = ta.unify(&tb).ok_or_else(|| self.err("T002"))?;
+            let item = ta
+                .unify(&tb)
+                .ok_or_else(|| error("T002", join.args[1].span().byte_range()))?;
             (vec![a, b], Ty::List(Ty::Result(item.into()).into(), 2))
         } else {
             let (request, ty) = self.request(expr)?;
@@ -150,7 +152,7 @@ impl Builder<'_> {
             ("grep_in" | "lookup_in", 2) => {
                 let file = self.expr(&args[0])?;
                 if self.ty(file) != &Ty::File {
-                    return Err(self.err("T002"));
+                    return Err(error("T002", args[0].span().byte_range()));
                 }
                 let q = self.query(&args[1], false)?;
                 Ok((
@@ -164,27 +166,34 @@ impl Builder<'_> {
             }
             ("read", 2) => {
                 let hit = self.expr(&args[0])?;
-                let lines = self.expr(&args[1])?;
-                if !matches!(self.ty(hit), Ty::Hit | Ty::File)
-                    || !matches!(self.ty(lines), Ty::Int(n) if (1..=crate::actions::MAX_READ_LINES as u64).contains(n))
-                {
-                    return Err(self.err("T002"));
+                if !matches!(self.ty(hit), Ty::Hit | Ty::File) {
+                    return Err(error("T002", args[0].span().byte_range()));
                 }
+                let lines = self.read_count(&args[1])?;
                 Ok((Request::Read(hit, lines), Ty::Page))
             }
             ("read_at", 3) => {
                 let file = self.expr(&args[0])?;
-                let line = self.expr(&args[1])?;
-                let count = self.expr(&args[2])?;
-                if self.ty(file) != &Ty::File
-                    || !matches!(self.ty(line), Ty::Int(1..))
-                    || !matches!(self.ty(count), Ty::Int(n) if (1..=crate::actions::MAX_READ_LINES as u64).contains(n))
-                {
-                    return Err(self.err("T002"));
+                if self.ty(file) != &Ty::File {
+                    return Err(error("T002", args[0].span().byte_range()));
                 }
+                let line = self.expr(&args[1])?;
+                if !matches!(self.ty(line), Ty::Int(1..)) {
+                    return Err(error("T002", args[1].span().byte_range()));
+                }
+                let count = self.read_count(&args[2])?;
                 Ok((Request::ReadAt(file, line, count), Ty::Page))
             }
             _ => Err(error("S001", call.method.span().byte_range())),
+        }
+    }
+
+    fn read_count(&mut self, expr: &Expr) -> Result<Reg> {
+        let r = self.expr(expr)?;
+        let max = crate::actions::MAX_READ_LINES as u64;
+        match self.ty(r) {
+            Ty::Int(n) if (1..=max).contains(n) => Ok(r),
+            _ => Err(error("T002", expr.span().byte_range())),
         }
     }
 
@@ -192,7 +201,7 @@ impl Builder<'_> {
         let r = self.expr(expr)?;
         match self.ty(r) {
             Ty::Text { find, grep } if if glob { *find } else { *grep } => Ok(r),
-            _ => Err(self.err("T002")),
+            _ => Err(error("T002", expr.span().byte_range())),
         }
     }
 }
