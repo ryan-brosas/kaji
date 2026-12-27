@@ -95,49 +95,88 @@ fn rejected_or_ambiguous_edits_cannot_change_scope_or_be_resubmitted() {
     }
 }
 
+const ZRO_DRAFT: &[&str] = &[
+    "answer",
+    "--profile",
+    "zro",
+    "Fix answer",
+    "--",
+    "/usr/bin/true",
+];
+
+fn zro(f: &Fixture, account: &str, op: &str, args: &[&str]) -> Command {
+    let profile = serde_json::json!({"revision":"deepseek-v4.1-flash-1214","account":account,
+        "guest":false,"approved_non_thinking_tools":true,"max_cost_microusd":20,"request_bound_microusd":10});
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
+    cmd.current_dir(&f.root)
+        .env_clear()
+        .env("KAJI_ZRO_PROFILE", profile.to_string())
+        .args(["fix", op, &f.state])
+        .args(args);
+    cmd
+}
+
 #[test]
 fn live_request_needs_the_original_host_profile_and_never_falls_back() {
     let f = Fixture::new();
-    let call = |args: &[&str], account: &str| {
-        let profile = serde_json::json!({"revision":"deepseek-v4.1-flash-1214","account":account,
-            "guest":false,"approved_non_thinking_tools":true,"max_cost_microusd":20,"request_bound_microusd":10});
-        Command::new(env!("CARGO_BIN_EXE_kaji"))
-            .current_dir(&f.root)
-            .env_clear()
-            .env("KAJI_ZRO_PROFILE", profile.to_string())
-            .args(["fix", args[0], &f.state])
-            .args(&args[1..])
-            .output()
-            .unwrap()
-    };
-    let preview = call(
-        &[
-            "draft",
-            "answer",
-            "--profile",
-            "zro",
-            "Fix answer",
-            "--",
-            "/usr/bin/true",
-        ],
-        "owner",
-    );
+    let preview = zro(&f, "owner", "draft", ZRO_DRAFT).output().unwrap();
     assert!(preview.status.success(), "{preview:?}");
     let draft: Value = serde_json::from_slice(&preview.stdout).unwrap();
     let digest = draft["digest"].as_str().unwrap();
     assert_eq!(draft["plan"]["request"]["max_charge_microusd"], 10);
-    let generate = ["generate", digest, "--profile", "zro"];
-    assert!(!call(&generate, "different").status.success());
+    let generate = |account| {
+        zro(&f, account, "generate", &[digest, "--profile", "zro"])
+            .output()
+            .unwrap()
+    };
+    assert!(!generate("different").status.success());
     assert!(
         !f.call("generate", &[digest, "--reply", &f.patch])
             .status
             .success()
     );
     assert_eq!(f.ok("draft-show", &[]), draft);
-    assert!(!call(&generate, "owner").status.success());
+    assert!(!generate("owner").status.success());
     let failure = f.ok("draft-show", &[]);
+    assert_eq!(failure["outcome"]["status"], "rejected");
     assert_eq!(failure["outcome"]["code"], "missing_credential");
-    assert!(!call(&generate, "owner").status.success());
+    assert!(!generate("owner").status.success());
     assert_eq!(failure, f.ok("draft-show", &[]));
+    f.original();
+}
+
+#[test]
+fn a_dropped_edit_connection_needs_reconciliation_and_cannot_be_resent() {
+    let f = Fixture::new();
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let call = |op: &str, args: &[&str]| {
+        zro(&f, "owner", op, args)
+            .env("KAJI_ZRO_HTTPS_PROXY", &address)
+            .env("KAJI_ZRO_API_KEY", "synthetic")
+            .output()
+            .unwrap()
+    };
+    let plan = call("draft", ZRO_DRAFT);
+    assert!(plan.status.success(), "{plan:?}");
+    let draft: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    let args = [draft["digest"].as_str().unwrap(), "--profile", "zro"];
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(proxy.accept().unwrap());
+        tx.send(proxy).unwrap();
+    });
+    assert!(!call("generate", &args).status.success());
+    let proxy = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+    let shown = f.ok("draft-show", &[]);
+    assert_eq!(shown["outcome"]["status"], "unconfirmed");
+    assert!(!call("generate", &args).status.success());
+    proxy.set_nonblocking(true).unwrap();
+    assert_eq!(
+        proxy.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(f.ok("draft-show", &[]), shown);
+    assert!(!PathBuf::from(&f.state).join("fix").exists());
     f.original();
 }

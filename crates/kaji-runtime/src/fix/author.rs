@@ -109,7 +109,10 @@ struct Edit {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 enum State {
     Ready,
-    Unconfirmed,
+    Unconfirmed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<(u64, u64)>,
+    },
     Rejected {
         code: String,
         usage: Option<(u64, u64)>,
@@ -135,13 +138,16 @@ fn decode(id: u128, rows: Vec<Vec<u8>>) -> Result<Draft> {
     }
     let outcome = match rows.as_slice() {
         [_] => State::Ready,
-        [_, pending] if matches!(serde_json::from_slice(pending)?, State::Unconfirmed) => {
-            State::Unconfirmed
-        }
-        [_, pending, result] if matches!(serde_json::from_slice(pending)?, State::Unconfirmed) => {
-            match serde_json::from_slice(result)? {
-                state @ (State::Received { .. } | State::Rejected { .. }) => state,
-                _ => return Err(Error::other("invalid outcome")),
+        [_, pending, rest @ ..]
+            if matches!(
+                serde_json::from_slice(pending)?,
+                State::Unconfirmed { usage: None }
+            ) =>
+        {
+            match rest {
+                [] => State::Unconfirmed { usage: None },
+                [result] => decode_result(result)?,
+                _ => return Err(Error::other("invalid draft")),
             }
         }
         _ => return Err(Error::other("invalid draft")),
@@ -151,6 +157,19 @@ fn decode(id: u128, rows: Vec<Vec<u8>>) -> Result<Draft> {
         plan,
         outcome,
     })
+}
+
+fn decode_result(row: &[u8]) -> Result<State> {
+    match serde_json::from_slice(row)? {
+        // Older journals recorded incomplete streams as rejections.
+        State::Rejected { code, usage } if code == "interrupted" => {
+            Ok(State::Unconfirmed { usage })
+        }
+        state @ (State::Received { .. }
+        | State::Rejected { .. }
+        | State::Unconfirmed { usage: Some(_) }) => Ok(state),
+        _ => Err(Error::other("invalid outcome")),
+    }
 }
 
 /// Inspect the frozen request and its last committed outcome without a credential.
@@ -258,7 +277,7 @@ pub async fn generate(
             return Err(Error::other("draft profile, reply or destination mismatch"));
         }
         store
-            .append(1, &serde_json::to_vec(&State::Unconfirmed)?)
+            .append(1, &serde_json::to_vec(&State::Unconfirmed { usage: None })?)
             .map_err(Error::other)?;
         outcome = match model {
             None => parse(
@@ -281,6 +300,7 @@ pub async fn generate(
                         code: "unexpected_tool_call".into(),
                         usage: t.usage,
                     },
+                    Err(e) if e.code == "interrupted" => State::Unconfirmed { usage: e.usage },
                     Err(e) => State::Rejected {
                         code: e.code.into(),
                         usage: e.usage,
@@ -288,9 +308,11 @@ pub async fn generate(
                 }
             }
         };
-        store
-            .append(2, &serde_json::to_vec(&outcome)?)
-            .map_err(Error::other)?;
+        if !matches!(outcome, State::Unconfirmed { usage: None }) {
+            store
+                .append(2, &serde_json::to_vec(&outcome)?)
+                .map_err(Error::other)?;
+        }
     }
     let State::Received { edit, .. } = outcome else {
         return Err(Error::other(
@@ -321,4 +343,24 @@ pub async fn generate(
                 .replace(&plan.file, &edit.before, &edit.after)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_usage_survives_replay_of_old_and_new_journals() {
+        for row in [
+            r#"{"status":"rejected","code":"interrupted","usage":[150,30]}"#,
+            r#"{"status":"unconfirmed","usage":[150,30]}"#,
+        ] {
+            let state = decode_result(row.as_bytes()).unwrap();
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                json!({"status":"unconfirmed","usage":[150,30]})
+            );
+        }
+        assert!(decode_result(br#"{"status":"unconfirmed"}"#).is_err());
+    }
 }
