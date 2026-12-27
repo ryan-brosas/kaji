@@ -1,7 +1,7 @@
 //! Synthetic credentials and a loopback-only transport. No provider account,
 //! environment credential lookup, TLS override or live HTTP endpoint.
 use super::*;
-use crate::session::TurnId;
+use crate::session::{Change, TurnId};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -39,13 +39,18 @@ fn credential() -> Option<String> {
     Some(MARKER.into())
 }
 
-fn local() -> (DeepSeek, TcpListener) {
+fn local(route: Route) -> (DeepSeek, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut model = DeepSeek::new(options()).unwrap();
+    let mut config = options();
+    if route == Route::Zro {
+        config.revision = ZRO_MODEL.into();
+    }
+    let mut model = DeepSeek::new(route, config).unwrap();
     model.client = client().build().unwrap();
     model.endpoint = Url::parse(&format!(
-        "http://{}/chat/completions",
-        listener.local_addr().unwrap()
+        "http://{}{}",
+        listener.local_addr().unwrap(),
+        model.endpoint.path()
     ))
     .unwrap();
     (model, listener)
@@ -57,43 +62,66 @@ fn serve(
 ) -> thread::JoinHandle<()> {
     let listener = listener.try_clone().unwrap();
     thread::spawn(move || {
-        let (socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let mut reader = BufReader::new(socket);
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        assert!(line.starts_with("POST /chat/completions "));
-        let mut length = None;
-        let mut authorized = false;
-        loop {
-            line.clear();
-            assert!(reader.read_line(&mut line).unwrap() > 0);
-            if line == "\r\n" {
-                break;
-            }
-            let (name, value) = line.split_once(':').unwrap();
-            if name.eq_ignore_ascii_case("content-length") {
-                length = Some(value.trim().parse::<usize>().unwrap());
-            }
-            if name.eq_ignore_ascii_case("authorization") {
-                authorized = value.trim() == format!("Bearer {MARKER}");
-            }
+        let (socket, body) = read_post(&listener);
+        respond(socket, body);
+    })
+}
+
+fn read_post(listener: &TcpListener) -> (TcpStream, String) {
+    let (socket, _) = listener.accept().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let zro = line.starts_with("POST /v1/chat/completions ");
+    assert!(zro || line.starts_with("POST /chat/completions "));
+    let mut infra_only = None;
+    let mut length = None;
+    let mut authorized = false;
+    loop {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if line == "\r\n" {
+            break;
         }
-        assert!(authorized);
-        let mut body = vec![0; length.unwrap()];
-        reader.read_exact(&mut body).unwrap();
-        let text = String::from_utf8(body).unwrap();
-        assert!(!text.contains(MARKER));
-        let input: Value = serde_json::from_str(&text).unwrap();
+        let (name, value) = line.split_once(':').unwrap();
+        if name.eq_ignore_ascii_case("content-length") {
+            length = Some(value.trim().parse::<usize>().unwrap());
+        }
+        if name.eq_ignore_ascii_case("x-zro-infra-only") {
+            assert!(infra_only.replace(value.trim().to_owned()).is_none());
+        }
+        if name.eq_ignore_ascii_case("authorization") {
+            authorized = value.trim() == format!("Bearer {MARKER}");
+        }
+    }
+    assert!(authorized);
+    let mut body = vec![0; length.unwrap()];
+    reader.read_exact(&mut body).unwrap();
+    let text = String::from_utf8(body).unwrap();
+    assert!(!text.contains(MARKER));
+    let input: Value = serde_json::from_str(&text).unwrap();
+    if zro {
+        assert_eq!(infra_only.as_deref(), Some("true"));
+        assert_eq!(input["model"], "deepseek-v4.1-flash-1214");
+        assert_eq!(input["reasoning_effort"], "none");
+        assert_eq!(input["stream_options"], json!({"include_usage":true}));
+        assert!(input.get("thinking").is_none());
+    } else {
+        assert!(infra_only.is_none());
         assert_eq!(input["model"], REVISION);
         assert_eq!(input["thinking"]["type"], "disabled");
-        assert_eq!(input["max_tokens"], 1024);
         assert_eq!(input["tools"].as_array().unwrap().len(), 3);
-        assert!(input.get("catalog_version").is_none());
-        respond(reader.into_inner(), text);
-    })
+        assert!(input.get("reasoning_effort").is_none());
+        assert!(input.get("stream_options").is_none());
+    }
+    assert_eq!(input["max_tokens"], 1024);
+    assert_eq!(input["stream"], true);
+    assert!(text.len() <= INPUT as usize);
+    assert!(input.get("catalog_version").is_none());
+    (reader.into_inner(), text)
 }
 
 fn no_more(listener: TcpListener) {
@@ -102,6 +130,38 @@ fn no_more(listener: TcpListener) {
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+#[test]
+fn zro_pins_one_revision_origin_and_credential_source() {
+    assert_eq!(Route::Native.credential_env(), "KAJI_DEEPSEEK_API_KEY");
+    assert_eq!(Route::Zro.credential_env(), "KAJI_ZRO_API_KEY");
+    let mut config = options();
+    for revision in [
+        REVISION,
+        "deepseek-v4.1-flash",
+        "zro/deepseek-v4.1-flash-1214",
+        "deepseek-v4.1-flash-1215",
+    ] {
+        config.revision = revision.into();
+        assert!(matches!(
+            Route::Zro.bind(config.clone()),
+            Err(Error::Denied)
+        ));
+    }
+    config.revision = ZRO_MODEL.into();
+    assert!(matches!(
+        Route::Native.bind(config.clone()),
+        Err(Error::Denied)
+    ));
+    let model = DeepSeek::new(Route::Zro, config.clone()).unwrap();
+    assert_eq!(
+        model.endpoint.as_str(),
+        "https://zro.moonmath.ai/v1/chat/completions"
+    );
+    assert_eq!(model.label(), "zro");
+    config.approved_non_thinking_tools = false;
+    assert!(matches!(Route::Zro.bind(config), Err(Error::Denied)));
 }
 
 #[test]
@@ -116,68 +176,84 @@ fn only_operator_approved_pinned_profiles_activate() {
     ] {
         let mut o = options();
         o.revision = invalid.into();
-        assert!(matches!(DeepSeek::new(o), Err(Error::Denied)));
+        assert!(matches!(
+            DeepSeek::new(Route::Native, o),
+            Err(Error::Denied)
+        ));
     }
     let mut o = options();
     o.approved_non_thinking_tools = false;
-    assert!(matches!(DeepSeek::new(o), Err(Error::Denied)));
+    assert!(matches!(
+        DeepSeek::new(Route::Native, o),
+        Err(Error::Denied)
+    ));
     let mut o = options();
     o.account.clear();
-    assert!(matches!(DeepSeek::new(o), Err(Error::Denied)));
+    assert!(matches!(
+        DeepSeek::new(Route::Native, o),
+        Err(Error::Denied)
+    ));
     let mut o = options();
     o.request_bound_microusd = 0;
-    assert!(matches!(DeepSeek::new(o), Err(Error::Denied)));
+    assert!(matches!(
+        DeepSeek::new(Route::Native, o),
+        Err(Error::Denied)
+    ));
 }
 
 #[tokio::test]
 async fn preflight_rejects_missing_auth_limits_and_revocation_without_sending() {
-    let (model, listener) = local();
-    assert_eq!(
-        model.invoke(request(1), || None).await,
-        Err("missing_credential")
-    );
-    let mut input = request(1);
-    input.input.resize(6913, b' ');
-    assert_eq!(model.invoke(input, || panic!()).await, Err("context_limit"));
-    assert_eq!(
-        model.invoke(request(3), || panic!()).await,
-        Err("cost_limit")
-    );
-    model.options.revocation.cancel();
-    assert_eq!(
-        model.invoke(request(1), || panic!()).await,
-        Err("binding_revoked")
-    );
-    no_more(listener);
-}
-
-#[tokio::test]
-async fn auth_and_redirect_never_expose_the_body_or_issue_a_second_post() {
-    for (status, expected) in [
-        ("401 Unauthorized", "credential_rejected"),
-        ("307 Temporary Redirect", "redirect_rejected"),
-    ] {
-        let (model, listener) = local();
-        let endpoint = model.endpoint.clone();
-        let server = serve(&listener, move |mut socket, _| {
-            write!(socket,"HTTP/1.1 {status}\r\nLocation: {endpoint}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{MARKER}",MARKER.len()).unwrap();
-        });
-        let input = request(1);
-        let mut previews = input.previews.subscribe();
-        let err = model.invoke(input, credential).await.unwrap_err();
-        assert!(!err.contains(MARKER));
-        assert_eq!(err, expected);
-        assert!(previews.try_recv().is_err());
-        tokio::task::spawn_blocking(move || server.join().unwrap())
-            .await
-            .unwrap();
+    for route in [Route::Native, Route::Zro] {
+        let (model, listener) = local(route);
+        assert_eq!(
+            model.invoke(request(1), || None).await,
+            Err("missing_credential")
+        );
+        let mut input = request(1);
+        input.input.resize(6913, b' ');
+        assert_eq!(model.invoke(input, || panic!()).await, Err("context_limit"));
+        assert_eq!(
+            model.invoke(request(3), || panic!()).await,
+            Err("cost_limit")
+        );
+        model.options.revocation.cancel();
+        assert_eq!(
+            model.invoke(request(1), || panic!()).await,
+            Err("binding_revoked")
+        );
         no_more(listener);
     }
 }
 
 #[tokio::test]
+async fn auth_and_redirect_never_expose_the_body_or_issue_a_second_post() {
+    for route in [Route::Native, Route::Zro] {
+        for (status, expected) in [
+            ("401 Unauthorized", "credential_rejected"),
+            ("307 Temporary Redirect", "redirect_rejected"),
+        ] {
+            let (model, listener) = local(route);
+            let endpoint = model.endpoint.clone();
+            let server = serve(&listener, move |mut socket, _| {
+                write!(socket,"HTTP/1.1 {status}\r\nLocation: {endpoint}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{MARKER}",MARKER.len()).unwrap();
+            });
+            let input = request(1);
+            let mut previews = input.previews.subscribe();
+            let err = model.invoke(input, credential).await.unwrap_err();
+            assert!(!err.contains(MARKER));
+            assert_eq!(err, expected);
+            assert!(previews.try_recv().is_err());
+            tokio::task::spawn_blocking(move || server.join().unwrap())
+                .await
+                .unwrap();
+            no_more(listener);
+        }
+    }
+}
+
+#[tokio::test]
 async fn one_post_streams_a_preview_and_returns_verified_usage() {
-    let (model, listener) = local();
+    let (model, listener) = local(Route::Native);
     let server = serve(&listener, |mut socket, _| {
         let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":{"content":"café"},"finish_reason":"stop"}],
             "usage":{"prompt_tokens":10,"completion_tokens":3,"prompt_cache_hit_tokens":4}});
@@ -203,26 +279,28 @@ async fn one_post_streams_a_preview_and_returns_verified_usage() {
 
 #[tokio::test]
 async fn cancelled_and_interrupted_submissions_are_never_retried() {
-    for revoke in [false, true] {
-        let (model, listener) = local();
-        let cancel = model.options.revocation.clone();
-        let server = serve(&listener, move |mut socket, _| {
-            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ").unwrap();
-            if revoke {
-                cancel.cancel();
-                let mut byte = [0];
-                assert_eq!(socket.read(&mut byte).unwrap(), 0);
-            }
-        });
-        assert_eq!(
-            model.invoke(request(1), credential).await,
-            Err("interrupted")
-        );
-        assert!(model.invoke(request(1), credential).await.is_err());
-        tokio::task::spawn_blocking(move || server.join().unwrap())
-            .await
-            .unwrap();
-        no_more(listener);
+    for route in [Route::Native, Route::Zro] {
+        for revoke in [false, true] {
+            let (model, listener) = local(route);
+            let cancel = model.options.revocation.clone();
+            let server = serve(&listener, move |mut socket, _| {
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ").unwrap();
+                if revoke {
+                    cancel.cancel();
+                    let mut byte = [0];
+                    assert_eq!(socket.read(&mut byte).unwrap(), 0);
+                }
+            });
+            assert_eq!(
+                model.invoke(request(1), credential).await,
+                Err("interrupted")
+            );
+            assert!(model.invoke(request(1), credential).await.is_err());
+            tokio::task::spawn_blocking(move || server.join().unwrap())
+                .await
+                .unwrap();
+            no_more(listener);
+        }
     }
 }
 
@@ -237,16 +315,18 @@ impl DeepSeek {
     }
 }
 
-#[tokio::test]
-async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
+async fn run_owner(model: DeepSeek) -> Vec<Change> {
     use crate::{
         actions::{Inspector, Repository},
         composition::Profile,
-        session::{Change, Command, CommandId, Feed, Session, SessionHandle},
+        session::{Command, CommandId, Feed, Session, SessionHandle},
     };
     use std::sync::{Arc, Mutex};
     struct Loopback(DeepSeek);
     impl Model for Loopback {
+        fn guest(&self) -> bool {
+            self.0.guest()
+        }
         fn prepare(&self, attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {
             self.0.prepare(attempt, projection)
         }
@@ -259,16 +339,6 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
             })
         }
     }
-    let (mut model, listener) = local();
-    model.options.max_cost_microusd = model.options.request_bound_microusd;
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let server = serve(&listener, move |mut socket, text| {
-        tx.send(text).unwrap();
-        let call = json!({"index":0,"type":"function","id":"provider-call","function":{"name":"grep","arguments":r#"{"query":"remote_only"}"#}});
-        let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":150,"completion_tokens":30}});
-        let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
-        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-    });
     let workspace = Inspector::simulated();
     let owner = Session::start(Profile::new(
         Arc::new(Repository(Mutex::new(workspace))),
@@ -293,7 +363,7 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
             let event = feed.next().await.unwrap().unwrap();
             let done = matches!(
                 event.change,
-                Change::Failed { .. } | Change::ReconciliationRequired
+                Change::Failed { .. } | Change::ReconciliationRequired | Change::Answer { .. }
             );
             changes.push(event.change);
             if done {
@@ -304,6 +374,23 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
     .await
     .unwrap();
     owner.shutdown().await.unwrap();
+    assert!(!serde_json::to_string(&changes).unwrap().contains(MARKER));
+    changes
+}
+
+#[tokio::test]
+async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
+    let (mut model, listener) = local(Route::Native);
+    model.options.max_cost_microusd = model.options.request_bound_microusd;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let server = serve(&listener, move |mut socket, text| {
+        tx.send(text).unwrap();
+        let call = json!({"index":0,"type":"function","id":"provider-call","function":{"name":"grep","arguments":r#"{"query":"remote_only"}"#}});
+        let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":150,"completion_tokens":30}});
+        let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    });
+    let changes = run_owner(model).await;
     server.join().unwrap();
     no_more(listener);
     let body = rx.await.unwrap();
@@ -335,5 +422,96 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
             code: "cost_limit".into()
         })
     );
-    assert!(!serde_json::to_string(&changes).unwrap().contains(MARKER));
+}
+
+fn zro_reply(mut socket: TcpStream, id: &str, delta: Value, reason: &str) {
+    let chunk = json!({"model":ZRO_MODEL,"id":id,"choices":[{"index":0,"delta":delta,"finish_reason":reason}],"usage":null});
+    let usage = json!({"model":ZRO_MODEL,"id":id,"choices":[],"usage":{"prompt_tokens":150,"completion_tokens":30,"total_tokens":180,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":0}}});
+    let body = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+    write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+}
+
+#[tokio::test]
+async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
+    for guest in [false, true]
+        .into_iter()
+        .filter(|g| !g || cfg!(feature = "guest"))
+    {
+        let (mut model, listener) = local(Route::Zro);
+        model.options.guest = guest;
+        let second = listener.try_clone().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let server = serve(&listener, move |socket, first| {
+            let (name, args) = if guest {
+                (
+                    "fabric_exec",
+                    json!({"source":r#"{ let hit = kaji.grep("remote_only").await?; Ok(kaji.read(hit, 1).await?) }"#}),
+                )
+            } else {
+                ("grep", json!({"query":"remote_only"}))
+            };
+            let function = json!({"name":name,"arguments":args.to_string()});
+            let call =
+                json!({"index":0,"type":"function","id":"provider-call","function":function});
+            zro_reply(
+                socket,
+                "one",
+                json!({"role":"assistant","content":null,"tool_calls":[call]}),
+                "tool_calls",
+            );
+            let (socket, followup) = read_post(&second);
+            let wire: Value = serde_json::from_str(&followup).unwrap();
+            assert_eq!(
+                wire["tools"].as_array().unwrap().len(),
+                if guest { 1 } else { 3 }
+            );
+            let messages = wire["messages"].as_array().unwrap();
+            assert_eq!(
+                messages[2],
+                json!({"role":"assistant","tool_calls":[{"type":"function","id":"provider-call","function":function}]})
+            );
+            assert_eq!(messages[3]["role"], "tool");
+            assert_eq!(messages[3]["tool_call_id"], "provider-call");
+            assert!(
+                messages[3]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("tests/cli.rs")
+            );
+            tx.send([first, followup]).unwrap();
+            zro_reply(
+                socket,
+                "two",
+                json!({"content":"Found in tests/cli.rs"}),
+                "stop",
+            );
+        });
+        let changes = run_owner(model).await;
+        assert!(
+            matches!(changes.last(), Some(Change::Answer{text, ..}) if text=="Found in tests/cli.rs"),
+            "{changes:?}"
+        );
+        server.join().unwrap();
+        no_more(listener);
+        assert_eq!(changes.contains(&Change::GuestComplete), guest);
+        for body in rx.await.unwrap() {
+            assert!(changes.contains(&Change::Prepared {
+                bytes: body.len(),
+                digest: blake3::hash(body.as_bytes()).to_hex().to_string()
+            }));
+        }
+        assert_eq!(
+            changes
+                .iter()
+                .filter(|c| matches!(
+                    c,
+                    Change::Usage {
+                        input: 150,
+                        output: 30
+                    }
+                ))
+                .count(),
+            2
+        );
+    }
 }

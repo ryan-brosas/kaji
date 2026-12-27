@@ -78,6 +78,9 @@ pub enum ModelProfile {
     },
     #[cfg(feature = "deepseek")]
     DeepSeek(DeepSeekOptions),
+    /// DeepSeek V4.1 Flash 1214 on Zro-hosted infrastructure only.
+    #[cfg(feature = "deepseek")]
+    Zro(DeepSeekOptions),
 }
 
 /// Host-owned grants and configuration. Never load these from the checkout.

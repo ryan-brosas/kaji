@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "deepseek")]
+use crate::model::deepseek::Route;
 use crate::{
     actions::{Inspector, Ledger, Page, Repository},
     context::project,
@@ -92,14 +94,9 @@ impl Session {
                 Arc::new(Recorded(responses, Vec::new())),
             ),
             #[cfg(feature = "deepseek")]
-            ModelProfile::DeepSeek(options) => {
-                let mut binding = b"deepseek-v1:".to_vec();
-                serde_json::to_writer(&mut binding, &options).map_err(|_| Error::Denied)?;
-                (
-                    binding,
-                    Arc::new(crate::model::deepseek::DeepSeek::new(options)?),
-                )
-            }
+            ModelProfile::DeepSeek(options) => Route::Native.bind(options)?,
+            #[cfg(feature = "deepseek")]
+            ModelProfile::Zro(options) => Route::Zro.bind(options)?,
         };
         if model.guest() && !cfg!(feature = "guest") {
             return Err(Error::Denied);

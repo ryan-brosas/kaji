@@ -1,5 +1,6 @@
 //! Strict decode keeps duplicate fields out of the normalized stream.
 //! The non-thinking, text-only profile rejects unsupported output blocks.
+use super::Route;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -9,6 +10,7 @@ pub(super) struct Chunk {
     pub model: Option<String>,
     pub choices: Vec<Choice>,
     pub usage: Option<Usage>,
+    pub service_tier: Option<String>,
     #[serde(rename = "object")]
     _object: Option<String>,
     #[serde(rename = "created")]
@@ -69,16 +71,20 @@ pub(super) struct Usage {
 #[serde(deny_unknown_fields)]
 struct InputDetails {
     cached_tokens: Option<u64>,
+    audio_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OutputDetails {
     reasoning_tokens: Option<u64>,
+    audio_tokens: Option<u64>,
+    accepted_prediction_tokens: Option<u64>,
+    rejected_prediction_tokens: Option<u64>,
 }
 
 impl Usage {
-    pub(super) fn validate(&self) -> Result<(), &'static str> {
+    pub(super) fn validate(&self, route: Route) -> Result<(), &'static str> {
         let total = self
             .prompt_tokens
             .checked_add(self.completion_tokens)
@@ -86,14 +92,26 @@ impl Usage {
         if self.total_tokens.is_some_and(|n| n != total) {
             return Err("inconsistent_usage");
         }
-        if self
-            .completion_tokens_details
-            .as_ref()
-            .and_then(|d| d.reasoning_tokens)
-            .unwrap_or_default()
-            > 0
-        {
+        let output = self.completion_tokens_details.as_ref();
+        if output.and_then(|d| d.reasoning_tokens).unwrap_or_default() > 0 {
             return Err("unsupported_reasoning");
+        }
+        // OpenAI-compatible usage can name unused modalities and predictions.
+        // This route never requests either. Reject any reported activity.
+        for count in [
+            self.prompt_tokens_details
+                .as_ref()
+                .and_then(|d| d.audio_tokens),
+            output.and_then(|d| d.audio_tokens),
+            output.and_then(|d| d.accepted_prediction_tokens),
+            output.and_then(|d| d.rejected_prediction_tokens),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if route != Route::Zro || count != 0 {
+                return Err("unsupported_usage");
+            }
         }
         Ok(())
     }

@@ -8,12 +8,13 @@ use std::{env, ffi::OsString, path::PathBuf, process::ExitCode};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OPENING: &str = "Where does this CLI reject extra arguments, and which test covers it?";
-const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek [--mode direct|guest] [--json] QUESTION
+const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
-       kaji resume ID --state-dir DIR --profile scripted|deepseek [--mode direct|guest] [--json]
+       kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--json]
 Use a separate private state directory per session, outside the checkout.
 Scripted asks support --pause-after-tool. Resume other recordings with --case QUESTION.
-DeepSeek requires an approved KAJI_DEEPSEEK_PROFILE and KAJI_DEEPSEEK_API_KEY.";
+DeepSeek requires an approved KAJI_DEEPSEEK_PROFILE and KAJI_DEEPSEEK_API_KEY.
+Zro requires an approved KAJI_ZRO_PROFILE and KAJI_ZRO_API_KEY.";
 
 struct Args<'a> {
     state: PathBuf,
@@ -60,7 +61,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     if command == "ask" && question.is_none() {
         return None;
     }
-    if command != "session" && !matches!(profile, Some("scripted" | "deepseek")) {
+    if command != "session" && !matches!(profile, Some("scripted" | "deepseek" | "zro")) {
         return None;
     }
     if (case.is_some() || pause) && profile != Some("scripted") {
@@ -111,6 +112,16 @@ pub fn run(words: &[OsString]) -> ExitCode {
     }
 }
 
+fn live_options(variable: &str, guest: bool) -> Result<DeepSeekOptions> {
+    let raw = env::var(variable).map_err(|_| format!("missing {variable}"))?;
+    let options: DeepSeekOptions =
+        serde_json::from_str(&raw).map_err(|_| format!("invalid {variable}"))?;
+    if options.guest != guest {
+        return Err("mode differs from approved profile".into());
+    }
+    Ok(options)
+}
+
 async fn execute(args: Args<'_>) -> Result<u8> {
     if let Some(id) = args.id {
         let view = Session::inspect(args.state.clone(), id).await?;
@@ -133,14 +144,9 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 .ok_or("unsupported scripted question")?
         }
         Some("deepseek") => {
-            let raw = env::var("KAJI_DEEPSEEK_PROFILE").map_err(|_| "missing DeepSeek profile")?;
-            let options: DeepSeekOptions =
-                serde_json::from_str(&raw).map_err(|_| "invalid DeepSeek profile")?;
-            if options.guest != args.guest {
-                return Err("mode differs from approved profile".into());
-            }
-            ModelProfile::DeepSeek(options)
+            ModelProfile::DeepSeek(live_options("KAJI_DEEPSEEK_PROFILE", args.guest)?)
         }
+        Some("zro") => ModelProfile::Zro(live_options("KAJI_ZRO_PROFILE", args.guest)?),
         _ => return Err(Error::Denied.into()),
     };
     let session = Session::open(OpenOptions {

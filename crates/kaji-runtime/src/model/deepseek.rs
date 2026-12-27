@@ -1,4 +1,4 @@
-//! One pinned, non-thinking, text-only DeepSeek chat-completions profile.
+//! Pinned, non-thinking DeepSeek chat completions, direct or through Zro.
 //! The journal owns reservations. The adapter never schedules another send.
 mod sse;
 #[cfg(test)]
@@ -14,13 +14,16 @@ use reqwest::{Client, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 
-const ENDPOINT: &str = "https://api.deepseek.com/chat/completions";
+const ZRO_MODEL: &str = "deepseek-v4.1-flash-1214";
 const WINDOW: u64 = 8192;
 const OUTPUT: u64 = 1024;
 const MARGIN: u64 = 256;
@@ -36,7 +39,7 @@ const UNCERTAIN: &str = "interrupted";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeepSeekOptions {
-    /// Explicit provider revision ending in -YYYYMMDD, never a rolling alias.
+    /// Native revisions end in -YYYYMMDD. Zro requires deepseek-v4.1-flash-1214.
     pub revision: String,
     /// Opaque operator account reference, never a key.
     pub account: String,
@@ -53,7 +56,34 @@ pub struct DeepSeekOptions {
     pub revocation: CancellationToken,
 }
 
-pub(crate) struct DeepSeek {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Route {
+    Native,
+    Zro,
+}
+
+impl Route {
+    pub(crate) fn bind(self, options: DeepSeekOptions) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
+        // Each version fixes the origin, credential source and wire policy.
+        // Preserve the original native binding for existing sessions.
+        let mut binding = match self {
+            Self::Native => b"deepseek-v1:".to_vec(),
+            Self::Zro => b"zro-v1:".to_vec(),
+        };
+        serde_json::to_writer(&mut binding, &options).map_err(|_| Error::Denied)?;
+        Ok((binding, Arc::new(DeepSeek::new(self, options)?)))
+    }
+
+    fn credential_env(self) -> &'static str {
+        match self {
+            Self::Native => "KAJI_DEEPSEEK_API_KEY",
+            Self::Zro => "KAJI_ZRO_API_KEY",
+        }
+    }
+}
+
+struct DeepSeek {
+    route: Route,
     options: DeepSeekOptions,
     endpoint: Url,
     client: Client,
@@ -116,9 +146,17 @@ struct Projection {
 }
 
 impl DeepSeek {
-    pub(crate) fn new(options: DeepSeekOptions) -> Result<Self, Error> {
+    fn new(route: Route, options: DeepSeekOptions) -> Result<Self, Error> {
+        let endpoint = match route {
+            Route::Native if pinned(&options.revision) => {
+                "https://api.deepseek.com/chat/completions"
+            }
+            Route::Zro if options.revision == ZRO_MODEL => {
+                "https://zro.moonmath.ai/v1/chat/completions"
+            }
+            _ => return Err(Error::Denied),
+        };
         if !options.approved_non_thinking_tools
-            || !pinned(&options.revision)
             || options.account.is_empty()
             || options.account.len() > 128
             || !options
@@ -132,15 +170,13 @@ impl DeepSeek {
         {
             return Err(Error::Denied);
         }
-        let endpoint = Url::parse(ENDPOINT).map_err(|_| Error::Denied)?;
-        if endpoint.origin().ascii_serialization() != "https://api.deepseek.com" {
-            return Err(Error::Denied);
-        }
+        let endpoint = Url::parse(endpoint).map_err(|_| Error::Denied)?;
         let client = client()
             .https_only(true)
             .build()
             .map_err(|_| Error::Denied)?;
         Ok(Self {
+            route,
             options,
             client,
             endpoint,
@@ -178,14 +214,20 @@ impl DeepSeek {
         {
             return Err("invalid_projection");
         }
-        let wire = json!({
+        let mut wire = json!({
             "model":self.options.revision,
-            "thinking":{"type":"disabled"},
             "max_tokens":OUTPUT,
             "stream":true,
             "messages":projection.messages,
             "tools":projection.tools,
         });
+        match self.route {
+            Route::Native => wire["thinking"] = json!({"type":"disabled"}),
+            Route::Zro => {
+                wire["reasoning_effort"] = json!("none");
+                wire["stream_options"] = json!({"include_usage":true});
+            }
+        }
         let bytes = serde_json::to_vec(&wire).map_err(|_| "invalid_projection")?;
         if bytes.len() > INPUT as usize {
             return Err("context_limit");
@@ -212,10 +254,14 @@ impl DeepSeek {
             .post(self.endpoint.clone())
             .bearer_auth(key)
             .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "text/event-stream")
-            .body(body)
-            .build()
-            .map_err(|_| "invalid_request")?;
+            .header(header::ACCEPT, "text/event-stream");
+        let post = match self.route {
+            Route::Native => post,
+            Route::Zro => post.header("X-Zro-Infra-Only", "true"),
+        }
+        .body(body)
+        .build()
+        .map_err(|_| "invalid_request")?;
         if cancel.is_cancelled() {
             return Err("binding_revoked");
         }
@@ -255,7 +301,7 @@ impl DeepSeek {
         }
         let mut stream = response.bytes_stream();
         let mut decoder = sse::Decoder::new(request.attempt);
-        decoder.require_model(&self.options.revision);
+        decoder.require_model(&self.options.revision, self.route);
         while let Some(result) = timeout_at(deadline, stream.next())
             .await
             .map_err(|_| UNCERTAIN)?
@@ -300,7 +346,10 @@ impl DeepSeek {
 
 impl Model for DeepSeek {
     fn label(&self) -> &'static str {
-        "deepseek"
+        match self.route {
+            Route::Native => "deepseek",
+            Route::Zro => "zro",
+        }
     }
     fn prepare(&self, attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {
         if self.options.revocation.is_cancelled() {
@@ -314,7 +363,7 @@ impl Model for DeepSeek {
     }
     fn run(&self, request: Request) -> Running<'_> {
         Box::pin(async move {
-            self.submit_prepared(request, || std::env::var("KAJI_DEEPSEEK_API_KEY").ok())
+            self.submit_prepared(request, || std::env::var(self.route.credential_env()).ok())
                 .await
                 .map_err(String::from)
         })

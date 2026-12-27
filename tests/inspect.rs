@@ -248,43 +248,96 @@ fn approved_shape_without_a_key_holds_and_never_falls_back() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     checkout(&root);
+    for (name, other) in [("deepseek", "zro"), ("zro", "deepseek")] {
+        let state = temp.path().join(name);
+        let profile = |provider: &str| {
+            let revision = if provider == "zro" {
+                "deepseek-v4.1-flash-1214"
+            } else {
+                "deepseek-fixture-20260228"
+            };
+            serde_json::json!({"revision":revision,"account":"test","max_cost_microusd":32000,"request_bound_microusd":4000,"guest":false,"approved_non_thinking_tools":true}).to_string()
+        };
+        let setting = |provider: &str| format!("KAJI_{}_PROFILE", provider.to_uppercase());
+        let result = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .env(setting(name), profile(name))
+            .args(["ask", QUESTION, "--json", "--profile", name, "--state-dir"])
+            .arg(&state)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(text.contains("missing_credential"), "{text}");
+        let events = rows(&text);
+        assert_eq!(events.last().unwrap()["payload"]["status"], "held");
+        assert!(!events.iter().any(|e| e["kind"] == "answer"));
+        let id = events[0]["session"].as_str().unwrap();
+        let mismatch = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .env(setting(other), profile(other))
+            .args(["resume", id, "--profile", other, "--state-dir"])
+            .arg(&state)
+            .output()
+            .unwrap();
+        assert_eq!(mismatch.status.code(), Some(1), "{mismatch:?}");
+        assert!(mismatch.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&mismatch.stderr).contains("access denied"),
+            "{mismatch:?}"
+        );
+        let show = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(temp.path())
+            .env_clear()
+            .env("KAJI_DEEPSEEK_API_KEY", "SYNTHETIC_PRIVATE_SENTINEL")
+            .env("KAJI_ZRO_API_KEY", "SYNTHETIC_PRIVATE_SENTINEL")
+            .args(["session", "show", id, "--json", "--state-dir"])
+            .arg(state)
+            .output()
+            .unwrap();
+        assert!(show.status.success());
+        assert!(!String::from_utf8_lossy(&show.stderr).contains("SYNTHETIC_PRIVATE_SENTINEL"));
+        let view = String::from_utf8(show.stdout).unwrap();
+        assert!(!view.contains("SYNTHETIC_PRIVATE_SENTINEL"));
+        assert_eq!(history(&events), history(&rows(&view)));
+    }
+    unchanged(&root);
+}
+
+#[test]
+fn zro_rejects_missing_malformed_and_wrong_mode_profiles_before_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    checkout(&root);
     let state = temp.path().join("state");
-    let profile = serde_json::json!({"revision":"deepseek-fixture-20260228","account":"test","max_cost_microusd":100,"request_bound_microusd":40,"guest":false,"approved_non_thinking_tools":true});
-    let result = Command::new(env!("CARGO_BIN_EXE_kaji"))
-        .current_dir(&root)
-        .env_clear()
-        .env("KAJI_DEEPSEEK_PROFILE", profile.to_string())
-        .args([
-            "ask",
-            QUESTION,
-            "--json",
-            "--profile",
-            "deepseek",
-            "--state-dir",
-        ])
-        .arg(&state)
-        .output()
-        .unwrap();
-    assert_eq!(result.status.code(), Some(1), "{result:?}");
-    let text = String::from_utf8(result.stdout).unwrap();
-    assert!(text.contains("missing_credential"), "{text}");
-    let events = rows(&text);
-    assert_eq!(events.last().unwrap()["payload"]["status"], "held");
-    assert!(!events.iter().any(|e| e["kind"] == "answer"));
-    let id = events[0]["session"].as_str().unwrap();
-    let show = Command::new(env!("CARGO_BIN_EXE_kaji"))
-        .current_dir(temp.path())
-        .env_clear()
-        .env("KAJI_DEEPSEEK_API_KEY", "SYNTHETIC_PRIVATE_SENTINEL")
-        .args(["session", "show", id, "--json", "--state-dir"])
-        .arg(state)
-        .output()
-        .unwrap();
-    assert!(show.status.success());
-    assert!(!String::from_utf8_lossy(&show.stderr).contains("SYNTHETIC_PRIVATE_SENTINEL"));
-    let view = String::from_utf8(show.stdout).unwrap();
-    assert!(!view.contains("SYNTHETIC_PRIVATE_SENTINEL"));
-    assert_eq!(history(&events), history(&rows(&view)));
+    let profile = serde_json::json!({"revision":"deepseek-v4.1-flash-1214","account":"test","max_cost_microusd":32000,"request_bound_microusd":4000,"guest":true,"approved_non_thinking_tools":true});
+    for (config, reason) in [
+        (None, "missing KAJI_ZRO_PROFILE"),
+        (
+            Some("SYNTHETIC_PRIVATE_SENTINEL".into()),
+            "invalid KAJI_ZRO_PROFILE",
+        ),
+        (Some(profile.to_string()), "mode differs"),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        cmd.current_dir(&root)
+            .env_clear()
+            .env("KAJI_DEEPSEEK_PROFILE", profile.to_string())
+            .args(["ask", QUESTION, "--profile", "zro", "--state-dir"])
+            .arg(&state);
+        if let Some(config) = config {
+            cmd.env("KAJI_ZRO_PROFILE", config);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains(reason), "{err}");
+        assert!(!err.contains("SYNTHETIC_PRIVATE_SENTINEL"));
+        assert!(!state.exists());
+    }
     unchanged(&root);
 }
 

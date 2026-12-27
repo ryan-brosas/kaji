@@ -66,23 +66,71 @@ fn previews_precede_finish_and_comments_never_renew_progress() {
 }
 
 #[test]
-fn usage_tail_is_test_only_and_single_use() {
-    let tail =
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\n";
-    let wire = format!("{TEXT}{STOP}{tail}{DONE}");
+fn zro_usage_tail_is_pinned_single_use_and_only_after_finish() {
+    use super::super::ZRO_MODEL;
+    let finish = json!({"id":"one","model":ZRO_MODEL,"choices":[{"index":0,"delta":{"content":"café"},"finish_reason":"stop"}]});
+    let usage = json!({"id":"one","model":ZRO_MODEL,"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}});
+    let stop = format!("data: {finish}\n\n");
+    let tail = format!("data: {usage}\n\n");
+    let wire = format!("{stop}{tail}{DONE}");
     assert!(decode([wire.as_bytes()]).is_err());
-    let mut d = Decoder::new(1);
-    d.allow_usage_tail = true;
-    d.push(wire.as_bytes(), |_| {}).unwrap();
-    assert_eq!(d.finish(|_, _| false).unwrap().usage, Some((12, 5)));
-    let mut d = Decoder::new(1);
-    d.allow_usage_tail = true;
-    assert!(
-        d.push(format!("{TEXT}{STOP}{tail}{tail}{DONE}").as_bytes(), |_| {})
-            .is_err()
-    );
-    assert_eq!(d.usage(), Some((12, 5)));
-    assert!(d.finish(|_, _| false).is_err());
+    let zro = || {
+        let mut decoder = Decoder::new(1);
+        decoder.require_model(ZRO_MODEL, Route::Zro);
+        decoder
+    };
+    for split in 0..=wire.len() {
+        let (head, rest) = wire.as_bytes().split_at(split);
+        let mut decoder = zro();
+        decoder.push(head, |_| {}).unwrap();
+        decoder.push(rest, |_| {}).unwrap();
+        let result = decoder.finish(|_, _| false).unwrap();
+        assert_eq!(result.usage, Some((12, 5)));
+        assert_eq!(result.text, "café");
+    }
+    for bad in [
+        format!("{tail}{stop}{DONE}"),
+        format!("{stop}{tail}{tail}{DONE}"),
+        format!("{stop}{}{DONE}", tail.replace("one", "two")),
+        format!("{stop}{}{DONE}", tail.replace(ZRO_MODEL, "other")),
+        wire.replace("one", ""),
+    ] {
+        let mut decoder = zro();
+        assert!(decoder.push(bad.as_bytes(), |_| {}).is_err());
+        assert!(decoder.finish(|_, _| false).is_err());
+    }
+}
+
+#[test]
+fn only_zro_accepts_idle_openai_usage_details() {
+    use super::super::ZRO_MODEL;
+    let parse = |route, chunk: &serde_json::Value| {
+        let mut decoder = Decoder::new(1);
+        decoder.require_model(ZRO_MODEL, route);
+        decoder.push(format!("data: {chunk}\n\n{DONE}").as_bytes(), |_| {})?;
+        decoder.finish(|_, _| false)
+    };
+    let mut chunk = json!({
+        "id":"one", "model":ZRO_MODEL, "service_tier":"default",
+        "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":12,"completion_tokens":5}
+    });
+    assert!(parse(Route::Native, &chunk).is_err());
+    assert_eq!(parse(Route::Zro, &chunk).unwrap().usage, Some((12, 5)));
+    chunk.as_object_mut().unwrap().remove("service_tier");
+    for (details, key) in [
+        ("prompt_tokens_details", "audio_tokens"),
+        ("completion_tokens_details", "audio_tokens"),
+        ("completion_tokens_details", "accepted_prediction_tokens"),
+        ("completion_tokens_details", "rejected_prediction_tokens"),
+    ] {
+        let mut frame = chunk.clone();
+        frame["usage"][details][key] = json!(0);
+        assert_eq!(parse(Route::Zro, &frame).unwrap().usage, Some((12, 5)));
+        assert!(parse(Route::Native, &frame).is_err());
+        frame["usage"][details][key] = json!(1);
+        assert!(parse(Route::Zro, &frame).is_err());
+    }
 }
 
 #[test]
@@ -147,7 +195,7 @@ fn invalid_output_cannot_be_repaired_by_appending_a_terminal() {
 #[test]
 fn model_binding_and_framing_limits_are_enforced() {
     let mut d = Decoder::new(1);
-    d.require_model("pinned-revision");
+    d.require_model("pinned-revision", Route::Native);
     assert_eq!(d.push(TEXT.as_bytes(), |_| panic!()), Err("model_mismatch"));
     assert_eq!(decode([b"data: \xff\n\n".as_slice()]), Err("invalid_utf8"));
     assert_eq!(
@@ -190,7 +238,7 @@ fn response_and_revision_are_pinned_across_deltas() {
     let end = json!({"id":"response-1","model":"pinned","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
     let wire = format!("data: {start}\r\rdata: {end}\r\rdata: [DONE]\r\r");
     let mut d = Decoder::new(1);
-    d.require_model("pinned");
+    d.require_model("pinned", Route::Native);
     for bytes in wire.as_bytes().chunks(1) {
         d.push(bytes, |_| {}).unwrap();
     }
@@ -199,7 +247,7 @@ fn response_and_revision_are_pinned_across_deltas() {
         let mut bad = end.clone();
         bad[field] = json!("changed");
         let mut d = Decoder::new(1);
-        d.require_model("pinned");
+        d.require_model("pinned", Route::Native);
         assert!(
             d.push(
                 format!("data: {start}\n\ndata: {bad}\n\n{DONE}").as_bytes(),

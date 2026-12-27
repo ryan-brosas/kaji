@@ -124,20 +124,30 @@ history and process listings.
 
 ## Live provider boundary
 
-**A paid run requires separate operator approval.** The candidate includes
-a `--profile deepseek` adapter. It can send questions, tool definitions,
-conversation history, and selected repository evidence to
-`https://api.deepseek.com/chat/completions`. There is no automatic
-fallback. Use only synthetic data for qualification.
+**A paid run requires separate operator approval.** Use only synthetic
+data for qualification. Both profiles can send questions, tool definitions,
+conversation history, and selected repository evidence to the chosen host.
 
-The trusted host supplies `KAJI_DEEPSEEK_API_KEY` through the process
-environment. Keep it out of arguments, profile JSON, logs, and the
-repository. The host supplies `KAJI_DEEPSEEK_PROFILE` as a JSON object
-with these fields.
+| CLI profile | HTTPS destination | Host profile | Host secret |
+| --- | --- | --- | --- |
+| `--profile zro` | `https://zro.moonmath.ai/v1/chat/completions` | `KAJI_ZRO_PROFILE` | `KAJI_ZRO_API_KEY` |
+| `--profile deepseek` | `https://api.deepseek.com/chat/completions` | `KAJI_DEEPSEEK_PROFILE` | `KAJI_DEEPSEEK_API_KEY` |
+
+The trusted host injects only the selected key into the Kaji process
+environment. Use a secret manager. Keep keys out of chat, shell history,
+arguments, profile JSON, logs, and the repository. Rotate any exposed key.
+Neither route follows redirects, reads proxy settings, retries a send, or
+falls back to another profile. A held session requires its original
+profile, account, budget and mode to continue. Viewing history needs no key.
+
+Supply the selected profile as a JSON object in the corresponding host
+environment variable. The runtime accepts the same settings through
+`ModelProfile::Zro(DeepSeekOptions)` or `ModelProfile::DeepSeek(DeepSeekOptions)`
+with the `deepseek` feature. Add `guest` for guest mode.
 
 | Field | Required value |
 | --- | --- |
-| `revision` | Provider-confirmed non-thinking model string of the form `deepseek-<family>-YYYYMMDD` |
+| `revision` | Exactly `deepseek-v4.1-flash-1214` for Zro. For native DeepSeek use a provider-confirmed `deepseek-<family>-YYYYMMDD` |
 | `account` | Opaque account reference string, separate from the key |
 | `max_cost_microusd` | Positive integer session ceiling in millionths of a US dollar |
 | `request_bound_microusd` | Positive integer upper cost per cold request in the same units, within the ceiling |
@@ -148,6 +158,39 @@ Verify the account price and token bound independently. The 8,192-token
 window reserves 6,912 input tokens, 1,024 output tokens, and a margin
 of 256. The rendered byte limit alone cannot certify the token count.
 No revision, price, or account is approved by this guide.
+
+### Zro setup for a future live trial
+
+The [Zro model](https://zro.moonmath.ai/docs/models/deepseek-v4.1-flash-1214)
+defaults to high reasoning effort. Kaji sends `reasoning_effort: "none"`,
+requests streaming usage and sets `X-Zro-Infra-Only: true` to restrict
+[Chat Completions](https://zro.moonmath.ai/docs/api) to Zro infrastructure.
+Only synthetic loopback responses have been tested. Live stream fields,
+usage, and tool continuation still need verification.
+
+This example for `KAJI_ZRO_PROFILE` deliberately blocks sending. Replace the
+account alias and example limits with verified values. Set the approval
+flag to true only after reviewing the route, pricing and token limits above.
+
+```json
+{
+  "revision": "deepseek-v4.1-flash-1214",
+  "account": "synthetic-trial",
+  "max_cost_microusd": 32000,
+  "request_bound_microusd": 4000,
+  "guest": false,
+  "approved_non_thinking_tools": false
+}
+```
+
+With an approved profile and a dedicated, capped key injected on the
+trusted host, run the following from the copied fixture. This command
+can incur charges. For guest mode set `guest` to true, pass `--mode guest`
+and use a fresh state directory.
+
+```bash
+"$bin" ask --profile zro --mode direct --state-dir "$trial/zro-direct" --json "$question"
+```
 
 ## Roll back and preserve history
 

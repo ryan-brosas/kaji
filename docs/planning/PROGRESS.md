@@ -6,6 +6,10 @@
 
 **A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### Zro opt-in profile
+
+The [Zro profile](../releases/inspect.md#zro-setup-for-a-future-live-trial) pins DeepSeek V4.1 Flash 1214 and has separate host credentials and session bindings. Offline tests exercise direct and guest tool continuation, the exact request digest, streamed usage, interrupted sends and rejection of cross-provider resume. The native DeepSeek route retains its dated revision and terminal-choice usage rules. No live inference, account approval or default change is included.
+
 ### A9 hosted comparison at 3e4dc1c
 
 **Six of six passed on the [fresh Linux runner](https://github.com/ryan-brosas/kaji/actions/runs/52081937483/job/161040541472).** [Raw hosted samples](../releases/measurements/3e4dc1c-hosted.jsonl) compare `da30424` (A8) and `3e4dc1c` with explicit x86-64 Linux release targets, separate builds on the same runner, networking disabled, fixture tree `4b89ac3fb4c4cee71a577c82ebbeae8b2d0c2297`, five warmups and 30 alternating pairs for each case. All 360 measured invocations passed the answer, citation, unchanged-checkout and accounting checks. Recomputed the 29th sorted sample for each p95. Negative changes mean faster first useful output.

@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests;
 mod wire;
+use super::Route;
 use crate::model::stream::{Assembler, Frame, Terminal};
 use wire::{Chunk, Usage};
 
@@ -26,8 +27,7 @@ pub(crate) struct Decoder {
     ended: bool,
     done: bool,
     failed: bool,
-    #[cfg(test)]
-    allow_usage_tail: bool,
+    route: Route,
 }
 
 impl Decoder {
@@ -48,13 +48,13 @@ impl Decoder {
             ended: false,
             done: false,
             failed: false,
-            #[cfg(test)]
-            allow_usage_tail: false,
+            route: Route::Native,
         }
     }
 
-    pub(crate) fn require_model(&mut self, model: &str) {
+    pub(super) fn require_model(&mut self, model: &str, route: Route) {
         self.model = Some(model.to_owned());
+        self.route = route;
     }
 
     pub(crate) fn progress(&self) -> usize {
@@ -139,6 +139,12 @@ impl Decoder {
         {
             return Err("model_mismatch");
         }
+        if self.route != Route::Zro && chunk.service_tier.is_some() {
+            return Err("invalid_chunk");
+        }
+        if self.route == Route::Zro && chunk.id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+            return Err("missing_response_id");
+        }
         if self
             .response
             .as_ref()
@@ -147,8 +153,7 @@ impl Decoder {
             return Err("response_mismatch");
         }
         self.response = chunk.id;
-        #[cfg(test)]
-        if self.allow_usage_tail && self.ended && chunk.choices.is_empty() {
+        if self.route == Route::Zro && self.ended && chunk.choices.is_empty() {
             return self.account(chunk.usage.ok_or("missing_usage")?);
         }
         if self.ended || chunk.choices.len() != 1 {
@@ -219,7 +224,7 @@ impl Decoder {
     }
 
     fn account(&mut self, usage: Usage) -> Result<(), &'static str> {
-        usage.validate()?;
+        usage.validate(self.route)?;
         self.assembler.push(
             self.attempt,
             Frame::Usage(usage.prompt_tokens, usage.completion_tokens),

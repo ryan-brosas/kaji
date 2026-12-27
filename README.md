@@ -34,11 +34,12 @@ fixture, the supported questions, and recovery commands. Use
 checkout. Press Ctrl-C to request a stop, then use `session show` to check
 the result before `resume`.
 
-The separate `deepseek` profile can disclose the question and source excerpts
-to a paid service. It requires an approved host profile and a key from
-`KAJI_DEEPSEEK_API_KEY`. Read the [provider limits](docs/releases/inspect.md#live-provider-boundary)
-before considering that route. Keep the matching inspector for existing
-sessions when switching back to replay.
+The paid `zro` profile selects DeepSeek V4.1 Flash 1214 on Zro. The
+`deepseek` profile connects to DeepSeek directly. Both can disclose the
+question and source excerpts. Each needs its own approved host profile
+and key. Read the [provider limits](docs/releases/inspect.md#live-provider-boundary)
+before use. Keep the matching inspector for existing sessions when
+switching back to replay.
 
 ## How replay works
 
