@@ -232,7 +232,13 @@ mod tests {
                         let changed = json!({"source":source, "strings":{"file":"unknown"}});
                         let changed = changed.to_string();
                         assert_eq!(
-                            advance(&mut inspector, &changed, "scope", Some(&saved), Some(&image)),
+                            advance(
+                                &mut inspector,
+                                &changed,
+                                "scope",
+                                Some(&saved),
+                                Some(&image)
+                            ),
                             Err("guest_payload_mismatch")
                         );
                         assert_eq!(inspector.calls(), 0);
