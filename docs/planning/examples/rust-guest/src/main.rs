@@ -10,7 +10,8 @@ type Result<T> = std::result::Result<T, &'static str>;
 const SOURCE: &str = r#"const page = await pi.read({path:"tests/cli.rs", offset:28, limit:3})
 return page.lines"#;
 const PREFIX: &str = "async function guest(){\n";
-const FILE: &str = include_str!("../../../../../tests/cli.rs");
+// The guest requests a fixed line in the recorded CLI fixture.
+const FILE: &str = include_str!("../../../../../tests/fixtures/inspect/repo/tests/cli.rs");
 
 #[derive(Clone, Debug)]
 struct Read {

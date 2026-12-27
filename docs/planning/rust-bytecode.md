@@ -8,7 +8,7 @@ The [compiler experiment](examples/native-guest/tests/bytecode.rs) implements th
 
 ## One block, two execution paths
 
-The [guest](examples/native-guest/bytecode-guest.rs) runs against an embedded [CLI test file](../../tests/cli.rs). Here `read` returns a single owned line and `exists` searches for a literal. These simplified test signatures stand in for the versioned catalog.
+The [guest](examples/native-guest/bytecode-guest.rs) runs against the [recorded CLI fixture](../../tests/fixtures/inspect/repo/tests/cli.rs), where line 28 starts `rejects_extra_arguments`. Here `read` returns a single owned line and `exists` searches for a literal. These simplified test signatures stand in for the versioned catalog.
 
 ```rust
 {
