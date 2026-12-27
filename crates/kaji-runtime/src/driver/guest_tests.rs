@@ -275,15 +275,23 @@ fn history(snapshot: &Snapshot) -> (Vec<u32>, Vec<u32>) {
 
 async fn resume(session: Session, mixed: bool, cut: u64, first: u32) {
     let client = &session.client;
+    let last = if mixed { 13 } else { 10 };
+    if cut == 0 {
+        assert_eq!(client.snapshot().await.unwrap().status, Status::Idle);
+        assert_eq!(client.receipt(CommandId(1)).await.unwrap(), None);
+        client.submit(CommandId(1), ask(mixed)).await.unwrap();
+        assert!(matches!(terminal(client).await, Change::Answer { .. }));
+        return session.shutdown().await.unwrap();
+    }
     let receipt = client.receipt(CommandId(1)).await.unwrap().unwrap();
     let turn = receipt.turn.unwrap();
     let before = client.snapshot().await.unwrap();
-    assert_eq!(before.status, Status::Held(turn));
-    assert_eq!(before.revision, Revision(cut + 1));
+    assert_eq!(before.revision, Revision(cut + u64::from(cut < last)));
     assert_eq!(
         client.submit(CommandId(1), ask(mixed)).await.unwrap(),
         receipt
     );
+    assert_eq!(client.snapshot().await.unwrap(), before);
     let (charges, ordinals) = if mixed {
         (vec![1, 2, 4], vec![0, 1, 2 + first, 3 - first])
     } else {
@@ -296,8 +304,8 @@ async fn resume(session: Session, mixed: bool, cut: u64, first: u32) {
     };
     let settled = usize::from(cut >= 5)
         + usize::from(cut >= 7)
-        + usize::from(cut >= 9)
-        + usize::from(cut >= 10);
+        + usize::from(mixed && cut >= 9)
+        + usize::from(mixed && cut >= 10);
     assert_eq!(
         history(&before),
         (charges[..waiting].to_vec(), ordinals[..settled].to_vec())
@@ -308,22 +316,36 @@ async fn resume(session: Session, mixed: bool, cut: u64, first: u32) {
         partial_join
     );
     assert_eq!(operations(client), settled + usize::from(partial_join));
+    assert_eq!(
+        client.view.borrow().turn.attempts,
+        usize::from(cut >= 2) + usize::from(cut >= last - 1)
+    );
     let resume = Command::Resume {
         turn,
         expected: before.revision,
     };
+    if cut == 2 || cut == last - 1 {
+        assert_eq!(before.status, Status::Uncertain(turn));
+        assert_eq!(
+            client.submit(CommandId(2), resume).await,
+            Err(Error::Conflict)
+        );
+        assert_eq!(client.snapshot().await.unwrap(), before);
+        return session.shutdown().await.unwrap();
+    }
+    if cut == last {
+        assert_eq!(before.status, Status::Finished(turn));
+        return session.shutdown().await.unwrap();
+    }
+    assert_eq!(before.status, Status::Held(turn));
     let accepted = client.submit(CommandId(2), resume.clone()).await.unwrap();
     let change = terminal(client).await;
     assert!(matches!(change, Change::Answer { .. }), "{change:?}");
     assert_eq!(client.submit(CommandId(2), resume).await.unwrap(), accepted);
     let after = client.snapshot().await.unwrap();
-    let (spent, mut completed) = history(&after);
+    let (spent, completed) = history(&after);
     assert_eq!(spent, charges);
-    if cut >= 9 {
-        assert_eq!(completed, ordinals)
-    }
-    completed.sort_unstable();
-    assert_eq!(completed, (0..ordinals.len() as u32).collect::<Vec<_>>());
+    assert_eq!(completed, ordinals);
     assert_eq!(operations(client), ordinals.len());
     assert!(!client.view.borrow().turn.ledger.has_reservation());
     assert_eq!(
@@ -379,30 +401,41 @@ async fn guest_restart_matrix() {
         panic!("missed crash point: {:?}", terminal(&session.client).await);
     }
 
-    // Revision 3 admits fabric_exec. Each await then commits a waiting set
-    // followed by one receipt per lane. The final revision settles the block.
-    for (mixed, first, cuts) in [(false, 0, 3..=8), (true, 0, 3..=11), (true, 1, 9..=10)] {
-        for cut in cuts {
-            let dir = fixture();
-            let root = dir.path();
-            let status = child(root, mixed, first)
-                .env("KAJI_TEST_CUT", format!("after-{cut}"))
-                .status()
-                .unwrap();
-            assert_eq!(
-                status.code(),
-                Some(71),
-                "mixed={mixed} first={first} cut={cut}"
-            );
-            let trace = root.join("effects");
-            assert_eq!(fs::read_to_string(&trace).unwrap(), "send-1\n");
-            let status = child(root, mixed, first)
-                .env("KAJI_GUEST_RESUME", cut.to_string())
-                .status()
-                .unwrap();
-            assert!(status.success(), "mixed={mixed} first={first} cut={cut}");
-            assert_eq!(fs::read_to_string(&trace).unwrap(), "send-1\nsend-2\n");
-            compare(root, mixed).await;
+    // Repeat the two join commits with the opposite lane finishing first.
+    for (mixed, first, cuts) in [(false, 0, 1..=10), (true, 0, 1..=13), (true, 1, 9..=10)] {
+        let last = if mixed { 13 } else { 10 };
+        for seq in cuts {
+            for (side, committed) in [("before", seq - 1), ("after", seq)] {
+                let dir = fixture();
+                let root = dir.path();
+                let effects = root.join("effects");
+                fs::File::create_new(&effects).unwrap();
+                let cut = format!("{side}-{seq}");
+                let status = child(root, mixed, first)
+                    .env("KAJI_TEST_CUT", &cut)
+                    .status()
+                    .unwrap();
+                assert_eq!(status.code(), Some(71), "mixed={mixed} first={first} {cut}");
+                // Each send follows its reservation and precedes the result commit.
+                let trace = || fs::read_to_string(&effects).unwrap();
+                let sent = match seq {
+                    1 | 2 => "",
+                    n if n == last => "send-1\nsend-2\n",
+                    _ => "send-1\n",
+                };
+                assert_eq!(trace(), sent, "{cut}");
+                let status = child(root, mixed, first)
+                    .env("KAJI_GUEST_RESUME", committed.to_string())
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "mixed={mixed} first={first} {cut}");
+                if committed == 2 || committed == last - 1 {
+                    assert_eq!(trace(), sent, "{cut}");
+                } else {
+                    assert_eq!(trace(), "send-1\nsend-2\n", "{cut}");
+                    compare(root, mixed).await;
+                }
+            }
         }
     }
 }

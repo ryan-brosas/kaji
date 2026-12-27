@@ -6,6 +6,12 @@
 
 **A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### A9 unit evidence for the opt-in candidate
+
+Production code remains at `de91a11`. [Clean hosted builds and checks](https://github.com/ryan-brosas/kaji/actions/runs/52070896327) passed for that revision and [the trial evidence](https://github.com/ryan-brosas/kaji/actions/runs/52071181837). This follow-up changes tests and documentation only. The earlier 17 guest exits tested selected post-commit states. The [expanded guest matrix](../../crates/kaji-runtime/src/driver/guest_tests.rs) kills a child before and after each of 10 dependent and 13 mixed commits, then repeats the two join commits with reversed lane order. That gives 50 exits in addition to [14 direct exits](../../crates/kaji-runtime/src/driver/restart_tests.rs).
+
+Each guest case reopens in another process. The test compares send traces outside the transaction, duplicate admission, attempt counts, committed charges, lane order and partial reservations. Interrupted requests remain uncertain with no replacement send. Completed runs compare citations and source pages with the direct route. The focused guest test passed with the isolated guest feature. The [candidate matrix](release-a.md#candidate-checks) also passed locally including replay dependency comparison, the [failed migration and fresh-directory restore](../../crates/kaji-runtime/src/journal/sqlite/tests.rs) and planning regressions. A restored copy has no authority to send. This closes the unit checklist only. The live, performance and operator gates below remain open.
+
 ### Clean private trial at de91a11
 
 Keep inspect opt-in pending review. No live requests. Built offline on Linux x86-64 from an archived tree with an empty target directory and the locked dependency cache. Checked source, manifests, tests and release instructions against `de91a11eaf903494faebf753b5ddbc4ce2c7b0cf`. The local candidate matrix and planning regressions passed. [Hosted check](https://github.com/ryan-brosas/kaji/actions/runs/52070896327).
