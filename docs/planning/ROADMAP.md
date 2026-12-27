@@ -35,7 +35,8 @@ or an external qualification. Every item in the last column remains open.
 The following rows follow [delivery](delivery.md#external-client-access) in order.
 Use the [offline checks](PROGRESS.md#harness-verification) for product
 changes. The [planning suite](examples/regressions.sh) checks examples
-and links. Its pass count does not establish product or live coverage.
+and links. Keep [policy and compiler experiments](verification.md) separate
+from runtime qualification. Example passes do not establish product or live coverage.
 
 | Gate | Evidence today | Remaining proof |
 |---|---|---|
