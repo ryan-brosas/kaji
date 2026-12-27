@@ -1,6 +1,8 @@
 //! Trusted fixtures. A single register machine with SQLite-backed transitions.
 #[path = "unified/frontend.rs"]
 mod frontend;
+#[path = "unified/resources.rs"]
+mod resources;
 use super::{FILE, Ir, SOURCE, Ty};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -380,6 +382,16 @@ fn cut(at: &str, kind: &str, rev: usize) {
 
 // One transition per transaction. Only repeatable reads may be evaluated before the CAS.
 fn tick(db: &mut Connection, v: &Verified) -> String {
+    // Existing trusted fixtures use the original unrestricted test host.
+    step(db, v, None, true).unwrap()
+}
+
+fn step(
+    db: &mut Connection,
+    v: &Verified,
+    limits: Option<&resources::Limits>,
+    reverse: bool,
+) -> Result<String> {
     let (rev, mut f) = load(db);
     assert!(f.done.is_none());
     f.validate(v);
@@ -388,7 +400,8 @@ fn tick(db: &mut Connection, v: &Verified) -> String {
     let (x, y) = (a as usize, b as usize);
     let mut reply = None;
     if let Some(p) = &f.pending {
-        for lane in (0..p.width).rev() {
+        for i in 0..p.width {
+            let lane = if reverse { p.width - 1 - i } else { i };
             let (req, receipt): (String, Option<String>) = db
                 .query_row(
                     "SELECT request,receipt FROM ops WHERE g=? AND l=?",
@@ -397,7 +410,17 @@ fn tick(db: &mut Connection, v: &Verified) -> String {
                 )
                 .unwrap();
             if receipt.is_none() {
-                reply = Some((p.group, lane, host(serde_json::from_str(&req).unwrap())));
+                let request: Request = serde_json::from_str(&req).unwrap();
+                if let Some(limits) = limits {
+                    limits.authorize(&request)?;
+                    if let Request::Read(n) = &request {
+                        let line = FILE.lines().nth(usize::from(*n) - 1).ok_or("line")?;
+                        if line.len() > 1024 {
+                            return Err("response");
+                        }
+                    }
+                }
+                reply = Some((p.group, lane, host(request)));
                 break;
             }
         }
@@ -446,7 +469,15 @@ fn tick(db: &mut Connection, v: &Verified) -> String {
         f.regs[x] = Some(result);
         f.pc += 1;
     } else {
-        f.fuel = f.fuel.checked_sub(1).unwrap();
+        if let Some(limits) = limits {
+            if 128 - f.fuel >= limits.fuel {
+                return Err("fuel");
+            }
+            if resources::bytes(v, f.pc) > limits.bytes {
+                return Err("memory");
+            }
+        }
+        f.fuel = f.fuel.checked_sub(1).ok_or("fuel")?;
         let mut next = f.pc + 1;
         kind = match op {
             1 | 8 => {
@@ -464,6 +495,9 @@ fn tick(db: &mut Connection, v: &Verified) -> String {
                 } else {
                     vec![Request::Read(b)]
                 };
+                if let Some(limits) = limits {
+                    limits.reserve(&tx, &requests)?;
+                }
                 f.pending = Some(Pending {
                     group: f.ordinal,
                     width: requests.len(),
@@ -546,7 +580,9 @@ fn tick(db: &mut Connection, v: &Verified) -> String {
                 let Some(V::List(cap, hits)) = &mut f.regs[x] else {
                     panic!()
                 };
-                assert!(hits.len() < *cap);
+                if hits.len() >= *cap {
+                    return Err("capacity");
+                }
                 hits.push(line);
                 "push"
             }
@@ -573,7 +609,7 @@ fn tick(db: &mut Connection, v: &Verified) -> String {
     cut("before", kind, rev + 1);
     tx.commit().unwrap();
     cut("after", kind, rev + 1);
-    format!("{kind}-{}", rev + 1)
+    Ok(format!("{kind}-{}", rev + 1))
 }
 
 fn finish(db: &mut Connection, v: &Verified) -> (V, Vec<String>) {

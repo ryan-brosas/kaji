@@ -1,6 +1,6 @@
 # A general source compiler for kaji-rust/1
 
-[Planning index](README.md) · [Language profile](kaji-rust-1.md) · [Unified VM](unified-vm.md) · [Recursive compiler and tests](examples/native-guest/tests/bytecode/unified/frontend.rs) · [Guest type system](guest-types.md) · [Compiler diagnostics](guest-diagnostics.md)
+[Planning index](README.md) · [Language profile](kaji-rust-1.md) · [Unified VM](unified-vm.md) · [Recursive compiler and tests](examples/native-guest/tests/bytecode/unified/frontend.rs) · [Guest type system](guest-types.md) · [Compiler diagnostics](guest-diagnostics.md) · [Resources and effects](guest-resources.md)
 
 **Choose the lowering rule by AST node and expected type.** A program can combine any supported nodes that satisfy scope, type, ownership, control-flow and resource constraints. Adding a second loop or putting a join inside a branch should never require a new frontend. Keep one entry point for Kaji's code-mode tool, one verified image format and one continuation protocol.
 

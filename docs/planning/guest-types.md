@@ -1,6 +1,6 @@
 # The kaji-rust/1 type system
 
-[Planning index](README.md) · [Language profile](kaji-rust-1.md) · [Source compiler](guest-frontend.md) · [Unified VM](unified-vm.md) · [Runnable constraints](examples/guest_types.rs) · [Compiler diagnostics](guest-diagnostics.md)
+[Planning index](README.md) · [Language profile](kaji-rust-1.md) · [Source compiler](guest-frontend.md) · [Unified VM](unified-vm.md) · [Runnable constraints](examples/guest_types.rs) · [Compiler diagnostics](guest-diagnostics.md) · [Resources and effects](guest-resources.md)
 
 **Infer local values, require explicit function boundaries and allow borrows only during synchronous work.** An agent should be able to transform typed tool results with ordinary Rust expressions. At each suspension Kaji must know exactly which values it owns, how large they can get and how to restore them on a different worker.
 

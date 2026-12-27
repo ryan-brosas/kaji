@@ -1,6 +1,6 @@
 # Security and permissions
 
-[Planning index](README.md) · [Plugins](plugins.md) · [Tool execution](code-mode.md) · [Remote ownership](continuity.md) · [Rust decision model](examples/security.rs) · [Credentials](credentials.md)
+[Planning index](README.md) · [Plugins](plugins.md) · [Tool execution](code-mode.md) · [Remote ownership](continuity.md) · [Rust decision model](examples/security.rs) · [Credentials](credentials.md) · [Resources and effects](guest-resources.md)
 
 **Trust decides what Kaji may load. A grant limits what a principal may do. Approval records a human decision about one proposed operation. A sandbox limits what an executing process can reach.** Each check has its own owner and lifetime. This proposal ties them together across the CLI, terminal, Hub and workers.
 

@@ -1,6 +1,6 @@
 # Compiler diagnostics and agent repair in kaji-rust/1
 
-[Planning index](README.md) · [Frontend](guest-frontend.md) · [Type system](guest-types.md) · [VM](unified-vm.md) · [Agent loop](agent-loop.md) · [Runnable example](#run-the-experiment)
+[Planning index](README.md) · [Frontend](guest-frontend.md) · [Type system](guest-types.md) · [VM](unified-vm.md) · [Agent loop](agent-loop.md) · [Runnable example](#run-the-experiment) · [Resources and effects](guest-resources.md)
 
 **Give the agent a precise location, evidence for the failure and a bounded way to submit a correction.** A failed check produces no executable artifact. A successful check produces a verified candidate. The host makes a separate decision about whether that candidate may run.
 
