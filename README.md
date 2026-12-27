@@ -5,8 +5,8 @@ Kaji aims to combine [Pi](https://pi.dev)'s interactive coding agent with [Fabri
 The default CLI replays a read-only program offline. The opt-in `inspect`
 candidate adds repository questions, source citations, and resumable sessions
 on Linux x86-64. The scripted profile works on the bundled fixture.
-The [live Zro trial](docs/planning/PROGRESS.md#zro-live-trial-at-5bf8366)
-passed in both modes. Default enablement remains pending operator review.
+The [earlier Zro trial](docs/planning/PROGRESS.md#zro-live-trial-at-5bf8366)
+used preset guest programs. See the [Fabric comparison](docs/planning/fabric-compatibility.md) for current evidence. Default enablement remains pending operator review.
 
 ## Choose a build
 
@@ -16,6 +16,7 @@ Run `kaji --help` to see the commands in your build.
 | Feature | Workflows |
 | --- | --- |
 | `inspect` | [Ask a question](docs/releases/inspect.md), [run a saved program](docs/releases/program.md), [review with a named program or skill](docs/releases/review.md), [publish programs and prompts](docs/releases/mcp.md), [call a registered MCP tool](docs/releases/import.md) |
+| `inspect,author` | [Investigate, edit, test and delegate review in one resumable task](docs/releases/work.md) |
 | `author` | [Ask a model for a reviewed edit](docs/releases/author.md) with a separate disclosure approval |
 | `fix` | [Review and compare patches](docs/releases/fix.md), [coordinate a team](docs/releases/team.md), [collect a detached test job](docs/releases/job.md), [inspect a tested patch with Fovea or Contour](docs/releases/adapters.md) |
 | `remote` | [Request a review over SSH](docs/releases/remote.md) or run local programs and reviewers without a model provider |

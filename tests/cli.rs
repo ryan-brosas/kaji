@@ -38,6 +38,7 @@ fn shows_usage_by_default() {
         ("program", inspect || remote),
         ("mcp", linux && inspect),
         ("fix", fix),
+        ("work", linux && inspect && cfg!(feature = "author")),
         ("job", fix),
         ("team", fix),
         ("remote", linux && remote),

@@ -11,8 +11,9 @@ Kaji defaults to [offline text replay](../../crates/kaji-runtime/src/fabric.rs).
 With `inspect` enabled, a model can investigate a checkout using direct
 tools or a checked Rust program. The [team scenario](../../tests/fix/team.rs)
 joins a recorded proposal, peer claims, verification and review through
-separate CLI commands. The test driver makes those decisions. At this
-revision, one model session cannot drive that sequence.
+separate CLI commands. The [work session](../releases/work.md) lets
+a model choose a target, direct the editor and request an independent
+review. The host fixes the test command and the allowed files.
 
 ## Inside a model turn
 
@@ -35,7 +36,7 @@ revision, one model session cannot drive that sequence.
 | [Component activation][components] | **Different.** [Compiled factories](../../crates/kaji-runtime/src/composition.rs) bind the workspace and model at startup and unwind on cancellation. Changing the profile requires a new owner. | Fail activation after acquiring the first dependency. Compare visible tools and cleanup order. |
 | [Edit and write][edit] | **Unsupported** in guest code. The separate [author path](../../crates/kaji-runtime/src/fix/author.rs) proposes one substitution in one disclosed file. [Tests](../../tests/fix/author.rs) cover interruption and denied scope changes. | Compare exact bytes after approved creation, ambiguous edits, rejection and restart. |
 | [Bash and PowerShell][shell] | **Unsupported** in guest code. [Verification](../../crates/kaji-runtime/src/fix/runner/tests.rs) runs operator-approved commands on isolated copies. | Compare nonzero exit, clipped output, timeout and descendant cleanup. |
-| [Agent spawn, wait and handoff][agents] | **Unsupported** in guest code. A [reviewer](../../crates/kaji-runtime/src/review.rs) runs a named read-only program without a model. [Steering](../../tests/review.rs) narrows its files. | Let a parent delegate a bounded investigation, recover the child by ID and consume one report. |
+| [Agent spawn, wait and handoff][agents] | **Different.** A [local task](../../tests/work.rs) delegates a model review under a pinned identity, reopens it and consumes the report. Guest programs cannot launch arbitrary children. | Compare nested delegation, cancellation and role handoff. |
 | [Mesh topics][mesh] and [actors][actors] | **Different.** [Team boards](../../crates/kaji-runtime/src/fix/team.rs) record tasks, claims and messages. [Peer tests](../../tests/peer.rs) cover recipient-specific cursors. No resident actor subscriptions. | Restart a recipient mid-page. Compare event order and delivery without duplicate completion. |
 | [Runner ownership][runner] | **Different.** [Detached jobs](../../tests/job.rs) recover a verification by ID. [SSH jobs](../../tests/remote_job.rs) require a prepared host. [Lease tests](../../crates/kaji-runtime/src/fix/lease/tests.rs) simulate a provider. | Lose a launch acknowledgement and prove only one worker starts. Live VPS qualification remains deferred. |
 | [Provider discovery][discovery] and [dynamic types][dynamic] | **Unsupported** in guest code. [MCP import](../../tests/import.rs) is an explicit local CLI operation. The [stdio server](../../tests/mcp.rs) publishes saved programs and prompts. | Remove a provider and compare discovery, declarations and dispatch under an existing binding. |

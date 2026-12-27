@@ -223,6 +223,65 @@ pub fn draft(
     decode(store.incarnation(), store.load().map_err(Error::other)?)
 }
 
+#[cfg(feature = "guest")]
+impl Draft {
+    /// Bound changed lines on the candidate side, excluding matching
+    /// context in a long substitution. For deletions use the adjacent line.
+    pub(super) fn changed_lines(&self) -> Result<(usize, usize)> {
+        let State::Received { edit, .. } = &self.outcome else {
+            return Err(Error::other("no edit received"));
+        };
+        let original = self.plan.target()?.text;
+        let candidate = original.replacen(&edit.before, &edit.after, 1);
+        let old: Vec<_> = original.split_inclusive('\n').collect();
+        let new: Vec<_> = candidate.split_inclusive('\n').collect();
+        if new.is_empty() || old == new {
+            return Err(Error::other("no reviewable change"));
+        }
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let suffix = old[prefix..]
+            .iter()
+            .rev()
+            .zip(new[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let first = (prefix + 1).min(new.len());
+        Ok((first, (new.len() - suffix).max(first)))
+    }
+
+    pub(super) fn usage(&self) -> Option<(u64, u64)> {
+        match &self.outcome {
+            State::Received { usage, .. } => *usage,
+            _ => None,
+        }
+    }
+}
+
+// A crash between creating the draft and recording its ID in the parent
+// leaves an unsent child. Adopt only the exact disclosure we would build now.
+#[cfg(feature = "guest")]
+pub(super) fn recover_plan(
+    root: &Path,
+    dir: &Path,
+    file: &str,
+    instruction: &str,
+    argv: &[String],
+    provider: Provider,
+) -> Result<Draft> {
+    let draft = show(dir)?;
+    let plan = &draft.plan;
+    if !matches!(draft.outcome, State::Ready)
+        || plan.source != root
+        || plan.file != file
+        || plan.instruction != instruction
+        || plan.argv != argv
+        || plan.request != provider.render(file, &plan.target()?.text, instruction)?.0
+    {
+        return Err(Error::other("unexpected draft in work session"));
+    }
+    Ok(draft)
+}
+
 impl Plan {
     fn target(&self) -> Result<git::EditTarget> {
         let meta = self.source.symlink_metadata()?;

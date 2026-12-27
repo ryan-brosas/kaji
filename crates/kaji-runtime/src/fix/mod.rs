@@ -6,6 +6,8 @@ mod git;
 pub mod lease;
 mod runner;
 pub mod team;
+#[cfg(all(feature = "deepseek", feature = "guest"))]
+pub mod work;
 mod workflow;
 
 pub use git::Snapshot;

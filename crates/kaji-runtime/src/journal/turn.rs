@@ -109,6 +109,44 @@ impl Turn {
             })
             .collect()
     }
+
+    /// Work delegates may cite a read only when its complete page was part
+    /// of that call's tool result. Guest code may discard successful reads.
+    #[cfg(all(
+        feature = "fix",
+        feature = "guest",
+        feature = "deepseek",
+        target_os = "linux"
+    ))]
+    pub(crate) fn returned_reads(&self) -> Result<Vec<EvidenceId>, Error> {
+        use serde_json::Value;
+
+        fn contains_page(value: &Value, page: &Value) -> bool {
+            match value {
+                Value::Object(fields) => {
+                    value == page || fields.values().any(|field| contains_page(field, page))
+                }
+                Value::Array(items) => items.iter().any(|item| contains_page(item, page)),
+                _ => false,
+            }
+        }
+
+        let mut returned = Vec::new();
+        for result in self.batches.iter().flat_map(|batch| &batch.results) {
+            let output = serde_json::from_str(&result.content).map_err(|_| Error::Conflict)?;
+            for (id, page) in &result.pages {
+                if page.text.is_some()
+                    && contains_page(
+                        &output,
+                        &serde_json::to_value(page).map_err(|_| Error::Conflict)?,
+                    )
+                {
+                    returned.push(*id);
+                }
+            }
+        }
+        Ok(returned)
+    }
 }
 
 impl Journal {
