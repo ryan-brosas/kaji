@@ -323,3 +323,7 @@ fn discard_preserves_dirty_or_replaced_workspaces_and_interrupted_copies() {
 
 #[path = "fix/team.rs"]
 mod team;
+
+#[cfg(feature = "author")]
+#[path = "fix/author.rs"]
+mod author;

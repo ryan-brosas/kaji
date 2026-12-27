@@ -707,3 +707,53 @@ fn zro_named_reads_keep_wire_arguments_and_reject_unoffered_choices() {
     let closed = zro::Blocks::from_wire(&json!({"messages":[]}));
     assert!(!closed.permits("read", &raw));
 }
+
+#[cfg(all(feature = "fix", target_os = "linux"))]
+#[tokio::test]
+async fn edit_wire_is_tool_free_budgeted_and_submitted_exactly_once() {
+    let messages = vec![json!({"role":"user","content":"Fix just the approved file"})];
+    let (mut native, _) = local(Route::Native);
+    let wire: Value = serde_json::from_slice(&native.edit_body(messages.clone()).unwrap()).unwrap();
+    assert!(wire.get("tools").is_none());
+    assert_eq!(wire["thinking"]["type"], "disabled");
+    assert!(native.edit_body(vec![json!("x".repeat(6912))]).is_err());
+    native.options.guest = true;
+    assert!(native.edit_body(messages.clone()).is_err());
+
+    let (model, listener) = local(Route::Zro);
+    let body = model.edit_body(messages).unwrap();
+    let expected = body.clone();
+    let server = serve(&listener, move |socket, sent| {
+        assert_eq!(sent.as_bytes(), expected);
+        assert!(
+            serde_json::from_str::<Value>(&sent)
+                .unwrap()
+                .get("tools")
+                .is_none()
+        );
+        zro_reply(
+            socket,
+            "edit",
+            json!({"content":r#"{"before":"wrong","after":"right"}"#}),
+            "stop",
+        );
+    });
+    let mut req = request(1);
+    req.input = body.clone();
+    let result = model.submit_prepared(req, credential).await.unwrap();
+    assert!(result.calls.is_empty());
+    assert_eq!(result.usage, Some((150, 30)));
+    assert_eq!(result.text, r#"{"before":"wrong","after":"right"}"#);
+    let mut repeat = request(1);
+    repeat.input = body;
+    assert_eq!(
+        model
+            .submit_prepared(repeat, credential)
+            .await
+            .unwrap_err()
+            .code,
+        "already_submitted"
+    );
+    server.join().unwrap();
+    no_more(listener);
+}

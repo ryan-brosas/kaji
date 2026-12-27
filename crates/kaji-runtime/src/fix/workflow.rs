@@ -21,6 +21,9 @@ pub const MAX_PATCH: usize = 256 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
+    /// Digest of the exact, operator-approved edit request, when model-authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
     pub source: PathBuf,
@@ -74,14 +77,14 @@ fn denied(message: &'static str) -> Error {
     Error::new(ErrorKind::PermissionDenied, message)
 }
 
-fn now() -> Result<u64> {
+pub(super) fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(Error::other)?
         .as_secs())
 }
 
-fn check_window(expires: u64) -> Result<()> {
+pub(super) fn check_window(expires: u64) -> Result<()> {
     if now()? >= expires {
         return Err(denied("approval window expired"));
     }
@@ -313,7 +316,7 @@ pub fn propose(source: &Path, dir: &Path, patch: String, argv: Vec<String>) -> R
     if patch.is_empty() || patch.len() > MAX_PATCH || patch.contains('\0') {
         return Err(Error::new(ErrorKind::InvalidInput, "invalid patch"));
     }
-    prepare(source, dir, argv, None, |root| {
+    prepare(source, dir, argv, None, None, |root| {
         Ok((git::snapshot(root)?, patch))
     })
 }
@@ -328,18 +331,12 @@ pub fn replace(
     after: &Path,
     argv: Vec<String>,
 ) -> Result<Review> {
-    prepare(source, dir, argv, None, |root| {
+    prepare(source, dir, argv, None, None, |root| {
         git::replacement(root, name, before, after)
     })
 }
 
-fn prepare(
-    source: &Path,
-    dir: &Path,
-    argv: Vec<String>,
-    origin: Option<Parent>,
-    inputs: impl FnOnce(&Path) -> Result<(git::Snapshot, String)>,
-) -> Result<Review> {
+pub(super) fn validate_command(argv: &[String]) -> Result<()> {
     if argv.is_empty()
         || argv.len() > 64
         || !Path::new(&argv[0]).is_absolute()
@@ -351,6 +348,18 @@ fn prepare(
             "invalid test argument list",
         ));
     }
+    Ok(())
+}
+
+pub(super) fn prepare(
+    source: &Path,
+    dir: &Path,
+    argv: Vec<String>,
+    origin: Option<Parent>,
+    draft: Option<String>,
+    inputs: impl FnOnce(&Path) -> Result<(git::Snapshot, String)>,
+) -> Result<Review> {
+    validate_command(&argv)?;
     let source = source.canonicalize()?;
     let parent = dir
         .parent()
@@ -366,6 +375,7 @@ fn prepare(
     let (base, patch) = inputs(&source)?;
     let p = Proposal {
         parent: origin,
+        draft,
         source,
         device: m.dev(),
         inode: m.ino(),
@@ -490,7 +500,7 @@ pub fn fork(dir: &Path, expected: &str, child: &Path, patch: String) -> Result<R
         revision: review.revision,
         digest: review.digest.clone(),
     };
-    prepare(&p.source, child, p.argv.clone(), Some(from), |_| {
+    prepare(&p.source, child, p.argv.clone(), Some(from), None, |_| {
         p.verify_source()?;
         Ok((p.base.clone(), patch))
     })

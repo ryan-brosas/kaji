@@ -1,0 +1,66 @@
+# Ask a model for one reviewed change
+
+Build on Linux with `cargo build --release --locked --features author`.
+This adds model proposals to the [fix workflow](fix.md). Replay remains the
+default. The author profile does not enable inspect.
+
+## Try a recorded reply
+
+Use a private directory outside the checkout. This example assumes a clean,
+committed file named `answer` containing the single line `wrong`.
+
+```sh
+parent=$(mktemp -d)
+draft="$parent/draft"
+kaji fix draft "$draft" answer --profile recorded "Correct the answer" -- /usr/bin/grep -qx right answer
+kaji fix draft-show "$draft"
+printf '%s' '{"before":"wrong","after":"right"}' > "$parent/reply.json"
+kaji fix generate "$draft" DRAFT_DIGEST --reply "$parent/reply.json"
+kaji fix show "$draft/fix"
+```
+
+Use the draft's `digest` for DRAFT_DIGEST. Review the entire request,
+checkout, target and test command first. Only `plan.request.body` is a
+provider payload. A recorded reply can come from your own offline model.
+It must be a single UTF-8 JSON object, at most 16 KiB, with only the
+string fields `before` and `after`. The old text must match exactly once.
+
+Generation produces a [private proposal](fix.md#review-and-verify). The
+operator selects the file and command. The model has no tools. Its reply
+cannot change the grant, launch a command or approve a patch. Treat the
+proposed code as untrusted, including when the approved test runs it.
+
+```sh
+kaji fix verify "$draft/fix" PROPOSAL_DIGEST
+kaji fix accept "$draft/fix" TESTED_DIGEST
+kaji fix patch "$draft/fix" > "$parent/change.patch"
+```
+
+Read each new digest and both test reports before the next decision. Use
+`fix discard` for rejection. The original branch stays unchanged.
+
+## Live submission
+
+Configure the [approved provider profile](inspect.md#live-provider-boundary)
+with `guest` set to false. Verify the price and account limit before sending.
+Prepare a new draft with `--profile zro` or `--profile deepseek`. No key
+is needed at this step. The exact request includes the instruction,
+relative path and **entire contents** of one clean tracked file. Exclude
+secrets. A live request is limited to 6,912 rendered bytes and 1,024 output
+tokens. The host must approve the bound for this model and request format.
+
+Only after checking the request, account binding and maximum charge, provide
+the matching key through the host environment. With Zro run
+`kaji fix generate "$draft" DRAFT_DIGEST --profile zro`. This authorizes
+one paid attempt. Each new draft has its own reservation. Kaji has no
+account-wide view of spending.
+
+A draft expires after 15 minutes. Check `fix draft-show` after an interruption.
+An unchanged `ready` draft has no recorded dispatch. An `unconfirmed` send
+requires reconciliation. A rejected or interrupted response may still be
+billable. Recorded usage is an input/output token pair, not an invoice.
+Kaji will never resend an attempted draft. When the response is already
+`received`, repeating generation can recover its proposal or return the
+current review. A changed checkout or invalid substitution blocks a new
+preview. Keep draft and fix state private, including the original file,
+reply and test logs.

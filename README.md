@@ -16,6 +16,7 @@ Run `kaji --help` to see the commands in your build.
 | Feature | Workflows |
 | --- | --- |
 | `inspect` | [Ask a question](docs/releases/inspect.md), [run a saved program](docs/releases/program.md), [review with a named program or skill](docs/releases/review.md), [serve a read-only MCP tool](docs/releases/mcp.md) |
+| `author` | [Ask a model for a reviewed edit](docs/releases/author.md) with a separate disclosure approval |
 | `fix` | [Review and compare patches](docs/releases/fix.md), [coordinate a team](docs/releases/team.md), [collect a detached test job](docs/releases/job.md) |
 | `remote` | [Request a review over SSH](docs/releases/remote.md) or run local programs and reviewers without a model provider |
 

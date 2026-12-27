@@ -65,6 +65,11 @@ pub(crate) enum Route {
 
 impl Route {
     pub(crate) fn bind(self, options: DeepSeekOptions) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
+        let (binding, model) = self.connect(options)?;
+        Ok((binding, Arc::new(model)))
+    }
+
+    pub(crate) fn connect(self, options: DeepSeekOptions) -> Result<(Vec<u8>, DeepSeek), Error> {
         // Each version fixes the origin, credential source and wire policy.
         // Preserve the original native binding for existing sessions.
         let mut binding = match self {
@@ -80,7 +85,7 @@ impl Route {
             binding.extend_from_slice(proxy.as_str().as_bytes());
             builder = builder.proxy(reqwest::Proxy::https(proxy).map_err(|_| Error::Denied)?);
         }
-        Ok((binding, Arc::new(DeepSeek::new(self, options, builder)?)))
+        Ok((binding, DeepSeek::new(self, options, builder)?))
     }
 
     fn credential_env(self) -> &'static str {
@@ -91,7 +96,7 @@ impl Route {
     }
 }
 
-struct DeepSeek {
+pub(crate) struct DeepSeek {
     route: Route,
     options: DeepSeekOptions,
     endpoint: Url,
@@ -227,17 +232,37 @@ impl DeepSeek {
         {
             return Err("invalid_projection");
         }
+        self.wire(projection.messages, Some(projection.tools))
+    }
+
+    #[cfg(all(feature = "fix", target_os = "linux"))]
+    pub(crate) fn edit_body(&self, messages: Vec<Value>) -> Result<Vec<u8>, &'static str> {
+        if self.options.guest || self.options.revocation.is_cancelled() {
+            return Err("invalid_edit_profile");
+        }
+        self.wire(messages, None)
+    }
+
+    fn wire(
+        &self,
+        messages: Vec<Value>,
+        tools: Option<Vec<Value>>,
+    ) -> Result<Vec<u8>, &'static str> {
         let mut wire = json!({
             "model":self.options.revision,
             "max_tokens":OUTPUT,
             "stream":true,
-            "messages":projection.messages,
-            "tools":projection.tools,
+            "messages":messages,
         });
+        if let Some(tools) = tools {
+            wire["tools"] = Value::Array(tools);
+        }
         match self.route {
             Route::Native => wire["thinking"] = json!({"type":"disabled"}),
             Route::Zro => {
-                zro::guide(&mut wire, self.options.guest)?;
+                if wire.get("tools").is_some() {
+                    zro::guide(&mut wire, self.options.guest)?;
+                }
                 wire["temperature"] = json!(0);
                 wire["reasoning_effort"] = json!("none");
                 wire["stream_options"] = json!({"include_usage":true});

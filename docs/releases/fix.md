@@ -2,7 +2,8 @@
 
 Build with `cargo build --release --locked --features fix`. This is a separate
 opt-in Linux workflow. Supply a patch or preview one exact text replacement.
-Kaji never uses a model or updates your branch. Use a trusted standalone
+The separate [author profile](author.md) can propose the replacement.
+Neither workflow updates your branch. Use a trusted standalone
 Git checkout, a trusted host PATH, and a private local filesystem.
 Keep the state directory under a parent that only you can modify.
 
