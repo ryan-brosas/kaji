@@ -1,5 +1,5 @@
 //! A stopped reader must not pin the owner or its directory lease forever.
-//! Send one record at a time. A timed-out sink ends this CLI invocation.
+//! Send one bounded batch at a time. A timed-out sink ends this CLI invocation.
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::sync::mpsc;

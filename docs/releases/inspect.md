@@ -63,7 +63,11 @@ With `--json`, parse each stdout line as a version 1 JSON object. The
 `opened` record gives the `session` string. Treat IDs as strings and
 cursors as opaque. Match `payload.cites` on the `answer` record to
 `payload.evidence` on each `source` record. Draft previews can disappear.
-Committed events carry durable cursors. A status record includes the snapshot cursor. Drain stdout promptly. A blocked output write times out after 500 ms. Inspect the journal if output ends early.
+Committed events carry durable cursors. A status record includes the snapshot
+cursor. The CLI flushes acceptance immediately and can write up to four
+ready events together. Read complete lines and drain stdout promptly.
+A blocked output write times out after 500 ms. Inspect the journal if
+output ends early.
 
 ## Stop, inspect, and resume
 

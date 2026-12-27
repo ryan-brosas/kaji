@@ -26,23 +26,25 @@ impl<W: Write> Renderer<W> {
     }
 
     pub(crate) fn opened(&mut self) -> io::Result<()> {
-        self.emit(
+        self.write_record(
             "opened",
             None,
             None,
             json!({}),
             &format!("Session {}", self.session),
-        )
+        )?;
+        self.flush()
     }
 
     pub(crate) fn preview(&mut self, p: &Preview) -> io::Result<()> {
-        self.emit(
+        self.write_record(
             "preview",
             Some(p.turn),
             None,
             json!({"attempt":p.attempt.to_string(),"text":p.text}),
             &format!("Draft {}  {}", p.attempt, p.text),
-        )
+        )?;
+        self.flush()
     }
 
     pub(crate) fn snapshot(&mut self, s: &Snapshot) -> io::Result<()> {
@@ -58,7 +60,7 @@ impl<W: Write> Renderer<W> {
             _ => return Err(io::ErrorKind::InvalidData.into()),
         };
         let target = turn.map(|id| format!("  Turn {id}")).unwrap_or_default();
-        self.emit(
+        self.write_record(
             "status",
             turn,
             Some((s.revision, &s.cursor)),
@@ -69,10 +71,16 @@ impl<W: Write> Renderer<W> {
                 s.revision,
                 s.cursor.as_str()
             ),
-        )
+        )?;
+        self.flush()
     }
 
     pub(crate) fn event(&mut self, e: &Committed) -> io::Result<()> {
+        self.queue_event(e)?;
+        self.flush()
+    }
+
+    pub(crate) fn queue_event(&mut self, e: &Committed) -> io::Result<()> {
         // An explicit allowlist keeps internal diagnostics and future private
         // event fields out of both output formats.
         let (kind, payload, line) = match &e.change {
@@ -178,10 +186,10 @@ impl<W: Write> Renderer<W> {
             ),
             _ => return Err(io::ErrorKind::InvalidData.into()),
         };
-        self.emit(kind, e.turn, Some((e.revision, &e.cursor)), payload, &line)
+        self.write_record(kind, e.turn, Some((e.revision, &e.cursor)), payload, &line)
     }
 
-    fn emit(
+    fn write_record(
         &mut self,
         kind: &str,
         turn: Option<TurnId>,
@@ -203,7 +211,10 @@ impl<W: Write> Renderer<W> {
             self.in_sources = kind == "source";
             writeln!(self.writer, "{}", safe_line(line, false))?;
         }
-        // The caller acknowledges an event only after its bytes reach the sink.
+        Ok(())
+    }
+
+    pub(crate) fn flush(&mut self) -> io::Result<()> {
         self.writer.flush()
     }
 }

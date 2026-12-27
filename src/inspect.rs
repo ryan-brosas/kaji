@@ -196,7 +196,7 @@ async fn drive(session: &Session, json: bool, question: Option<&str>) -> Result<
         .ok_or(Error::Unconfirmed)?;
     let mut stopping = false;
     let mut drafts = true;
-    let code = loop {
+    let (code, cursor) = loop {
         tokio::select! {
             signal=&mut interrupt, if !stopping=>{
                 signal?;
@@ -207,14 +207,9 @@ async fn drive(session: &Session, json: bool, question: Option<&str>) -> Result<
                 }
             }
             event=events.next()=>{
-                let event=event?.ok_or(Error::Unconfirmed)?;
-                output.event(&event)?;
-                match event.change{
-                    Change::Answer{..}=>break 0,
-                    Change::Failed{..}=>break 1,
-                    Change::Stopped=>break 130,
-                    Change::ReconciliationRequired=>break 3,
-                    _=>{}
+                let first = event?.ok_or(Error::Unconfirmed)?;
+                if let Some(terminal) = render_ready(&mut output, first, &mut events).await? {
+                    break terminal;
                 }
             }
             item=previews.next(),if drafts=>match item?{
@@ -223,8 +218,158 @@ async fn drive(session: &Session, json: bool, question: Option<&str>) -> Result<
             }
         }
     };
-    let mut status = handle.snapshot().await?;
+    render_status(&mut output, cursor, &mut events, handle.snapshot().await?).await?;
+    Ok(code)
+}
+
+async fn render_status(
+    output: &mut Renderer<impl std::io::Write>,
+    mut cursor: Cursor,
+    events: &mut impl Feed<Committed>,
+    mut status: Snapshot,
+) -> Result<()> {
+    // A queued follow-up can be promoted in the same revision as the answer.
+    // Drain through this snapshot only, comparing exclusive positions.
+    while cursor != status.cursor {
+        let event = events.next().await?.ok_or(Error::Unconfirmed)?;
+        output.event(&event)?;
+        cursor = event.cursor;
+    }
     status.recent.clear();
     output.snapshot(&status)?;
-    Ok(code)
+    Ok(())
+}
+
+// Share one sink acknowledgment across at most four committed records.
+// Never wait for a sibling or read past a terminal change.
+async fn render_ready(
+    output: &mut Renderer<impl std::io::Write>,
+    mut event: Committed,
+    events: &mut impl Feed<Committed>,
+) -> Result<Option<(u8, Cursor)>> {
+    // Acceptance is the caller's start time for first useful output.
+    if matches!(event.change, Change::Accepted(_)) {
+        output.event(&event)?;
+        return Ok(None);
+    }
+    for count in 1..=4 {
+        output.queue_event(&event)?;
+        let code = match event.change {
+            Change::Answer { .. } => Some(0),
+            Change::Failed { .. } => Some(1),
+            Change::Stopped => Some(130),
+            Change::ReconciliationRequired => Some(3),
+            _ => None,
+        };
+        if code.is_some() || count == 4 {
+            output.flush()?;
+            return Ok(code.map(|code| (code, event.cursor)));
+        }
+        tokio::select! {
+            biased;
+            next = events.next() => match next {
+                Ok(Some(next)) => event = next,
+                other => {
+                    output.flush()?;
+                    return Err(other.err().unwrap_or(Error::Unconfirmed).into());
+                }
+            },
+            _ = std::future::ready(()) => break,
+        }
+    }
+    output.flush()?;
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{self, Write};
+
+    #[derive(Default)]
+    struct Output(Vec<u8>, usize);
+    impl Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.1 += 1;
+            Ok(())
+        }
+    }
+
+    struct Ready(std::vec::IntoIter<Committed>);
+    impl Feed<Committed> for Ready {
+        async fn next(&mut self) -> std::result::Result<Option<Committed>, Error> {
+            match self.0.next() {
+                Some(event) => Ok(Some(event)),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    fn event(id: u128) -> Committed {
+        Committed {
+            turn: Some("2".parse().unwrap()),
+            revision: id.to_string().parse().unwrap(),
+            cursor: serde_json::from_value(serde_json::json!(format!("c{id}"))).unwrap(),
+            change: if id == 6 {
+                Change::Stopped
+            } else {
+                Change::Resumed(CommandId(id))
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn flushes_at_limit_terminal_and_pending_feed() {
+        let mut sink = Output::default();
+        let mut renderer = Renderer::new(&mut sink, true, "1".parse().unwrap());
+        let mut feed = Ready((1..=7).map(event).collect::<Vec<_>>().into_iter());
+        for expected in [None, Some(130), None] {
+            let first = feed.0.next().unwrap();
+            let result = tokio::select! {
+                biased;
+                result = render_ready(&mut renderer, first, &mut feed) => result.unwrap(),
+                _ = std::future::ready(()) => panic!("waited for another event"),
+            };
+            assert_eq!(result, expected.map(|code| (code, event(6).cursor)));
+        }
+        assert_eq!(sink.1, 3);
+        let cursors: Vec<_> = String::from_utf8(sink.0)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["cursor"].clone())
+            .collect();
+        assert_eq!(cursors, ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]);
+    }
+
+    #[tokio::test]
+    async fn status_includes_same_revision_promotion_and_stops_at_snapshot() {
+        let mut sink = Vec::new();
+        let mut renderer = Renderer::new(&mut sink, true, "1".parse().unwrap());
+        let mut promoted = event(7);
+        promoted.change = Change::Promoted(CommandId(7));
+        promoted.revision = event(6).revision;
+        let status = Snapshot {
+            cursor: promoted.cursor.clone(),
+            revision: promoted.revision,
+            status: Status::Running(promoted.turn.unwrap()),
+            recent: vec![event(6), promoted.clone()],
+        };
+        let mut feed = Ready(vec![promoted, event(8)].into_iter());
+        render_status(&mut renderer, event(6).cursor, &mut feed, status)
+            .await
+            .unwrap();
+        assert_eq!(feed.0.len(), 1);
+        let rows: Vec<serde_json::Value> = String::from_utf8(sink)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["kind"], "promoted");
+        assert_eq!(rows[1]["kind"], "status");
+        assert!(rows.iter().all(|row| row["cursor"] == "c7"));
+    }
 }
