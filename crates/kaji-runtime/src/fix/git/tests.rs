@@ -1,0 +1,276 @@
+use super::*;
+use std::os::unix::fs::symlink;
+use tempfile::{TempDir, tempdir};
+
+const PATCH: &[u8] =
+    b"diff --git a/src/file b/src/file\n--- a/src/file\n+++ b/src/file\n@@ -1 +1 @@\n-bug\n+fix\n";
+
+fn commit(repo: &Repo) {
+    repo.run(&["add", "."], &[]).unwrap();
+    repo.run(
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        &[],
+    )
+    .unwrap();
+}
+
+fn source(format: &str) -> (TempDir, Repo) {
+    let dir = tempdir().unwrap();
+    let repo = Repo::at(dir.path()).unwrap();
+    repo.run(&["init", "-q", "--template=", format], &[])
+        .unwrap();
+    fs::create_dir(repo.root.join("src")).unwrap();
+    fs::write(repo.root.join("src/file"), "bug\n").unwrap();
+    fs::write(repo.root.join(".gitignore"), "ignored\n").unwrap();
+    commit(&repo);
+    (dir, repo)
+}
+
+fn fixture() -> (TempDir, String) {
+    let (_dir, repo) = source("--object-format=sha1");
+    let dir = tempdir().unwrap();
+    let head = snapshot(&repo.root).unwrap().head;
+    create(&repo.root, &head, dir.path()).unwrap();
+    (dir, head)
+}
+
+#[test]
+fn records_both_dirty_layers_without_content_and_never_mutates_the_source() {
+    let (_src, repo) = source("--object-format=sha1");
+    let file = repo.root.join("src/file");
+    fs::write(&file, "staged secret\n").unwrap();
+    repo.run(&["add", "."], &[]).unwrap();
+    fs::write(&file, "unstaged secret\n").unwrap();
+    fs::write(repo.root.join("private notes\n"), "untracked secret").unwrap();
+    let index = fs::read(repo.admin.join("index")).unwrap();
+    let head = fs::read(repo.admin.join("HEAD")).unwrap();
+    let base = snapshot(&repo.root).unwrap();
+    assert_eq!(
+        base.dirty,
+        [
+            r#"staged M "src/file""#,
+            r#"unstaged M "src/file""#,
+            r#"untracked "private notes\n""#
+        ]
+    );
+    assert!(!serde_json::to_string(&base).unwrap().contains("secret"));
+    fs::write(repo.root.join("private notes\n"), "changed").unwrap();
+    assert_eq!(snapshot(&repo.root).unwrap(), base);
+    fs::write(&file, "changed secret\n").unwrap();
+    assert_ne!(snapshot(&repo.root).unwrap().fingerprint, base.fingerprint);
+    let dir = tempdir().unwrap();
+    create(&repo.root, &base.head, dir.path()).unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("tree/src/file")).unwrap(),
+        b"bug\n"
+    );
+    assert!(!dir.path().join("tree/private notes\n").exists());
+    assert_eq!(fs::read(repo.admin.join("HEAD")).unwrap(), head);
+    assert_eq!(fs::read(repo.admin.join("index")).unwrap(), index);
+    assert_eq!(fs::read(&file).unwrap(), b"changed secret\n");
+    assert!(!repo.admin.join("worktrees").exists());
+}
+
+#[test]
+fn uses_only_one_commit_and_never_imports_repo_config_or_executes_filters() {
+    let (_src, repo) = source("--object-format=sha256");
+    let parent = repo.source_head().unwrap();
+    fs::write(
+        repo.root.join(".gitattributes"),
+        "src/file filter=fixture\n",
+    )
+    .unwrap();
+    commit(&repo);
+    repo.run(&["config", "filter.fixture.clean", "touch marker"], &[])
+        .unwrap();
+    repo.run(&["config", "filter.fixture.smudge", "touch marker"], &[])
+        .unwrap();
+    repo.run(&["config", "remote.origin.url", "private"], &[])
+        .unwrap();
+    fs::write(repo.root.join("src/file"), "dirty\n").unwrap();
+    let base = snapshot(&repo.root).unwrap();
+    assert_eq!(base.head.len(), 64);
+    let dir = tempdir().unwrap();
+    create(&repo.root, &base.head, dir.path()).unwrap();
+    let tree = Repo::at(&dir.path().join("tree")).unwrap();
+    assert!(!repo.root.join("marker").exists());
+    assert!(!tree.root.join("marker").exists());
+    assert!(tree.run(&["cat-file", "-e", &parent], &[]).is_err());
+    assert_eq!(tree.run(&["remote"], &[]).unwrap(), b"");
+    assert_eq!(tree.oid(&["rev-parse", "HEAD"]).unwrap(), base.head);
+    assert!(tree.run(&["symbolic-ref", "HEAD"], &[]).is_err());
+}
+
+#[test]
+fn preview_is_private_and_apply_adopts_only_the_exact_result() {
+    let (dir, base) = fixture();
+    let tree = dir.path().join("tree");
+    let file = tree.join("src/file");
+    let expected = preview(dir.path(), &base, PATCH).unwrap();
+    verify_base(dir.path(), &base).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"bug\n");
+    let changed = utf8(PATCH).unwrap().replace("+fix", "+other");
+    assert!(apply(dir.path(), &base, changed.as_bytes(), &expected).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"bug\n");
+    apply(dir.path(), &base, PATCH, &expected).unwrap();
+    apply(dir.path(), &base, PATCH, &expected).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"fix\n");
+    verify_candidate(dir.path(), &base, &expected).unwrap();
+    assert!(verify_base(dir.path(), &base).is_err());
+    let copied = tempdir().unwrap();
+    copy_inputs(&tree, copied.path()).unwrap();
+    verify_copy(&tree, copied.path(), &expected).unwrap();
+    assert!(!copied.path().join(".git").exists());
+    fs::write(copied.path().join("src/file"), "bad\n").unwrap();
+    assert!(verify_copy(&tree, copied.path(), &expected).is_err());
+    fs::write(&file, "bad\n").unwrap();
+    assert!(apply(dir.path(), &base, PATCH, &expected).is_err());
+    assert!(verify_candidate(dir.path(), &base, &expected).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"bad\n");
+}
+
+#[test]
+fn rejects_ignored_files_links_and_modified_administration_before_dispatch() {
+    let (dir, base) = fixture();
+    let tree = dir.path().join("tree");
+    let copied = tempdir().unwrap();
+    copy_inputs(&tree, copied.path()).unwrap();
+    verify_copy(&tree, copied.path(), &base).unwrap();
+    let expected = preview(dir.path(), &base, PATCH).unwrap();
+    let hidden = tree.join("ignored");
+    fs::write(&hidden, "keep").unwrap();
+    assert!(apply(dir.path(), &base, PATCH, &expected).is_err());
+    fs::remove_file(&hidden).unwrap();
+    let outside = dir.path().join("outside");
+    fs::write(&outside, "bug\n").unwrap();
+    let path = tree.join("src/file");
+    fs::remove_file(&path).unwrap();
+    symlink(&outside, &path).unwrap();
+    assert!(apply(dir.path(), &base, PATCH, &expected).is_err());
+    assert!(copy_inputs(&tree, tempdir().unwrap().path()).is_err());
+    assert_eq!(fs::read(&outside).unwrap(), b"bug\n");
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&outside, &path).unwrap();
+    assert!(verify_base(dir.path(), &base).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "bug\n").unwrap();
+    fs::write(tree.join(".git/config"), "[core]\nworktree = /tmp\n").unwrap();
+    assert!(verify_base(dir.path(), &base).is_err());
+}
+
+#[test]
+fn rejects_symlink_entries_and_unsafe_patch_headers() {
+    let (_src, repo) = source("--object-format=sha1");
+    symlink("/tmp", repo.root.join("link")).unwrap();
+    commit(&repo);
+    let dir = tempdir().unwrap();
+    assert!(create(&repo.root, &repo.source_head().unwrap(), dir.path()).is_err());
+    assert!(!dir.path().join("tree/link").is_symlink());
+    let (dir, base) = fixture();
+    for patch in [
+        "--- /dev/null\n+++ b/../outside\n@@ -0,0 +1 @@\n+bad\n",
+        "--- /dev/null\n+++ b/.git/config\n@@ -0,0 +1 @@\n+bad\n",
+        "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/tmp\n",
+        "diff --git a/a b/a\nGIT binary patch\nliteral 12\n",
+    ] {
+        assert!(
+            preview(dir.path(), &base, patch.as_bytes()).is_err(),
+            "{patch}"
+        );
+    }
+    verify_base(dir.path(), &base).unwrap();
+    assert!(!dir.path().join("outside").exists());
+}
+
+#[test]
+fn admits_regular_additions_and_deletions_but_detects_a_different_staged_result() {
+    let (dir, base) = fixture();
+    let repo = Repo::at(&dir.path().join("tree")).unwrap();
+    let patch = b"diff --git a/src/file b/src/file
+deleted file mode 100644
+--- a/src/file
++++ /dev/null
+@@ -1 +0,0 @@
+-bug
+diff --git a/test case b/test case
+new file mode 100644
+--- /dev/null
++++ b/test case
+@@ -0,0 +1 @@
++added
+";
+    let expected = preview(dir.path(), &base, patch).unwrap();
+    apply(dir.path(), &base, patch, &expected).unwrap();
+    assert!(!repo.root.join("src/file").exists());
+    assert_eq!(fs::read(repo.root.join("test case")).unwrap(), b"added\n");
+    fs::write(repo.root.join("test case"), "other\n").unwrap();
+    repo.run(&["add", "."], &[]).unwrap();
+    assert!(verify_candidate(dir.path(), &base, &expected).is_err());
+    assert!(apply(dir.path(), &base, patch, &expected).is_err());
+    assert_eq!(fs::read(repo.root.join("test case")).unwrap(), b"other\n");
+}
+
+#[test]
+fn hunk_contents_are_not_paths_and_later_file_headers_still_are() {
+    let (_src, repo) = source("--object-format=sha1");
+    fs::write(repo.root.join("src/file"), "-- old comment\n").unwrap();
+    commit(&repo);
+    let head = repo.source_head().unwrap();
+    let dir = tempdir().unwrap();
+    create(&repo.root, &head, dir.path()).unwrap();
+    let patch = "--- a/src/file\n+++ b/src/file\n@@ -1 +1 @@\n--- old comment\n+++ new comment\n";
+    let tree = preview(dir.path(), &head, patch.as_bytes()).unwrap();
+    let invalid = format!("{patch}--- /dev/null\n+++ b/../other\n@@ -0,0 +1 @@\n+x\n");
+    assert!(preview(dir.path(), &head, invalid.as_bytes()).is_err());
+    apply(dir.path(), &head, patch.as_bytes(), &tree).unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("tree/src/file")).unwrap(),
+        b"++ new comment\n"
+    );
+}
+
+#[test]
+fn private_checkout_and_patch_compare_raw_committed_bytes() {
+    let (_src, repo) = source("--object-format=sha1");
+    fs::write(repo.root.join(".gitattributes"), "src/file text eol=crlf\n").unwrap();
+    commit(&repo);
+    let head = repo.source_head().unwrap();
+    let dir = tempdir().unwrap();
+    create(&repo.root, &head, dir.path()).unwrap();
+    let tree = preview(dir.path(), &head, PATCH).unwrap();
+    apply(dir.path(), &head, PATCH, &tree).unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("tree/src/file")).unwrap(),
+        b"fix\n"
+    );
+}
+
+#[test]
+fn split_index_keeps_staged_and_unstaged_changes_private() {
+    for hash in ["--object-format=sha1", "--object-format=sha256"] {
+        let (_src, repo) = source(hash);
+        repo.run(&["update-index", "--split-index"], &[]).unwrap();
+        assert!(
+            !repo
+                .run(&["rev-parse", "--shared-index-path"], &[])
+                .unwrap()
+                .is_empty()
+        );
+        let index = fs::read(repo.admin.join("index")).unwrap();
+        assert!(snapshot(&repo.root).unwrap().dirty.is_empty());
+        assert_eq!(fs::read(repo.admin.join("index")).unwrap(), index);
+        fs::write(repo.root.join("src/file"), "staged\n").unwrap();
+        repo.run(&["add", "src/file"], &[]).unwrap();
+        fs::write(repo.root.join("src/file"), "more\n").unwrap();
+        assert_eq!(snapshot(&repo.root).unwrap().dirty.len(), 2);
+        assert_eq!(repo.run(&["show", ":src/file"], &[]).unwrap(), b"staged\n");
+    }
+}

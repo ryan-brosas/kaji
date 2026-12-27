@@ -48,6 +48,13 @@ and key. Read the [provider limits](docs/releases/inspect.md#live-provider-bound
 before use. Keep the matching inspector for existing sessions when
 switching back to replay.
 
+## Review a patch
+
+Build with `--features fix` on Linux to [preview a patch](docs/releases/fix.md)
+in an independent checkout. Approve a test command, compare its baseline
+and candidate reports, then discard the work or export the accepted patch.
+The original checkout stays untouched.
+
 ## How replay works
 
 - **src/main.rs** builds `kaji`. The host selects the program and input files.
@@ -74,4 +81,5 @@ Run the same checks as CI from the repository root.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
+KAJI_REQUIRE_SANDBOX=1 cargo test --workspace --locked --features fix
 ```

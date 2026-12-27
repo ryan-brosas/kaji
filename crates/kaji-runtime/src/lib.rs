@@ -33,3 +33,6 @@ pub mod review;
 
 #[cfg(feature = "guest")]
 mod guest;
+
+#[cfg(all(feature = "fix", target_os = "linux"))]
+pub mod fix;

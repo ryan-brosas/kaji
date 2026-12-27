@@ -1,0 +1,651 @@
+//! The source is read through a private index and a detached, shallow HEAD.
+//! Only reference resolution runs in the original Git administration directory.
+use rustix::{
+    fs::{CWD, Mode, OFlags, ResolveFlags, fcntl_setfl, openat2},
+    process::{Pid, Signal, kill_process_group},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{Error, ErrorKind, Read, Result, Seek, Write},
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[cfg(test)]
+mod tests;
+
+// Private checkout verification compares the exact Git blobs. Never
+// convert line endings, expand identifiers or run checkout filters.
+const RAW_ATTRS: &[u8] = b"* -text -crlf -ident -filter -working-tree-encoding -eol\n";
+
+const MAX_FILE: u64 = 16 << 20;
+const MAX_TREE: u64 = 128 << 20;
+const MAX_OUTPUT: usize = 8 << 20;
+const MAX_FILES: usize = 20_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Snapshot {
+    pub head: String,
+    pub dirty: Vec<String>,
+    pub fingerprint: String,
+}
+
+fn invalid() -> Error {
+    Error::new(
+        ErrorKind::InvalidData,
+        "unsupported or changed Git workspace",
+    )
+}
+
+fn require(ok: bool) -> Result<()> {
+    if ok { Ok(()) } else { Err(invalid()) }
+}
+
+fn utf8(bytes: &[u8]) -> Result<&str> {
+    str::from_utf8(bytes).map_err(|_| invalid())
+}
+
+fn config(id: &str) -> Result<&'static str> {
+    require(id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    match id.len() {
+        40 => Ok(""),
+        64 => Ok("[core]\nrepositoryFormatVersion = 1\n[extensions]\nobjectFormat = sha256\n"),
+        _ => Err(invalid()),
+    }
+}
+
+#[derive(Clone)]
+struct Repo {
+    root: PathBuf,
+    admin: PathBuf,
+    objects: Option<PathBuf>,
+    index: Option<PathBuf>,
+}
+
+impl Repo {
+    fn at(root: &Path) -> Result<Self> {
+        require(root.symlink_metadata()?.is_dir())?;
+        let root = root.canonicalize()?;
+        Ok(Self {
+            admin: root.join(".git"),
+            root,
+            objects: None,
+            index: None,
+        })
+    }
+
+    fn init(&self, head: &str) -> Result<()> {
+        let config = config(head)?;
+        fs::create_dir(&self.admin)?;
+        fs::create_dir(self.admin.join("refs"))?;
+        fs::create_dir_all(self.admin.join("objects/pack"))?;
+        fs::write(self.admin.join("config"), config)?;
+        for name in ["HEAD", "shallow"] {
+            fs::write(self.admin.join(name), format!("{head}\n"))?;
+        }
+        Ok(())
+    }
+
+    fn run(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+        // Spool bounded input so a child that stops consuming stdin cannot
+        // prevent the parent from draining stdout or observing the deadline.
+        let stdin = if input.is_empty() {
+            Stdio::null()
+        } else {
+            let mut file = tempfile::tempfile_in("/tmp")?;
+            file.write_all(input)?;
+            file.rewind()?;
+            Stdio::from(file)
+        };
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&self.root)
+            .env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("GIT_DIR", &self.admin)
+            .env("GIT_WORK_TREE", &self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "submodule.recurse=false",
+            ])
+            .args(args)
+            .process_group(0)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(path) = &self.objects {
+            cmd.env("GIT_OBJECT_DIRECTORY", path);
+        }
+        if let Some(path) = &self.index {
+            cmd.env("GIT_INDEX_FILE", path);
+        }
+        let mut child = cmd.spawn()?;
+        let result = (|| {
+            let mut pipe = child.stdout.take().ok_or_else(invalid)?;
+            fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
+            let start = Instant::now();
+            let mut bytes = Vec::new();
+            let mut buf = [0; 16384];
+            while start.elapsed() < Duration::from_secs(30) {
+                match pipe.read(&mut buf) {
+                    Ok(0) => {
+                        if let Some(status) = child.try_wait()? {
+                            return Ok((status, bytes));
+                        }
+                    }
+                    Ok(n) => {
+                        require(bytes.len() + n <= MAX_OUTPUT)?;
+                        bytes.extend_from_slice(&buf[..n]);
+                        continue;
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => (),
+                    Err(e) => return Err(e),
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(ErrorKind::TimedOut.into())
+        })();
+        match result {
+            Ok((status, bytes)) if status.success() => Ok(bytes),
+            Ok(_) => Err(Error::other(format!(
+                "git {} refused the operation",
+                args[0]
+            ))),
+            Err(e) => {
+                if let Some(pid) = Pid::from_raw(child.id() as i32) {
+                    let _ = kill_process_group(pid, Signal::KILL);
+                }
+                child.wait()?;
+                Err(e)
+            }
+        }
+    }
+
+    fn oid(&self, args: &[&str]) -> Result<String> {
+        let bytes = self.run(args, &[])?;
+        let id = utf8(&bytes)?.trim_end();
+        config(id)?;
+        Ok(id.to_owned())
+    }
+
+    fn source_head(&self) -> Result<String> {
+        require(
+            self.admin.symlink_metadata()?.is_dir()
+                && self.admin.join("objects").symlink_metadata()?.is_dir(),
+        )?;
+        for name in [
+            "commondir",
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-apply",
+            "rebase-merge",
+            "objects/info/alternates",
+        ] {
+            require(!self.admin.join(name).try_exists()?)?;
+        }
+        self.oid(&["rev-parse", "--verify", "HEAD"])
+    }
+}
+
+fn read_regular(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let file = File::from(openat2(
+        CWD,
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )?);
+    let m = file.metadata()?;
+    require(m.is_file() && m.nlink() == 1 && m.len() <= limit)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    require(bytes.len() as u64 == m.len())?;
+    Ok(bytes)
+}
+
+// A split index names its shared base in the same administrative
+// directory. Let Git resolve the extension and verify its checksum in
+// private storage, without refreshing a shared index in the source.
+fn copy_index(source: &Path, destination: &Path, hash_len: usize) -> Result<()> {
+    let index = read_regular(&source.join("index"), MAX_FILE)?;
+    fs::write(destination.join("index"), &index)?;
+    if !index.windows(4).any(|bytes| bytes == b"link") {
+        return Ok(());
+    }
+    let mut left = MAX_TREE;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .and_then(|s| s.strip_prefix("sharedindex."))
+            .is_some_and(|id| id.len() == hash_len && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            let bytes = read_regular(&entry.path(), left.min(MAX_FILE))?;
+            require(!bytes.is_empty())?;
+            left -= bytes.len() as u64;
+            fs::write(destination.join(name), bytes)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn snapshot(source: &Path) -> Result<Snapshot> {
+    let mut repo = Repo::at(source)?;
+    let head = repo.source_head()?;
+    let scratch = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let source_admin = repo.admin.clone();
+    repo.objects = Some(repo.admin.join("objects"));
+    repo.admin = scratch.path().join(".git");
+    repo.init(&head)?;
+    copy_index(&source_admin, &repo.admin, head.len())?;
+    // Exclude sparse, assume-unchanged, unmerged and submodule entries.
+    // They cannot be faithfully inventoried by this regular-file adapter.
+    let flags = repo.run(&["ls-files", "-sv", "-z"], &[])?;
+    require(
+        utf8(&flags)?
+            .split_terminator('\0')
+            .all(|f| f.starts_with("H 100644 ") || f.starts_with("H 100755 ")),
+    )?;
+    let status = repo.run(
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=all",
+            "--untracked-files=all",
+        ],
+        &[],
+    )?;
+    let mut dirty = Vec::new();
+    let mut hash = blake3::Hasher::new_derive_key("kaji/fix/1 source");
+    hash.update(head.as_bytes()).update(&status);
+    let mut remaining = MAX_TREE;
+    for row in utf8(&status)?.split_terminator('\0') {
+        require(dirty.len() < MAX_FILES)?;
+        if let Some(name) = row.strip_prefix("? ") {
+            dirty.push(format!("untracked {name:?}"));
+            continue;
+        }
+        let mut fields = row.strip_prefix("1 ").ok_or_else(invalid)?.splitn(8, ' ');
+        let [x, y] = fields.next().ok_or_else(invalid)?.as_bytes() else {
+            return Err(invalid());
+        };
+        let name = fields.nth(6).ok_or_else(invalid)?;
+        if *x != b'.' {
+            dirty.push(format!("staged {} {name:?}", *x as char));
+        }
+        if *y != b'.' {
+            dirty.push(format!("unstaged {} {name:?}", *y as char));
+            if *y != b'D' {
+                require(safe_name(name))?;
+                let data = read_regular(&repo.root.join(name), remaining.min(MAX_FILE))?;
+                remaining -= data.len() as u64;
+                hash.update(blake3::hash(&data).as_bytes());
+            }
+        }
+    }
+    Ok(Snapshot {
+        head,
+        dirty,
+        fingerprint: hash.finalize().to_hex().to_string(),
+    })
+}
+
+fn safe_name(path: &str) -> bool {
+    path.len() < 4096
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path.split('/').count() <= 64
+        && path
+            .split('/')
+            .all(|s| !matches!(s, "" | "." | "..") && !s.eq_ignore_ascii_case(".git"))
+}
+
+#[derive(Default)]
+struct Files {
+    entries: BTreeMap<String, (bool, u64)>,
+    bytes: u64,
+}
+
+impl Files {
+    fn add(&mut self, name: &str, executable: bool, size: u64) -> Result<()> {
+        require(self.entries.len() < MAX_FILES && size <= MAX_FILE && safe_name(name))?;
+        self.bytes += size;
+        require(
+            self.bytes <= MAX_TREE
+                && self
+                    .entries
+                    .insert(name.to_owned(), (executable, size))
+                    .is_none(),
+        )
+    }
+
+    fn scan(root: &Path, skip_admin: bool) -> Result<Self> {
+        require(root.symlink_metadata()?.is_dir())?;
+        let mut files = Self::default();
+        let mut pending = vec![root.to_owned()];
+        let mut count = 0;
+        while let Some(dir) = pending.pop() {
+            let mut entries = fs::read_dir(&dir)?.peekable();
+            require(dir == root || entries.peek().is_some())?;
+            for item in entries {
+                count += 1;
+                require(count <= 2 * MAX_FILES)?;
+                let path = item?.path();
+                let name = path
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .ok_or_else(invalid)?;
+                if skip_admin && name == ".git" {
+                    continue;
+                }
+                let meta = path.symlink_metadata()?;
+                if meta.is_dir() {
+                    require(safe_name(name))?;
+                    pending.push(path);
+                } else {
+                    require(meta.is_file() && meta.nlink() == 1)?;
+                    files.add(name, meta.mode() & 0o100 != 0, meta.len())?;
+                }
+            }
+        }
+        Ok(files)
+    }
+}
+
+impl Repo {
+    // Check modes and sizes *before* Git writes any working file.
+    fn manifest(&self, tree: &str) -> Result<(Files, Vec<u8>)> {
+        let listing = self.run(&["ls-tree", "-rlz", tree], &[])?;
+        let mut files = Files::default();
+        let mut hashes = Vec::new();
+        for entry in utf8(&listing)?.split_terminator('\0') {
+            let (attrs, name) = entry.split_once('\t').ok_or_else(invalid)?;
+            let mut fields = attrs.split_ascii_whitespace();
+            let executable = match fields.next() {
+                Some("100644") => false,
+                Some("100755") => true,
+                _ => return Err(invalid()),
+            };
+            require(fields.next() == Some("blob"))?;
+            let id = fields.next().ok_or_else(invalid)?;
+            let size = fields
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?;
+            files.add(name, executable, size)?;
+            hashes.extend_from_slice(id.as_bytes());
+            hashes.push(b'\n');
+        }
+        Ok((files, hashes))
+    }
+
+    fn verify_files(&self, tree: &str, private: bool) -> Result<()> {
+        let (expected, hashes) = self.manifest(tree)?;
+        let actual = Files::scan(&self.root, private)?;
+        require(actual.entries == expected.entries)?;
+        // Compare raw blobs in path order, bypassing attribute conversion,
+        // stat caches, ignore rules and assume-unchanged flags.
+        let mut paths = Vec::new();
+        for name in actual.entries.keys() {
+            paths.extend_from_slice(b"./");
+            paths.extend_from_slice(name.as_bytes());
+            paths.push(b'\n');
+        }
+        require(self.run(&["hash-object", "--no-filters", "--stdin-paths"], &paths)? == hashes)
+    }
+
+    fn check_admin(&self, base: &str) -> Result<()> {
+        require(self.admin.symlink_metadata()?.is_dir())?;
+        for entry in fs::read_dir(&self.admin)? {
+            let entry = entry?;
+            let meta = entry.path().symlink_metadata()?;
+            match entry.file_name().to_str() {
+                Some("objects" | "refs" | "info") if meta.is_dir() => {}
+                Some("HEAD" | "shallow" | "config" | "index")
+                    if meta.is_file() && meta.nlink() == 1 => {}
+                _ => return Err(invalid()),
+            }
+        }
+        for name in ["HEAD", "shallow"] {
+            require(read_regular(&self.admin.join(name), 65)? == format!("{base}\n").as_bytes())?;
+        }
+        require(read_regular(&self.admin.join("config"), 128)? == config(base)?.as_bytes())?;
+        let info = self.admin.join("info");
+        require(
+            info.symlink_metadata()?.is_dir()
+                && fs::read_dir(&info)?.count() == 1
+                && read_regular(&info.join("attributes"), 128)? == RAW_ATTRS,
+        )?;
+        require(self.admin.join("index").symlink_metadata()?.is_file())?;
+        require(fs::read_dir(self.admin.join("refs"))?.next().is_none())?;
+        for dir in fs::read_dir(self.admin.join("objects"))? {
+            let dir = dir?;
+            let name = dir.file_name();
+            require(
+                dir.file_type()?.is_dir()
+                    && (name == "pack"
+                        || name.to_str().is_some_and(|s| {
+                            s.len() == 2 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                        })),
+            )?;
+            for item in fs::read_dir(dir.path())? {
+                let m = item?.path().symlink_metadata()?;
+                require(m.is_file() && m.nlink() == 1)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn checked_index(&self, base: &str) -> Result<String> {
+        self.check_admin(base)?;
+        let tree = self.oid(&["write-tree"])?;
+        self.verify_files(&tree, true)?;
+        Ok(tree)
+    }
+
+    fn base_tree(&self) -> Result<String> {
+        self.oid(&["rev-parse", "--verify", "HEAD^{tree}"])
+    }
+}
+
+pub(super) fn create(source: &Path, base: &str, dir: &Path) -> Result<()> {
+    let src = Repo::at(source)?;
+    require(src.source_head()? == base)?;
+    let root = dir.join("tree");
+    fs::create_dir(&root)?;
+    let mut repo = Repo::at(&root)?;
+    repo.init(base)?;
+    fs::create_dir(repo.admin.join("info"))?;
+    fs::write(repo.admin.join("info/attributes"), RAW_ATTRS)?;
+    repo.objects = Some(src.admin.join("objects"));
+    repo.manifest("HEAD")?;
+    // The shallow boundary prevents traversal into earlier history. Direct
+    // pack output to our own repository, never a remote or a local clone.
+    repo.run(
+        &[
+            "pack-objects",
+            "--revs",
+            "--no-reuse-object",
+            "--threads=1",
+            "--window=0",
+            ".git/objects/pack/pack",
+        ],
+        format!("{base}\n").as_bytes(),
+    )?;
+    repo.objects = None;
+    repo.run(&["fsck", "--strict", "--full"], &[])?;
+    repo.run(&["read-tree", "--reset", "-u", "HEAD"], &[])?;
+    verify_base(dir, base)
+}
+
+pub(super) fn verify_base(dir: &Path, base: &str) -> Result<()> {
+    let repo = Repo::at(&dir.join("tree"))?;
+    require(repo.checked_index(base)? == repo.base_tree()?)
+}
+
+pub(super) fn verify_candidate(dir: &Path, base: &str, expected: &str) -> Result<()> {
+    let repo = Repo::at(&dir.join("tree"))?;
+    require(repo.checked_index(base)? == expected && repo.base_tree()? != expected)
+}
+
+pub(super) fn copy_inputs(source: &Path, destination: &Path) -> Result<()> {
+    require(
+        destination.symlink_metadata()?.is_dir() && fs::read_dir(destination)?.next().is_none(),
+    )?;
+    for (name, (executable, size)) in Files::scan(source, true)?.entries {
+        let bytes = read_regular(&source.join(&name), size)?;
+        require(bytes.len() as u64 == size)?;
+        let path = destination.join(name);
+        fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
+        let mut file = File::create_new(path)?;
+        file.write_all(&bytes)?;
+        if executable {
+            file.set_permissions(fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn verify_copy(root: &Path, copied: &Path, expected: &str) -> Result<()> {
+    let mut repo = Repo::at(root)?;
+    let head = read_regular(&repo.admin.join("HEAD"), 65)?;
+    let head = utf8(&head)?.trim_end();
+    repo.check_admin(head)?;
+    let target = if expected == head {
+        repo.base_tree()?
+    } else {
+        expected.to_owned()
+    };
+    require(repo.oid(&["write-tree"])? == target)?;
+    require(copied.symlink_metadata()?.is_dir())?;
+    repo.root = copied.canonicalize()?;
+    repo.verify_files(&target, false)
+}
+
+// Only headers contain paths. Count each side of a hunk so a deletion
+// starting with "-- " cannot be mistaken for a file header.
+fn supported_patch(text: &str) -> bool {
+    let mut left = 0usize;
+    let mut right = 0usize;
+    let mut hunk = false;
+    for line in text.lines() {
+        if line == "\\ No newline at end of file" {
+            continue;
+        }
+        if left != 0 || right != 0 {
+            match line.as_bytes().first() {
+                Some(b' ') if left > 0 && right > 0 => {
+                    left -= 1;
+                    right -= 1;
+                }
+                Some(b'-') if left > 0 => left -= 1,
+                Some(b'+') if right > 0 => right -= 1,
+                _ => return false,
+            }
+        } else if let Some(header) = line.strip_prefix("@@ ") {
+            let mut parts = header.split_whitespace();
+            let count = |field: &str| {
+                field
+                    .split_once(',')
+                    .map_or(Some(1), |(_, n)| n.parse::<usize>().ok())
+            };
+            let (Some(old), Some(new)) =
+                (parts.next().and_then(count), parts.next().and_then(count))
+            else {
+                return false;
+            };
+            if parts.next() != Some("@@") {
+                return false;
+            }
+            left = old;
+            right = new;
+            hunk = true;
+        } else if !supported_header(line) {
+            return false;
+        }
+    }
+    hunk && left == 0 && right == 0
+}
+
+fn supported_header(line: &str) -> bool {
+    // Git strips one leading path component. Reject ambiguous input, even
+    // if stripping it would yield a valid relative name.
+    if let Some(paths) = line.strip_prefix("diff --git a/") {
+        return paths
+            .split_once(" b/")
+            .is_some_and(|(a, b)| a == b && safe_name(a));
+    }
+    for (sign, prefix) in [("--- ", "a/"), ("+++ ", "b/")] {
+        if let Some(path) = line.strip_prefix(sign) {
+            let path = path.trim_end_matches('\t');
+            return path == "/dev/null" || path.strip_prefix(prefix).is_some_and(safe_name);
+        }
+    }
+    line.starts_with("index ")
+        || matches!(
+            line,
+            "new file mode 100644" | "deleted file mode 100644" | "deleted file mode 100755"
+        )
+}
+
+fn projected(repo: &Repo, patch: &[u8]) -> Result<String> {
+    require(patch.len() <= super::MAX_PATCH)?;
+    let text = utf8(patch)?;
+    require(!text.contains('\0') && supported_patch(text))?;
+    let scratch = tempfile::tempdir_in(&repo.admin)?;
+    let mut preview = repo.clone();
+    preview.index = Some(scratch.path().join("index"));
+    preview.run(&["read-tree", "HEAD"], &[])?;
+    preview.run(&["apply", "--cached", "--whitespace=nowarn", "-"], patch)?;
+    let id = preview.oid(&["write-tree"])?;
+    require(id != repo.base_tree()?)?;
+    preview.manifest(&id)?;
+    Ok(id)
+}
+
+pub(super) fn preview(dir: &Path, base: &str, patch: &[u8]) -> Result<String> {
+    verify_base(dir, base)?;
+    projected(&Repo::at(&dir.join("tree"))?, patch)
+}
+
+pub(super) fn apply(dir: &Path, base: &str, patch: &[u8], expected: &str) -> Result<()> {
+    let repo = Repo::at(&dir.join("tree"))?;
+    let actual = repo.checked_index(base)?;
+    require(projected(&repo, patch)? == expected)?;
+    if actual == expected {
+        return Ok(());
+    }
+    require(actual == repo.base_tree()?)?;
+    repo.run(
+        &["apply", "--index", "--check", "--whitespace=nowarn", "-"],
+        patch,
+    )?;
+    repo.run(&["apply", "--index", "--whitespace=nowarn", "-"], patch)?;
+    verify_candidate(dir, base, expected)
+}
