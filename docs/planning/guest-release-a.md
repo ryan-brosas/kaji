@@ -126,6 +126,52 @@ record or array enters a saved frame. Blocks declaring shared parameters
 require a SharedV1 reader. Earlier images keep their wire format and
 fingerprints.
 
+## ClosuresV1
+
+Use inline `filter` and `map` in an entry-block `for` loop. This example
+keeps hits on a particular line, attaches a read count and reads each
+selected hit once.
+
+```rust
+{
+    let target = 23;
+    let lines = 2;
+    let hits = [kaji.grep("fn load(").await?, kaji.grep("fn save(").await?];
+    let mut pages = kaji.collector(2)?;
+    for (hit, count) in hits.into_iter()
+        .filter(|h| h.line == target)
+        .map(|h| (h, lines))
+    {
+        pages.push(kaji.read(hit, count).await?)?;
+    }
+    Ok(pages)
+}
+```
+
+- `map` consumes an item and returns one owned value. `filter` takes a shared
+  item and returns a Boolean. Use `*n` for a scalar, `h.line` for a hit or a
+  direct scalar field for a record. A successful predicate forwards the
+  original item. Handle pending results before either adapter.
+- A closure can copy an outer scalar or pass `&local` to a shared helper.
+  It cannot consume a captured owner, mutate a collector, submit requests,
+  use `?`, return early, or leave the adapter. Use one unannotated parameter.
+  Stored, `move`, nested and async closures are unsupported.
+- Each adapter processes its entire bounded input in source order before
+  the next adapter begins. Put `take` first to reduce callback work.
+  Both adapters charge the body at the input bound, even for a filter
+  that might reject every item. Private queues hold at most 32 items.
+  Only explicit user pushes count against the user's collector capacity.
+- Callbacks and helper calls share the 64-expansion limit. Admission checks
+  repeated text and label allocations against the 1 MiB owned-byte budget.
+  Actual receipts also consume that budget during execution.
+
+The compiler inlines each callback into a bounded loop. The VM can
+[resume a partially filled queue](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+using only owned values, the program counter and remaining credits.
+Closure code and references never enter a frame. Programs with callbacks
+require a ClosuresV1 reader. Earlier image formats and fingerprints are
+unchanged.
+
 ## What the agent sees
 
 Expose `fabric_exec` with one source string. Bind the language, source size, feature manifest, descriptors, evidence scope and remaining budget in the host. The model may request narrower limits. Reject unknown options and profiles. Never retry source as TypeScript, shell, Cargo input or a more permissive Rust dialect.
@@ -133,8 +179,8 @@ Expose `fabric_exec` with one source string. Bind the language, source size, fea
 | Feature | Required for A | Deferred or rejected |
 |---|---|---|
 | Source | One complete block, immutable locals, UTF-8 literals, positive bounded integer literals, tuples and bounded literal arrays | Items outside NamedV1, imports, attributes, macros, paths into host crates, raw pointers, unsafe blocks and arbitrary dispatch |
-| Types | Local inference against concrete SDK signatures. Owned strings, booleans, integers, file and hit handles, pages, bounded lists, pairs, Option and Result | Traits, closures and references across suspension |
-| Control | Scalar equality, `if/else`, exhaustive non-guarded patterns over supported types, `?`, early error, final `Ok`, bounded `for`, `break` and `continue` | Unbounded loops, recursion, dynamic iterators, callbacks and detached tasks |
+| Types | Local inference against concrete SDK signatures. Owned strings, booleans, integers, file and hit handles, pages, bounded lists, pairs, Option and Result | Traits, escaping closures and references across suspension |
+| Control | Scalar equality, `if/else`, exhaustive non-guarded patterns over supported types, `?`, early error, final `Ok`, bounded `for`, `break` and `continue` | Unbounded loops, recursion, dynamic iterators, effectful callbacks and detached tasks |
 | State | One mutable form for a capacity-checked local collector. Allow a synchronous push with one consumed item | General reassignment, aliasing a mutable value, retaining a borrow or serializing host objects |
 | Async | Immediate awaited SDK reads and a special two-lane join over independent read-only requests | Stored futures, dynamic fan-out, nested arbitrary async blocks and simultaneous writes |
 

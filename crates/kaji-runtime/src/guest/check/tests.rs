@@ -444,6 +444,103 @@ fn repeated_shared_reads_do_not_grant_an_extra_move() {
 }
 
 #[test]
+fn callbacks_are_synchronous_repeatable_and_cannot_escape() {
+    for (body, code) in [
+        ("map(|n| captured)", "T007"),
+        ("map(|n| if false {captured} else {\"new\"})", "T007"),
+        ("map(|n| (n, captured))", "T007"),
+        ("map(|n| {out.push(n)?; n})", "T006"),
+        ("map(|n| {return Err(\"outside\");})", "T006"),
+        ("map(|n| {break;})", "T006"),
+        ("filter(|n| {continue;})", "T006"),
+        ("map(|n| kaji.grep(\"x\").await?)", "T006"),
+        (
+            "map(|n| if false {kaji.grep(\"x\").await?} else {n})",
+            "T006",
+        ),
+        ("map(move |n| n)", "T006"),
+        ("map(async |n| n)", "T006"),
+        ("map(|n,m| n)", "T006"),
+        ("map(|n| &n)", "T005"),
+        ("map(|n| Some(Ok(n)))", "T003"),
+        ("map(|n| None)", "T001"),
+        ("filter(|n| n == 1)", "T005"),
+        ("filter(|n| *n)", "T002"),
+        ("filter(|mut n| true)", "T006"),
+    ] {
+        // Check even a callback whose input is statically empty.
+        let source = format!(
+            r#"{{ let captured="x"; let mut out=kaji.collector(1)?; out.push(1)?;
+            for x in [1].into_iter().skip(1).{body} {{}} Ok(out) }}"#
+        );
+        let diag = compile(&source).unwrap_err();
+        assert_eq!(diag.code, code, "{source}: {diag:?}");
+        assert!(!source[diag.range].is_empty());
+    }
+    for source in [
+        "{ let f=|n| n; Ok(f) }",
+        "{ Ok(Some(|n| n)) }",
+        "{ Ok([1].into_iter().map(|n| n)) }",
+        r#"{ for n in ["x"].into_iter().map(|x| (x,x)) {} Ok(1) }"#,
+        r#"{ for n in ["x"].into_iter().filter(|x| *x == "x") {} Ok(1) }"#,
+        r#"{ for n in [kaji.grep("x").await].into_iter().map(|_| 1) {} Ok(1) }"#,
+        r#"{ for n in kaji.join2(kaji.grep("x"),kaji.grep("y")).await?.into_iter().filter(|_|true) {} Ok(1) }"#,
+        r#"{ fn line(h:&Hit)->u64 {h.line} let h=kaji.grep("x").await?;
+            let moved=h; for n in [1].into_iter().map(|_| line(&h)) {} Ok(1) }"#,
+        r#"{ struct R {hit:Hit} let r=R{hit:kaji.grep("x").await?};
+            for n in [1].into_iter().map(|_| r.hit) {} Ok(1) }"#,
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn callback_fuel_and_downstream_effects_use_the_incoming_bound() {
+    let source = r#"{
+        let mut out=kaji.collector(2)?;
+        for q in ["x","y","z"].into_iter().map(|q| q).filter(|_| false).take(2) {
+            out.push(kaji.grep(q).await?)?;
+        }
+        Ok(out)
+    }"#;
+    let image = compile(source).unwrap();
+    assert_eq!(image.cost.children, 2);
+    assert_eq!(image.cost.pushes, 2);
+    assert_eq!(
+        compile(&source.replace("take(2)", "take(3)"))
+            .unwrap_err()
+            .code,
+        "T008"
+    );
+    let shorter = source.replace(
+        "map(|q| q).filter(|_| false).take(2)",
+        "take(2).map(|q| q).filter(|_| false)",
+    );
+    assert!(image.cost.fuel > compile(&shorter).unwrap().cost.fuel);
+
+    let input = format!("[{}]", "1,".repeat(32));
+    let costly = format!(
+        "{{for a in {input} {{for b in {input} {{for c in {input}.into_iter().map(|x|x) {{}}}}}} Ok(1)}}"
+    );
+    assert_eq!(compile(&costly).unwrap_err().code, "T008");
+}
+
+#[test]
+fn callback_expansion_checks_the_owned_byte_limit_before_any_tool() {
+    let input = format!("[{}]", "1,".repeat(32));
+    let program = |size| {
+        format!(
+            r#"{{for a in {input} {{for b in {input}.into_iter().map(|_| "{}") {{}}}} Ok(1)}}"#,
+            "x".repeat(size)
+        )
+    };
+    let full = compile(&program(1024)).unwrap();
+    assert_eq!(full.cost.constant_bytes, ir::MAX_OWNED);
+    assert!(full.verify());
+    assert_eq!(compile(&program(1025)).unwrap_err().code, "T008");
+}
+
+#[test]
 fn projections_keep_one_owner_for_each_nested_field() {
     let setup = r#"struct I { a:String, b:String } struct O { inner:I }
         let o=O{inner:I{a:"a",b:"b"}};"#;

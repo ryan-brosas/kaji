@@ -61,6 +61,14 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
             "synchronous shared read",
             "Pass &local to a shared parameter. Finish the call before moving the owner or awaiting.",
         ),
+        "T006" => (
+            "synchronous callback",
+            "Use one inline closure in a for-loop map or filter. Keep tools and control transfers outside it.",
+        ),
+        "T007" => (
+            "repeatable callback",
+            "Pass owned data as the item. Copy a scalar or inspect an outer local through a shared helper.",
+        ),
         "V001" => (
             "valid instruction",
             "The emitted program could not be verified.",
@@ -82,6 +90,7 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
     let mut stream = tokens.into_iter().peekable();
     let mut run = 0;
     let mut angles = 0usize;
+    let mut pipes = 0;
     while let Some(token) = stream.next() {
         let span = token.span();
         // Also limit a delimiter-free chain (e.g. repeated return or ?)
@@ -95,12 +104,15 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
         // still recurse into the parser without entering a token group.
         if let TokenTree::Punct(p) = &token {
             match p.as_char() {
+                // Each adapter takes a single closure in its own group.
+                // Bound recursive closure syntax before syn handles commas.
+                '|' => pipes += 1,
                 '<' => angles += 1,
                 '>' => angles = angles.saturating_sub(1),
                 _ => {}
             }
         }
-        if run > 64 || depth + angles > 32 || *left == 0 {
+        if pipes > 2 || run > 64 || depth + angles > 32 || *left == 0 {
             return Err(error("L001", span.byte_range()));
         }
         *left -= 1;
@@ -115,7 +127,7 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
             TokenTree::Punct(p)
                 if !matches!(
                     p.as_char(),
-                    '.' | ',' | ';' | '?' | '=' | '>' | '!' | ':' | '<' | '&' | '*'
+                    '.' | ',' | ';' | '?' | '=' | '>' | '!' | ':' | '<' | '&' | '*' | '|'
                 ) =>
             {
                 return Err(error("S001", span.byte_range()));
@@ -271,6 +283,9 @@ struct Builder<'a> {
     calls: Vec<functions::Call>,
     expansions: usize,
     expr_depth: usize,
+    // Earlier registers are captures. The item and all later slots belong
+    // to just this invocation and may be consumed.
+    callback_first: Option<Reg>,
     profile: ir::Profile,
     code: Vec<Op>,
     origins: Vec<Range<usize>>,
@@ -313,7 +328,9 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if shared {
+    if b.code.iter().any(|op| matches!(op, Op::Append(..))) {
+        b.profile = ir::Profile::ClosuresV1;
+    } else if shared {
         b.profile = ir::Profile::SharedV1;
     } else if count > 0 {
         b.profile = ir::Profile::NamedV1;
@@ -336,6 +353,11 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
         }
     }
     b.emit(Op::Return(result));
+    if b.profile != ir::Profile::ClosuresV1 {
+        b.cost.constant_bytes = 0;
+    } else if b.cost.constant_bytes > ir::MAX_OWNED {
+        return Err(b.err("T008"));
+    }
     let must_handle = b.verify_moves()?;
     Image::seal(source, b.profile, must_handle, b.code, b.origins, b.cost)
         .ok_or_else(|| error("V001", 0..source.len()))
@@ -401,6 +423,7 @@ impl Builder<'_> {
     }
     fn emit(&mut self, op: Op) -> usize {
         let pc = self.code.len();
+        self.cost.constant_bytes = self.cost.constant_bytes.saturating_add(op.constant_bytes());
         self.code.push(op);
         self.origins.push(self.origin.clone());
         self.cost.fuel = self.cost.fuel.saturating_add(1);
@@ -523,6 +546,9 @@ impl Builder<'_> {
         result
     }
     fn read_local(&mut self, src: Reg) -> Result<Reg> {
+        if self.callback_first.is_some_and(|first| src < first) && !self.ty(src).copyable() {
+            return Err(self.err("T007"));
+        }
         let dst = self.reg(self.ty(src).clone());
         let op = if let Some(mut fields) = self.parts.get(&src).cloned() {
             for (_, child) in &mut fields {
@@ -546,7 +572,24 @@ impl Builder<'_> {
     }
 
     fn lower(&mut self, expr: &Expr) -> Result<Reg> {
+        // An inlined named helper retains its own return target and its
+        // existing effect checks. A callback has no exit into its caller.
+        if self.callback_first.is_some()
+            && self.calls.is_empty()
+            && matches!(
+                expr,
+                Expr::Await(_)
+                    | Expr::Try(_)
+                    | Expr::Break(_)
+                    | Expr::Continue(_)
+                    | Expr::Return(_)
+                    | Expr::ForLoop(_)
+            )
+        {
+            return Err(self.err("T006"));
+        }
         match expr {
+            Expr::Closure(_) => Err(self.err("T006")),
             Expr::Paren(p) => self.expr(&p.expr),
             Expr::Block(b) if b.label.is_none() => self.block(&b.block),
             Expr::Lit(l) => match &l.lit {

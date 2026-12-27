@@ -100,7 +100,10 @@ impl Slots {
                 }
                 self.put(d)?;
             }
-            Push(d, r) => {
+            Push(d, r) | Append(d, r, _) => {
+                if let Append(_, _, Some(flag)) = *op {
+                    self.take(flag)?;
+                }
                 self.require(d)?;
                 self.take(r)?;
             }

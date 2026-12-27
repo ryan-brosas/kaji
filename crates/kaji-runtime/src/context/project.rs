@@ -169,6 +169,7 @@ Read 1–8 lines per hit or file. Return pages for citations.
 CollectionsV1 supports if let and let-else on Option. Loop over lists or collectors with for x in xs.into_iter().skip(1).take(2).rev() using literal counts 1–32. Handle each join result.
 NamedV1 supports named-field structs, unit or single-value enum variants and pure typed fn helpers before statements. No recursion or tool calls inside helpers.
 SharedV1 lets helpers read &local or &record.field until return. Use h.line on &Hit, scalar record fields, *n on &u64 or &bool, and is_empty() on &String or &[T]. Finish the call before awaiting.
+ClosuresV1 adds inline loop adapters like hits.into_iter().filter(|h| h.line == target).map(|h| (h, 2)). Map owns each item, filter borrows it. Copy scalars or borrow through helpers. Keep tools outside callbacks.
 Limits are 128 UTF-8 bytes per query, 32 child calls per turn, one collector of 1–32 items, 8192 source bytes, 1024 tokens and nesting depth 32.
 
 {

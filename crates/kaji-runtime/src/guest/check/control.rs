@@ -1,5 +1,13 @@
 use super::*;
-use ir::Literal;
+use ir::{Literal, Transform};
+
+enum Adapter<'a> {
+    Window(Transform),
+    Callback {
+        filter: bool,
+        closure: &'a syn::ExprClosure,
+    },
+}
 
 impl Builder<'_> {
     pub(super) fn patch(&mut self, pc: usize) {
@@ -151,7 +159,6 @@ impl Builder<'_> {
     // Only a for-loop may consume these adapters. Evaluate the collection
     // once, then lower the chain in source order with an upper bound per step.
     fn iterable(&mut self, expr: &Expr) -> Result<(Reg, Ty, usize)> {
-        use ir::Transform;
         let mut steps = Vec::new();
         let mut source = expr;
         if matches!(source, Expr::MethodCall(_)) {
@@ -167,7 +174,16 @@ impl Builder<'_> {
                 source = &call.receiver;
                 let step = match call.method.to_string().as_str() {
                     "into_iter" if call.args.is_empty() => break,
-                    "rev" if call.args.is_empty() => Transform::Reverse,
+                    "rev" if call.args.is_empty() => Adapter::Window(Transform::Reverse),
+                    name @ ("map" | "filter") if call.args.len() == 1 => {
+                        let Expr::Closure(closure) = &call.args[0] else {
+                            return Err(self.err("T006"));
+                        };
+                        Adapter::Callback {
+                            filter: name == "filter",
+                            closure,
+                        }
+                    }
                     name @ ("skip" | "take") if call.args.len() == 1 => {
                         self.origin = call.args[0].span().byte_range();
                         let Expr::Lit(syn::ExprLit {
@@ -180,11 +196,11 @@ impl Builder<'_> {
                         if !n.suffix().is_empty() || !(1..=32).contains(&count) {
                             return Err(self.err("T008"));
                         }
-                        if name == "skip" {
+                        Adapter::Window(if name == "skip" {
                             Transform::Skip(count)
                         } else {
                             Transform::Take(count)
-                        }
+                        })
                     }
                     _ => return Err(self.err("S001")),
                 };
@@ -192,7 +208,7 @@ impl Builder<'_> {
             }
         }
         let mut list = self.expr(source)?;
-        let (item, mut n) = match self.ty(list).clone() {
+        let (mut item, mut n) = match self.ty(list).clone() {
             Ty::List(item, n) => (*item, n),
             Ty::Collector => {
                 self.profile = ir::Profile::CollectionsV1;
@@ -206,9 +222,16 @@ impl Builder<'_> {
         };
         for (step, span) in steps.into_iter().rev() {
             self.origin = span;
-            if step != Transform::Reverse && item.may_hide_result() {
+            if !matches!(step, Adapter::Window(Transform::Reverse)) && item.may_hide_result() {
                 return Err(self.err("T003"));
             }
+            let step = match step {
+                Adapter::Callback { filter, closure } => {
+                    (list, item) = self.callback(list, item, n, filter, closure)?;
+                    continue;
+                }
+                Adapter::Window(step) => step,
+            };
             self.cost.fuel = self
                 .cost
                 .fuel
@@ -224,6 +247,93 @@ impl Builder<'_> {
             list = next;
         }
         Ok((list, item, n))
+    }
+
+    // Eagerly fill an internal queue. The closure never exists at runtime,
+    // and neither its registers nor its queue alias the caller's collector.
+    fn callback(
+        &mut self,
+        list: Reg,
+        item: Ty,
+        n: usize,
+        filter: bool,
+        closure: &syn::ExprClosure,
+    ) -> Result<(Reg, Ty)> {
+        self.origin = closure.span().byte_range();
+        if !self.calls.is_empty()
+            || closure.inputs.len() != 1
+            || closure.lifetimes.is_some()
+            || closure.constness.is_some()
+            || closure.movability.is_some()
+            || closure.asyncness.is_some()
+            || closure.capture.is_some()
+            || !matches!(closure.output, syn::ReturnType::Default)
+        {
+            return Err(self.err("T006"));
+        }
+        if !item.concrete() {
+            return Err(self.err("T001"));
+        }
+        if self.expansions >= 64 {
+            return Err(self.err("T008"));
+        }
+        self.expansions += 1;
+        let dst = self.reg(Ty::Unknown);
+        self.emit(Op::Collector(dst, n.max(1)));
+        let outer = std::mem::take(&mut self.cost);
+        let first = self.reg(item.clone());
+        let header = self.emit(Op::Next(first, list, 0));
+        let names = self.names.clone();
+        let pat = &closure.inputs[0];
+        if filter {
+            match pat {
+                Pat::Ident(p) if p.mutability.is_none() => {
+                    self.bind_fields(first)?;
+                    self.bind_name(p, first, Access::Shared, &mut HashSet::new())?;
+                }
+                Pat::Wild(_) => (),
+                _ => return Err(self.err("T006")),
+            }
+        } else {
+            self.bind(pat, first)?;
+        }
+        self.callback_first = Some(first);
+        let result = self.expr(&closure.body)?;
+        self.callback_first = None;
+        self.names = names;
+        let output = if filter {
+            if self.ty(result) != &Ty::Bool {
+                return Err(self.err("T002"));
+            }
+            // A record predicate inspected individual field registers.
+            // Reassemble them only after all shared reads have ended.
+            let src = if self.parts.contains_key(&first) {
+                self.read_local(first)?
+            } else {
+                first
+            };
+            self.emit(Op::Append(dst, src, Some(result)));
+            item
+        } else {
+            let ty = self.ty(result).clone();
+            if ty.may_hide_result() {
+                return Err(self.err("T003"));
+            }
+            if !ty.concrete() {
+                return Err(self.err("T001"));
+            }
+            self.emit(Op::Append(dst, result, None));
+            ty
+        };
+        self.types[dst] = Ty::List(Box::new(output.clone()), n);
+        if !self.ty(dst).bounded(0, &mut 256) {
+            return Err(self.err("T008"));
+        }
+        self.clean(first);
+        self.emit(Op::Jump(header));
+        self.patch(header);
+        self.finish_loop(list, n, outer)?;
+        Ok((dst, output))
     }
 
     pub(super) fn iterate(&mut self, f: &syn::ExprForLoop) -> Result<Reg> {
@@ -252,6 +362,11 @@ impl Builder<'_> {
         for jump in context.breaks {
             self.patch(jump);
         }
+        self.finish_loop(list, n, outer)?;
+        Ok(self.unit())
+    }
+
+    fn finish_loop(&mut self, list: Reg, n: usize, outer: Cost) -> Result<()> {
         self.cost = self
             .cost
             .repeat(n)
@@ -264,7 +379,7 @@ impl Builder<'_> {
             .checked_add(1)
             .ok_or_else(|| self.err("T008"))?;
         self.emit(Op::Drop(list));
-        Ok(self.unit())
+        Ok(())
     }
 
     pub(super) fn dispatch(&mut self, m: &syn::ExprMatch) -> Result<Reg> {
