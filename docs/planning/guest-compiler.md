@@ -1,6 +1,6 @@
 # A Rust compiler and runtime for Fabric programs
 
-[Port inventory](rust-code-mode.md) · [Host protocol](code-mode.md) · [Core tools](core-tools.md) · [Working example](#run-the-rust-example) · [Rust guest language comparison](native-code-mode.md)
+[Port inventory](rust-code-mode.md) · [Host protocol](code-mode.md) · [Core tools](core-tools.md) · [Working example](#run-the-rust-example) · [Rust guest language comparison](native-code-mode.md) · [Rust bytecode](rust-bytecode.md)
 
 **Use Oxc to parse TypeScript, check the supported language against Kaji's tool catalog, then execute verified instructions in a Rust interpreter.** This gives the local harness a place to pause at every tool call, account for work and recover a receipt without rebuilding a JavaScript heap. The tradeoff is substantial language implementation work. Track the programs that fail because of missing language features before expanding the VM.
 
