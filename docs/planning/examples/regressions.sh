@@ -2,6 +2,28 @@
 # Run trusted local design fixtures. Cargo may need its dependency cache populated first.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+# Check the links from release gates to their evidence before compiling fixtures.
+python3 -B - <<'PY'
+from pathlib import Path
+import re
+n = 0
+for page in Path("docs/planning").rglob("*.md"):
+    for ref in re.findall(r"\]\(([^ )\n]+)\)", page.read_text()):
+        if ":" in ref:
+            continue
+        name, _, anchor = ref.partition("#")
+        dest = page.parent / name if name else page
+        if not dest.exists():
+            raise SystemExit(f"{page} links to a missing path {ref}")
+        if anchor and dest.suffix == ".md":
+            titles = re.findall(r"^#+ +(.+)$", dest.read_text(), re.M)
+            slugs = {re.sub(r"[^a-z0-9_ -]", "", t.lower()).replace(" ", "-") for t in titles}
+            if anchor not in slugs:
+                raise SystemExit(f"{page} links to a missing heading {ref}")
+        n += 1
+print(n, "relative links resolved")
+PY
+
 examples=docs/planning/examples
 mkdir -p target/evals
 rustdoc +stable --edition 2024 --test docs/planning/rust-architecture.md
