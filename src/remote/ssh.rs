@@ -71,7 +71,7 @@ impl Helper {
     /// One request per process. Bound input, dispatch and reply together.
     pub(crate) fn serve(self, handle: fn(&Value) -> Option<Value>) -> Option<()> {
         self.serve_raw(move |bytes| {
-            let req = serde_json::from_slice(bytes).ok()?;
+            let req = program::decode_object(bytes)?;
             let mut reply = handle(&req)?;
             reply.as_object_mut()?.insert("request".into(), req);
             Some(reply)
@@ -145,7 +145,7 @@ impl Endpoint {
                 return None;
             }
         }
-        let profile: Value = serde_json::from_str(&program::source(path).ok()?.0).ok()?;
+        let profile: Value = program::decode_object(program::source(path).ok()?.0.as_bytes())?;
         let host = profile["host"].as_str()?;
         let account = profile["account"].as_str()?;
         let arch = profile["arch"].as_str()?;
@@ -231,7 +231,7 @@ impl Endpoint {
         if reply.len() > helper.response_limit() {
             return None;
         }
-        let response: Value = serde_json::from_slice(&reply).ok()?;
+        let response: Value = program::decode_object(&reply)?;
         (response.get("request")? == request).then_some(response)
     }
 }

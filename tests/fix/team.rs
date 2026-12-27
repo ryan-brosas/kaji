@@ -37,8 +37,8 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
         &dir,
         "create",
         Some(&json!({
-            "id":"start","lead":"lead","peers":["ada","bob"],"attempts":4,
-            "tasks":[{"id":"patch","requires":[]},{"id":"followup","requires":["patch"]}]
+            "id":"start","lead":"lead","peers":["ada","bob","cy"],"attempts":4,
+            "tasks":[{"id":"patch","requires":[],"reviewer":"cy"},{"id":"followup","requires":["patch"]}]
         })),
     );
     let request = |id: &str, actor: &str, expected: u64, action: Value| {
@@ -72,7 +72,20 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     assert_eq!(board["remaining"], 3);
     let owner = board["tasks"]["patch"]["owner"].as_str().unwrap();
     let peer = if owner == "ada" { "bob" } else { "ada" };
+    #[cfg(not(feature = "author"))]
     let proposal = f.propose();
+    #[cfg(feature = "author")]
+    let (f, proposal) = {
+        let mut f = f;
+        let draft = super::author::draft(&f);
+        fs::write(&f.patch, r#"{"before":"wrong","after":"right"}"#).unwrap();
+        let proposal = f.ok(
+            "generate",
+            &[draft["digest"].as_str().unwrap(), "--reply", &f.patch],
+        );
+        f.state.push_str("/fix");
+        (f, proposal)
+    };
     let plan = |text: &str| {
         json!({"type":"plan","task":"patch","epoch":1,"text":text,
         "fix_dir":f.state,"digest":proposal["digest"]})
@@ -160,10 +173,16 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     #[cfg(feature = "inspect")]
     review_candidate(&f);
     let accepted = f.ok("accept", &[tested["digest"].as_str().unwrap()]);
+    let decision = |kind: &str| json!({"type":kind,"task":"patch","epoch":1,"plan":5,"digest":accepted["digest"]});
+    send(&request("submit", owner, 6, decision("request_review")));
+    assert_eq!(show()["tasks"]["followup"]["status"], "blocked");
+    let review = request("inspect", "cy", 7, decision("review"));
+    let ack = send(&review);
+    assert_eq!(send(&review), ack);
     let completion = request(
         "done",
         owner,
-        6,
+        8,
         json!({"type":"complete","task":"patch","epoch":1,
         "fix_dir":f.state,"digest":accepted["digest"]}),
     );
@@ -172,7 +191,7 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     // A lost reply and a restarted lead cannot deliver a second completion.
     assert_eq!(receipt, send(&completion));
     let after = show();
-    assert_eq!(after["revision"], 7);
+    assert_eq!(after["revision"], 9);
     assert_eq!(after["tasks"]["followup"]["status"], "ready");
     assert_eq!(
         after["log"]
@@ -186,7 +205,7 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     send(&request(
         "next",
         peer,
-        7,
+        9,
         json!({"type":"claim","task":"followup"}),
     ));
     assert_eq!(show()["tasks"]["followup"]["owner"], peer);
@@ -201,21 +220,28 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     let message = request(
         "notice",
         owner,
-        8,
+        10,
         json!({"type":"message","to":peer,"text":"Ready for followup"}),
     );
     assert_eq!(send(&message), send(&message));
     assert_eq!(inbox(peer, "0")["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(inbox(owner, "0")["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(inbox(owner, "0")["entries"].as_array().unwrap().len(), 3);
     assert_eq!(inbox("lead", "6")["entries"], json!([receipt]));
-    assert_eq!(inbox("lead", "9")["entries"], json!([]));
+    assert_eq!(inbox("lead", "11")["entries"], json!([]));
     let exported = Command::new(env!("CARGO_BIN_EXE_kaji"))
         .env_clear()
         .args(["job", "collect", &f.state, launch["id"].as_str().unwrap()])
         .output()
         .unwrap();
     assert!(exported.status.success());
-    assert_eq!(exported.stdout, super::PATCH.as_bytes());
+    assert!(exported.stdout.ends_with(b"-wrong\n+right\n"));
+    assert_eq!(
+        exported.stdout,
+        proposal["steps"][0]["proposal"]["patch"]
+            .as_str()
+            .unwrap()
+            .as_bytes()
+    );
     f.original();
 }
 

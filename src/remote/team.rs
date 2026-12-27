@@ -36,8 +36,9 @@ pub(super) fn dispatch(
             json!({"op":"inbox","after":after.to_str()?.parse::<u64>().ok()?}),
         ),
         [op, p, file] if op == "send" => {
-            let mut body: Value =
-                serde_json::from_str(&crate::read(Path::new(file), MAX_REQUEST).ok()?).ok()?;
+            let mut body: Value = kaji_runtime::program::decode_object(
+                crate::read(Path::new(file), MAX_REQUEST).ok()?.as_bytes(),
+            )?;
             if body
                 .as_object_mut()?
                 .insert("op".into(), json!("send"))
