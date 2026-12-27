@@ -11,7 +11,7 @@ const OPENING: &str = "Where does this CLI reject extra arguments, and which tes
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
-       kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--max-bytes N] [--expand] [--json]
+       kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand] [--json]
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
 Context --expand reads a private context JSON report from stdin.
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
@@ -28,6 +28,7 @@ struct History {
 
 #[derive(Default)]
 struct Context {
+    at: Option<Cursor>,
     limit: Option<usize>,
     expand: bool,
 }
@@ -74,6 +75,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--state-dir" if state.is_none() => state = Some(PathBuf::from(words.next()??)),
             "--file" if profiled && files.len() < 32 => files.push(words.next()??.to_owned()),
             "--json" if !json => json = true,
+            "--at" if context.as_ref()?.at.is_none() => {
+                context.as_mut()?.at = Some(words.next()??.parse().ok()?);
+            }
             "--max-bytes" if context.as_ref()?.limit.is_none() => {
                 let limit = words.next()??.parse().ok()?;
                 if !(1..=262144).contains(&limit) {
@@ -247,7 +251,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     if let Some(context) = args.context {
         let id = args.id.ok_or(Error::Denied)?;
         let expand = context.expand.then(read_fold).transpose()?;
-        let view = Session::context(options, context.limit.unwrap_or(6912), expand).await?;
+        let limit = context.limit.unwrap_or(6912);
+        let view = match context.at {
+            Some(at) => Session::context_at(options, at, limit, expand).await?,
+            None => Session::context(options, limit, expand).await?,
+        };
         Renderer::new(output::stdout()?, args.json, id).context(view)?;
         return Ok(0);
     }

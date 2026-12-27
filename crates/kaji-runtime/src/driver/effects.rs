@@ -69,7 +69,7 @@ impl Session {
 
     /// Load a snapshot without activating a workspace, model, or writer.
     pub async fn inspect(dir: PathBuf, id: SessionId) -> Result<Snapshot, Error> {
-        Writer::view(dir, id, None, |journal| Ok(journal.snapshot())).await
+        Writer::view(dir, id, None, None, |journal| Ok(journal.snapshot())).await
     }
 
     /// Read up to 32 committed events in order, starting after an optional
@@ -80,7 +80,7 @@ impl Session {
         id: SessionId,
         after: Option<Cursor>,
     ) -> Result<crate::session::HistoryPage, Error> {
-        Writer::view(dir, id, None, move |journal| {
+        Writer::view(dir, id, None, None, move |journal| {
             journal.history(after.as_ref())
         })
         .await
@@ -94,6 +94,28 @@ impl Session {
     /// optional navigation hints are excluded. This never raises a live limit.
     pub async fn context(
         options: OpenOptions,
+        max_bytes: usize,
+        expand: Option<ContextFold>,
+    ) -> Result<ContextProjection, Error> {
+        Self::project_context(options, None, max_bytes, expand).await
+    }
+
+    /// Rebuild the context used for a completed answer, including applied
+    /// steering, under the same binding and evidence checks as [Self::context].
+    /// The cursor must identify the answer event, even if a queued follow-up
+    /// started at the same revision. Never resumes the selected or latest turn.
+    pub async fn context_at(
+        options: OpenOptions,
+        answer: Cursor,
+        max_bytes: usize,
+        expand: Option<ContextFold>,
+    ) -> Result<ContextProjection, Error> {
+        Self::project_context(options, Some(answer), max_bytes, expand).await
+    }
+
+    async fn project_context(
+        options: OpenOptions,
+        answer: Option<Cursor>,
         max_bytes: usize,
         expand: Option<ContextFold>,
     ) -> Result<ContextProjection, Error> {
@@ -112,24 +134,30 @@ impl Session {
         )
         .await?;
         let guest = model.guest();
-        Writer::view(options.state_dir, id, Some(binding), move |journal| {
-            let (turn, prompt) = journal.context()?;
-            inspector
-                .restore(journal.turn.ledger.clone())
-                .map_err(|_| Error::Denied)?;
-            inspector
-                .revalidate(journal.turn.pages())
-                .map_err(|_| Error::Denied)?;
-            for_turn(
-                (id, turn),
-                &journal.turn,
-                prompt,
-                guest,
-                max_bytes,
-                expand.as_ref(),
-            )
-            .map_err(|_| Error::Conflict)
-        })
+        Writer::view(
+            options.state_dir,
+            id,
+            Some(binding),
+            answer,
+            move |journal| {
+                let (turn, prompt) = journal.context()?;
+                inspector
+                    .restore(journal.turn.ledger.clone())
+                    .map_err(|_| Error::Denied)?;
+                inspector
+                    .revalidate(journal.turn.pages())
+                    .map_err(|_| Error::Denied)?;
+                for_turn(
+                    (id, turn),
+                    &journal.turn,
+                    prompt,
+                    guest,
+                    max_bytes,
+                    expand.as_ref(),
+                )
+                .map_err(|_| Error::Conflict)
+            },
+        )
         .await
     }
 

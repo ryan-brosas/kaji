@@ -1,7 +1,9 @@
 //! Only this thread owns the connection. Closing the mailbox releases the
 //! directory lock after the last acknowledged transaction.
 use super::{Journal, sqlite::Store};
-use crate::session::{Command, CommandId, Committed, Error, Receipt, SessionId, Snapshot, TurnId};
+use crate::session::{
+    Change, Command, CommandId, Committed, Cursor, Error, Receipt, SessionId, Snapshot, TurnId,
+};
 use crate::{
     actions::{Ledger, Page},
     model::stream::Terminal,
@@ -136,11 +138,11 @@ impl Mutation {
     }
 }
 
-fn restore(id: u128, rows: Vec<Vec<u8>>) -> Result<Journal, Error> {
+fn restore(id: u128, rows: &[Vec<u8>]) -> Result<Journal, Error> {
     let mut journal = Journal::persistent(SessionId(id));
     let checkpoint = rows.len() / 128 * 128;
-    for (index, bytes) in rows.into_iter().enumerate() {
-        let saved: Commit = serde_json::from_slice(&bytes).map_err(|_| Error::Conflict)?;
+    for (index, bytes) in rows.iter().enumerate() {
+        let saved: Commit = serde_json::from_slice(bytes).map_err(|_| Error::Conflict)?;
         if !matches!(saved.version, 1 | 2) || saved.revision != index as u64 + 1 {
             return Err(Error::Conflict);
         }
@@ -170,6 +172,31 @@ fn restore(id: u128, rows: Vec<Vec<u8>>) -> Result<Journal, Error> {
     Ok(journal)
 }
 
+// An Answer can promote a queued question in the very same commit.
+// Its input belongs to the turn *before* that commit. Only expose this
+// reconstruction to read-only projections, never to owner recovery.
+fn before_answer(id: u128, rows: &[Vec<u8>], cursor: &Cursor) -> Result<Journal, Error> {
+    let head = restore(id, rows)?;
+    let index = head
+        .position(Some(cursor))?
+        .checked_sub(1)
+        .ok_or(Error::ExpiredCursor)?;
+    let event = &head.events[index];
+    if !matches!(event.change, Change::Answer { .. }) || event.cursor != *cursor {
+        return Err(Error::Conflict);
+    }
+    let end = usize::try_from(event.revision.0)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .filter(|&n| n < rows.len())
+        .ok_or(Error::Conflict)?;
+    let prior = restore(id, &rows[..end])?;
+    if !matches!(prior.status, crate::session::Status::Running(turn) if Some(turn) == event.turn) {
+        return Err(Error::Conflict);
+    }
+    Ok(prior)
+}
+
 struct Request {
     commit: Commit,
     reply: oneshot::Sender<Result<(), Error>>,
@@ -195,7 +222,7 @@ impl Writer {
             .spawn(move || {
                 let open = || -> Result<(Store, Journal), Error> {
                     let db = Store::acquire(&dir, &binding, target)?;
-                    let journal = restore(db.incarnation(), db.load()?)?;
+                    let journal = restore(db.incarnation(), &db.load()?)?;
                     Ok((db, journal))
                 };
                 let (mut db, journal) = match open() {
@@ -232,11 +259,16 @@ impl Writer {
         dir: PathBuf,
         expected: SessionId,
         binding: Option<String>,
+        answer: Option<Cursor>,
         read: impl FnOnce(&Journal) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         tokio::task::spawn_blocking(move || {
             let (id, rows) = Store::view(&dir, binding.as_deref(), Some(expected))?;
-            read(&restore(id, rows)?)
+            let journal = match answer {
+                Some(at) => before_answer(id, &rows, &at)?,
+                None => restore(id, &rows)?,
+            };
+            read(&journal)
         })
         .await
         .map_err(|_| Error::Closed)?
@@ -245,7 +277,7 @@ impl Writer {
     pub(crate) async fn inspect(dir: PathBuf, binding: String) -> Result<Snapshot, Error> {
         tokio::task::spawn_blocking(move || {
             let (id, rows) = Store::inspect(&dir, &binding)?;
-            Ok(restore(id, rows)?.snapshot())
+            Ok(restore(id, &rows)?.snapshot())
         })
         .await
         .map_err(|_| Error::Closed)?
@@ -332,7 +364,7 @@ mod tests {
                 let commit = mutation.commit(&mut journal).unwrap();
                 rows.push(serde_json::to_vec(&commit).unwrap());
             }
-            let recovered = restore(id, rows.clone()).unwrap();
+            let recovered = restore(id, &rows).unwrap();
             assert_eq!(recovered.snapshot(), journal.snapshot());
             assert_eq!(recovered.turn, journal.turn);
             assert_eq!(recovered.turn.repairs_left(), 2 - i as usize);
@@ -345,13 +377,39 @@ mod tests {
     }
 
     #[test]
+    fn answer_navigation_survives_a_checkpoint_and_an_uncertain_head() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let mut journal = prepare(&dir, 152);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let commit = Mutation::Recover.commit(&mut journal).unwrap();
+        rows.push(serde_json::to_vec(&commit).unwrap());
+        assert!(matches!(
+            journal.status,
+            crate::session::Status::Uncertain(_)
+        ));
+        for index in [2, 125, 128, 149] {
+            let event = &journal.events[index];
+            let prior = before_answer(id, &rows, &event.cursor).unwrap();
+            assert_eq!(prior.context().unwrap(), (event.turn.unwrap(), "inspect"));
+            assert_eq!(prior.events.len(), index);
+        }
+        let foreign = Journal::persistent(SessionId(id ^ 1)).cursor(3);
+        assert!(matches!(
+            before_answer(id, &rows, &foreign),
+            Err(Error::ExpiredCursor)
+        ));
+        assert_eq!(restore(id, &rows).unwrap().snapshot(), journal.snapshot());
+    }
+
+    #[test]
     fn checkpoint_and_tail_match_full_projection() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
         let journal = prepare(&dir, 150);
         let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
         let mut record: Commit = serde_json::from_slice(&rows[127]).unwrap();
-        let mut recovered = restore(id, rows.clone()).unwrap();
+        let mut recovered = restore(id, &rows).unwrap();
         assert_eq!(recovered.snapshot(), journal.snapshot());
         assert_eq!(recovered.commands, journal.commands);
         assert_eq!(recovered.running(), journal.running());
@@ -367,7 +425,7 @@ mod tests {
         );
         record.checkpoint.as_mut().unwrap().view.revision = crate::session::Revision(0);
         rows[127] = serde_json::to_vec(&record).unwrap();
-        assert!(matches!(restore(id, rows), Err(Error::Conflict)));
+        assert!(matches!(restore(id, &rows), Err(Error::Conflict)));
     }
 
     #[tokio::test]
@@ -412,7 +470,7 @@ mod tests {
         .commit(&mut j)
         .unwrap();
         assert_eq!(first.version, 1);
-        let mut restored = restore(9, vec![serde_json::to_vec(&first).unwrap()]).unwrap();
+        let mut restored = restore(9, &[serde_json::to_vec(&first).unwrap()]).unwrap();
         assert_eq!(restored.snapshot(), j.snapshot());
         let turn = restored.running().unwrap().0;
         assert_eq!(

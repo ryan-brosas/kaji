@@ -852,6 +852,20 @@ fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
         let context = [&["session", "context", id][..], &profile].concat();
         let full = rows(&run(&root, &context)).remove(0);
         assert_eq!(full["kind"], "context");
+        let answer = ask.iter().find(|e| e["kind"] == "answer").unwrap();
+        let selected = [&context[..], &["--at", answer["cursor"].as_str().unwrap()]].concat();
+        assert_eq!(rows(&run(&root, &selected)), std::slice::from_ref(&full));
+        for cursor in [history(&ask)[0]["cursor"].as_str().unwrap(), "foreign"] {
+            let rejected = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .env_clear()
+                .current_dir(&root)
+                .args(&context)
+                .args(["--at", cursor])
+                .output()
+                .unwrap();
+            assert!(!rejected.status.success());
+            assert!(rejected.stdout.is_empty());
+        }
         let payload = &full["payload"];
         assert!(payload["fold"].is_null());
         assert!(payload["input"].to_string().contains(QUESTION));
@@ -873,7 +887,7 @@ fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
                     .output()
                     .unwrap()
             };
-            let expanded = expand(&folded, &context);
+            let expanded = expand(&folded, &selected);
             assert!(expanded.status.success(), "{expanded:?}");
             assert_eq!(
                 serde_json::from_slice::<Value>(&expanded.stdout).unwrap(),
@@ -893,7 +907,7 @@ fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
                 assert!(out.stdout.is_empty());
             }
             fs::write(root.join("src/main.rs"), "different").unwrap();
-            let stale = expand(&folded, &context);
+            let stale = expand(&folded, &selected);
             assert!(!stale.status.success());
             assert!(stale.stdout.is_empty());
             fs::write(root.join("src/main.rs"), FILES[0].1).unwrap();

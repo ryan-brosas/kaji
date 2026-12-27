@@ -44,6 +44,12 @@ keeps its staged, unstaged and untracked changes.
   modes after restart. The direct case forces a fold and expands the saved
   report in a different process. A changed file or narrower grant blocks
   expansion. The session snapshot stays unchanged.
+- [Answer navigation](../releases/inspect.md#revisit-a-completed-answer)
+  rebuilds an earlier turn even after the same commit promotes a follow-up.
+  [Projection tests](../../crates/kaji-runtime/tests/context.rs) exclude
+  the next question and reject a fold from a different turn. [Journal
+  tests](../../crates/kaji-runtime/src/journal/writer.rs) cross checkpoint
+  128 with an uncertain head. Writable sibling branches remain open.
 - [Pending plans](../../tests/work.rs) and [drafts](../../tests/fix/author.rs)
   reject late approvals after withdrawal. Batch proposals require an explicit
   plan or draft mode. The [restart check](../../crates/kaji-runtime/src/fix/author.rs)
