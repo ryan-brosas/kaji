@@ -189,6 +189,13 @@ It uses synthetic identities, a fixed contact matrix, two slots and one project.
 
 ## Delivery gates
 
+The [local team board](../releases/team.md#read-an-inbox-after-restarting)
+reserves room for control records even at the message limit. The
+[recorded verification test](../../tests/fix/team.rs) reopens the board
+between sends and settles a reserved slot after a confirmed stop. Native
+submission, automatic wakeups and live worker migration remain separate
+gates.
+
 1. Port the transaction cases to the Rust storage layer. Race claims, exhaust a shared budget and inject a crash between inbox admission and native submission. Verify every admitted item has a recoverable next action.
 2. Use scripted adapters with different delivery semantics. Simulate lost acknowledgments, cycles, expiry, partial tool batches, pending takeover and a reused terminal address. Assert no duplicate model wake or unauthorized input.
 3. Run two real workers with a synthetic repository and authorized accounts. Move the recipient after enqueue, remove a grant and change a provider before submission. Verify a private sentinel never appears in another agent's input or logs.

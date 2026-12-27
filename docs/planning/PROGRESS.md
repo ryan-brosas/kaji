@@ -48,8 +48,11 @@ keeps its staged, unstaged and untracked changes.
   and a reply. Each request goes through a fresh helper process. The original
   sender receives both receipts. Other peers cannot claim or answer the message.
 - [Verification limits](../../tests/fix/team.rs) use two owners and one
-  slot. Replaying an approval is free. Releasing the first claim still
-  blocks the second approval until a terminal receipt settles the slot.
+  slot. The test fills all 128 message slots, reopens the board and
+  processes and replies to an earlier message. Replaying an approval is
+  free. Releasing the first claim still blocks the second approval until
+  a terminal receipt settles the slot. [Board tests](../../crates/kaji-runtime/src/fix/team/tests.rs)
+  exercise the last plan decision after 63 rejections.
 - [Reviewer history](../../tests/review.rs) reopens a steered review
   after catalog removal. Earlier grants remain visible to the local
   operator. The current report and the SSH response keep their prior scope.

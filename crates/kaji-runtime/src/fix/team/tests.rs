@@ -344,6 +344,25 @@ fn review_is_bound_to_the_current_plan_owner_epoch_and_exact_test_evidence() {
 }
 
 #[test]
+fn repeated_rejections_cannot_block_the_last_plans_approval_or_completion() {
+    let mut b = Board::new(graph()).unwrap();
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    apply(&mut b, "bob", claim("test"), "").unwrap();
+    for _ in 1..MAX_PLANS {
+        apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+        let reject =
+            json!({"type":"reject","task":"build","epoch":1,"plan":b.revision,"reason":"revise"});
+        apply(&mut b, "lee", reject, "").unwrap();
+    }
+    apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+    assert!(apply(&mut b, "bob", plan("test", 1), "6").is_err());
+    let approve = json!({"type":"approve","task":"build","epoch":1,"plan":b.revision});
+    apply(&mut b, "lee", approve, "5").unwrap();
+    apply(&mut b, "ada", finish("build"), "5").unwrap();
+    assert_eq!(b.tasks["build"].status, Status::Completed);
+}
+
+#[test]
 fn only_direct_bounded_messages_enter_the_log() {
     let mut b = Board::new(graph()).unwrap();
     for (actor, to, text) in [
@@ -365,11 +384,19 @@ fn only_direct_bounded_messages_enter_the_log() {
         );
     }
     let message = json!({"type":"message","to":"ada","text":"hello"});
-    for _ in 0..MAX_LOG {
+    for _ in 0..MAX_MESSAGES {
         apply(&mut b, "lee", message.clone(), "").unwrap();
     }
     assert!(apply(&mut b, "lee", message, "").is_err());
-    assert_eq!(b.log.len(), MAX_LOG);
+    assert_eq!(b.log.len(), MAX_MESSAGES);
+    for message in 2..=b.revision {
+        let processed = json!({"type":"processed","message":message});
+        let reply = json!({"type":"reply","message":message,"text":"seen"});
+        apply(&mut b, "ada", processed, "").unwrap();
+        apply(&mut b, "ada", reply, "").unwrap();
+    }
+    assert_eq!(b.log.len(), 3 * MAX_MESSAGES);
+    apply(&mut b, "ada", claim("build"), "").unwrap();
 }
 
 #[test]

@@ -182,9 +182,14 @@ same claim. Use a new fix session if the old proposal was already tested.
   reopening the original fix directories. Retain each fix directory for
   detailed evidence and patch export.
 - Use 1–8 peers and 1–16 tasks. Set the team attempt budget between the
-  task count and 32. A board holds up to 128 successful sends, including
-  messages. Exhausted limits require manual review. Earlier receipts
-  remain available.
+  task count and 32. Each board admits up to 128 direct messages and
+  64 plan submissions, including revisions. A full inbox still permits
+  processing and replying once per message. Plan decisions, verification
+  settlement, release and completion retain their own space. Retrying the
+  same request returns its original receipt.
+- These rules bound the log at 832 actions. Existing boards reopen with
+  their original revisions. Once a board exceeds 128 actions, keep a
+  compatible reader for recovery. Earlier versions stop at that limit.
 - IDs and member names use 1–64 ASCII letters, digits, underscores, dots
   or hyphens. Request files have a 16 KiB limit. Each plan, message or
   rejection reason allows 2,048 UTF-8 bytes. Keep IDs, paths, requests,
