@@ -53,7 +53,7 @@ fn local() -> (DeepSeek, TcpListener) {
 
 fn serve(
     listener: &TcpListener,
-    respond: impl FnOnce(TcpStream) + Send + 'static,
+    respond: impl FnOnce(TcpStream, String) + Send + 'static,
 ) -> thread::JoinHandle<()> {
     let listener = listener.try_clone().unwrap();
     thread::spawn(move || {
@@ -92,7 +92,7 @@ fn serve(
         assert_eq!(input["max_tokens"], 1024);
         assert_eq!(input["tools"].as_array().unwrap().len(), 3);
         assert!(input.get("catalog_version").is_none());
-        respond(reader.into_inner());
+        respond(reader.into_inner(), text);
     })
 }
 
@@ -159,7 +159,7 @@ async fn auth_and_redirect_never_expose_the_body_or_issue_a_second_post() {
     ] {
         let (model, listener) = local();
         let endpoint = model.endpoint.clone();
-        let server = serve(&listener, move |mut socket| {
+        let server = serve(&listener, move |mut socket, _| {
             write!(socket,"HTTP/1.1 {status}\r\nLocation: {endpoint}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{MARKER}",MARKER.len()).unwrap();
         });
         let input = request(1);
@@ -178,7 +178,7 @@ async fn auth_and_redirect_never_expose_the_body_or_issue_a_second_post() {
 #[tokio::test]
 async fn one_post_streams_a_preview_and_returns_verified_usage() {
     let (model, listener) = local();
-    let server = serve(&listener, |mut socket| {
+    let server = serve(&listener, |mut socket, _| {
         let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":{"content":"café"},"finish_reason":"stop"}],
             "usage":{"prompt_tokens":10,"completion_tokens":3,"prompt_cache_hit_tokens":4}});
         let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
@@ -206,7 +206,7 @@ async fn cancelled_and_interrupted_submissions_are_never_retried() {
     for revoke in [false, true] {
         let (model, listener) = local();
         let cancel = model.options.revocation.clone();
-        let server = serve(&listener, move |mut socket| {
+        let server = serve(&listener, move |mut socket, _| {
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ").unwrap();
             if revoke {
                 cancel.cancel();
@@ -224,4 +224,119 @@ async fn cancelled_and_interrupted_submissions_are_never_retried() {
             .unwrap();
         no_more(listener);
     }
+}
+
+impl DeepSeek {
+    async fn invoke(
+        &self,
+        mut request: Request,
+        credential: impl FnOnce() -> Option<String>,
+    ) -> Result<Terminal, &'static str> {
+        request.input = self.prepare(request.attempt, request.input)?;
+        self.submit_prepared(request, credential).await
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
+    use crate::{
+        actions::{Inspector, Repository},
+        composition::Profile,
+        session::{Change, Command, CommandId, Feed, Session, SessionHandle},
+    };
+    use std::sync::{Arc, Mutex};
+    struct Loopback(DeepSeek);
+    impl Model for Loopback {
+        fn prepare(&self, attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+            self.0.prepare(attempt, projection)
+        }
+        fn run(&self, request: Request) -> Running<'_> {
+            Box::pin(async move {
+                self.0
+                    .submit_prepared(request, credential)
+                    .await
+                    .map_err(String::from)
+            })
+        }
+    }
+    let (mut model, listener) = local();
+    model.options.max_cost_microusd = model.options.request_bound_microusd;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let server = serve(&listener, move |mut socket, text| {
+        tx.send(text).unwrap();
+        let call = json!({"index":0,"type":"function","id":"provider-call","function":{"name":"grep","arguments":r#"{"query":"needle"}"#}});
+        let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":150,"completion_tokens":30}});
+        let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("sample.rs"), "needle").unwrap();
+    let workspace = Inspector::open(root.path(), vec!["sample.rs".into()]).unwrap();
+    let owner = Session::start(Profile::new(
+        Arc::new(Repository(Mutex::new(workspace))),
+        Arc::new(Loopback(model)),
+    ))
+    .await
+    .unwrap();
+    let handle = owner.handle();
+    let mut feed = handle.subscribe(None);
+    handle
+        .submit(
+            CommandId(1),
+            Command::Ask {
+                text: "find the needle".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let mut changes = Vec::new();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let event = feed.next().await.unwrap().unwrap();
+            let done = matches!(
+                event.change,
+                Change::Failed { .. } | Change::ReconciliationRequired
+            );
+            changes.push(event.change);
+            if done {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    owner.shutdown().await.unwrap();
+    server.join().unwrap();
+    no_more(listener);
+    let body = rx.await.unwrap();
+    assert!(changes.contains(&Change::Prepared {
+        bytes: body.len(),
+        digest: blake3::hash(body.as_bytes()).to_hex().to_string()
+    }));
+    assert!(changes.contains(&Change::Usage {
+        input: 150,
+        output: 30
+    }));
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|c| matches!(c, Change::Reserved(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|c| matches!(c, Change::ToolSettled { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        changes.last(),
+        Some(&Change::Failed {
+            code: "cost_limit".into()
+        })
+    );
+    assert!(!serde_json::to_string(&changes).unwrap().contains(MARKER));
 }

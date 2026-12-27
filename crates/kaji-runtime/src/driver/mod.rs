@@ -34,6 +34,7 @@ const PREVIEWS: usize = 32;
 
 /// Owns one local session. Call shutdown to wait for all supervised work.
 pub struct Session {
+    composition: String,
     id: SessionId,
     client: Client,
     cancel: CancellationToken,
@@ -47,7 +48,7 @@ impl Session {
         Self::start(Profile::new(Arc::new(Memory), Arc::new(Scripted(answer)))).await
     }
 
-    async fn start(profile: Profile) -> Result<Self, Error> {
+    pub(crate) async fn start(profile: Profile) -> Result<Self, Error> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = SessionId(NEXT.fetch_add(1, Ordering::Relaxed).into());
         let writer = (profile.writer)(id).map_err(|_| Error::Closed)?;
@@ -90,6 +91,7 @@ impl Session {
         let id = writer.id();
         let cancel = CancellationToken::new();
         let services = profile.activate(&cancel).await.map_err(|_| Error::Denied)?;
+        let composition = services.report(disk.is_some());
         let (journal, view) = watch::channel(writer);
         let (commands, admissions) = mpsc::channel(ADMISSIONS);
         let (stop, stops) = mpsc::channel(STOPS);
@@ -113,11 +115,17 @@ impl Session {
             cancel: cancel.clone(),
         };
         Ok(Self {
+            composition,
             id,
             client,
             cancel,
             owner: Some(tokio::spawn(owner.run())),
         })
+    }
+
+    /// Activated service kinds only. Contains no paths, credentials or prompts.
+    pub fn composition(&self) -> &str {
+        &self.composition
     }
 
     pub fn id(&self) -> SessionId {

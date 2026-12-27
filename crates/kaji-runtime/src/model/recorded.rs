@@ -85,6 +85,9 @@ fn arguments<'a>(name: &str, raw: &'a str, input: &[u8]) -> Result<Cow<'a, str>,
 }
 
 impl Model for Recorded {
+    fn label(&self) -> &'static str {
+        "recorded"
+    }
     fn guest(&self) -> bool {
         self.0
             .iter()

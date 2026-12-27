@@ -33,6 +33,21 @@ pub(crate) struct Services {
 }
 
 impl Services {
+    pub(crate) fn report(&self, persistent: bool) -> String {
+        let storage = if persistent { "sqlite" } else { "memory" };
+        let (workspace, tools) = if self.workspace.inspector().is_none() {
+            ("memory", "none")
+        } else if self.model.guest() {
+            ("repository", "fabric_exec")
+        } else {
+            ("repository", "find,grep,read")
+        };
+        format!(
+            "writer={storage} workspace={workspace} model={} tools={tools}",
+            self.model.label()
+        )
+    }
+
     pub(crate) fn check_active(&self) -> Result<(), ActivationError> {
         self.scope.check_active()
     }

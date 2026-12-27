@@ -148,22 +148,21 @@ impl DeepSeek {
         })
     }
 
-    fn render(&self, request: &Request) -> Result<Vec<u8>, &'static str> {
+    fn render(&self, attempt: u64, input: &[u8]) -> Result<Vec<u8>, &'static str> {
         // Attempt numbers are monotonically reserved in the session journal.
         // Never refund a previous hold from estimated or missing usage.
-        if request.attempt == 0
-            || request
-                .attempt
+        if attempt == 0
+            || attempt
                 .checked_mul(self.options.request_bound_microusd)
                 .is_none_or(|cost| cost > self.options.max_cost_microusd)
         {
             return Err("cost_limit");
         }
-        if request.input.len() > INPUT as usize {
+        if input.len() > INPUT as usize {
             return Err("context_limit");
         }
         let projection: Projection =
-            serde_json::from_slice(&request.input).map_err(|_| "invalid_projection")?;
+            serde_json::from_slice(input).map_err(|_| "invalid_projection")?;
         let expected: &[&str] = if self.options.guest {
             &["fabric_exec"]
         } else {
@@ -194,7 +193,7 @@ impl DeepSeek {
         Ok(bytes)
     }
 
-    async fn invoke(
+    async fn submit_prepared(
         &self,
         request: Request,
         credential: impl FnOnce() -> Option<String>,
@@ -203,7 +202,8 @@ impl DeepSeek {
         if cancel.is_cancelled() {
             return Err("binding_revoked");
         }
-        let body = self.render(&request)?;
+        let mut request = request;
+        let body = std::mem::take(&mut request.input);
         let key = credential()
             .filter(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()))
             .ok_or("missing_credential")?;
@@ -299,12 +299,22 @@ impl DeepSeek {
 }
 
 impl Model for DeepSeek {
+    fn label(&self) -> &'static str {
+        "deepseek"
+    }
+    fn prepare(&self, attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+        if self.options.revocation.is_cancelled() {
+            return Err("binding_revoked");
+        }
+        self.render(attempt, &projection)
+    }
+
     fn guest(&self) -> bool {
         self.options.guest
     }
     fn run(&self, request: Request) -> Running<'_> {
         Box::pin(async move {
-            self.invoke(request, || std::env::var("KAJI_DEEPSEEK_API_KEY").ok())
+            self.submit_prepared(request, || std::env::var("KAJI_DEEPSEEK_API_KEY").ok())
                 .await
                 .map_err(String::from)
         })

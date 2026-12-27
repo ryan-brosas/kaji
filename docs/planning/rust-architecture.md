@@ -59,13 +59,14 @@ Keep public commands and client events independent of private journal rows. Use 
 
 An embedding application supplies its own Tokio runtime. The CLI builds one runtime only on the interactive path. Opening a session must never call `block_on` inside the caller's executor.
 
-| Proposed entry point in `kaji_runtime::session` | Contract |
+| Opt-in entry point in `kaji_runtime::session` | Contract |
 |---|---|
-| `Session::open(options).await -> Result<Session, OpenError>` | Options select an explicit workspace root, separate state directory, new or existing session, trusted profile and allowed tool surface. Reject unsupported features, unsafe roots and a competing owner before activation |
-| `Session::inspect(state_dir, id).await -> Result<Snapshot, OpenError>` | Load an authorized read-only view. Do not migrate, acquire the writer, restore work or contact a provider |
+| `Session::open(options).await -> Result<Session, Error>` | Options select an explicit workspace root, separate state directory, new or existing session, trusted profile and allowed tool surface. Reject unsupported features, unsafe roots and a competing owner before activation |
+| `Session::inspect(state_dir, id).await -> Result<Snapshot, Error>` | Load an authorized read-only view. Do not migrate, acquire the writer, restore work or contact a provider |
+| `session.composition() -> &str` | Read the activated storage, workspace, model and tool kinds without exposing private configuration |
 | `session.id() -> SessionId` | Persist identity separately from a display title. Reopening an existing ID restores the selected branch without issuing a request |
 | `session.handle() -> impl SessionHandle + use<>` | Return a cheap owned handle. Clones share one owner. No borrow of the session escapes into spawned tasks |
-| `session.shutdown().await -> Result<ShutdownReport, ShutdownError>` | Consume the owner, stop admissions, settle or mark unknown work, join tasks and release the lock last. Dropping the owner requests cancellation but cannot certify settlement |
+| `session.shutdown().await -> Result<(), Error>` | Consume the owner, stop admissions, settle or mark unknown work, join tasks and release the lock last. Dropping the owner requests cancellation but cannot certify settlement |
 
 A handle is bound to one session and authorized branch. Use a static client interface so the compiler can enforce that a command future is safe to send to a Tokio task. The following contract is checked by Rustdoc. Fields are deliberately small to show ownership, correlation and error handling. The production API also needs validated ID parsing, formatting, structured evidence accessors and documented error implementations.
 

@@ -76,6 +76,10 @@ async fn paused_owner_recovers_an_unacknowledged_ask_and_resumes_exactly_once() 
     let mut config = options(dir, Target::New);
     config.pause_after_tool = true;
     let owner = Session::open(config).await.unwrap();
+    assert_eq!(
+        owner.composition(),
+        "writer=sqlite workspace=repository model=recorded tools=find,grep,read"
+    );
     let id = owner.id();
     let client = owner.handle();
     let mut events = client.subscribe(None);

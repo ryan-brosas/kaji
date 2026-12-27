@@ -15,6 +15,15 @@ pub(crate) struct Request {
 pub(crate) type Running<'a> =
     Pin<Box<dyn Future<Output = Result<stream::Terminal, String>> + Send + 'a>>;
 pub(crate) trait Model: Send + Sync {
+    fn label(&self) -> &'static str {
+        "injected"
+    }
+
+    /// Freeze the exact body before the owner records a reservation.
+    fn prepare(&self, _attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+        Ok(projection)
+    }
+
     fn guest(&self) -> bool {
         false
     }
@@ -23,6 +32,9 @@ pub(crate) trait Model: Send + Sync {
 
 pub(crate) struct Scripted(pub(crate) String);
 impl Model for Scripted {
+    fn label(&self) -> &'static str {
+        "scripted"
+    }
     fn run(&self, request: Request) -> Running<'_> {
         Box::pin(async move {
             if request.target.is_empty()

@@ -278,6 +278,14 @@ impl Owner {
                 } else {
                     let (_, prompt) = self.journal.borrow().running().ok_or(Error::Conflict)?;
                     let attempt = self.journal.borrow().attempt + 1;
+                    let input = match self.services.model.prepare(attempt, input) {
+                        Ok(bytes) => bytes,
+                        Err(reason) => {
+                            self.commit(Mutation::Failed(turn, reason.into(), ledger))
+                                .await?;
+                            return Ok(None);
+                        }
+                    };
                     let digest = blake3::hash(&input).to_hex().to_string();
                     self.commit(Mutation::Prepared(
                         turn,
