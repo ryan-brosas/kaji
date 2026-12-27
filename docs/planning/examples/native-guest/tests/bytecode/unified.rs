@@ -1,4 +1,6 @@
 //! Trusted fixtures. A single register machine with SQLite-backed transitions.
+#[path = "unified/frontend.rs"]
+mod frontend;
 use super::{FILE, Ir, SOURCE, Ty};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -32,10 +34,12 @@ enum Op {
     Match(R, R, u8),
     Push(R, R),
     Drop(R),
+    ClearBool(R),
 }
 struct Plan {
     types: Vec<Kind>,
     pool: Vec<String>,
+    ranges: std::collections::BTreeMap<R, (usize, usize)>,
     code: Vec<Op>,
     output: Kind,
 }
@@ -64,6 +68,7 @@ fn branch(src: &str) -> Result<Plan> {
     Ok(Plan {
         types,
         pool: b.constants,
+        ranges: Default::default(),
         code,
         output: Page,
     })
@@ -83,6 +88,7 @@ mod collection {
         let p = compile(src).map_err(|_| "collection syntax")?;
         Ok(Program {
             types: vec![Out, Pair, Lanes, Item, Hit],
+            ranges: [(1, (0, 2 * p.pairs.len()))].into(),
             pool: p.pairs.into_iter().flatten().collect(),
             output: Out,
             code: vec![
@@ -105,6 +111,7 @@ mod collection {
 struct Image {
     types: Vec<Kind>,
     pool: Vec<String>,
+    ranges: std::collections::BTreeMap<R, (usize, usize)>,
     words: Vec<[u8; 4]>,
     output: Kind,
 }
@@ -126,11 +133,13 @@ fn assemble(plan: Plan) -> Image {
             Match(d, s, t) => [10, d, s, t],
             Push(d, s) => [11, d, s, 0],
             Drop(s) => [12, s, 0, 0],
+            ClearBool(s) => [13, s, 0, 0],
         })
         .collect();
     Image {
         types: plan.types,
         pool: plan.pool,
+        ranges: plan.ranges,
         words,
         output: plan.output,
     }
@@ -147,8 +156,9 @@ fn verify(image: Image) -> Result<Verified> {
     }
     for (pc, word) in image.words.iter().enumerate() {
         let target = match *word {
-            [7, _, t, _] => {
-                if !image.pool.len().is_multiple_of(2) {
+            [7, d, t, _] => {
+                let &(start, end) = image.ranges.get(&d).ok_or("missing range")?;
+                if start >= end || end > image.pool.len() || !(end - start).is_multiple_of(2) {
                     return Err("unpaired query");
                 }
                 Some(t)
@@ -246,6 +256,7 @@ fn verify(image: Image) -> Result<Verified> {
                 edge(next, read(s, Hit)?, 0)
             }
             [12, s, 0, 0] => edge(next, read(s, ty(s)?)?, 0),
+            [13, s, 0, 0] => edge(next, bit(s, Bool)?, 0),
             _ => return Err("opcode"),
         }
     }
@@ -287,7 +298,7 @@ struct Pending {
 #[derive(Serialize, Deserialize)]
 struct Frame {
     pc: usize,
-    cursor: usize,
+    cursors: Vec<usize>,
     ordinal: usize,
     fuel: u32,
     regs: Vec<Option<V>>,
@@ -331,7 +342,7 @@ fn open(path: &Path, v: &Verified) -> Connection {
         CREATE TABLE IF NOT EXISTS events(revision INTEGER PRIMARY KEY,kind TEXT);").unwrap();
     let f = Frame {
         pc: 0,
-        cursor: 0,
+        cursors: vec![0; v.image.types.len()],
         ordinal: 0,
         fuel: 128,
         regs: vec![None; v.image.types.len()],
@@ -495,11 +506,14 @@ fn tick(db: &mut Connection, v: &Verified) -> String {
                 "new"
             }
             7 => {
-                if f.cursor == image.pool.len() {
+                let (start, end) = image.ranges[&a];
+                let pos = start + f.cursors[x];
+                if pos == end {
+                    f.cursors[x] = 0;
                     next = y
                 } else {
-                    f.regs[x] = Some(V::Queries(f.cursor));
-                    f.cursor += 2;
+                    f.regs[x] = Some(V::Queries(pos));
+                    f.cursors[x] += 2;
                 }
                 "pair"
             }
@@ -536,7 +550,7 @@ fn tick(db: &mut Connection, v: &Verified) -> String {
                 hits.push(line);
                 "push"
             }
-            12 => {
+            12 | 13 => {
                 f.regs[x] = None;
                 "drop"
             }
@@ -631,7 +645,7 @@ fn stale_revision_cannot_append() {
 
 #[test]
 fn crash_matrix() {
-    let v = verify(assemble(collection::plan(LOOP).unwrap())).unwrap();
+    let v = frontend::compile(LOOP).unwrap();
     if let Some(path) = std::env::var_os("KAJI_FIXTURE_DB") {
         let mut db = open(Path::new(&path), &v);
         finish(&mut db, &v);

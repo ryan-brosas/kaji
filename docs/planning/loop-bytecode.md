@@ -1,6 +1,6 @@
 # Loop bytecode and resumable joins in kaji-rust/1
 
-[Language semantics](kaji-rust-1.md) · [Register bytecode](rust-bytecode.md) · [Guest source](examples/native-guest/collection-guest.rs) · [VM tests](#run-the-experiment) · [Unified guest VM](unified-vm.md)
+[Language semantics](kaji-rust-1.md) · [Register bytecode](rust-bytecode.md) · [Guest source](examples/native-guest/collection-guest.rs) · [VM tests](#run-the-experiment) · [Unified guest VM](unified-vm.md) · [General Rust frontend](guest-frontend.md)
 
 **Give each iteration a fresh set of temporary values, carry the collector across iterations and identify each join independently of its instruction address.** The same instruction can request two lookups hundreds of times in a longer program. Its program counter alone cannot identify a result.
 

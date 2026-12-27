@@ -1,6 +1,6 @@
 # From syn to resumable kaji-rust/1 bytecode
 
-[Language](kaji-rust-1.md) · [Interpreter](syn-interpreter.md) · [Agent loop](agent-loop.md) · [Run the experiment](#run-the-experiment) · [Loop bytecode](loop-bytecode.md) · [Unified guest VM](unified-vm.md)
+[Language](kaji-rust-1.md) · [Interpreter](syn-interpreter.md) · [Agent loop](agent-loop.md) · [Run the experiment](#run-the-experiment) · [Loop bytecode](loop-bytecode.md) · [Unified guest VM](unified-vm.md) · [General Rust frontend](guest-frontend.md)
 
 **Compile the whole Rust block before admitting a tool.** Use a typed register plan with explicit branches, ownership transfers and suspension points. Verify the encoded instructions independently. A single VM step runs pure instructions until it needs a host result, reaches a scheduling limit or terminates.
 

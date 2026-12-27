@@ -24,6 +24,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How does syn lower to typed IR, verified bytecode and resumable execution? | [Rust bytecode](rust-bytecode.md) |
 | How do loop back edges preserve ownership and resume partially completed joins? | [Loop bytecode](loop-bytecode.md) |
 | How do the compiler and loop VM share one typed IR and recover from SQLite? | [Unified guest VM](unified-vm.md) |
+| How can one recursive compiler lower supported syn trees into the unified IR? | [General Rust frontend](guest-frontend.md) |
 | How do loops, matching, collections, errors and parallel reads work together? | [kaji-rust/1 language](kaji-rust-1.md) |
 | How do we port the full Fabric code-mode pipeline to Rust? | [Rust port](rust-code-mode.md) |
 | Which Rust crates implement parsing, checking, compilation and execution? | [Guest compiler and runtime](guest-compiler.md) |

@@ -1,10 +1,10 @@
 # One typed IR, bytecode VM and SQLite checkpoint protocol
 
-[Language](kaji-rust-1.md) · [Branch compiler](rust-bytecode.md) · [Loop VM](loop-bytecode.md) · [Session storage](storage.md) · [Run the crash matrix](#run-the-crash-matrix)
+[Language](kaji-rust-1.md) · [Branch compiler](rust-bytecode.md) · [Loop VM](loop-bytecode.md) · [Session storage](storage.md) · [Run the crash matrix](#run-the-crash-matrix) · [General Rust frontend](guest-frontend.md)
 
 **Use one register machine for every interactive Rust block.** A conditional read, a bounded loop and a suspended join should all resume through the same instruction pointer, ownership rules and operation ledger. The local Rust harness owns the journal. Each guest invocation belongs to one outer tool call in the [agent loop](agent-loop.md).
 
-The [runnable experiment](examples/native-guest/tests/bytecode/unified.rs) takes the existing branch compiler and [collection parser](examples/native-guest/tests/support/collection_frontend.rs) through one typed plan, assembler, verifier, interpreter and SQLite implementation. The original machines remain test oracles. A mixed test appends a conditional tool call to the loop at the IR level. Parsing arbitrary mixtures of these constructs is still work for the general frontend.
+The [runnable experiment](examples/native-guest/tests/bytecode/unified.rs) takes the existing branch compiler and [collection parser](examples/native-guest/tests/support/collection_frontend.rs) through one typed plan, assembler, verifier, interpreter and SQLite implementation. The original machines remain test oracles. A mixed test appends a conditional tool call to the loop at the IR level. The [recursive frontend](guest-frontend.md) also compiles mixed source directly and supplies the crash matrix image.
 
 ## Where the designs meet
 
@@ -63,8 +63,9 @@ The fixture's `Plan` pairs an instruction sequence with a register-type table, a
 | 10 Match | hit destination, item, miss target | Consume the item on both edges. Define a hit only on success |
 | 11 Push | collector, hit | Consume the hit and update the unique collector |
 | 12 Drop | source | Release the owner before a back edge |
+| 13 ClearBool | Boolean slot | Clear an iteration temporary even if a branch skipped its definition |
 
-The test image has a single outer query cursor and a deque for the result cursor. A missing match is an empty option in a settled lane. A missing receipt is a SQL NULL. Preserve that distinction across serialization. The experiment models successful reads and misses. General lowering needs separate tagged tool errors, cancellation and uncertain-effect states.
+The test image has a separate query range and frame cursor per pair register and a deque for the result cursor. A missing match is an empty option in a settled lane. A missing receipt is a SQL NULL. Preserve that distinction across serialization. The experiment models successful reads and misses. General lowering needs separate tagged tool errors, cancellation and uncertain-effect states.
 
 ## Ownership verification at a fixed point
 
@@ -162,15 +163,15 @@ cargo +stable fetch --locked --manifest-path "$manifest"
 cargo +stable test --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test bytecode unified -- --nocapture
 ```
 
-The six tests cover both existing source shapes, a mixed IR program, ownership failures at merges, invalid loop targets and query pairs, stale database revisions and a subprocess crash matrix.
+The eleven tests cover both existing source shapes, a mixed IR program, ownership failures at merges, invalid loop targets and query pairs, stale database revisions and a subprocess crash matrix.
 
-The uninterrupted collection run takes **33 transactions** after initialization. For every transition, a fresh child exits without running Rust destructors immediately before or after commit. The parent opens the same database, checks the exact committed revision, runs the remaining instructions and compares the transition suffix and final value with the baseline. It also checks for four settled operation rows, the complete event count and a successful SQLite integrity check. All **66 abrupt exits** recovered in the local exercise.
+The uninterrupted collection run takes **44 transactions** after initialization. For every transition, a fresh child exits without running Rust destructors immediately before or after commit. The parent opens the same database, checks the exact committed revision, runs the remaining instructions and compares the transition suffix and final value with the baseline. It also checks for four settled operation rows, the complete event count and a successful SQLite integrity check. All **88 abrupt exits** recovered in the local exercise.
 
 These are process-exit tests around commits. They do not interrupt SQLite inside a commit, simulate power loss, test faulty storage or demonstrate exactly-once execution of external actions. The test host delivers reads sequentially in reverse lane order. See the [separate async experiment](loop-bytecode.md) for concurrent scheduling. Trusted fixtures use assertions for invalid frames and host failures. The production loader must reject bad inputs without panicking.
 
 ## Integration order
 
-1. Keep the two reference VMs until the shared compiler matches their accepted outputs and rejected inputs. Replace the fixed collection parser with recursive typed lowering and test mixed source blocks.
+1. Keep the two reference VMs until the shared compiler matches their accepted outputs and rejected inputs. Extend the [recursive compiler](guest-frontend.md) with generated mixed programs and compare effect traces.
 2. Move the register verifier and frame loader behind one private verified-program API. Add negative tests for corrupted PCs, lane bindings, impossible register combinations, malformed constants and incompatible versions.
 3. Connect the async supervisor to the SQLite operation rows. Race independent writers, cancellation and lost replies. Test both lane orders, failures and revocation between admissions.
 4. Exercise disk-full and lock contention, interrupted migration and crash recovery of a reviewed edit. Require a visible unresolved state whenever the target cannot prove its outcome.

@@ -7,7 +7,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-syn = { version = "=2.0.119", default-features = false, features = ["full", "parsing", "extra-traits"] }
+syn = { version = "=2.0.119", default-features = false, features = ["full", "parsing", "extra-traits", "visit"] }
 wasmi = { version = "=2.0.6", optional = true, default-features = false, features = ["std","validate"] }
 rune = { version = "=0.14.2", optional = true, default-features = false, features = ["std"] }
 
