@@ -21,13 +21,7 @@ struct Job {
 
 impl Job {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().join("repo");
-        let dir = temp.path().join("state");
-        fs::create_dir(&repo).unwrap();
-        fs::write(repo.join("answer"), "wrong\n").unwrap();
-        fs::write(
-            repo.join("test.py"),
+        Self::with_script(
             r#"
 import os, time
 assert 'KAJI_PRIVATE_FIXTURE' not in os.environ
@@ -35,7 +29,15 @@ time.sleep(.4)
 assert open('answer').read().strip() == 'right'
 "#,
         )
-        .unwrap();
+    }
+
+    fn with_script(script: &str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let dir = temp.path().join("state");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("answer"), "wrong\n").unwrap();
+        fs::write(repo.join("test.py"), script).unwrap();
         for args in [
             &["init", "-q"][..],
             &["add", "."],
@@ -184,6 +186,7 @@ fn lost_acknowledgement_rejoins_one_worker_and_export_is_repeatable() {
     }
     assert_eq!(job.ok("start", token)["status"], "accepted");
     assert_eq!(job.show()["review"]["digest"], accepted.digest);
+    assert_eq!(job.ok("stop", id)["status"], "accepted");
     assert_eq!(
         fs::read(job.proposal.proposal().source.join("answer")).unwrap(),
         b"wrong\n"
@@ -197,6 +200,8 @@ fn stale_approvals_and_wrong_ids_do_not_launch_or_export() {
     for (op, key) in [
         ("start", "old"),
         ("show", "other"),
+        ("stop", "other"),
+        ("stop", job.proposal.session.as_str()),
         ("collect", "other"),
         ("--worker", token.as_str()),
     ] {
@@ -290,6 +295,87 @@ fn interrupted_worker_is_uncertain_and_cannot_be_relaunched() {
             .success()
     );
     assert_eq!(job.show()["review"], interrupted["review"]);
+}
+
+#[test]
+fn a_stop_before_claim_prevents_test_dispatch_and_survives_a_lost_reply() {
+    let job = Job::new();
+    job.reserve();
+    let id = &job.proposal.session;
+    let token = &job.proposal.digest;
+    let lost = job.cmd("stop", id).stdout(full()).output().unwrap();
+    assert!(!lost.status.success());
+    let pending = job.show();
+    assert_eq!(pending["stop_requested"], true);
+    assert_eq!(pending["status"], "uncertain");
+    assert!(job.cmd("--worker", token).output().unwrap().status.success());
+    let stopped = job.show();
+    assert_eq!(stopped["status"], "stopped");
+    assert_eq!(stopped["review"]["revision"], 3);
+    assert_eq!(job.ok("stop", id), stopped);
+    assert_eq!(job.ok("start", token)["reused"], true);
+    assert_eq!(job.show(), stopped);
+}
+
+#[test]
+fn stopping_a_job_reaps_detached_descendants_before_handoff() {
+    for phase in ["wrong", "right"] {
+        let job = Job::with_script(&format!(
+            r#"
+import fcntl, os, time
+value = open("answer").read().strip()
+if value == "{phase}":
+    if os.fork() == 0:
+        os.setsid()
+        lock = open("answer")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    time.sleep(30)
+assert value == "right"
+"#
+        ));
+        let id = &job.proposal.session;
+        let token = &job.proposal.digest;
+        job.ok("start", token);
+        let start = Instant::now();
+        // Hold a descriptor to the actual staged inode across cleanup.
+        let lock = loop {
+            let view = job.show();
+            if view["status"] == "failed" {
+                assert_eq!(
+                    view["review"]["steps"][3]["reason"],
+                    "sandbox unavailable"
+                );
+                assert!(std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none());
+                return;
+            }
+            if let Some(copy) = view["test_copies"][0].as_str()
+                && let Ok(file) = File::open(job.dir.join(copy).join("answer"))
+                && matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+            {
+                break file;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "{view}");
+            thread::sleep(Duration::from_millis(10));
+        };
+        let wrong = job.cmd("stop", "wrong-id").output().unwrap();
+        assert!(!wrong.status.success());
+        assert_eq!(job.show()["stop_requested"], false);
+        job.ok("stop", id);
+        let done = job.until(|state| state["status"] == "stopped");
+        lock.try_lock().unwrap();
+        assert_eq!(done["cleanup_pending"], false);
+        let expected = if phase == "wrong" { 4 } else { 7 };
+        assert_eq!(done["review"]["revision"], expected);
+        let digest = done["review"]["digest"].as_str().unwrap();
+        for action in [Decision::Resume, Decision::Accept] {
+            assert!(fix::decide(&job.dir, digest, action).is_err());
+        }
+        assert_eq!(job.ok("stop", id), done);
+        assert_eq!(job.ok("start", token)["status"], "stopped");
+        assert!(!job.collect().status.success());
+        fix::decide(&job.dir, digest, Decision::Discard).unwrap();
+        assert_eq!(job.show()["status"], "cleaned");
+    }
 }
 
 #[test]

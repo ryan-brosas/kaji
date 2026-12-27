@@ -41,7 +41,8 @@ pub(super) fn run(
     argv: &[String],
     timeout: Duration,
     verify: impl FnOnce(&Path) -> Result<()>,
-) -> Result<Report> {
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<Report>> {
     if !argv
         .first()
         .is_some_and(|program| Path::new(program).is_absolute())
@@ -57,9 +58,14 @@ pub(super) fn run(
     let staged = staging(root.parent().ok_or_else(unsupported)?)?;
     git::copy_inputs(root, staged.path())?;
     verify(staged.path())?;
-    let report = launch(staged.path(), argv, timeout, None)?;
-    staged.close()?;
-    Ok(report)
+    let result = launch(staged.path(), argv, timeout, None, cancel);
+    if matches!(&result, Err(e) if e.kind() == ErrorKind::Other) {
+        // Keep the exact inputs if supervision could not verify shutdown.
+        let _ = staged.keep();
+    } else {
+        staged.close()?;
+    }
+    result
 }
 
 // Keep any copy left by a killed supervisor in the private session.
@@ -71,10 +77,16 @@ pub(super) fn staging(dir: &Path) -> Result<tempfile::TempDir> {
 }
 
 pub(super) fn run_adapter(work: &Path, tools: &Path, argv: &[String]) -> Result<Report> {
-    launch(work, argv, MAX_WALL, Some(tools))
+    launch(work, argv, MAX_WALL, Some(tools), &|| false)?.ok_or_else(unsupported)
 }
 
-fn launch(work: &Path, argv: &[String], timeout: Duration, tools: Option<&Path>) -> Result<Report> {
+fn launch(
+    work: &Path,
+    argv: &[String],
+    timeout: Duration,
+    tools: Option<&Path>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<Report>> {
     // Bubblewrap consumes fd 0 for its own status channel and closes it before
     // exec. Only a completed launch writes an exit record. A setup error must
     // never count as a reproduced test failure.
@@ -124,6 +136,9 @@ fn launch(work: &Path, argv: &[String], timeout: Duration, tools: Option<&Path>)
     } else {
         command.arg("--as=268435456");
     }
+    if cancel() {
+        return Ok(None);
+    }
     let mut child = command
         .args(["--nproc=32", "--nofile=128", "--cpu=15"])
         // Keep a trusted PID 1 with a backstop if the supervisor dies.
@@ -139,9 +154,11 @@ fn launch(work: &Path, argv: &[String], timeout: Duration, tools: Option<&Path>)
         .spawn()
         .map_err(|_| unsupported())?;
 
-    let result = supervise(&mut child, &status, timeout, tools.is_some());
+    let result = supervise(&mut child, &status, timeout, tools.is_some(), cancel);
     if child.try_wait()?.is_none() {
         stop(&mut child, &status)?;
+    } else if matches!(result, Ok(None)) && status_number(&status, "exit-code").is_none() {
+        return Err(Error::other("sandbox shutdown unconfirmed"));
     }
     result
 }
@@ -184,7 +201,7 @@ fn stop(child: &mut Child, status: &File) -> Result<()> {
     }
     child.kill()?;
     child.wait()?;
-    Ok(())
+    Err(Error::other("sandbox shutdown unconfirmed"))
 }
 
 fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>) -> Result<bool> {
@@ -196,7 +213,13 @@ fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>) -> Result<bool> {
     }
 }
 
-fn supervise(child: &mut Child, status: &File, timeout: Duration, strict: bool) -> Result<Report> {
+fn supervise(
+    child: &mut Child,
+    status: &File,
+    timeout: Duration,
+    strict: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<Report>> {
     let start = Instant::now();
     let mut stdout = child.stdout.take().ok_or_else(unsupported)?;
     let mut stderr = child.stderr.take().ok_or_else(unsupported)?;
@@ -206,6 +229,9 @@ fn supervise(child: &mut Child, status: &File, timeout: Duration, strict: bool) 
     let mut err = Vec::new();
 
     let (code, timed_out) = loop {
+        if cancel() {
+            return Ok(None);
+        }
         let out_done = drain(&mut stdout, &mut out)?;
         let err_done = drain(&mut stderr, &mut err)?;
         if out.len() > MAX_OUTPUT || err.len() > MAX_OUTPUT {
@@ -244,12 +270,12 @@ fn supervise(child: &mut Child, status: &File, timeout: Duration, strict: bool) 
     };
     let stdout = text(&out);
     let stderr = text(&err);
-    Ok(Report {
+    Ok(Some(Report {
         success: code == Some(0) && !truncated,
         timed_out,
         code: if truncated { None } else { code },
         stdout,
         stderr,
         truncated,
-    })
+    }))
 }

@@ -221,6 +221,18 @@ fn job_uses_fixed_helper_and_rejects_unconfirmed_or_misattributed_exports() {
     });
     assert!(dropped.is_none());
     assert_eq!(attempted, 1);
+    for status in ["stopping", "stopped"] {
+        let reply = jobs::client(&path, "show", |endpoint, helper, req| {
+            endpoint.send_with(helper, req, |_, _| {
+                serde_json::to_vec(&json!({"request":req,"id":"37","status":status,
+                 "cleanup_pending":false,"digest":"b".repeat(64),"revision":4,
+                 "baseline":null,"candidate":null}))
+                .ok()
+            })
+        });
+        assert_eq!(reply.unwrap()["status"], status);
+    }
+    assert!(jobs::client(&path, "stop", |_, _, _| panic!("sent stop")).is_none());
     for (id, status, accepted) in [
         ("38", "accepted", false),
         ("37", "awaiting_acceptance", false),

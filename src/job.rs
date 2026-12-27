@@ -23,6 +23,7 @@ const HELP: &str = "Run an approved local fix verification after disconnecting
 
   kaji job start DIR DIGEST
   kaji job show DIR ID
+  kaji job stop DIR ID
   kaji job collect DIR ID
   kaji job leases DIR
 
@@ -87,7 +88,7 @@ fn command(args: &[&str]) -> io::Result<()> {
         writeln!(out)?;
         return out.flush();
     }
-    let [op @ ("start" | "show" | "collect" | "--worker"), dir, key] = args else {
+    let [op @ ("start" | "show" | "stop" | "collect" | "--worker"), dir, key] = args else {
         return Err(Error::new(ErrorKind::InvalidInput, "see kaji job --help"));
     };
     let dir = Path::new(dir);
@@ -106,6 +107,10 @@ fn command(args: &[&str]) -> io::Result<()> {
             "collect" => {
                 stdout.write_all(review.accepted_patch()?.as_bytes())?;
                 return stdout.flush();
+            }
+            "stop" => {
+                review.request_stop(dir)?;
+                receipt.show(dir, &review)?
             }
             _ => receipt.show(dir, &review)?,
         }
@@ -223,8 +228,11 @@ impl Receipt {
                 copies.push(name.to_string_lossy().into_owned());
             }
         }
+        let stop_requested = review.stop_requested(dir)?;
         let status = match review.steps().last() {
+            _ if running && stop_requested => "stopping",
             _ if running => "running",
+            Some(Step::Stopped) => "stopped",
             Some(Step::Accepted) => "accepted",
             Some(Step::Cleaned) => "cleaned",
             Some(Step::Discarded) => "cleanup_pending",
@@ -237,7 +245,7 @@ impl Receipt {
         Ok(json!({
             "id":review.session, "status":status, "error":failure,
             "cleanup_pending":status=="cleanup_pending" || (!running && !copies.is_empty()),
-            "test_copies":copies, "review":review
+            "test_copies":copies, "review":review, "stop_requested":stop_requested
         }))
     }
 }
