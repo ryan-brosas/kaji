@@ -14,7 +14,7 @@ Today a user starts a session in a checkout. The main session defines the outcom
 
 These are project defaults for hosts that load the configuration and offer the selected models. Check model availability in each environment before delegating.
 
-Use the [role launcher](../role.py) for separate permission boundaries. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) inherit the parent sandbox. The launcher reads each role's `sandbox_mode`, checks it against the intended role and starts a fresh parent with approvals disabled. Only the Scoped Builder session gets workspace write access. Both the parent and its child have that access. Direct spawns in a shared parent inherit its permissions even when a role file specifies a narrower mode. See the [filesystem checks](runbook.md#verify-native-agent-spawning).
+Use [native Cloud orchestration](runbook.md#check-cloud-orchestration). If the host does not load a named role, give the worker its TOML instructions, scope and acceptance check. Select the requested model and effort where supported and report any substitution. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) inherit the parent sandbox. Treat read-only instructions as task limits unless the host enforces them. If stronger isolation is required, stop and report the limitation.
 
 Workers return to the main session. Keep simple work there from the start. For example, one session can check the skill catalog directly. A change to discovery across multiple projects may justify a Scout mapping callers before a Builder touches files.
 

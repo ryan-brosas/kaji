@@ -1,14 +1,14 @@
 # Codex tools for Kaji
 
-An engineering fleet for Codex Local and Cloud. A main session owns one task at a time and can call on four specialized roles. The first usable workflow is a read-only check with a verifiable handoff.
+Kaji uses native Codex Cloud orchestration. A main session owns one task at a time and can call on four specialized roles. The first usable workflow is a read-only check with a verifiable handoff.
 
 This project includes the [codex-cloud snapshot](https://github.com/ryan-brosas/codex-cloud/tree/b12e7db6ecf40c90da53d93496747db17e7d620e). The 218 skills, four roles, config, instructions, guides and licenses live under `.codex/`. The root `AGENTS.md` links to the project instructions. Resolve skills directly from `.codex/skills/`. The following guides describe the upstream fleet. Check model availability in your environment. Kaji does not install the upstream schedule.
 
 **Upstream status** — An hourly [cloud health check](docs/fleet.md#continuous-dispatch) monitors the private GitHub catalog. Engineering jobs still start on request. Cloning this repo does not install a schedule.
 
-## Use in Codex Local or Cloud
+## Use in Codex Cloud
 
-Open the repository root in Local or select it as the checkout in a Cloud environment with access to the repository. Review the project before trusting its configuration. Start a fresh session and try the [read-only check](docs/runbook.md#first-run). No build, global link or course download is required.
+Open Kaji as the Cloud checkout and try the [read-only check](docs/runbook.md#first-run). The main session can dispatch [four roles](docs/runbook.md#check-cloud-orchestration) without a separate Codex CLI login.
 
 | Native location | Purpose |
 |---|---|
@@ -17,7 +17,7 @@ Open the repository root in Local or select it as the checkout in a Cloud enviro
 | [.codex/config.toml](config.toml) | Main model and delegation limits |
 | [.codex/agents/](agents/) | Four [role configurations](docs/fleet.md#ownership) |
 
-For another project, [bring the native files into its checkout](docs/runbook.md#another-project). The [documentation index](docs/README.md) and [catalog](skills/engineering/poteto-mode/references/catalog.tsv) support navigation and on-demand routing. Codex discovers skills from the files themselves.
+For another project, [bring the native files into its checkout](docs/runbook.md#another-project). The [documentation index](docs/README.md) and [catalog](skills/engineering/poteto-mode/references/catalog.tsv) support navigation and on-demand routing. Seven skills allow automatic invocation. Request the other 211 by name. If a skill is missing from the picker, resolve it through the catalog and read its project file.
 
 ## Engineering principles
 
