@@ -4,7 +4,11 @@
 
 ## Release A implementation
 
-**Offline review reopened A4–A6. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+**Offline review reopened A5–A6. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+
+### A4 coverage correction
+
+On `7a7a047` plus this isolated increment, `cargo test --locked --offline -p kaji-runtime --features guest` passed 119 unit tests and external tests. Search revalidation now reruns the identical scoped scan against the original coverage, including nonmatching sources and discovery membership. Physical reads debit the turn. Logical operation counts stay fixed. A new match after an empty result or a second hit after a unique result prevents disclosure. Old search digests without coverage cannot authorize continuation. Identical empty pages require checking all matching proofs within the same byte cap. Preserve an older reader for diagnosis and start a new session for legacy searches.
 
 ### A9 offline rehearsal, blocked
 

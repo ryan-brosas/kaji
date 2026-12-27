@@ -293,3 +293,70 @@ mod pair {
         assert_eq!(i.calls(), 2);
     }
 }
+
+#[test]
+fn a_complete_miss_requires_the_same_sources_after_reopen() {
+    let mut original = inspector("other", "before");
+    let miss = original.execute("grep", GREP).unwrap();
+    assert!(miss.complete && miss.items.is_empty());
+    let bytes = serde_json::to_vec(&original.ledger()).unwrap();
+    let mut changed = inspector(DATA, "after");
+    changed
+        .restore(serde_json::from_slice(&bytes).unwrap())
+        .unwrap();
+    assert_eq!(changed.revalidate(&miss), Err(Fault::Stale));
+    assert_eq!(changed.calls(), 1);
+    assert_eq!(changed.bytes_read(), "other".len() + DATA.len());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unique_hit_depends_on_nonmatching_files_and_directory_membership() {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("a"), "hello").unwrap();
+    std::fs::write(src.join("b"), "other").unwrap();
+    let mut i = Inspector::open(root.path(), vec!["src".into()]).unwrap();
+    let hit = i.execute("grep", GREP).unwrap();
+    assert!(hit.complete && hit.items.len() == 1);
+    i.revalidate(&hit).unwrap();
+    assert_eq!(i.bytes_read(), 20);
+    std::fs::write(src.join("b"), "hello").unwrap();
+    assert_eq!(i.revalidate(&hit), Err(Fault::Stale));
+    let miss = i.execute("find", r#"{"glob":"src/*.rs"}"#).unwrap();
+    assert!(miss.complete && miss.items.is_empty());
+    std::fs::write(src.join("c.rs"), "hello").unwrap();
+    assert_eq!(i.revalidate(&miss), Err(Fault::Stale));
+    assert_eq!(i.calls(), 2);
+}
+
+#[test]
+fn legacy_digest_cannot_authorize_a_search_even_with_an_identical_new_miss() {
+    let mut original = inspector("other", "v1");
+    let miss = original.execute("grep", GREP).unwrap();
+    let mut old = serde_json::to_value(original.ledger()).unwrap();
+    old["pages"] = json!([page_digest(&miss).unwrap()]);
+    let mut restored = inspector("other", "v1");
+    restored
+        .restore(serde_json::from_value(old).unwrap())
+        .unwrap();
+    assert_eq!(restored.revalidate(&miss), Err(Fault::Denied));
+    assert_eq!(restored.execute("grep", GREP).unwrap(), miss);
+    assert_eq!(restored.revalidate(&miss), Err(Fault::Denied));
+}
+
+#[test]
+fn validation_rejects_invalid_handles_and_globs_without_io() {
+    let i = inspector(DATA, "v1");
+    let ledger = i.ledger();
+    ledger.validate("grep", GREP).unwrap();
+    for (name, args) in [
+        ("find", r#"{"glob":"["}"#),
+        ("read", r#"{"handle":"unknown","count":1}"#),
+        ("grep", r#"{"query":"x","after":"unknown"}"#),
+    ] {
+        assert_eq!(ledger.validate(name, args), Err(Fault::Denied));
+    }
+    assert_eq!(i.ledger(), Ledger::default());
+}

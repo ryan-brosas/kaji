@@ -4,7 +4,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     hash::{BuildHasher, RandomState},
     path::Path,
     time::{Duration, Instant},
@@ -49,13 +49,27 @@ enum Reference {
     },
 }
 
+// Older checkpoints stored only the page digest. It suffices for a read,
+// but cannot prove that a search still covers the same files.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields)]
+enum Proof {
+    Read([u8; 32]),
+    Search {
+        page: [u8; 32],
+        find: bool,
+        arguments: String,
+        coverage: [u8; 32],
+    },
+}
+
 /// Trusted checkpoint from this turn's journal. It grants no filesystem
 /// access. Every resumed reference still passes through the current Files.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ledger {
     refs: BTreeMap<String, Reference>,
-    pages: Vec<[u8; 32]>,
+    pages: Vec<Proof>,
     calls: usize,
     remaining: usize,
     /// Only present between the first and second settlements of a paired call.
@@ -90,6 +104,7 @@ enum Prepared {
         continued: bool,
     },
     Scan {
+        arguments: String,
         glob: Option<globset::GlobMatcher>,
         query: Option<String>,
         file: Option<Span>,
@@ -159,6 +174,14 @@ impl Inspector {
         if self.ledger != Ledger::default() {
             return Err(Fault::Stale);
         }
+        for proof in &ledger.pages {
+            if let Proof::Search {
+                find, arguments, ..
+            } = proof
+            {
+                ledger.validate(if *find { "find" } else { "grep" }, arguments)?;
+            }
+        }
         for (handle, reference) in &ledger.refs {
             let valid = match reference {
                 Reference::File(span) | Reference::Offset(span) => {
@@ -197,37 +220,95 @@ impl Inspector {
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
-        if page.items.len() > 32
-            || page.text.as_ref().is_some_and(|s| s.len() > 8192)
-            || !self.ledger.pages.contains(&page_digest(page)?)
-        {
+        if page.items.len() > 32 || page.text.as_ref().is_some_and(|s| s.len() > 8192) {
             return Err(Fault::Denied);
         }
-        // Never infer authorization from provider-supplied text or a digest.
-        // Resolve each source once, even for many hits in the same file.
-        let mut sources = HashMap::new();
+        let digest = page_digest(page)?;
         for span in &page.items {
             if !matches!(self.ledger.refs.get(&span.handle), Some(Reference::File(issued)) if issued == span)
             {
                 return Err(Fault::Denied);
             }
-            let source = match sources.entry(&span.path) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(self.source(&span.path, Some(&span.revision))?)
-                }
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        }
+        if let Some(text) = &page.text {
+            let [span] = page.items.as_slice() else {
+                return Err(Fault::Denied);
             };
-            let observed = source.text.get(span.start..span.end).ok_or(Fault::Stale)?;
-            if source.revision != span.revision
-                || page.text.as_deref().is_some_and(|text| text != observed)
-            {
+            if !self.ledger.pages.contains(&Proof::Read(digest)) {
+                return Err(Fault::Denied);
+            }
+            let source = self.source(&span.path, Some(&span.revision))?;
+            if source.text.get(span.start..span.end) != Some(text.as_str()) {
                 return Err(Fault::Stale);
             }
+        } else {
+            self.recheck_search(page, digest)?;
         }
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
         Ok(())
+    }
+
+    fn recheck_search(&mut self, page: &Page, digest: [u8; 32]) -> Result<(), Fault> {
+        // Two misses can serialize identically. Check every matching proof,
+        // including file-scoped searches over different sources.
+        let mut found = false;
+        if self.ledger.pages.contains(&Proof::Read(digest)) {
+            return Err(Fault::Denied);
+        }
+        for proof in &self.ledger.pages {
+            let Proof::Search {
+                page: issued,
+                find,
+                arguments,
+                coverage,
+            } = proof
+            else {
+                continue;
+            };
+            if *issued != digest {
+                continue;
+            }
+            found = true;
+            let name = if *find { "find" } else { "grep" };
+            let request = self.ledger.prepare(name, arguments)?;
+            // Reuse the bounded scan with isolated handles. Only physical I/O
+            // is charged to the turn, including when the scan fails.
+            let mut check = self.isolated(self.ledger.remaining);
+            let result = check.run(request);
+            self.ledger.remaining = check.ledger.remaining;
+            let observed = result?;
+            if observed.partial.contains(&Partial::SourceLimit)
+                && !page.partial.contains(&Partial::SourceLimit)
+            {
+                return Err(Fault::Limit);
+            }
+            let [
+                Proof::Search {
+                    coverage: current, ..
+                },
+            ] = check.ledger.pages.as_slice()
+            else {
+                return Err(Fault::Denied);
+            };
+            if current != coverage || observed.partial != page.partial {
+                return Err(Fault::Stale);
+            }
+        }
+        if found { Ok(()) } else { Err(Fault::Denied) }
+    }
+
+    fn isolated(&self, allowance: usize) -> Self {
+        Self {
+            files: self.files.clone(),
+            cancel: self.cancel.clone(),
+            scope: RandomState::new(),
+            ledger: Ledger {
+                remaining: allowance,
+                ..Ledger::default()
+            },
+        }
     }
 
     pub fn calls(&self) -> usize {
@@ -262,17 +343,21 @@ impl Inspector {
             return Err(Fault::Limit);
         }
         self.ledger.calls += 1;
-        let request = self.prepare(name, raw)?;
+        let request = self.ledger.prepare(name, raw)?;
         self.run(request)
+    }
+}
+
+impl Ledger {
+    /// Resolve all direct siblings against one frozen handle set before dispatch.
+    pub(crate) fn validate(&self, name: &str, raw: &str) -> Result<(), Fault> {
+        self.prepare(name, raw).map(drop)
     }
 
     fn prepare(&self, name: &str, raw: &str) -> Result<Prepared, Fault> {
-        if self.cancel.is_cancelled() {
-            return Err(Fault::Cancelled);
-        }
         let (glob, query, file, key, after) = match Action::parse(name, raw)? {
             Action::Read(request) => {
-                let (span, continued) = match self.ledger.refs.get(&request.handle) {
+                let (span, continued) = match self.refs.get(&request.handle) {
                     Some(Reference::File(s)) => (s.clone(), false),
                     Some(Reference::Offset(s)) if request.line.is_none() => (s.clone(), true),
                     _ => return Err(Fault::Denied),
@@ -293,7 +378,7 @@ impl Inspector {
             }
             Action::Grep(a) => {
                 let file = match a.file {
-                    Some(handle) => match self.ledger.refs.get(&handle) {
+                    Some(handle) => match self.refs.get(&handle) {
                         Some(Reference::File(span)) => Some(span.clone()),
                         _ => return Err(Fault::Denied),
                     },
@@ -304,7 +389,7 @@ impl Inspector {
             }
         };
         let resume = match after {
-            Some(handle) => match self.ledger.refs.get(&handle) {
+            Some(handle) => match self.refs.get(&handle) {
                 Some(Reference::Search {
                     key: original,
                     path,
@@ -316,6 +401,7 @@ impl Inspector {
             None => None,
         };
         Ok(Prepared::Scan {
+            arguments: raw.into(),
             glob,
             query,
             file,
@@ -323,33 +409,51 @@ impl Inspector {
             resume,
         })
     }
+}
 
+impl Inspector {
     fn run(&mut self, request: Prepared) -> Result<Page, Fault> {
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
         let start = Instant::now();
-        let result = match request {
+        let (result, proof) = match request {
             Prepared::Read {
                 request,
                 span,
                 continued,
-            } => self.read(request, span, continued),
+            } => {
+                let page = self.read(request, span, continued)?;
+                let proof = Proof::Read(page_digest(&page)?);
+                (page, proof)
+            }
             Prepared::Scan {
+                arguments,
                 glob,
                 query,
                 file,
                 key,
                 resume,
-            } => self.scan(glob, query.as_deref(), file, &key, resume, start),
-        }?;
+            } => {
+                let find = glob.is_some();
+                let (page, coverage) =
+                    self.scan(glob, query.as_deref(), file, &key, resume, start)?;
+                let proof = Proof::Search {
+                    page: page_digest(&page)?,
+                    find,
+                    arguments,
+                    coverage,
+                };
+                (page, proof)
+            }
+        };
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
         if start.elapsed() > Duration::from_secs(10) {
             return Err(Fault::Limit);
         }
-        self.ledger.pages.push(page_digest(&result)?);
+        self.ledger.pages.push(proof);
         Ok(result)
     }
 
@@ -361,7 +465,7 @@ impl Inspector {
         key: &str,
         resume: Option<(String, [u8; 32], usize)>,
         start: Instant,
-    ) -> Result<Page, Fault> {
+    ) -> Result<(Page, [u8; 32]), Fault> {
         let (names, complete) = match &file {
             Some(span) => (vec![span.path.clone()], true),
             None => self.files.files(&self.cancel)?,
@@ -443,7 +547,7 @@ impl Inspector {
                     page.complete = false;
                     page.partial.push(Partial::PageLimit);
                     page.next = Some(token);
-                    return Ok(page);
+                    return Ok((page, *prefix.finalize().as_bytes()));
                 }
                 line += source.text[previous..offset]
                     .bytes()
@@ -467,7 +571,7 @@ impl Inspector {
         if seeking {
             return Err(Fault::Stale);
         }
-        Ok(page)
+        Ok((page, *prefix.finalize().as_bytes()))
     }
 
     fn read(&mut self, request: Read, mut span: Span, continued: bool) -> Result<Page, Fault> {
@@ -554,7 +658,7 @@ impl Inspector {
         if self.ledger.reserved_lane != Some(lane_key((name, raw))) {
             return Err(Fault::Denied);
         }
-        let request = self.prepare(name, raw)?;
+        let request = self.ledger.prepare(name, raw)?;
         self.ledger.reserved_lane = None;
         self.run(request)
     }
@@ -567,7 +671,7 @@ impl Inspector {
             return Err(Fault::Limit);
         }
         self.ledger.calls += 2;
-        let [left, right] = calls.map(|(name, raw)| self.prepare(name, raw));
+        let [left, right] = calls.map(|(name, raw)| self.ledger.prepare(name, raw));
         let requests = [left?, right?];
         let keys = calls.map(lane_key);
         // Disjoint byte allowances prevent concurrent scans overspending the turn.
@@ -577,15 +681,7 @@ impl Inspector {
         std::thread::scope(|scope| {
             for (index, request) in requests.into_iter().enumerate() {
                 let allowance = budget / 2 + if index == 0 { budget % 2 } else { 0 };
-                let mut lane = Self {
-                    files: self.files.clone(),
-                    cancel: self.cancel.clone(),
-                    scope: RandomState::new(),
-                    ledger: Ledger {
-                        remaining: allowance,
-                        ..Ledger::default()
-                    },
-                };
+                let mut lane = self.isolated(allowance);
                 let sender = tx.clone();
                 let spawn = std::thread::Builder::new().spawn_scoped(scope, move || {
                     let result = lane.run(request);
