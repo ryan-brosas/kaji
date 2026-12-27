@@ -564,3 +564,30 @@ async fn last_request_preserves_call_and_result_for_an_answer_without_more_tools
     );
     assert_eq!(turn.pages().count(), 0);
 }
+
+#[cfg(feature = "guest")]
+#[tokio::test]
+async fn terminal_rejection_precedes_correction_in_either_sibling_order() {
+    let bad = r#"{"source":"{ Ok(vec![1]) }"}"#;
+    let cycle = r#"{"source":"{ fn f()->u64 {g()} fn g()->u64 {f()} Ok(1) }"}"#;
+    for (a, b) in [(bad, cycle), (cycle, bad)] {
+        let batch = response("", &[("a", "fabric_exec", a), ("b", "fabric_exec", b)]);
+        let (snapshot, turn, sent) = run(
+            &[("main.rs", "a")],
+            QUESTION,
+            vec![batch, response("unused", &[])],
+        )
+        .await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(turn.repairs_left(), 2);
+        assert!(turn.batches.is_empty());
+        assert_eq!(turn.ledger, crate::actions::Ledger::default());
+        assert!(
+            snapshot
+                .recent
+                .iter()
+                .any(|e| matches!(&e.change, Change::GuestRejected(d) if d.code == "N003"))
+        );
+        assert!(matches!(snapshot.status, Status::Held(_)));
+    }
+}

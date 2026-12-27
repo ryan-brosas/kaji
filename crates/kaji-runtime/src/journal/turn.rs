@@ -32,13 +32,15 @@ struct Outcome {
     pages: Vec<(EvidenceId, Page)>,
 }
 impl Turn {
+    pub(crate) const MAX_ATTEMPTS: usize = 8;
+
     pub(crate) fn repairs_left(&self) -> usize {
         2usize.saturating_sub(self.batches.iter().filter(|b| b.rejected).count())
     }
     /// A tool batch needs another request to consume its results. Reserve
     /// the final slot when a full four-call batch could no longer fit.
     pub(crate) fn answer_only(&self) -> bool {
-        self.attempts >= 7 || !self.fits(4)
+        self.attempts >= Self::MAX_ATTEMPTS - 1 || !self.fits(4)
     }
     fn fits(&self, count: usize) -> bool {
         self.batches.iter().map(|b| b.calls.len()).sum::<usize>() + count <= 16
@@ -171,7 +173,7 @@ impl Journal {
         digest: String,
         ledger: Ledger,
     ) -> Result<(), Error> {
-        if self.turn.attempts >= 8 || self.turn.pending().is_some() {
+        if self.turn.attempts >= Turn::MAX_ATTEMPTS || self.turn.pending().is_some() {
             return Err(Error::Conflict);
         }
         self.reserve(turn, attempt)?;

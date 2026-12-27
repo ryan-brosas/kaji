@@ -225,14 +225,18 @@ impl DeepSeek {
             &actions::CATALOG
         };
         // Reserve an answer when no full batch plus follow-up can fit.
-        // An answer-only continuation still carries the original calls,
-        // their exact IDs and the matching results. Reject any new call.
+        // Steering can consume the entire turn without any tool history.
+        // The attempt number is session-wide, so it can exceed the turn cap.
+        let steered = attempt >= crate::journal::Turn::MAX_ATTEMPTS as u64
+            && matches!(projection.messages.as_slice(), [system, user]
+                if system["role"] == "system" && user["role"] == "user");
         if projection.tools.is_empty()
             && projection.catalog_version == actions::VERSION
-            && projection
-                .messages
-                .last()
-                .is_some_and(|m| m["role"] == "tool")
+            && (steered
+                || projection
+                    .messages
+                    .last()
+                    .is_some_and(|m| m["role"] == "tool"))
         {
             return self.wire(projection.messages, None);
         }
