@@ -44,3 +44,77 @@ returned value. Protect it like the original source. `show` retrieves that
 history even if the program is later removed. A crash before commit may
 require repeating local reads. The journal admits only one committed
 report. A remote SSH reviewer needs separate host qualification.
+
+## Select a review skill
+
+An operator can explicitly inspect a directory containing `SKILL.md` and
+`review.kaji`. The Markdown gives human instructions. Kaji executes only
+the checked program, with the files named on the command line. It never
+searches for skills, follows Markdown links, runs scripts or sends the
+instructions to a model.
+
+Try the [unwrap review](../../examples/skills/inspect-unwrap/SKILL.md)
+from the Kaji source root with the inspect binary on PATH. Use a supported
+Linux filesystem for the temporary workspace and private state.
+
+```sh
+skill="$PWD/examples/skills/inspect-unwrap"
+trial=$(mktemp -d)
+mkdir "$trial/work"
+cd "$trial/work"
+printf '%s\n' 'fn take(v: Option<usize>) -> usize { v.unwrap() }' > lib.rs
+kaji review skill "$skill"
+```
+
+Read the JSON `instructions`, `program` and `bounds` before choosing the
+skill. The example looks for a single literal `.unwrap()` and reads up to
+three lines. A match in a comment can be a false positive. The operator
+still needs to check whether the value is guaranteed to be present.
+
+```sh
+dir="$trial/review"
+kaji review start-skill "$dir" "$skill" SKILL_DIGEST --file lib.rs
+kaji review run "$dir" SESSION_DIGEST
+kaji review show "$dir"
+```
+
+Replace `SKILL_DIGEST` with the preview's `digest`. For `SESSION_DIGEST`
+use the latest digest from `start-skill`, `show` or `steer`. The usual
+steering, cancellation and single-report rules apply. The session keeps
+the skill directory, name, description, invocation policy and digest under
+`view.assignment.skill`. Existing catalog assignments omit this field.
+
+### Package rules
+
+- Use a directory outside the reviewed workspace and separate from the
+  journal. Both absolute and relative paths must omit `..`. The only
+  entries allowed are the two named regular UTF-8 files, each at most
+  8,192 bytes. Symlinks, hard links and mount crossings inside the
+  directory are rejected.
+- Use this exact three-field header between `---` lines, in any order,
+  with a nonempty Markdown body. Fields are literal, single-line values.
+  Additional or repeated fields fail inspection.
+
+```markdown
+---
+name: inspect-unwrap
+description: Locate one unwrap call for manual review.
+disable-model-invocation: true
+---
+
+Check the caller's assumptions and error handling.
+```
+
+The name allows up to 64 lowercase ASCII letters and digits separated by
+single hyphens. The description starts with a letter or digit, allows up to
+256 UTF-8 bytes and excludes colons, hash signs, tabs and trailing spaces.
+The invocation policy must be `true`. The companion program follows the
+[saved program rules](program.md).
+
+The skill digest binds the directory and both files, including their
+contents and filesystem identities. Kaji checks them at admission and
+before and after execution. Moving, replacing, editing or removing an
+input can invalidate a pending review. Cancel it and inspect the new
+package before starting again. A committed report remains readable after
+removal. The digest identifies the reviewed package locally and gives no
+assurance about its publisher.
