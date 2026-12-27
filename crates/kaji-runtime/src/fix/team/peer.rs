@@ -291,6 +291,9 @@ pub fn dispatch(path: &Path, request: &Envelope) -> Result<Value> {
     let binding = Binding::load(path)?;
     require(
         request.protocol == PROTOCOL
+            && request.runtime == crate::VERSION
+            && request.os == std::env::consts::OS
+            && request.arch == std::env::consts::ARCH
             && request.member == binding.member
             && request.board == binding.board,
         "wrong peer or board",

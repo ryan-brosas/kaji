@@ -395,3 +395,16 @@ fn plans_are_scoped_to_one_root_and_completion_requires_operator_verification() 
         accepted.digest
     );
 }
+
+#[test]
+fn compatibility_is_checked_before_committing_a_claim() {
+    let t = Team::new();
+    for field in ["protocol", "runtime", "os", "arch"] {
+        let mut request = t.request("ada", claim());
+        request[field] = json!("unsupported");
+        let reply = invoke(&t.path("ada"), request.to_string().as_bytes());
+        assert!(!reply.status.success(), "accepted the wrong {field}");
+        assert_eq!(team::show(&t.dir).unwrap().revision, 1);
+    }
+    assert_eq!(t.ok("ada", claim())["revision"], 2);
+}
