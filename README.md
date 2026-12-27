@@ -1,6 +1,6 @@
 # Kaji
 
-Kaji aims to combine Pi's interactive coding agent with Fabric's multi-agent coordination in Rust.
+Kaji aims to combine [Pi](https://pi.dev)'s interactive coding agent with [Fabric](https://github.com/fabric-runtime/pi-fabric)'s multi-agent coordination in Rust.
 
 The CLI replays a read-only program through a scripted provider offline. Live model providers and multi-agent coordination are still planned.
 

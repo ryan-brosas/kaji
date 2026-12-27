@@ -601,12 +601,14 @@ fn same_vm_for_both_frontends() {
     }
     let v = verify(assemble(collection::plan(LOOP).unwrap())).unwrap();
     let mut db = open(Path::new(":memory:"), &v);
-    let expected = FILE
-        .lines()
-        .enumerate()
-        .filter(|(_, s)| s.starts_with("fn ") && !s.starts_with("fn kaji"))
-        .map(|(i, _)| i + 1)
-        .collect();
+    let expected = [
+        "fn shows_usage_by_default() {",
+        "fn reports_runtime_version() {",
+        "fn rejects_extra_arguments() {",
+    ]
+    .into_iter()
+    .map(|signature| FILE.lines().position(|line| line == signature).unwrap() + 1)
+    .collect();
     assert_eq!(finish(&mut db, &v).0, V::List(4, expected));
 }
 
