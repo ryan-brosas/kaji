@@ -6,6 +6,15 @@
 
 **A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### A9 latency investigation after a3f5bc2
+
+Control `da30424` and candidates use locked release builds, explicit x86-64 Linux target, CPU 3, overlayfs, fixture tree `4b89ac3fb4c4cee71a577c82ebbeae8b2d0c2297`. Five warmups and 30 alternating pairs for each case and mode. See [procedure](qualification.md#repeat-the-paired-timing-check). No live calls. Keep inspection opt-in.
+
+- [Reproduction](../releases/measurements/revalidation-pre.jsonl) with the installed `de91a11` binary missed independent direct, independent guest and ambiguous direct. Only independent direct also failed the prior clean trial.
+- [Shared coverage](../releases/measurements/revalidation-scan.jsonl) reduced the median in all six cases. Two p95 failures remained. In separate independent-case syscall traces, direct openat2 calls fell from 64 to 48 and guest from 118 to 86. Full scans are reusable only within a single revalidation pass. Each page must still have its own issued proof and matching coverage. No caching across suspension.
+- [2 KiB SQLite page experiment](../releases/measurements/revalidation-pages.jsonl) reduced bytes written but increased write calls and missed three p95 checks. Discarded. The candidate preserves existing SQLite pages, FULL sync, WAL transactions and crash boundaries.
+- [Combined candidate](../releases/measurements/revalidation-vm.jsonl) also avoids hashing the same borrowed image for every pure step during replay. The original three cases were inside the 10% limit. Independent guest (50.080 vs 41.614 ms) and dependent direct (19.922 vs 17.286 ms) exceeded it. No overall timing pass. All four trials passed the original citation and accounting checks. The stronger post-run checks separately passed both binaries in each of the six cases.
+
 ### A9 unit evidence for the opt-in candidate
 
 Production code remains at `de91a11`. [Clean hosted builds and checks](https://github.com/ryan-brosas/kaji/actions/runs/52070896327) passed for that revision and [the trial evidence](https://github.com/ryan-brosas/kaji/actions/runs/52071181837). This follow-up changes tests and documentation only. The earlier 17 guest exits tested selected post-commit states. The [expanded guest matrix](../../crates/kaji-runtime/src/driver/guest_tests.rs) kills a child before and after each of 10 dependent and 13 mixed commits, then repeats the two join commits with reversed lane order. That gives 50 exits in addition to [14 direct exits](../../crates/kaji-runtime/src/driver/restart_tests.rs).

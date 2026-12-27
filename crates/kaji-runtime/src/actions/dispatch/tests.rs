@@ -45,7 +45,7 @@ fn restart_restores_handles_and_charges_each_rechecked_path_once() {
         .restore(serde_json::from_slice(&bytes).unwrap())
         .unwrap();
     assert_eq!(second.ledger(), first.ledger());
-    second.revalidate(&hits).unwrap();
+    second.revalidate([&hits]).unwrap();
     assert_eq!(second.bytes_read(), 2 * DATA.len());
     assert_eq!(second.calls(), 1);
     assert_eq!(second.restore(first.ledger()), Err(Fault::Stale));
@@ -57,7 +57,7 @@ fn restart_restores_handles_and_charges_each_rechecked_path_once() {
         .unwrap();
     let mut next = inspector(DATA, "v1");
     next.restore(second.ledger()).unwrap();
-    next.revalidate(&page).unwrap();
+    next.revalidate([&page]).unwrap();
     let tail = next
         .execute("read", &json!({"handle":page.next,"count":1}).to_string())
         .unwrap();
@@ -100,19 +100,19 @@ fn check_exact_text_and_issued_page_before_disclosure() {
     for (text, version) in [(DATA, "v2"), ("hallo\nhello\n", "v1")] {
         let mut other = inspector(text, version);
         other.restore(source.ledger()).unwrap();
-        assert_eq!(other.revalidate(&read), Err(Fault::Stale));
+        assert_eq!(other.revalidate([&read]), Err(Fault::Stale));
         assert_eq!(other.bytes_read(), 3 * DATA.len());
     }
     read.text = Some("forged".into());
-    assert_eq!(source.revalidate(&read), Err(Fault::Denied));
+    assert_eq!(source.revalidate([&read]), Err(Fault::Denied));
     source.reset();
-    assert_eq!(source.revalidate(&hits), Err(Fault::Denied));
+    assert_eq!(source.revalidate([&hits]), Err(Fault::Denied));
     let fresh = source.execute("grep", GREP).unwrap();
     assert_ne!(hits.items[0].handle, fresh.items[0].handle);
     let cancel = CancellationToken::new();
     source.set_cancel(cancel.clone());
     cancel.cancel();
-    assert_eq!(source.revalidate(&fresh), Err(Fault::Cancelled));
+    assert_eq!(source.revalidate([&fresh]), Err(Fault::Cancelled));
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn invalid_or_exhausted_checkpoint_never_grants_additional_reads() {
     let mut empty = source.ledger();
     empty.remaining = 0;
     target.restore(empty).unwrap();
-    assert_eq!(target.revalidate(&hits), Err(Fault::Limit));
+    assert_eq!(target.revalidate([&hits]), Err(Fault::Limit));
 }
 
 #[cfg(feature = "guest")]
@@ -304,7 +304,7 @@ fn a_complete_miss_requires_the_same_sources_after_reopen() {
     changed
         .restore(serde_json::from_slice(&bytes).unwrap())
         .unwrap();
-    assert_eq!(changed.revalidate(&miss), Err(Fault::Stale));
+    assert_eq!(changed.revalidate([&miss]), Err(Fault::Stale));
     assert_eq!(changed.calls(), 1);
     assert_eq!(changed.bytes_read(), "other".len() + DATA.len());
 }
@@ -320,14 +320,14 @@ fn unique_hit_depends_on_nonmatching_files_and_directory_membership() {
     let mut i = Inspector::open(root.path(), vec!["src".into()]).unwrap();
     let hit = i.execute("grep", GREP).unwrap();
     assert!(hit.complete && hit.items.len() == 1);
-    i.revalidate(&hit).unwrap();
+    i.revalidate([&hit]).unwrap();
     assert_eq!(i.bytes_read(), 20);
     std::fs::write(src.join("b"), "hello").unwrap();
-    assert_eq!(i.revalidate(&hit), Err(Fault::Stale));
+    assert_eq!(i.revalidate([&hit]), Err(Fault::Stale));
     let miss = i.execute("find", r#"{"glob":"src/*.rs"}"#).unwrap();
     assert!(miss.complete && miss.items.is_empty());
     std::fs::write(src.join("c.rs"), "hello").unwrap();
-    assert_eq!(i.revalidate(&miss), Err(Fault::Stale));
+    assert_eq!(i.revalidate([&miss]), Err(Fault::Stale));
     assert_eq!(i.calls(), 2);
 }
 
@@ -341,9 +341,9 @@ fn legacy_digest_cannot_authorize_a_search_even_with_an_identical_new_miss() {
     restored
         .restore(serde_json::from_value(old).unwrap())
         .unwrap();
-    assert_eq!(restored.revalidate(&miss), Err(Fault::Denied));
+    assert_eq!(restored.revalidate([&miss]), Err(Fault::Denied));
     assert_eq!(restored.execute("grep", GREP).unwrap(), miss);
-    assert_eq!(restored.revalidate(&miss), Err(Fault::Denied));
+    assert_eq!(restored.revalidate([&miss]), Err(Fault::Denied));
 }
 
 #[test]
@@ -359,4 +359,29 @@ fn validation_rejects_invalid_handles_and_globs_without_io() {
         assert_eq!(ledger.validate(name, args), Err(Fault::Denied));
     }
     assert_eq!(i.ledger(), Ledger::default());
+}
+
+#[test]
+fn complete_searches_share_coverage_only_within_one_pass() {
+    let mut i = inspector(DATA, "v1");
+    let hits = i.execute("grep", GREP).unwrap();
+    let miss = i.execute("grep", r#"{"query":"nothing"}"#).unwrap();
+    i.revalidate([&hits, &miss]).unwrap();
+    assert_eq!(i.bytes_read(), 3 * DATA.len());
+    i.revalidate([&miss, &hits]).unwrap();
+    assert_eq!(i.bytes_read(), 4 * DATA.len());
+    let mut invalid = hits.clone();
+    invalid.items[0].start += 1;
+    assert_eq!(i.revalidate([&hits, &invalid]), Err(Fault::Denied));
+    assert_eq!(i.calls(), 2);
+}
+
+#[test]
+fn a_fresh_scan_cannot_vouch_for_a_different_source_revision() {
+    let mut first = inspector(DATA, "v1");
+    let old = first.execute("grep", GREP).unwrap();
+    let mut current = inspector(DATA, "v2");
+    current.restore(first.ledger()).unwrap();
+    let fresh = current.execute("grep", GREP).unwrap();
+    assert_eq!(current.revalidate([&fresh, &old]), Err(Fault::Stale));
 }

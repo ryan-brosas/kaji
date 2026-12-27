@@ -57,6 +57,10 @@ fn fingerprint(image: &Image) -> Check<[u8; 32]> {
 
 impl Vm {
     pub(crate) fn new(image: &Image, scope: &str, remaining: u32) -> Check<Self> {
+        Self::start(image, scope, remaining, fingerprint(image)?)
+    }
+
+    fn start(image: &Image, scope: &str, remaining: u32, digest: [u8; 32]) -> Check<Self> {
         if !image.verify() || scope.is_empty() || scope.len() > 1024 {
             return Err("invalid_image");
         }
@@ -69,7 +73,7 @@ impl Vm {
         }
         Ok(Self {
             version: 1,
-            image: fingerprint(image)?,
+            image: digest,
             scope: scope.to_owned(),
             pc: 0,
             fuel: image.cost.fuel,
@@ -127,7 +131,9 @@ impl Vm {
         {
             return Err("stale_frame");
         }
-        let mut vm = Self::new(image, scope, saved.limit)?;
+        // The image stays immutably borrowed throughout this replay. Its
+        // fingerprint was checked above, including all bytecode and origins.
+        let mut vm = Self::start(image, scope, saved.limit, saved.image)?;
         loop {
             if vm.fuel == saved.fuel && vm == saved {
                 return Ok(vm);
@@ -135,7 +141,7 @@ impl Vm {
             if vm.fuel < saved.fuel || vm.terminal.is_some() {
                 return Err("invalid_frame");
             }
-            if let Step::Waiting(intents) = vm.run(image)? {
+            if let Step::Waiting(intents) = vm.step(image)? {
                 for intent in intents {
                     if let Some(Some(receipt)) = saved.receipts.get(intent.ordinal as usize) {
                         vm.settle(intent.ordinal, receipt.clone())?;
@@ -226,6 +232,10 @@ impl Vm {
         if self.image != fingerprint(image)? {
             return Err("stale_image");
         }
+        self.step(image)
+    }
+
+    fn step(&mut self, image: &Image) -> Check<Step> {
         if let Some(output) = &self.terminal {
             return Ok(Step::Complete(output.clone()));
         }

@@ -178,10 +178,8 @@ fn prepare(
     if turn.attempts >= 8 {
         return Completion::Failure("attempt_limit".into(), inspector.ledger());
     }
-    for page in turn.pages() {
-        if inspector.revalidate(page).is_err() {
-            return Completion::Failure("evidence_revoked".into(), inspector.ledger());
-        }
+    if inspector.revalidate(turn.pages()).is_err() {
+        return Completion::Failure("evidence_revoked".into(), inspector.ledger());
     }
     let input = turn
         .exchanges()

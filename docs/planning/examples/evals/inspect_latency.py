@@ -21,6 +21,17 @@ CASES = [
 ]
 
 
+ANSWERS = {
+    (MAIN, EXTRA): "The wildcard arm in main rejects extra arguments with exit code 2. "
+                   "The rejects_extra_arguments test checks that code for --help extra.",
+    (EXTRA,): "rejects_extra_arguments checks only exit code 2 for --help extra. "
+              "It makes no assertion about stderr.",
+    (EXTRA, INVALID): "It depends on the input. rejects_extra_arguments checks exit code 2 "
+                      "for extra CLI arguments. rejects_invalid_program checks exit code 1 "
+                      "and empty stdout for a bad replay program.",
+}
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -58,7 +69,14 @@ def trial(binary, mode, root, question, expected):
 
     [(start, _)] = records("accepted")
     [(answer_at, answer)] = records("answer")
+    require(answer["text"] == ANSWERS[tuple(expected)], "wrong scripted answer")
     sources = records("source")
+    require(all(start < ts <= answer_at for ts, _ in sources), "out-of-order evidence")
+    require(len({p["evidence"] for _, p in sources}) == len(expected), "duplicate source")
+    settled = [p["evidence"] for _, p in records("tool_settled")]
+    require(len(set(settled)) == len(settled) == 2 * len(expected), "invalid tool settlements")
+    require(all(p["evidence"] in settled and p["revision"] for _, p in sources),
+            "source lacks settlement or revision")
     spans = [(p["path"], p["first"], p["last"]) for _, p in sources]
     require(sorted(spans) == sorted(expected), "wrong source span")
     require(sorted(answer["cites"]) == sorted(p["evidence"] for _, p in sources), "wrong citations")
@@ -68,7 +86,11 @@ def trial(binary, mode, root, question, expected):
         end_byte = sum(map(len, lines[:payload["last"]]))
         require((payload["start"], payload["end"]) == (start_byte, end_byte), "wrong byte range")
     first = sources[0][0]
-    require(start < first <= answer_at, "out-of-order evidence")
+    if mode == "guest":
+        lanes = sorted(p["ordinal"] for _, p in records("guest_settled"))
+        require(lanes == list(range(2 * len(expected))), "duplicate or missing guest settlement")
+        charges = [p["charged"] for _, p in records("guest_waiting")]
+        require(charges == ([1, 2] if len(expected) == 1 else [1, 2, 4]), "wrong guest charges")
     attempts = len(records("reserved"))
     operations = len(records("tool_settled" if mode == "direct" else "guest_settled"))
     sizes = [p["bytes"] for _, p in records("prepared")]

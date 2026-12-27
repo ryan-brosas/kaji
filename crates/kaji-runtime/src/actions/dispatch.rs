@@ -216,7 +216,18 @@ impl Inspector {
         Ok(())
     }
 
-    pub(crate) fn revalidate(&mut self, page: &Page) -> Result<(), Fault> {
+    pub(crate) fn revalidate<'a>(
+        &mut self,
+        pages: impl IntoIterator<Item = &'a Page>,
+    ) -> Result<(), Fault> {
+        let mut full_scan = None;
+        for page in pages {
+            self.check_page(page, &mut full_scan)?;
+        }
+        Ok(())
+    }
+
+    fn check_page(&mut self, page: &Page, full_scan: &mut Option<[u8; 32]>) -> Result<(), Fault> {
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
@@ -242,7 +253,7 @@ impl Inspector {
                 return Err(Fault::Stale);
             }
         } else {
-            self.recheck_search(page, digest)?;
+            self.recheck_search(page, digest, full_scan)?;
         }
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
@@ -250,7 +261,12 @@ impl Inspector {
         Ok(())
     }
 
-    fn recheck_search(&mut self, page: &Page, digest: [u8; 32]) -> Result<(), Fault> {
+    fn recheck_search(
+        &mut self,
+        page: &Page,
+        digest: [u8; 32],
+        full_scan: &mut Option<[u8; 32]>,
+    ) -> Result<(), Fault> {
         // Two misses can serialize identically. Check every matching proof,
         // including file-scoped searches over different sources.
         let mut found = false;
@@ -273,6 +289,23 @@ impl Inspector {
             found = true;
             let name = if *find { "find" } else { "grep" };
             let request = self.ledger.prepare(name, arguments)?;
+            // A complete, unfiltered traversal covers the same names and file
+            // revisions for every query in this pass. Never reuse a partial,
+            // scoped or paginated scan, or carry coverage across dispatches.
+            let full = page.complete
+                && page.partial.is_empty()
+                && matches!(
+                    &request,
+                    Prepared::Scan {
+                        glob: None,
+                        file: None,
+                        resume: None,
+                        ..
+                    }
+                );
+            if full && full_scan.as_ref() == Some(coverage) {
+                continue;
+            }
             // Reuse the bounded scan with isolated handles. Only physical I/O
             // is charged to the turn, including when the scan fails.
             let mut check = self.isolated(self.ledger.remaining);
@@ -294,6 +327,9 @@ impl Inspector {
             };
             if current != coverage || observed.partial != page.partial {
                 return Err(Fault::Stale);
+            }
+            if full {
+                *full_scan = Some(*current);
             }
         }
         if found { Ok(()) } else { Err(Fault::Denied) }

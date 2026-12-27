@@ -56,11 +56,9 @@ pub(crate) fn advance(
             vm
         }
     };
-    for page in vm.pages() {
-        inspector
-            .revalidate(page)
-            .map_err(|_| "guest_evidence_revoked")?;
-    }
+    inspector
+        .revalidate(vm.pages())
+        .map_err(|_| "guest_evidence_revoked")?;
     let intents = loop {
         match vm.run(image)? {
             Step::Yield => continue,

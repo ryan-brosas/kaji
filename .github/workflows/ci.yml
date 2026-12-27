@@ -1,5 +1,5 @@
 name: CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -91,3 +91,53 @@ jobs:
           diff -r tests/fixtures/inspect/repo "$work/repo"
           bash docs/planning/examples/regressions.sh
           OFFLINE
+
+  inspect-latency:
+    # A fresh, separate runner keeps the build and test matrix off this disk.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build the A8 control and candidate with the same release settings
+        shell: bash
+        run: |
+          baseline=da30424943c90f517978eb4d8b2e17e214b13050
+          host=x86_64-unknown-linux-gnu
+          rustup toolchain install stable --profile minimal
+          rustc +stable -vV
+          cargo +stable -V
+          for revision in "$baseline" "$GITHUB_SHA"; do
+            dir="$RUNNER_TEMP/$revision"
+            mkdir "$dir"
+            git archive "$revision" Cargo.toml Cargo.lock rust-toolchain.toml src crates tests examples | tar -x -C "$dir"
+            (
+              cd "$dir"
+              echo "$revision"
+              sha256sum Cargo.lock
+              cargo +stable fetch --locked
+              cargo +stable build -p kaji --features inspect --release --locked --offline --target "$host"
+              install "target/$host/release/kaji" "$RUNNER_TEMP/$revision.bin"
+            )
+          done
+          echo "BASELINE=$baseline" >> "$GITHUB_ENV"
+      - name: Compare first useful output with the frozen A8 control
+        shell: bash
+        run: |
+          cpu=$(python3 -c 'import os; print(max(os.sched_getaffinity(0)))')
+          echo "CPU $cpu"
+          uname -srmo
+          uptime
+          stat -f -c %T "$RUNNER_TEMP"
+          git rev-parse HEAD:tests/fixtures/inspect/repo
+          sudo unshare --net runuser -u "$(id -un)" -- env TMPDIR="$RUNNER_TEMP" \
+            taskset -c "$cpu" python3 -B docs/planning/examples/evals/inspect_latency.py \
+              "$RUNNER_TEMP/$BASELINE.bin" "$RUNNER_TEMP/$GITHUB_SHA.bin" > paired.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inspect-latency
+          path: paired.jsonl
+          if-no-files-found: error
