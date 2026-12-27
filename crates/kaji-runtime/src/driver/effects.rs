@@ -33,9 +33,34 @@ impl Session {
         {
             return Err(Error::Denied);
         }
+        let script = serde_json::to_vec(&responses).map_err(|_| Error::Denied)?;
+        Self::with_model(root, allowed, script, Arc::new(Recorded(responses)), state).await
+    }
+
+    /// Open an explicitly approved profile. Opening never contacts the provider.
+    #[cfg(feature = "deepseek")]
+    pub async fn deepseek(
+        root: PathBuf,
+        allowed: Vec<String>,
+        options: crate::session::DeepSeekOptions,
+        state: PathBuf,
+    ) -> Result<Self, Error> {
+        let mut binding = b"deepseek-v1:".to_vec();
+        serde_json::to_writer(&mut binding, &options).map_err(|_| Error::Denied)?;
+        let model = crate::model::deepseek::DeepSeek::new(options)?;
+        Self::with_model(root, allowed, binding, Arc::new(model), Some(state)).await
+    }
+
+    async fn with_model(
+        root: PathBuf,
+        allowed: Vec<String>,
+        script: Vec<u8>,
+        model: Arc<dyn crate::model::Model>,
+        state: Option<PathBuf>,
+    ) -> Result<Self, Error> {
         let (inspector, binding) = tokio::task::spawn_blocking({
             let state = state.clone();
-            let script = serde_json::to_vec(&responses).map_err(|_| Error::Denied)?;
+
             move || {
                 let inspector =
                     Inspector::open(&root, allowed.clone()).map_err(|_| Error::Denied)?;
@@ -66,7 +91,7 @@ impl Session {
         })
         .await
         .map_err(|_| Error::Closed)??;
-        let model = Arc::new(Recorded(responses));
+
         if let Some(dir) = state {
             let (writer, mut journal) = Writer::open(dir, binding).await?;
             if journal.needs_hold() {

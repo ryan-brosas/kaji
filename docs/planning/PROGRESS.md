@@ -6,6 +6,12 @@
 
 **A1–A6 scripted checks passed on Linux. A7 still needs an approved live profile.** The CLI still runs bounded offline replay. The runtime exposes the session contract under `local`. The fixture uses typed equality and synthetic positions. The disk path supports a single scripted session per private project directory. Revert the gated exports to roll back without affecting replay.
 
+### A7 offline transport
+
+From parent `2ac2a67`, the isolated staged tree passed formatting, strict runtime Clippy, 101 runtime unit tests under `deepseek` alone and external client checks. With guest enabled the integrated suite passed 126 unit tests. The default replay dependency tree was unchanged. Synthetic SSE p95 from the last byte of the first text record to preview was 4.547 µs versus 190 ns for direct frames. Local HTTP tests checked one POST, auth rejection, disconnect, cancellation, redirect refusal and no replacement. No provider was contacted. Disable the optional transport to roll back. Preserve unresolved reservations.
+
+The host must attest to a dated model identifier, non-thinking continuation, account, cold-cache request bound and total budget. The 6,912-byte cap does not establish a token bound. No supported provider revision or price has been verified. Captured frames, real IDs, token accounting, live cancellation, latency and cost remain open. Do not enable by default.
+
 ### A6 checked guest
 
 On parent `c4c9afa` plus this increment, the all-feature workspace suites passed in debug and release with 112 runtime tests each. Isolated local tests, formatting and strict Clippy passed. The replay tree is unchanged. Now the `guest` feature lowers the [declared subset](guest-release-a.md#implemented-profile-limits) to a register VM. Owner tests compare direct pages and guest output on real sources. The dependent block used two sends and two logical operations. The mixed loop used two sends, four operations and at most two concurrent reads. The 17 child-process cuts include each waiting set, both first-lane choices, settlement and outer completion. Committed lanes retained their credits and source drift prevented the dependent read. The uncommitted lane can repeat physical I/O. Every read remains subject to the current grant. Disable guest admissions to isolate failures and keep pending images for a compatible reader.

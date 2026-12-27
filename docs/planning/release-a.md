@@ -92,11 +92,11 @@ Use the [A6 language and VM contract](guest-release-a.md). Its mixed grep, join 
 ## A7 — Qualify a single HTTPS adapter
 
 - [ ] **Depends on** A5. Use the memory writer and fake workspace. The adapter must have no dependency on the guest feature.
-- [ ] **Files** — `rt/src/model/{mod,deepseek}.rs`, `rt/src/composition.rs`, `rt/src/model/deepseek_tests.rs`, runtime manifest and lockfile. Add `deepseek` with `reqwest` and `futures-util`.
+- [x] **Files** — `rt/src/model/{mod,deepseek}.rs`, `rt/src/composition.rs`, `rt/src/model/deepseek_tests.rs`, runtime manifest and lockfile. Add `deepseek` with `reqwest` and `futures-util`.
 - [ ] **Change** — bind one approved origin, account reference, model revision and tool-capable [DeepSeek profile](deepseek-provider.md). Keep credential resolution in the trusted host. Start with an explicitly non-thinking tool profile whose continuation can survive restart. Block incompatible profiles during preflight. Decode byte chunks into the A5 contract.
 - [ ] **Unit** — replay captured and synthetic SSE with split UTF-8, multiple events per chunk, usage alongside the terminal choice, a separate generic usage-tail case, missing terminal, auth failure and disconnect after send. Reject a redirected request, unsupported continuation or revoked binding. Scan logs and public events for a synthetic credential sentinel.
 - [ ] **Live** — on an approved synthetic project, stream one bounded tool request. Match provider IDs, arguments, usage or explicit unknowns and terminal reason. Stop a second stream. Verify the adapter makes no replacement request, including after reconnect. Keep the live gate open until observed.
-- [ ] **Performance** — measure time from the first complete text frame to its preview on the main assembler. Wrap the same frames as SSE and measure the new decoder at the same cadence, from completion of the first text record. Fail if added p95 processing delay exceeds 50 ms or any reservation produces more than one HTTP submission. Report live latency and cost separately.
+- [x] **Performance** — measure time from the first complete text frame to its preview on the main assembler. Wrap the same frames as SSE and measure the new decoder at the same cadence, from completion of the first text record. Fail if added p95 processing delay exceeds 50 ms or any reservation produces more than one HTTP submission. Report live latency and cost separately.
 
 ## A8 — Ship the opt-in client surface for review
 

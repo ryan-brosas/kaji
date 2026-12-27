@@ -1,0 +1,312 @@
+//! One pinned, non-thinking, text-only DeepSeek chat-completions profile.
+//! The journal owns reservations. The adapter never schedules another send.
+mod sse;
+#[cfg(test)]
+mod tests;
+
+use super::{Model, Request, Running, stream::Terminal};
+use crate::{
+    actions,
+    session::{Error, Preview},
+};
+use futures_util::StreamExt;
+use reqwest::{Client, StatusCode, Url, header};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+use tokio::time::{Instant, timeout, timeout_at};
+use tokio_util::sync::CancellationToken;
+
+const ENDPOINT: &str = "https://api.deepseek.com/chat/completions";
+const WINDOW: u64 = 8192;
+const OUTPUT: u64 = 1024;
+const MARGIN: u64 = 256;
+const INPUT: u64 = WINDOW - OUTPUT - MARGIN;
+const IDLE: Duration = Duration::from_secs(30);
+const DEADLINE: Duration = Duration::from_secs(120);
+const UNCERTAIN: &str = "interrupted";
+
+/// Trusted host configuration. Never accept this from a workspace or model.
+/// Approval certifies the exact dated revision, non-thinking tool continuation,
+/// and a conservative input bound of 6,912 tokens for every supported request
+/// up to 6,912 rendered bytes, including tools. Bytes alone do not certify it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeepSeekOptions {
+    /// Explicit provider revision ending in -YYYYMMDD, never a rolling alias.
+    pub revision: String,
+    /// Opaque operator account reference, never a key.
+    pub account: String,
+    /// Session ceiling in millionths of one US dollar.
+    pub max_cost_microusd: u64,
+    /// Verified upper bound at the pinned account price for 6,912 input and
+    /// 1,024 output tokens. Must cover a completely cold cache.
+    pub request_bound_microusd: u64,
+    /// Restrict the tool surface to a single checked guest program.
+    pub guest: bool,
+    pub approved_non_thinking_tools: bool,
+    /// Keep a clone in the host to revoke queued and in-flight requests.
+    #[serde(skip)]
+    pub revocation: CancellationToken,
+}
+
+pub(crate) struct DeepSeek {
+    options: DeepSeekOptions,
+    endpoint: Url,
+    client: Client,
+    last_send: AtomicU64,
+}
+
+fn pinned(revision: &str) -> bool {
+    let Some((family, date)) = revision
+        .strip_prefix("deepseek-")
+        .and_then(|s| s.rsplit_once('-'))
+    else {
+        return false;
+    };
+    if family.is_empty()
+        || family.len() > 96
+        || family
+            .split('-')
+            .any(|s| s.is_empty() || matches!(s, "latest" | "reasoner" | "thinking"))
+        || !family
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+        || date.len() != 8
+        || !date.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let Ok(n) = date.parse::<u32>() else {
+        return false;
+    };
+    let year = n / 10000;
+    let month = n / 100 % 100;
+    let days = match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return false,
+    };
+    year >= 2023 && (1..=days).contains(&(n % 100))
+}
+
+fn client() -> reqwest::ClientBuilder {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(DEADLINE)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Projection {
+    catalog_version: u8,
+    tools: Vec<Value>,
+    messages: Vec<Value>,
+    #[serde(rename = "omitted_for_budget")]
+    _omitted: usize,
+}
+
+impl DeepSeek {
+    pub(crate) fn new(options: DeepSeekOptions) -> Result<Self, Error> {
+        if !options.approved_non_thinking_tools
+            || !pinned(&options.revision)
+            || options.account.is_empty()
+            || options.account.len() > 128
+            || !options
+                .account
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            || options.request_bound_microusd == 0
+            || options.request_bound_microusd > options.max_cost_microusd
+            || (options.guest && !cfg!(feature = "guest"))
+            || options.revocation.is_cancelled()
+        {
+            return Err(Error::Denied);
+        }
+        let endpoint = Url::parse(ENDPOINT).map_err(|_| Error::Denied)?;
+        if endpoint.origin().ascii_serialization() != "https://api.deepseek.com" {
+            return Err(Error::Denied);
+        }
+        let client = client()
+            .https_only(true)
+            .build()
+            .map_err(|_| Error::Denied)?;
+        Ok(Self {
+            options,
+            client,
+            endpoint,
+            last_send: AtomicU64::new(0),
+        })
+    }
+
+    fn render(&self, request: &Request) -> Result<Vec<u8>, &'static str> {
+        // Attempt numbers are monotonically reserved in the session journal.
+        // Never refund a previous hold from estimated or missing usage.
+        if request.attempt == 0
+            || request
+                .attempt
+                .checked_mul(self.options.request_bound_microusd)
+                .is_none_or(|cost| cost > self.options.max_cost_microusd)
+        {
+            return Err("cost_limit");
+        }
+        if request.input.len() > INPUT as usize {
+            return Err("context_limit");
+        }
+        let projection: Projection =
+            serde_json::from_slice(&request.input).map_err(|_| "invalid_projection")?;
+        let expected: &[&str] = if self.options.guest {
+            &["fabric_exec"]
+        } else {
+            &actions::CATALOG
+        };
+        if projection.catalog_version != actions::VERSION
+            || projection.messages.is_empty()
+            || !projection
+                .tools
+                .iter()
+                .map(|v| v["function"]["name"].as_str())
+                .eq(expected.iter().copied().map(Some))
+        {
+            return Err("invalid_projection");
+        }
+        let wire = json!({
+            "model":self.options.revision,
+            "thinking":{"type":"disabled"},
+            "max_tokens":OUTPUT,
+            "stream":true,
+            "messages":projection.messages,
+            "tools":projection.tools,
+        });
+        let bytes = serde_json::to_vec(&wire).map_err(|_| "invalid_projection")?;
+        if bytes.len() > INPUT as usize {
+            return Err("context_limit");
+        }
+        Ok(bytes)
+    }
+
+    async fn invoke(
+        &self,
+        request: Request,
+        credential: impl FnOnce() -> Option<String>,
+    ) -> Result<Terminal, &'static str> {
+        let cancel = &self.options.revocation;
+        if cancel.is_cancelled() {
+            return Err("binding_revoked");
+        }
+        let body = self.render(&request)?;
+        let key = credential()
+            .filter(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or("missing_credential")?;
+        let post = self
+            .client
+            .post(self.endpoint.clone())
+            .bearer_auth(key)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "text/event-stream")
+            .body(body)
+            .build()
+            .map_err(|_| "invalid_request")?;
+        if cancel.is_cancelled() {
+            return Err("binding_revoked");
+        }
+        if self.last_send.fetch_max(request.attempt, Ordering::Relaxed) >= request.attempt {
+            return Err("already_submitted");
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(UNCERTAIN),
+            result = timeout(DEADLINE,self.send(post,request)) => result.map_err(|_|UNCERTAIN)?,
+        }
+    }
+
+    async fn send(
+        &self,
+        post: reqwest::Request,
+        request: Request,
+    ) -> Result<Terminal, &'static str> {
+        let mut deadline = Instant::now() + IDLE;
+        let response = timeout_at(deadline, self.client.execute(post))
+            .await
+            .map_err(|_| UNCERTAIN)?
+            .map_err(|_| UNCERTAIN)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err("credential_rejected"),
+            code if code.is_redirection() => return Err("redirect_rejected"),
+            _ => return Err(UNCERTAIN),
+        }
+        let content = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next());
+        if !content.is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream")) {
+            return Err(UNCERTAIN);
+        }
+        let mut stream = response.bytes_stream();
+        let mut decoder = sse::Decoder::new(request.attempt);
+        decoder.require_model(&self.options.revision);
+        while let Some(result) = timeout_at(deadline, stream.next())
+            .await
+            .map_err(|_| UNCERTAIN)?
+        {
+            if Instant::now() >= deadline || self.options.revocation.is_cancelled() {
+                return Err(UNCERTAIN);
+            }
+            let bytes = result.map_err(|_| UNCERTAIN)?;
+            let before = decoder.progress();
+            decoder
+                .push(&bytes, |piece| {
+                    let _ = request.previews.send(Preview {
+                        turn: request.turn,
+                        attempt: request.attempt,
+                        text: piece.into(),
+                    });
+                })
+                .map_err(|reason| match reason {
+                    "length_stop" | "refusal" => reason,
+                    _ => UNCERTAIN,
+                })?;
+            if decoder.progress() != before {
+                deadline = Instant::now() + IDLE;
+            }
+        }
+        if let Some((input, output)) = decoder.usage() {
+            if input > INPUT || output > OUTPUT {
+                return Err("usage_limit");
+            }
+            // The cache split is a subset of input. Never add it a second time.
+            if let Some((hits, misses)) = decoder.cache_split()
+                && hits.checked_add(misses) != Some(input)
+            {
+                return Err("inconsistent_usage");
+            }
+        }
+        decoder.finish(|name, args| {
+            self.options.guest == (name == "fabric_exec") && actions::valid(name, args)
+        })
+    }
+}
+
+impl Model for DeepSeek {
+    fn guest(&self) -> bool {
+        self.options.guest
+    }
+    fn run(&self, request: Request) -> Running<'_> {
+        Box::pin(async move {
+            self.invoke(request, || std::env::var("KAJI_DEEPSEEK_API_KEY").ok())
+                .await
+                .map_err(String::from)
+        })
+    }
+}

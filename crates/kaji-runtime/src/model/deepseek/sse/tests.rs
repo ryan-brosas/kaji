@@ -1,0 +1,220 @@
+use super::*;
+use serde_json::json;
+use std::time::{Duration, Instant};
+
+const TEXT: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"café\"}}]}\n\n";
+const STOP: &str =
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+const DONE: &str = "data: [DONE]\n\n";
+
+fn tool_stream() -> String {
+    let first = json!({"index":0,"id":"call-1","type":"function","function":{"name":"grep","arguments":"{\"query\":\"café"}});
+    let last = json!({"index":0,"function":{"arguments":"\"}"}});
+    let mut wire = String::from(": keep-alive\r\n\r\n");
+    for call in [first, last] {
+        let frame =
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":null}]});
+        wire.push_str(&format!("data: {frame}\r\n\r\n"));
+    }
+    wire.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\r\ndata: \"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5,\"total_tokens\":17}}\r\n\r\n");
+    wire.push_str(DONE);
+    wire
+}
+
+fn decode<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Result<Terminal, &'static str> {
+    let mut d = Decoder::new(1);
+    for chunk in chunks {
+        d.push(chunk, |_| {})?;
+    }
+    d.finish(|name, _| name == "grep")
+}
+
+#[test]
+fn tool_usage_every_split_and_strict_prefix() {
+    let wire = tool_stream();
+    let bytes = wire.as_bytes();
+    let expected = decode(bytes.chunks(1)).unwrap();
+    assert_eq!(expected.usage, Some((12, 5)));
+    assert_eq!(expected.calls.len(), 1);
+    assert_eq!(expected.calls[0].wire_id, "call-1");
+    assert_eq!(expected.calls[0].arguments, r#"{"query":"café"}"#);
+    for split in 0..=bytes.len() {
+        let (head, tail) = bytes.split_at(split);
+        assert_eq!(decode([head, tail]).unwrap(), expected, "split {split}");
+        if !tail.is_empty() {
+            assert!(decode([head]).is_err(), "prefix {split}");
+        }
+    }
+}
+
+#[test]
+fn previews_precede_finish_and_comments_never_renew_progress() {
+    let mut d = Decoder::new(1);
+    let mut display = String::new();
+    for byte in TEXT.as_bytes().chunks(1) {
+        d.push(byte, |text| display.push_str(text)).unwrap();
+    }
+    assert_eq!(display, "café");
+    assert_eq!(d.progress(), 1);
+    d.push(b": keep-alive\r\n\r\n", |_| panic!()).unwrap();
+    assert_eq!(d.progress(), 1);
+    d.push(format!("{STOP}{DONE}").as_bytes(), |_| panic!())
+        .unwrap();
+    let terminal = d.finish(|_, _| false).unwrap();
+    assert_eq!(terminal.usage, None);
+    assert_eq!(terminal.text, display);
+}
+
+#[test]
+fn usage_tail_is_test_only_and_single_use() {
+    let tail =
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5}}\n\n";
+    let wire = format!("{TEXT}{STOP}{tail}{DONE}");
+    assert!(decode([wire.as_bytes()]).is_err());
+    let mut d = Decoder::new(1);
+    d.allow_usage_tail = true;
+    d.push(wire.as_bytes(), |_| {}).unwrap();
+    assert_eq!(d.finish(|_, _| false).unwrap().usage, Some((12, 5)));
+    let mut d = Decoder::new(1);
+    d.allow_usage_tail = true;
+    assert!(
+        d.push(format!("{TEXT}{STOP}{tail}{tail}{DONE}").as_bytes(), |_| {})
+            .is_err()
+    );
+    assert_eq!(d.usage(), Some((12, 5)));
+    assert!(d.finish(|_, _| false).is_err());
+}
+
+#[test]
+fn cache_splits_cannot_inflate_total_usage() {
+    for (fields, expected) in [
+        (json!({"prompt_cache_hit_tokens":0}), Some((0, 12))),
+        (json!({"prompt_cache_miss_tokens":4}), Some((8, 4))),
+        (
+            json!({"prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":4,"prompt_tokens_details":{"cached_tokens":8}}),
+            Some((8, 4)),
+        ),
+        (
+            json!({"prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":5}),
+            None,
+        ),
+        (
+            json!({"prompt_cache_hit_tokens":8,"prompt_tokens_details":{"cached_tokens":9}}),
+            None,
+        ),
+        (json!({}), None),
+    ] {
+        let mut usage = fields;
+        usage["prompt_tokens"] = json!(12);
+        usage["completion_tokens"] = json!(5);
+        let frame = json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":usage});
+        let mut d = Decoder::new(1);
+        d.push(format!("data: {frame}\n\n{DONE}").as_bytes(), |_| {})
+            .unwrap();
+        assert_eq!(d.usage(), Some((12, 5)));
+        assert_eq!(d.cache_split(), expected);
+    }
+}
+
+#[test]
+fn invalid_output_cannot_be_repaired_by_appending_a_terminal() {
+    for frame in [
+        "data: {\"choices\":[],\"choices\":[]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\",\"content\":\"b\"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"PRIVATE\"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: {\"choices\":[{\"index\":1,\"delta\":{}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n",
+        DONE,
+    ] {
+        let mut d = Decoder::new(1);
+        d.push(TEXT.as_bytes(), |_| {}).unwrap();
+        let err = d.push(frame.as_bytes(), |_| panic!()).unwrap_err();
+        assert!(!err.contains("PRIVATE"));
+        assert!(d.push(format!("{STOP}{DONE}").as_bytes(), |_| {}).is_err());
+        assert!(d.finish(|_, _| true).is_err());
+    }
+    for bad in [
+        format!("{TEXT}{STOP}{DONE}{DONE}"),
+        format!("{TEXT}{STOP}{STOP}{DONE}"),
+        tool_stream().replace("tool_calls\"}]", "stop\"}]"),
+    ] {
+        assert!(decode([bad.as_bytes()]).is_err());
+    }
+}
+
+#[test]
+fn model_binding_and_framing_limits_are_enforced() {
+    let mut d = Decoder::new(1);
+    d.require_model("pinned-revision");
+    assert_eq!(d.push(TEXT.as_bytes(), |_| panic!()), Err("model_mismatch"));
+    assert_eq!(decode([b"data: \xff\n\n".as_slice()]), Err("invalid_utf8"));
+    assert_eq!(
+        decode([vec![b'a'; MAX_RECORD + 1].as_slice()]),
+        Err("record_limit")
+    );
+    let mut d = Decoder::new(1);
+    for _ in 0..16 {
+        d.push(":x\n\n".repeat(MAX_RECORD / 4).as_bytes(), |_| panic!())
+            .unwrap();
+    }
+    assert_eq!(d.push(b"x", |_| panic!()), Err("response_limit"));
+}
+
+#[test]
+fn preview_latency_from_the_final_record_byte() {
+    let mut direct = Vec::new();
+    let mut framed = Vec::new();
+    for _ in 0..100 {
+        let mut a = Assembler::new(1);
+        let start = Instant::now();
+        assert!(a.push(1, Frame::Text("café".as_bytes())).unwrap().is_some());
+        direct.push(start.elapsed());
+        let mut d = Decoder::new(1);
+        d.push(&TEXT.as_bytes()[..TEXT.len() - 1], |_| panic!())
+            .unwrap();
+        let start = Instant::now();
+        d.push(b"\n", |_| framed.push(start.elapsed())).unwrap();
+    }
+    assert_eq!(framed.len(), direct.len());
+    direct.sort_unstable();
+    framed.sort_unstable();
+    eprintln!("preview p95 direct {:?}, SSE {:?}", direct[94], framed[94]);
+    assert!(framed[94].saturating_sub(direct[94]) <= Duration::from_millis(50));
+}
+
+#[test]
+fn response_and_revision_are_pinned_across_deltas() {
+    let start = json!({"id":"response-1","model":"pinned","choices":[{"index":0,"delta":{"role":"assistant","content":"yes"}}]});
+    let end = json!({"id":"response-1","model":"pinned","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+    let wire = format!("data: {start}\r\rdata: {end}\r\rdata: [DONE]\r\r");
+    let mut d = Decoder::new(1);
+    d.require_model("pinned");
+    for bytes in wire.as_bytes().chunks(1) {
+        d.push(bytes, |_| {}).unwrap();
+    }
+    assert_eq!(d.finish(|_, _| false).unwrap().text, "yes");
+    for field in ["model", "id"] {
+        let mut bad = end.clone();
+        bad[field] = json!("changed");
+        let mut d = Decoder::new(1);
+        d.require_model("pinned");
+        assert!(
+            d.push(
+                format!("data: {start}\n\ndata: {bad}\n\n{DONE}").as_bytes(),
+                |_| {}
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn crlf_octets_count_toward_record_limits() {
+    let mut d = Decoder::new(1);
+    let data = format!(":{}\r\n\r\n", "x".repeat(MAX_RECORD - 5));
+    d.push(data.as_bytes(), |_| panic!()).unwrap();
+    let data = format!(":{}\r\n\r\n", "x".repeat(MAX_RECORD - 4));
+    assert_eq!(d.push(data.as_bytes(), |_| panic!()), Err("record_limit"));
+}
