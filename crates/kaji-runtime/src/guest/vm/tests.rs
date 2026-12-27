@@ -519,6 +519,227 @@ fn helper_arguments_and_fields_run_once_in_written_order_across_checkpoints() {
 }
 
 #[test]
+fn earlier_guest_images_keep_their_wire_fingerprints() {
+    // Captured before ClosuresV1. Pending frames bind the complete image.
+    for (source, expected) in [
+        (
+            DEPENDENT,
+            "3ccdb4ef45c986908ef8081b09abb580c3d61e680a36db95af8fbe663878a596",
+        ),
+        (
+            r#"{ for n in [1,2].into_iter().take(1) {} Ok(true) }"#,
+            "0eb37765d966c66c61e7d9c34f869750c82e8d33e9d8b225a0ad63af4dbf75ad",
+        ),
+        (
+            r#"{ struct R { hit: Hit } fn id(r: R) -> R { r } Ok(id(R { hit: kaji.grep("x").await? })) }"#,
+            "87b6ceb292c67e57fee85e48be376ae727fbbbd74e0c498843f2d33cc47e4ba7",
+        ),
+        (
+            r#"{ fn line(h: &Hit) -> u64 { h.line } let h = kaji.grep("x").await?; Ok(line(&h)) }"#,
+            "d5db85d8d47f9daf48acbdfcdf75dae775df88bf65ca5e3848bc0a1808767162",
+        ),
+    ] {
+        let image = compile(source).unwrap();
+        let hash = blake3::Hash::from_bytes(fingerprint(&image).unwrap());
+        assert_eq!(hash.to_hex().as_str(), expected);
+        let vm = Vm::new(&image, "fixture", 2).unwrap();
+        assert_eq!(restore(&vm, &image), vm);
+    }
+}
+
+#[test]
+fn shared_hit_and_record_reads_leave_one_handle_for_a_later_request() {
+    let source = r#"{
+        struct Snippet { hit: Hit, lines: u64 }
+        fn count(s: &Snippet) -> u64 { s.lines }
+        fn line(h: &Hit) -> u64 { h.line }
+        fn compare(a: &Hit, b: &Hit) -> bool { line(a) == line(b) }
+        let Some(hit) = kaji.lookup("load").await? else { return Err("missing"); };
+        let s = Snippet { hit, lines: 3 };
+        let n = count(&s);
+        let found = line(&s.hit);
+        if compare(&s.hit, &s.hit) {
+            Ok((found, kaji.read(s.hit, n).await?))
+        } else {
+            Err("changed")
+        }
+    }"#;
+    let image = compile(source).unwrap();
+    assert_eq!(image.cost.children, 2);
+    let mut vm = Vm::new(&image, "fixture", 2).unwrap();
+    assert_eq!(waiting(&mut vm, &image)[0].name, "grep");
+    let mut hit = page("handle", None);
+    hit.items[0].line = 75_000;
+    vm.settle(0, Ok(hit)).unwrap();
+    vm = restore(&vm, &image);
+    let read = waiting(&mut vm, &image);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].name, "read");
+    assert_eq!(
+        read[0].arguments,
+        json!({"handle":"handle","count":3}).to_string()
+    );
+    let result = page("read", Some("body"));
+    vm = restore(&vm, &image);
+    vm.settle(1, Ok(result.clone())).unwrap();
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Ok(json!([75_000, result])))
+    );
+    assert_eq!(vm.charged(), 2);
+}
+
+#[test]
+fn shared_inputs_support_disjoint_moves_and_resume_without_aliases() {
+    let source = r#"{
+        struct Pair { left: String, right: String }
+        fn keep(s: &String, owned: String) -> String {
+            if s.is_empty() { return "missing"; }
+            owned
+        }
+        fn empty<T>(values: &[T]) -> bool { values.is_empty() }
+        fn read(n: &u64) -> u64 { *n }
+        fn same(b: &bool) -> bool { *b }
+        let pair = Pair { left: "left", right: "right" };
+        let right = keep(&pair.left, pair.right);
+        let xs = [pair.left, right];
+        let mut flags = kaji.collector(6)?;
+        for n in [1,2,3,4,5,6] {
+            let flag = if read(&n) == 3 { true } else { empty(&xs) };
+            flags.push(same(&flag))?;
+        }
+        Ok((xs, flags))
+    }"#;
+    let image = compile(source).unwrap();
+    let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+    let mut yields = 0;
+    loop {
+        match vm.run(&image).unwrap() {
+            Step::Yield => {
+                yields += 1;
+                vm = restore(&vm, &image);
+                // The loop's numeric cursor is also a list. Count the
+                // borrowed string array independently of that cursor.
+                let arrays = vm.registers.iter().filter(|r| {
+                    matches!(r, Some(Value::List(xs)) if matches!(xs.front(), Some(Value::Text(_))))
+                });
+                assert_eq!(arrays.count(), 1);
+            }
+            Step::Complete(Ok(result)) => {
+                assert_eq!(
+                    result,
+                    json!([["left", "right"], [false, false, true, false, false, false]])
+                );
+                break;
+            }
+            other => panic!("unexpected step {other:?}"),
+        }
+    }
+    assert!(yields > 0);
+    assert_eq!(vm.charged(), 0);
+}
+
+#[test]
+fn callback_queues_restore_across_yields_and_consume_each_selected_hit_once() {
+    let source = r#"{
+        struct Plan { hit: Hit, lines: u64 }
+        let target = 23;
+        let lines = 2;
+        let hits = [kaji.grep("a").await?, kaji.grep("b").await?, kaji.grep("c").await?];
+        let mut pages = kaji.collector(2)?;
+        for p in hits.into_iter()
+            .filter(|h| h.line == target)
+            .map(|h| Plan { hit: h, lines })
+            .filter(|p| p.lines == lines)
+            .rev().take(2)
+        {
+            pages.push(kaji.read(p.hit, p.lines).await?)?;
+        }
+        Ok(pages)
+    }"#;
+    let image = compile(source).unwrap();
+    assert!(image.verify());
+    assert_eq!(image.cost.children, 5);
+    assert_eq!(image.cost.pushes, 2);
+    let mut vm = Vm::new(&image, "fixture", 5).unwrap();
+    let mut yields = 0;
+    let mut calls = Vec::new();
+    loop {
+        let step = vm.run(&image).unwrap();
+        vm = restore(&vm, &image);
+        match step {
+            Step::Yield => yields += 1,
+            Step::Waiting(requests) => {
+                let [intent] = &requests[..] else {
+                    panic!("unexpected lanes")
+                };
+                assert_eq!(intent.ordinal as usize, calls.len());
+                let args: serde_json::Value = serde_json::from_str(&intent.arguments).unwrap();
+                let reply = if intent.name == "grep" {
+                    let query = args["query"].as_str().unwrap();
+                    let mut result = page(query, None);
+                    if query == "b" {
+                        result.items[0].line = 42;
+                    }
+                    result
+                } else {
+                    assert_eq!(intent.name, "read");
+                    assert_eq!(args["count"], 2);
+                    page(args["handle"].as_str().unwrap(), Some("text"))
+                };
+                calls.push(reply.items[0].handle.clone());
+                vm.settle(intent.ordinal, Ok(reply)).unwrap();
+                vm = restore(&vm, &image);
+            }
+            Step::Complete(Ok(output)) => {
+                assert_eq!(
+                    output,
+                    json!([page("c", Some("text")), page("a", Some("text"))])
+                );
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(yields > 0);
+    assert_eq!(calls, ["a", "b", "c", "c", "a"]);
+    assert_eq!(vm.charged(), 5);
+}
+
+#[test]
+fn callback_captures_borrow_without_consuming_and_charge_exact_fuel() {
+    for (skip, expected) in [
+        ("", json!([["x", true], ["y", true]])),
+        (".skip(2)", json!([])),
+    ] {
+        let source = format!(
+            r#"{{
+            fn empty(s:&String)->bool {{ s.is_empty() }}
+            let label = "";
+            let mut out = kaji.collector(2)?;
+            for pair in ["x","y"].into_iter(){skip}.map(|word| (word, empty(&label))).filter(|_| true) {{
+                out.push(pair)?;
+            }}
+            Ok((out,label))
+        }}"#
+        );
+        let image = compile(&source).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+        loop {
+            match vm.run(&image).unwrap() {
+                Step::Yield => vm = restore(&vm, &image),
+                Step::Complete(Ok(output)) => {
+                    assert_eq!(output, json!([expected, ""]));
+                    assert_eq!(vm.fuel, 0);
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn helpers_fill_unknown_arguments_and_nested_moves_preserve_siblings() {
     for (src, expected) in [
         (

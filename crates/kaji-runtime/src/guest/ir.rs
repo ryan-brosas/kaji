@@ -5,6 +5,7 @@ use std::ops::Range;
 
 pub(crate) type Reg = usize;
 pub(crate) const FIND_LIMIT: usize = 8;
+pub(super) const MAX_OWNED: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum Tag {
@@ -23,9 +24,7 @@ impl Tag {
 
     fn valid(&self, profile: Profile) -> bool {
         match self {
-            Self::Variant(name) | Self::UnitVariant(name) => {
-                profile == Profile::NamedV1 && valid_label(name)
-            }
+            Self::Variant(name) | Self::UnitVariant(name) => profile.named() && valid_label(name),
             _ => true,
         }
     }
@@ -67,6 +66,9 @@ pub(crate) enum Op {
     Unit(Reg),
     Move(Reg, Reg),
     Copy(Reg, Reg),
+    Require(Vec<Reg>),
+    Line(Reg, Reg),
+    IsEmpty(Reg, Reg),
     Drop(Reg),
     Array(Reg, Vec<Reg>),
     Pair(Reg, Reg, Reg),
@@ -85,6 +87,8 @@ pub(crate) enum Op {
     Call(Reg, Vec<Request>),
     Collector(Reg, usize),
     Push(Reg, Reg),
+    // Move one adapter item into a private queue, optionally gated by a predicate.
+    Append(Reg, Reg, Option<Reg>),
     Return(Reg),
 }
 
@@ -95,6 +99,9 @@ pub(crate) struct Cost {
     pub(crate) parallel: usize,
     pub(crate) pushes: usize,
     pub(crate) page_bytes: usize,
+    // Only ClosuresV1 includes expanded literal and label bytes on the wire.
+    #[serde(default, skip_serializing_if = "Cost::zero")]
+    pub(super) constant_bytes: usize,
     pub(crate) fuel: usize,
 }
 
@@ -106,11 +113,21 @@ pub(super) enum Profile {
     ReleaseA,
     CollectionsV1,
     NamedV1,
+    SharedV1,
+    ClosuresV1,
 }
 
 impl Profile {
     fn legacy(&self) -> bool {
         *self == Self::ReleaseA
+    }
+
+    fn named(self) -> bool {
+        self == Self::NamedV1 || self.shared()
+    }
+
+    fn shared(self) -> bool {
+        matches!(self, Self::SharedV1 | Self::ClosuresV1)
     }
 }
 
@@ -156,6 +173,8 @@ impl Image {
             Profile::ReleaseA => "kaji-rust/1 release-A compiler 1 image 1",
             Profile::CollectionsV1 => "kaji-rust/1 collections-v1 compiler 2 image 2",
             Profile::NamedV1 => "kaji-rust/1 named-v1 compiler 3 image 3",
+            Profile::SharedV1 => "kaji-rust/1 shared-v1 compiler 4 image 4",
+            Profile::ClosuresV1 => "kaji-rust/1 closures-v1 compiler 5 image 5",
         });
         serde_json::to_writer(
             &mut hash,
@@ -191,6 +210,8 @@ impl Image {
             && cost.parallel <= cost.children.min(2)
             && cost.pushes <= 32
             && cost.page_bytes <= cost.children * 8192
+            && (cost.constant_bytes == 0
+                || (self.profile == Profile::ClosuresV1 && cost.constant_bytes <= MAX_OWNED))
             && self
                 .code
                 .iter()
@@ -202,6 +223,16 @@ impl Image {
 }
 
 impl Op {
+    // Both admission and the VM charge bytes when guest constants are copied
+    // into owned values. Data-dependent receipts incur a separate runtime charge.
+    pub(super) fn constant_bytes(&self) -> usize {
+        match self {
+            Self::Text(_, s) | Self::Wrap(_, Tag::Variant(s) | Tag::UnitVariant(s), _) => s.len(),
+            Self::Record(_, fields) => fields.iter().map(|(name, _)| name.len()).sum(),
+            _ => 0,
+        }
+    }
+
     fn valid(&self, pc: usize, code: &[Self], n: usize, profile: Profile) -> bool {
         use Op::*;
         let forward = |target| pc < target && target < code.len();
@@ -210,11 +241,18 @@ impl Op {
             Int(d, v) => d < n && (1..=65535).contains(&v),
             Bool(d, _) | Unit(d) | Drop(d) | Return(d) => d < n,
             Move(d, r) | Copy(d, r) | Try(d, r) | Push(d, r) => d < n && r < n,
+            Append(d, r, flag) => {
+                profile == Profile::ClosuresV1 && d < n && r < n && flag.is_none_or(|f| f < n)
+            }
+            Require(ref regs) => {
+                profile.shared() && (1..=16).contains(&regs.len()) && regs.iter().all(|&r| r < n)
+            }
+            Line(d, r) | IsEmpty(d, r) => profile.shared() && d < n && r < n,
             Array(d, ref regs) => {
                 d < n && (1..=32).contains(&regs.len()) && regs.iter().all(|&r| r < n)
             }
             Record(d, ref fields) => {
-                profile == Profile::NamedV1
+                profile.named()
                     && d < n
                     && (1..=16).contains(&fields.len())
                     && fields.iter().enumerate().all(|(i, (name, r))| {
@@ -224,7 +262,7 @@ impl Op {
                     })
             }
             Unpack(r, ref fields) => {
-                profile == Profile::NamedV1
+                profile.named()
                     && r < n
                     && (1..=16).contains(&fields.len())
                     && fields.iter().all(|d| *d < n)
@@ -277,12 +315,17 @@ impl Op {
 }
 
 impl Cost {
+    fn zero(n: &usize) -> bool {
+        *n == 0
+    }
+
     pub(super) fn add(self, other: Self) -> Option<Self> {
         Some(Self {
             children: self.children.checked_add(other.children)?,
             parallel: self.parallel.max(other.parallel),
             pushes: self.pushes.checked_add(other.pushes)?,
             page_bytes: self.page_bytes.checked_add(other.page_bytes)?,
+            constant_bytes: self.constant_bytes.checked_add(other.constant_bytes)?,
             fuel: self.fuel.checked_add(other.fuel)?,
         })
     }
@@ -296,6 +339,7 @@ impl Cost {
             parallel: self.parallel,
             pushes: self.pushes.checked_mul(n)?,
             page_bytes: self.page_bytes.checked_mul(n)?,
+            constant_bytes: self.constant_bytes.checked_mul(n)?,
             fuel: self.fuel.checked_mul(n)?,
         })
     }
@@ -306,6 +350,7 @@ impl Cost {
             parallel: self.parallel.max(other.parallel),
             pushes: self.pushes.max(other.pushes),
             page_bytes: self.page_bytes.max(other.page_bytes),
+            constant_bytes: self.constant_bytes.max(other.constant_bytes),
             fuel: self.fuel.max(other.fuel),
         }
     }
@@ -377,6 +422,58 @@ mod tests {
             malformed.digest = malformed.checksum().unwrap();
             assert!(!malformed.verify());
         }
+    }
+
+    #[test]
+    fn shared_reads_require_their_profile_and_live_owners() {
+        let image = crate::guest::check::compile(
+            r#"{ fn empty(s:&String)->bool {s.is_empty()} let s="x"; Ok(empty(&s)) }"#,
+        )
+        .unwrap();
+        assert_eq!(image.profile, Profile::SharedV1);
+        assert!(image.verify());
+        let mut downgrade = image.clone();
+        downgrade.profile = Profile::NamedV1;
+        downgrade.digest = downgrade.checksum().unwrap();
+        assert!(!downgrade.verify());
+
+        for invalid in [vec![], vec![0; 17], vec![1], vec![image.must_handle.len()]] {
+            let mut bad = image.clone();
+            let regs = bad
+                .code
+                .iter_mut()
+                .find_map(|op| match op {
+                    Op::Require(regs) => Some(regs),
+                    _ => None,
+                })
+                .unwrap();
+            *regs = invalid;
+            bad.digest = bad.checksum().unwrap();
+            assert!(!bad.verify());
+        }
+    }
+
+    #[test]
+    fn callbacks_require_their_profile_and_a_separately_owned_predicate() {
+        let image = crate::guest::check::compile(
+            "{ for x in [1,2].into_iter().map(|n| n).filter(|n| *n == 2) {} Ok(true) }",
+        )
+        .unwrap();
+        assert_eq!(image.profile, Profile::ClosuresV1);
+        let bytes = serde_json::to_vec(&image).unwrap();
+        assert!(serde_json::from_slice::<Image>(&bytes).unwrap().verify());
+        let mut old = image.clone();
+        old.profile = Profile::SharedV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+        let mut invalid = image;
+        for op in &mut invalid.code {
+            if let Op::Append(_, item, Some(flag)) = op {
+                *flag = *item;
+            }
+        }
+        invalid.digest = invalid.checksum().unwrap();
+        assert!(!invalid.verify());
     }
 
     #[test]

@@ -37,7 +37,12 @@ impl Slots {
                 self.take(r)?;
                 self.put(d)?;
             }
-            Copy(d, r) => {
+            Require(ref regs) => {
+                for &r in regs {
+                    self.require(r)?;
+                }
+            }
+            Copy(d, r) | Line(d, r) | IsEmpty(d, r) => {
                 self.require(r)?;
                 self.put(d)?;
             }
@@ -95,7 +100,10 @@ impl Slots {
                 }
                 self.put(d)?;
             }
-            Push(d, r) => {
+            Push(d, r) | Append(d, r, _) => {
+                if let Append(_, _, Some(flag)) = *op {
+                    self.take(flag)?;
+                }
                 self.require(d)?;
                 self.take(r)?;
             }
