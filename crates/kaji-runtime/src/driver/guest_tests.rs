@@ -532,6 +532,20 @@ async fn discarded_join_is_rejected_before_either_lane_runs() {
 }
 
 #[tokio::test]
+async fn helper_returns_cannot_skip_pending_lanes() {
+    let source = r#"{
+        fn first(a:Result<Hit,ToolError>, b:Result<Hit,ToolError>) -> Result<Hit,ToolError> {
+            for row in [a,b] { return row; }
+            Err("empty")
+        }
+        Ok(first(kaji.grep("x").await, kaji.grep("y").await)?)
+    }"#;
+    rejected_before_find(source, "T003", "return row").await;
+    let nested = source.replace("return row;", "for n in [1] { return row; }");
+    rejected_before_find(&nested, "T003", "return row").await;
+}
+
+#[tokio::test]
 async fn recursive_helper_is_rejected_before_find() {
     let source = r#"{ fn recurse(v:u64)->u64 {recurse(v)}
         let files=kaji.find("**/*.rs").await?; Ok(recurse(1)) }"#;

@@ -295,6 +295,7 @@ struct Binding {
 struct Loop {
     header: usize,
     first: Reg,
+    pending_results: bool,
     breaks: Vec<usize>,
 }
 
@@ -469,7 +470,7 @@ impl Builder<'_> {
             .map(|ty| ty.contains_result(collector_results))
             .collect::<Vec<_>>();
         // A for-loop owns a private cursor. Each Next transfers the
-        // obligation to the item. A successful early break is checked
+        // obligation to the item. Break and helper returns are checked
         // separately so an explicit Err can still leave the loop.
         for op in &self.code {
             if let Op::Next(_, list, _) = *op {
@@ -819,16 +820,19 @@ impl Builder<'_> {
             Expr::Continue(c) if c.label.is_none() => self.transfer(false),
             Expr::Return(r) => {
                 let expr = r.expr.as_ref().ok_or_else(|| self.err("T003"))?;
-                if !self.calls.is_empty() {
-                    let value = self.expr(expr)?;
-                    self.helper_return(value)?;
-                    return Ok(self.reg(Ty::Never));
-                }
-                if !matches!(&**expr,Expr::Call(c) if simple(&c.func).as_deref()==Some("Err")) {
+                let error_exit =
+                    matches!(&**expr, Expr::Call(c) if simple(&c.func).as_deref()==Some("Err"));
+                if !error_exit
+                    && (self.calls.is_empty() || self.loops.iter().any(|l| l.pending_results))
+                {
                     return Err(self.err("T003"));
                 }
-                let err = self.expr(expr)?;
-                self.emit(Op::Return(err));
+                let value = self.expr(expr)?;
+                if self.calls.is_empty() {
+                    self.emit(Op::Return(value));
+                } else {
+                    self.helper_return(value)?;
+                }
                 Ok(self.reg(Ty::Never))
             }
             _ => Err(self.err("S001")),

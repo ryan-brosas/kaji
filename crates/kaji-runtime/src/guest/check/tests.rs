@@ -184,6 +184,7 @@ fn nested_results_must_be_handled_on_every_success_path() {
     }
     for source in [
         format!("{{ Ok({join}) }}"),
+        format!(r#"{{ let unused = {join}; if true {{ Err("failure") }} else {{ Ok(true) }} }}"#),
         r#"{ Ok(Some(kaji.grep("x").await)) }"#.into(),
         r#"{ let mut out = kaji.collector(1)?; out.push(kaji.grep("x").await)?; Ok(out) }"#.into(),
     ] {
@@ -718,5 +719,21 @@ fn block_bodies_keep_original_spans_and_the_same_resource_checks() {
         "{Ok(1)} Ok(2)".into(),
     ] {
         assert!(compile(&invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn terminal_errors_can_propagate_with_a_second_join_pending() {
+    for handle in ["r?;", "match r { Ok(_) => {}, Err(e) => return Err(e) }"] {
+        let source = format!(
+            r#"{{
+            let a=kaji.join2(kaji.grep("a"),kaji.grep("b")).await?;
+            let b=kaji.join2(kaji.grep("c"),kaji.grep("d")).await?;
+            for r in a {{ {handle} }}
+            for r in b {{ r?; }}
+            Ok(true)
+        }}"#
+        );
+        assert!(compile(&source).unwrap().verify());
     }
 }

@@ -147,7 +147,7 @@ impl Builder<'_> {
             return Err(self.err("S001"));
         };
         let (first, header) = (context.first, context.header);
-        if exit && self.ty(first).contains_result(self.collector_results()) {
+        if exit && context.pending_results {
             return Err(self.err("T003"));
         }
         self.clean(first);
@@ -347,6 +347,7 @@ impl Builder<'_> {
         self.loops.push(Loop {
             header,
             first,
+            pending_results: self.ty(first).contains_result(self.collector_results()),
             breaks: vec![],
         });
         let names = self.names.clone();
