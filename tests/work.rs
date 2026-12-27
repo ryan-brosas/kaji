@@ -108,7 +108,21 @@ impl Repo {
 #[test]
 fn one_task_investigates_edits_tests_and_delegates_before_acceptance() {
     let repo = Repo::new();
-    let auth = repo.plan(task(true));
+    // Replay the shape of a live investigation on a different package.
+    // The model reads two files in parallel and a third in the same program.
+    let source = r#"let a = kaji.file("README.md").await?;
+let b = kaji.file("check.py").await?;
+let c = kaji.file("loyalty/rules.py").await?;
+let mut out = kaji.collector(3)?;
+for lane in kaji.join2(kaji.read_at(a, 1, 64), kaji.read_at(b, 1, 64)).await? {
+    match lane { Ok(p) => out.push(p)?, Err(e) => return Err(e) }
+}
+out.push(kaji.read_at(c, 1, 64).await?)?;
+Ok(out)"#;
+    let mut plan = task(true);
+    plan["editable"] = json!(["README.md", FILE]);
+    plan["models"]["lead"][0]["calls"][0][2] = Value::String(json!({"source":source}).to_string());
+    let auth = repo.plan(plan);
     assert!(!repo.call("run", &["stale"]).status.success());
     let report = repo.ok("run", &[&auth]);
     let events = report["events"].as_array().unwrap();
@@ -128,10 +142,15 @@ fn one_task_investigates_edits_tests_and_delegates_before_acceptance() {
         ]
     );
     assert_ne!(events[0]["session"], events[5]["session"]);
+    assert_eq!(events[1]["assignment"]["file"], FILE);
+    assert_eq!(
+        events[1]["lead"]["paths"],
+        json!(["README.md", "check.py", FILE])
+    );
+    assert_eq!(events[6]["reviewer"]["paths"], json!([FILE]));
     for (i, role) in [(1, "lead"), (6, "reviewer")] {
         let child = &events[i][role];
         assert_eq!(child["session"], events[i - 1]["session"]);
-        assert_eq!(child["paths"], json!([FILE]));
         assert_eq!(child["attempts"], 2);
         assert_eq!(child["input_tokens"], 210);
     }

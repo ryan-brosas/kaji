@@ -11,8 +11,8 @@ These are the workflows available today. Replay is still the default.
 | Release | Available | Still open |
 | --- | --- | --- |
 | A · Inspect | [Direct and guest sessions](../releases/inspect.md), explicit file grants, interruption and recovery. [Guest programs](guest-release-a.md#implemented-profile-limits) support bounded loops, named data, helpers, shared borrows and inline map/filter. | A9 acceptance, target storage performance and reconciliation of earlier live usage |
-| B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), approval, isolated tests and export. [Skills](../releases/review.md#select-a-review-skill) and [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-rust) | Authoring is limited to one disclosed file and one exact edit. The new provider edit path has recorded coverage only. |
-| C · Delegate | [Named reviewers](../releases/review.md) support narrowing, cancellation and one durable report. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
+| B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), approval, isolated tests and export. [Skills](../releases/review.md#select-a-review-skill) and [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-rust) | Authoring is limited to one disclosed file and one exact edit. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. |
+| C · Delegate | [Work tasks](../releases/work.md) delegate candidate review. [Named reviewers](../releases/review.md) support narrowing, cancellation and one durable report. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
 | D · Collaborate | [Team board](../releases/team.md), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch | The host controls bindings and shares the diff and test reports with the assigned reviewer. Cross-host deployment remains unqualified. |
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and a [durable lease controller](../releases/leases.md) | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
 | F · Extend | [Saved programs](../releases/program.md), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [local MCP imports](../releases/import.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
@@ -82,6 +82,48 @@ earlier Zro trial still require provider reconciliation.
 ### Zro opt-in profile
 
 The [Zro profile](../releases/inspect.md#zro-setup) pins DeepSeek V4.1 Flash 1214 and has separate host credentials and session bindings. Offline tests exercise direct and guest tool continuation, the exact request digest, streamed usage, interrupted sends and rejection of cross-provider resume. The native DeepSeek route retains its dated revision and terminal-choice usage rules. The operator-approved Zro trial used synthetic data only. It grants no approval for other accounts or runs.
+
+### Model-authored Zro evaluation
+
+The [redacted trace](../releases/measurements/de50059-zro.jsonl) covers
+18 fresh cases on one Linux release build of `de50059` with `inspect,author`.
+DeepSeek V4.1 Flash 1214 ran through Zro on synthetic Git repositories.
+All 18 met their expected outcomes. The guest supplied its own Rust.
+For every accepted program, the source and payloads matched the checked
+image. Identity and argument hashes in the trace are truncated SHA-256.
+Request digests are the journal's BLAKE3 values.
+
+| Cases in each mode | What passed |
+| --- | --- |
+| Opening, dependent, ambiguous and mixed | Answers contained the required facts. The cited byte ranges matched source and covered the required lines. The model chose the calls and excerpt sizes. |
+| Stop after a tool | A fresh process resumed the same session and delivered one answer. |
+| SIGINT during a response and simulated loss with SIGKILL | All four interrupted requests stayed uncertain without automatic resubmission. |
+| Standalone edit | The tool-free editor proposed a change. The approved test failed on the original and passed on the candidate. |
+| [Integrated work](../releases/work.md) | Both leads chose the same file from two editable paths. Separate reviewers returned the changed lines. The accepted patches matched byte for byte and the checkouts stayed clean. |
+
+The integrated task fixed a parcel surcharge at exactly 500 grams in a
+Python package. The guest lead joined two reads and then collected a third
+in one program. Both leads read the contract, billing code and rate table.
+The direct task used eight requests including the editor and the guest
+task used five. A direct reviewer first supplied a path as a handle.
+The entire batch was rejected, then the reviewer obtained valid handles.
+[Offline CI](../../tests/work.rs) exercises the three-file pattern on a
+different package. The [eight process exits](../../crates/kaji-runtime/src/fix/work/tests.rs)
+use recorded responses.
+
+The final run reserved at most $2.12 across 53 requests. The 49 usage
+reports covered 53,029 input and 5,201 output tokens. The cold estimate
+at $0.30 and $1.10 per million respectively was $0.02163. Four charges
+remain unknown. Reopening completed or uncertain sessions without
+credentials produced no connection attempts or journal changes.
+
+Earlier trials exposed rejected Rust bodies, byte offsets mistaken for
+lines and continuation cursors used with a line override. In the last
+failed trial both direct opening and restart exhausted their attempts.
+Those results remain outside the passing run. Across all trials for this
+port, 320 reservations bounded spend at $12.80, including 16 unknowns.
+The account invoice still needs reconciliation. Inspect remains opt-in.
+This run did not qualify remote hosts or distribution performance.
 
 ### Zro live trial at 5bf8366
 

@@ -11,7 +11,13 @@ see [delivery coverage](PROGRESS.md#delivery-coverage).
 
 ## Coverage audit
 
-These are the owners of the 56 top-level planning guides present at `9ba3e15`. The evidence column describes what can already be exercised. Each last column names a missing integration or a deliberately later gate. The [index](README.md) remains the entry point for individual questions.
+The [current delivery table](PROGRESS.md#delivery-coverage) tracks working
+features and open gates for A–F. The [Fabric comparison](fabric-compatibility.md)
+maps upstream behavior to Rust tests and records known differences.
+
+### Planning baseline at `9ba3e15`
+
+These are the owners of the 56 top-level planning guides present at `9ba3e15`. The evidence column records the prototypes available at that revision. Each last column names a missing integration or a deliberately later gate. The [index](README.md) remains the entry point for individual questions.
 
 | Priority and scope | Owning guides | Evidence available | Next proof |
 |---|---|---|---|

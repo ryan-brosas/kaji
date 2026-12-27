@@ -22,8 +22,8 @@ review. The host fixes the test command and the allowed files.
 | [Program inputs][args] and [repeat guard][repeat] | **Match** for string payloads and consecutive repeats within one turn. [Eleven decisions](../../crates/kaji-runtime/src/journal/turn/repeat.rs) matched a Node 24 run at the pin. Warnings begin at three. Kaji rejects the entire batch containing the sixth call. | Compare multiple turns and errors. Kaji applies its own [input limits](../releases/program.md). |
 | [TypeScript][ts] and [Python][py] programs | **Unsupported.** [Saved programs](../../tests/program.rs) use the bounded [Rust language](guest-release-a.md). Both compatibility kernels are deferred. | Translate a typed example into Rust and compare its return value and host calls. |
 | [Type checking][type] before effects | **Match** for rejecting invalid source before dispatch. [Driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) reject recursion and invalid loop bounds before the first read. | Compare error spans and zero calls when the second request has a wrong argument type. |
-| [Model-authored tool calls][tools] | **Unverified** for independent composition on Zro. The [wire test](../../crates/kaji-runtime/src/model/deepseek/tests.rs) checks that the model receives the guest SDK and its program is preserved through the tool response. Earlier live results used named selections. | Capture provider and executed source on an unfamiliar repository. Require a new dependent program and compare file ranges with direct reads. |
-| [File tools][pi] | **Different.** [Three actions](../../crates/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) compare pages. No guest `ls`, image reads or hashline anchors. | The [exact read regression](../../tests/program.rs) covers duplicate text in comments. Compare paths, revisions and lines against upstream. |
+| [Model-authored tool calls][tools] | **Match** for independent composition. The [Zro runs](PROGRESS.md#model-authored-zro-evaluation) checked submitted source against the compiled image and compared the changed line across both modes. [Corrections](../../crates/kaji-runtime/src/driver/streaming_tests.rs) require a new model response. | Compare return values on larger repositories with multiple independent defects. |
+| [File tools][pi] | **Different.** [Three actions](../../crates/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) compare pages. No guest `ls`, image reads or hashline anchors. | See the [line comparison](#line-comparison) and [duplicate comment test](../../tests/program.rs). Compare large multi-result pages next. |
 | [Parallel calls][pair] and [fan-out][fan] | **Match** for two results in input order after reverse completion. [VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs) exercise `join2` across restart. Arbitrary fan-out is unsupported. | Cancel one lane after the other commits. Compare receipts, ordering and charges. |
 | [Durable execution][journal] | **Different.** Fabric replays QuickJS calls. [Kaji](../../crates/kaji-runtime/src/guest/execute.rs) restores checked frames and revalidates evidence. [Uncertain model requests](../../tests/inspect.rs) cannot resend. | Interrupt before and after an effect receipt. Count real dispatches and compare recovery decisions. |
 | [Output limits][budget] and [compaction][fold] | **Different.** [Projection](../../crates/kaji-runtime/src/context/project.rs) omits whole earlier exchanges. [Expansion](../../crates/kaji-runtime/tests/context.rs) rechecks grants. No guest memory or compaction provider. | Preserve an unresolved error across a fold and withhold a revoked excerpt. |
@@ -34,7 +34,7 @@ review. The host fixes the test command and the allowed files.
 | --- | --- | --- |
 | [Permissions and approvals][approval] | **Different.** The operator grants exact files. [Denied requests](../../crates/kaji-runtime/src/actions/workspace_tests.rs) consume call budget without reading bytes. [Fix approvals](../../tests/fix.rs) bind a specific proposal and command. | Revoke while approval is pending. Check that stale approval dispatches nothing. |
 | [Component activation][components] | **Different.** [Compiled factories](../../crates/kaji-runtime/src/composition.rs) bind the workspace and model at startup and unwind on cancellation. Changing the profile requires a new owner. | Fail activation after acquiring the first dependency. Compare visible tools and cleanup order. |
-| [Edit and write][edit] | **Unsupported** in guest code. The separate [author path](../../crates/kaji-runtime/src/fix/author.rs) proposes one substitution in one disclosed file. [Tests](../../tests/fix/author.rs) cover interruption and denied scope changes. | Compare exact bytes after approved creation, ambiguous edits, rejection and restart. |
+| [Edit and write][edit] | **Unsupported** in guest code. The [work session](../releases/work.md) uses a separate editor for one substitution in a file chosen by the lead. Both live modes exported the same tested patch. [Tests](../../tests/fix/author.rs) cover interruption and denied scope changes. | Compare exact bytes after approved creation, ambiguous edits, rejection and restart. |
 | [Bash and PowerShell][shell] | **Unsupported** in guest code. [Verification](../../crates/kaji-runtime/src/fix/runner/tests.rs) runs operator-approved commands on isolated copies. | Compare nonzero exit, clipped output, timeout and descendant cleanup. |
 | [Agent spawn, wait and handoff][agents] | **Different.** A [local task](../../tests/work.rs) delegates a model review under a pinned identity, reopens it and consumes the report. Guest programs cannot launch arbitrary children. | Compare nested delegation, cancellation and role handoff. |
 | [Mesh topics][mesh] and [actors][actors] | **Different.** [Team boards](../../crates/kaji-runtime/src/fix/team.rs) record tasks, claims and messages. [Peer tests](../../tests/peer.rs) cover recipient-specific cursors. No resident actor subscriptions. | Restart a recipient mid-page. Compare event order and delivery without duplicate completion. |
@@ -42,6 +42,20 @@ review. The host fixes the test command and the allowed files.
 | [Provider discovery][discovery] and [dynamic types][dynamic] | **Unsupported** in guest code. [MCP import](../../tests/import.rs) is an explicit local CLI operation. The [stdio server](../../tests/mcp.rs) publishes saved programs and prompts. | Remove a provider and compare discovery, declarations and dispatch under an existing binding. |
 | [Nested programs and extensions][extensions] | **Different.** The host selects [saved programs](../releases/program.md) and [review skills](../releases/review.md). General extension loading and nested guest runs are unsupported. | Replace a program during a run. Verify old receipts and refusal to use stale grants. |
 | [Optional Fovea and Contour adapters](upstream.md#first-imports-to-evaluate) | **Unverified** against the installed upstream tools. [Adapter tests](../../tests/adapter.rs) use fixtures on verified candidates. | Check real pinned tools against the same candidate and withhold reports after drift. |
+
+## Line comparison
+
+The pinned [Pi read implementation][pi-read] ran under Node 24 using both
+its buffer and stream selectors and the original truncation helper. On
+ten in-range cases, Kaji's saved Rust programs selected the same content
+from the shipping example, UTF-8 text and a 101-line file. Six Kaji pages
+also included the terminating newline that Pi removes between selections.
+Kaji retained the exact source bytes and offsets in all ten cases.
+
+Both rejected an offset beyond the file. After a final newline, Pi counts
+a trailing empty line and Kaji denies an offset at the exact end of the
+file. The check covered text selection only. Pi's display notices, images
+and larger output limits were outside the comparison.
 
 ## Evidence for an integrated pass
 
@@ -78,3 +92,5 @@ launches to detect duplicates.
 [discovery]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/architecture.md#L50-L67
 [dynamic]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/dynamic-guest-types.ts#L209-L252
 [extensions]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/architecture.md#L13-L29
+
+[pi-read]: https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/src/core/tools/read.ts#L132-L230
