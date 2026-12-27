@@ -76,7 +76,7 @@ fn main() -> ExitCode {
     {
         return inspect::run(&args);
     }
-    #[cfg(all(feature = "inspect", target_os = "linux"))]
+    #[cfg(all(any(feature = "inspect", feature = "remote"), target_os = "linux"))]
     if args.first().is_some_and(|s| s == "review") {
         return review::run(&args[1..]);
     }
@@ -84,9 +84,13 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|s| s == "mcp") {
         return mcp::run(&args[1..]);
     }
-    #[cfg(feature = "inspect")]
+    #[cfg(any(feature = "inspect", feature = "remote"))]
     if args.first().is_some_and(|s| s == "program") {
         return program::run(&args[1..]);
+    }
+    #[cfg(all(feature = "remote", target_os = "linux"))]
+    if args.first().is_some_and(|s| s == "remote") {
+        return remote::run(&args[1..]);
     }
     match args.as_slice() {
         [] => println!("{HELP}"),
@@ -112,13 +116,16 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[cfg(all(feature = "inspect", target_os = "linux"))]
+#[cfg(all(any(feature = "inspect", feature = "remote"), target_os = "linux"))]
 mod review;
+
+#[cfg(all(feature = "remote", target_os = "linux"))]
+mod remote;
 
 #[cfg(all(feature = "inspect", target_os = "linux"))]
 mod mcp;
 
-#[cfg(feature = "inspect")]
+#[cfg(any(feature = "inspect", feature = "remote"))]
 mod program;
 
 #[cfg(feature = "inspect")]
