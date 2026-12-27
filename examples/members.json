@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "op": "contains", "text": "members =" },
+    { "op": "take", "lines": 1 }
+  ]
+}
