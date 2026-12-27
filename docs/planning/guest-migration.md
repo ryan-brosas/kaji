@@ -236,7 +236,7 @@ cargo +stable test --locked --offline --manifest-path "$manifest" \
   --target-dir target/native-guest --test bytecode 'async_runtime::migration::'
 ```
 
-The command runs the four [transport tests](guest-transport.md#run-the-experiment) alongside the four [migration tests](examples/native-guest/tests/bytecode/unified/migration.rs) below. Both extend the [Tokio experiment](guest-async.md#run-the-experiment). They also run under the [regression suite](examples/regressions.sh).
+The command runs the [transport tests](guest-transport.md#run-the-experiment) and [HTTPS tests](guest-gateway.md#run-the-experiment) alongside the four [migration tests](examples/native-guest/tests/bytecode/unified/migration.rs) below. They extend the [Tokio experiment](guest-async.md#run-the-experiment). They also run under the [regression suite](examples/regressions.sh).
 
 - **Transfer.** Run the same guest twice. A second process receives a bounded logical export, builds its own standby database and sends a readback for comparison. The authority records ownership and the lane decision together, reopens after a lost reply and delivers the saved decision. One run repeats only the missing lookup in group 0. The other adopts a late result. Both destination exports match the uninterrupted VM byte for byte, including the frame, event kinds and operation rows. A stays frozen and unchanged.
 - **Cutover.** Reject the wrong checkpoint, a different instance of the target and an intervening stop. None may authorize the destination.

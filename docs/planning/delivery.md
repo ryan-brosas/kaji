@@ -111,7 +111,7 @@ Use the [reconnect scenario](orchestration.md) across releases C through E. In C
 
 ## Mobile and web delivery
 
-Use the [Session continuity](continuity.md) protocol for laptop-to-VPS moves and recovery from disposable boxes. Require the [guest migration gates](guest-migration.md#integration-gates) before moving an in-flight code-mode call. Apply the [transport gates](guest-transport.md#integration-gates) before enrolling live workers. Follow the [Hub release gates](hub.md#release-gates) across releases. A provides the event contract for a read-only viewer. B adds authenticated controls. C and D expose remote placement and team views. E adds durable handoff, cleanup tracking and capability-tested hosted adapters. Start with the [offline handoff mockup](examples/hub.html).
+Use the [Session continuity](continuity.md) protocol for laptop-to-VPS moves and recovery from disposable boxes. Require the [guest migration gates](guest-migration.md#integration-gates) before moving an in-flight code-mode call. Apply the [transport gates](guest-transport.md#integration-gates) and [HTTPS gateway gates](guest-gateway.md#integration-gates) before enrolling live workers. Follow the [Hub release gates](hub.md#release-gates) across releases. A provides the event contract for a read-only viewer. B adds authenticated controls. C and D expose remote placement and team views. E adds durable handoff, cleanup tracking and capability-tested hosted adapters. Start with the [offline handoff mockup](examples/hub.html).
 
 ## Scenarios that must fail safely
 

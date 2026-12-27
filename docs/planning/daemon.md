@@ -124,7 +124,7 @@ A partial model response is replaceable progress keyed by attempt and part. The 
 
 ## Worker protocol
 
-See [authenticated worker transport](guest-transport.md) for the proposed HTTPS routes, enrollment and certificate lifecycle, renewal rules and checkpoint recovery after reconnect.
+See [authenticated worker transport](guest-transport.md) for the proposed HTTPS routes, enrollment and certificate lifecycle, renewal rules and checkpoint recovery after reconnect. The [HTTPS gateway design](guest-gateway.md) maps these rules to Axum and rustls, including live certificate rotation and revocation.
 
 The worker opens outbound connections after operator enrollment. Bind its machine certificate to a worker ID, project scope, approved profile and revocation record. Use a fresh instance ID for each worker incarnation. Cap self-reported capabilities by what enrollment and current policy allow. Keep browser and worker routes separate.
 

@@ -4,7 +4,7 @@
 
 **A worker proves its identity on every connection. The authority decides what that identity may do on every operation.** An enrolled VPS can download a checkpoint into standby while the source is frozen. Only the migration decision can change ownership. Even after activation, every new tool attempt needs a current lease, an authorized request and available budget.
 
-This is the proposed remote binding for Kaji's Rust harness. Local execution keeps its existing private IPC and VM. The [test transport](examples/native-guest/tests/bytecode/unified/transport.rs) exercises TLS 1.3, actual certificate enrollment, resumable checkpoint download and a lease exchange under the [two-process migration test](examples/native-guest/tests/bytecode/unified/migration.rs). It uses bounded test frames over loopback. The deployed service would use HTTPS.
+This is the proposed remote binding for Kaji's Rust harness. Local execution keeps its existing private IPC and VM. The [test transport](examples/native-guest/tests/bytecode/unified/transport.rs) exercises TLS 1.3, actual certificate enrollment, resumable checkpoint download and a lease exchange under the [two-process migration test](examples/native-guest/tests/bytecode/unified/migration.rs). It uses bounded test frames over loopback. The [HTTPS gateway](guest-gateway.md) adds a separate Axum exercise for certificate issuance, activation, rotation and revocation on open HTTP/2 connections.
 
 ## One interrupted move
 
@@ -121,6 +121,8 @@ For example, a renewal exchange for an already claimed attempt could look like t
 The gateway obtains the principal from the authenticated connection. The body identifies the intended operation. Reauthorize every request even on an existing HTTP/2 connection. Do not let reconnects reset credit limits or cause outstanding work to be offered again.
 
 ## Lease renewal and fencing
+
+The [HTTPS gateway](guest-gateway.md#placement-and-lease-limits) rechecks account generation and provider credential validity when enforcing the grant deadline. A change to certificate generation alone cannot extend a lease.
 
 Distinguish **presence** from **authority**. Heartbeats report capacity and health. A transfer grant permits bounded staging. An owner epoch allows the designated actor driver to propose a transition. An attempt lease authorizes one specific tool submission and its supervised execution. Holding any one of these does not confer all the others.
 
@@ -253,14 +255,14 @@ cargo +stable test --locked --offline --manifest-path "$manifest" \
   --target-dir target/native-guest --test bytecode 'async_runtime::migration::'
 ```
 
-The command runs four [migration tests](guest-migration.md#run-the-experiment) and four [transport tests](examples/native-guest/tests/bytecode/unified/transport.rs). The integration path executes both late-result adoption and a repeated immutable lookup.
+The command runs four [migration tests](guest-migration.md#run-the-experiment), four [transport tests](examples/native-guest/tests/bytecode/unified/transport.rs) and six [HTTPS gateway tests](guest-gateway.md#run-the-experiment). The integration path executes both late-result adoption and a repeated immutable lookup.
 
 - **Enrollment.** The parent creates temporary server and worker issuers with [rcgen](https://docs.rs/rcgen/). A private pipe delivers a public trust root and random single-use ticket. The child generates the key locally and submits a signed request over server-authenticated TLS. Invalid tickets, malformed requests and reuse are rejected.
 - **mTLS.** Both checkpoint connections require TLS 1.3 and the registered certificate fingerprint. A real handshake test covers a missing client certificate, an untrusted server root, an inactive registration and an identity mismatch.
 - **Resume.** Send one 1 KiB part and drop the connection before acknowledgment. The worker reopens SQLite, rechecks the stored prefix, authenticates again and requests the next index. Verify per-part and final SHA-256 digests using [AWS-LC for Rust](https://docs.rs/aws-lc-rs/). Reject gaps, corrupted bytes and out-of-range parts. A changed root does not inherit the previous progress.
 - **Renewal.** The worker exchanges a renewal before advancing the VM. The authority checks the owner and stores the sequence and expiry transactionally. A separate synthetic-clock test covers the duplicate, skipped sequence, stale owner, hard cap and expiry cases.
 
-The fixture uses a fixed sequence of connections, one registered identity, a single synthetic lease and length-prefixed frames up to 64 KiB. It stages the checkpoint in parts and compares full readbacks for this small test. The registrar and its keys live in the test process. The test does not implement production HTTPS, cloud identity verification, persistent issuance, certificate rotation, a general reconnect scheduler or a real provider deadline. All new dependencies are confined to the planning crate's development dependencies.
+The framed migration fixture uses a fixed sequence of connections, one registered identity, a single synthetic lease and length-prefixed frames up to 64 KiB. It stages the checkpoint in parts and compares full readbacks for this small test. The registrar and its keys live in the test process. The test does not implement production HTTPS, cloud identity verification, persistent issuance, certificate rotation, a general reconnect scheduler or a real provider deadline. All new dependencies are confined to the planning crate's development dependencies.
 
 ## Integration gates
 

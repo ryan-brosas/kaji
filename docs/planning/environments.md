@@ -103,7 +103,7 @@ If SSH drops, invalidate connection-bound handles. Reconnect for safe reads afte
 
 ### Resident and disposable workers
 
-Follow [worker enrollment and rotation](guest-transport.md#enrollment-and-certificate-lifecycle) for the trust bundle, instance binding and retirement rules. An authenticated connection still requires an explicit assignment.
+Follow [worker enrollment and rotation](guest-transport.md#enrollment-and-certificate-lifecycle) for the trust bundle, instance binding and retirement rules. An authenticated connection still requires an explicit assignment. The [gateway placement rules](guest-gateway.md#placement-and-lease-limits) describe how allocation, certificate and credential deadlines interact.
 
 For a running Rust guest, use the [worker migration protocol](guest-migration.md#vps-and-disposable-placement) to check remaining lifetime, restore a private workspace and transfer authority before scheduling.
 

@@ -1,5 +1,7 @@
 //! Trusted loopback exercise. One enrollment, one target and one checkpoint per run.
 //! TLS protects length-prefixed test frames. The production binding is HTTPS.
+#[path = "https_gateway.rs"]
+mod https_gateway;
 use super::*;
 use aws_lc_rs::{
     digest,
@@ -54,6 +56,18 @@ fn socket(tcp: TcpStream) -> TcpStream {
     tcp
 }
 
+fn worker_request(request: &[u8]) -> Result<CertificateSigningRequestParams> {
+    let mut csr =
+        CertificateSigningRequestParams::from_der(&request.into()).map_err(|_| "invalid CSR")?;
+    // Only the verified key survives. The authority chooses identity and purpose.
+    csr.params = CertificateParams::default();
+    csr.params
+        .distinguished_name
+        .push(DnType::CommonName, TARGET);
+    csr.params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    Ok(csr)
+}
+
 struct Registrar {
     ca: Issuer,
     ticket: Option<Hash>,
@@ -65,14 +79,7 @@ impl Registrar {
         if self.ticket != Some(hash(token)) {
             return Err("invalid enrollment");
         }
-        let mut csr = CertificateSigningRequestParams::from_der(&request.into())
-            .map_err(|_| "invalid CSR")?;
-        // Only the verified key survives. The authority chooses identity and purpose.
-        csr.params = CertificateParams::default();
-        csr.params
-            .distinguished_name
-            .push(DnType::CommonName, TARGET);
-        csr.params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let csr = worker_request(request)?;
         let leaf = csr.signed_by(&self.ca).unwrap().der().to_vec();
         self.ticket = None;
         self.enrolled = Some(hash(&leaf));
