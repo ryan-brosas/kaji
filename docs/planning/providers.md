@@ -4,6 +4,8 @@ Design proposal · [Planning index](README.md) · [Context](context.md) · [Tool
 
 **Give every actor one durable conversation and make each provider request an identifiable attempt.** A user should be able to see which model is answering, stop it, change models and continue from the last completed work. The provider adapter translates requests and responses. The driver decides what happens next.
 
+The [Rust provider runtime](provider-runtime.md) connects [custom routing](provider-routing.md), [native DeepSeek support](deepseek-provider.md) and [prompt caching](prompt-cache.md) to [Fabric-style compaction and memory](cache-compaction.md).
+
 ## A concrete failure and recovery
 
 The lead is investigating duplicate reconnect events. Its first response requests a checked program. The program edits a test and returns receipt R7. During the next inference the provider rate-limits the request. The user is watching from a phone.
