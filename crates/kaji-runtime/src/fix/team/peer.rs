@@ -68,6 +68,13 @@ enum Command {
         to: String,
         text: String,
     },
+    Processed {
+        message: u64,
+    },
+    Reply {
+        message: u64,
+        text: String,
+    },
     Plan {
         task: String,
         epoch: u32,
@@ -199,6 +206,8 @@ impl Binding {
             Command::Claim { task } => Action::Claim { task },
             Command::Release { task, epoch } => Action::Release { task, epoch },
             Command::Message { to, text } => Action::Message { to, text },
+            Command::Processed { message } => Action::Processed { message },
+            Command::Reply { message, text } => Action::Reply { message, text },
             Command::Plan {
                 task,
                 epoch,
@@ -315,7 +324,7 @@ impl Binding {
         let mut more = false;
         for receipt in inbox.entries {
             match &receipt.request.action {
-                Action::Message { .. } => (),
+                Action::Message { .. } | Action::Processed { .. } | Action::Reply { .. } => (),
                 Action::RequestReview {
                     task, epoch, plan, ..
                 } => {

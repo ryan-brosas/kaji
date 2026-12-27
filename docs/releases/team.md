@@ -79,6 +79,8 @@ current epoch after a release or reassignment.
 | `complete` with `task`, `epoch`, `fix_dir`, `digest` | Owner | Checks the accepted fix and unlocks any tasks whose prerequisites are all complete |
 | `release` with `task`, `epoch` | Owner or lead | Clears the claim and plan. Another claim requires a fresh attempt and fix session |
 | `message` with `to`, `text` | Any member | Records a message addressed to another member in revision order. A message cannot approve work |
+| `processed` with `message` | Direct recipient | Attests to processing the message at that revision |
+| `reply` with `message`, `text` | Direct recipient | Returns one answer after processing, addressed to the original sender |
 
 For a plan, first run `kaji fix propose` in a separate fix directory
 and inspect its patch, base and command. Use the proposal digest in the
@@ -200,6 +202,18 @@ submissions and completions. The assigned reviewer receives review
 requests. The peer who submitted a plan receives the lead's and reviewer's
 decisions even if another peer later claims the task.
 
+Reading the inbox never marks a direct message as processed. For example,
+after handling message revision 7, submit `{"type":"processed","message":7}`.
+An optional answer uses `{"type":"reply","message":7,"text":"Reproduced"}`.
+Each action takes a separate request ID and the current board revision.
+The sender sees both receipts in order. Only the original recipient may
+submit them, once each. On a lost acknowledgement, retry the identical
+request. To follow up on a reply, send a fresh direct message.
+
+These receipts record the recipient's statements. They never verify an
+external action, start a model turn, approve a plan or complete a task.
+After using these actions, keep a runtime that understands them for replay.
+
 Save the returned board ID and revision after processing the entries.
 Pass that revision as the last argument on the next read. An old cursor
 replays the same receipts. Deduplicate by board and request ID if a client
@@ -279,7 +293,7 @@ and the revision of a plan in their assigned root. A task with a required
 review shows `review_required: true`. Only the assigned reviewer sees
 `reviewer: true` and can read the current plan revision, epoch and tested
 digest across roots. The view omits plan text, reports, paths and session
-IDs. Inbox pages contain up to 64 direct messages, decisions for the
+IDs. Inbox pages contain up to 64 entries including direct messages, processing receipts, replies, decisions for the
 current claim and root, and outstanding review requests.
 Save `through` with the board and member after processing each page. Pass
 that cursor to the next read, continuing while `more` is true. Deduplicate
@@ -300,7 +314,7 @@ revision for `expected`.
 kaji remote team send /trusted/ada/PROFILE.json take.json
 ```
 
-Use `claim`, `release` and `message` as above. For `plan` and `complete`,
+Use `claim`, `release`, `message`, `processed` and `reply` as above. For `plan` and `complete`,
 replace `fix_dir` with a single label such as `"fix": "parser-1"`. The
 operator provides the relevant digest and prepares the session directly
 under the bound root. A label follows the ID rules and cannot start with

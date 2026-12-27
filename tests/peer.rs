@@ -243,6 +243,46 @@ fn binding_and_envelope_fail_closed_before_writing() {
 }
 
 #[test]
+fn a_recipient_can_record_processing_and_one_reply_across_restarts() {
+    let t = Team::setup(true);
+    let message = json!({"type":"message","to":"bob","text":"status?"});
+    t.ok("ada", command("ask", 1, message));
+    let inbox = json!({"op":"inbox","after":0});
+    let seen = json!({"type":"processed","message":2});
+    let reply = json!({"type":"reply","message":2,"text":"approved"});
+    t.deny("ada", command("self", 2, seen.clone()));
+    t.deny("eve", command("snoop", 2, seen.clone()));
+    t.deny("bob", command("early", 2, reply.clone()));
+    assert_eq!(t.ok("ada", inbox.clone())["entries"], json!([]));
+    let process = command("read", 2, seen.clone());
+    let first = t.ok("bob", process.clone());
+    t.deny("bob", command("again", 3, seen.clone()));
+    t.deny("eve", command("pretend", 3, reply.clone()));
+    let answer = command("answer", 3, reply.clone());
+    let second = t.ok("bob", answer.clone());
+    t.deny("bob", command("duplicate", 4, reply.clone()));
+    t.deny(
+        "ada",
+        command("cycle", 4, json!({"type":"processed","message":4})),
+    );
+    assert_eq!(t.ok("bob", process), first);
+    assert_eq!(t.ok("bob", answer), second);
+    assert_eq!(t.ok("eve", inbox.clone())["entries"], json!([]));
+    assert_eq!(
+        t.ok("ada", inbox)["entries"],
+        json!([
+            {"revision":3,"from":"bob","action":seen},
+            {"revision":4,"from":"bob","action":reply}
+        ])
+    );
+    let board = team::show(&t.dir).unwrap();
+    assert_eq!(board.revision, 4);
+    assert!(board.tasks["patch"].plan.is_none());
+    assert_eq!(board.inbox("ada", &t.board, 3).unwrap().entries.len(), 1);
+    assert!(board.inbox("lee", &t.board, 0).unwrap().entries.is_empty());
+}
+
+#[test]
 fn inbox_cursor_advances_only_through_delivered_pages() {
     let t = Team::new();
     for i in 1..=65 {
