@@ -168,7 +168,7 @@ impl Review {
         check_window(expires)
     }
 
-    fn check_candidate(&self, dir: &Path) -> Result<&str> {
+    pub(super) fn check_candidate(&self, dir: &Path) -> Result<&str> {
         if !matches!(self.steps.last(), Some(Step::Candidate { report })
             if report.success && !report.timed_out && !report.truncated && report.code == Some(0))
         {
@@ -458,7 +458,31 @@ pub(super) fn inspect_candidate<T>(
     Ok(result)
 }
 
+#[cfg(all(feature = "deepseek", feature = "guest"))]
+pub(super) async fn with_candidate<T>(
+    dir: &Path,
+    expected: &str,
+    inspect: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let (_writer, review) = Writer::open(dir, expected)?;
+    review.check_candidate(dir)?;
+    let result = inspect.await?;
+    review.check_candidate(dir)?;
+    Ok(result)
+}
+
 pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> {
+    decide_with(dir, expected, decision, || Ok(()))
+}
+
+// Record a coordinating session's intent only while holding the candidate
+// writer at the expected digest. A stale or discarded child has no effect.
+pub(super) fn decide_with(
+    dir: &Path,
+    expected: &str,
+    decision: Decision,
+    before_accept: impl FnOnce() -> Result<()>,
+) -> Result<Review> {
     let (mut w, review) = Writer::open(dir, expected)?;
     let last = review.steps.last();
     let p = review.proposal();
@@ -488,6 +512,7 @@ pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> 
         }
         (Decision::Accept, _) => {
             review.check_candidate(dir)?;
+            before_accept()?;
             w.append(Step::Accepted)?;
         }
         (Decision::Discard, _) => w.discard(&review)?,
@@ -600,7 +625,7 @@ impl Review {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::process::Command;
 
@@ -623,7 +648,7 @@ mod tests {
         let _ = decide(dir, &view.digest, Decision::Verify);
     }
 
-    fn fixture() -> (tempfile::TempDir, PathBuf) {
+    pub(in crate::fix) fn fixture() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
         fs::create_dir(&repo).unwrap();

@@ -1,0 +1,236 @@
+#![cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+const RULE: &str = "def qualifies(points):\n    return points > 50\n";
+const FILE: &str = "loyalty/rules.py";
+
+struct Repo {
+    home: tempfile::TempDir,
+    root: PathBuf,
+}
+
+fn replies(file: &str, answer: Value) -> Value {
+    let code =
+        format!(r#"{{ let f = kaji.file("{file}").await?; Ok(kaji.read_at(f, 1, 6).await?) }}"#);
+    json!([
+        {"text":"","calls":[["probe","fabric_exec",json!({"source":code}).to_string()]],"usage":[80,20],"interrupted":false},
+        {"text":answer.to_string(),"calls":[],"usage":[130,40],"interrupted":false}
+    ])
+}
+
+fn task(approved: bool) -> Value {
+    json!({
+        "goal":"Reward members with 50 or more points, including the threshold.",
+        "files":["README.md", FILE, "check.py"], "editable":[FILE],
+        "argv":["/usr/bin/python3","-B","check.py"],
+        "models":{
+            "route":"recorded",
+            "lead":replies(FILE,json!({"file":FILE,"change":"Include equality in the comparison.","review":"Check both sides of the threshold."})),
+            "edit":json!({"before":"points > 50","after":"points >= 50"}).to_string(),
+            "reviewer":replies(FILE,json!({"approved":approved,"reason":"Reviewed the boundary at 50."}))
+        }
+    })
+}
+
+impl Repo {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("project");
+        fs::create_dir_all(root.join("loyalty")).unwrap();
+        fs::write(
+            root.join("README.md"),
+            "The previous qualifies(points) rule used points > 50.\n",
+        )
+        .unwrap();
+        fs::write(root.join(FILE), RULE).unwrap();
+        fs::write(root.join("check.py"),"from loyalty.rules import qualifies\nassert [qualifies(x) for x in (49,50,51)] == [False,True,True]\n").unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .env_clear()
+                    .current_dir(&root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        Self { home, root }
+    }
+
+    fn call(&self, op: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .current_dir(&self.root)
+            .args(["work", op])
+            .arg(self.home.path().join("state"))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn ok(&self, op: &str, args: &[&str]) -> Value {
+        let result = self.call(op, args);
+        assert!(
+            result.status.success(),
+            "{op} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    }
+    fn plan(&self, task: Value) -> String {
+        let path = self.home.path().join("task.json");
+        fs::write(&path, task.to_string()).unwrap();
+        let plan = self.ok("plan", &[path.to_str().unwrap()]);
+        assert_eq!(plan, self.ok("show", &[]));
+        assert_eq!(plan["events"], json!([]));
+        assert!(!self.home.path().join("state/lead").exists());
+        plan["authorization"].as_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn one_task_investigates_edits_tests_and_delegates_before_acceptance() {
+    let repo = Repo::new();
+    let auth = repo.plan(task(true));
+    assert!(!repo.call("run", &["stale"]).status.success());
+    let report = repo.ok("run", &[&auth]);
+    let events = report["events"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| e["stage"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "investigating",
+            "assigned",
+            "drafted",
+            "proposed",
+            "verified",
+            "reviewing",
+            "reviewed"
+        ]
+    );
+    assert_ne!(events[0]["session"], events[5]["session"]);
+    for (i, role) in [(1, "lead"), (6, "reviewer")] {
+        let child = &events[i][role];
+        assert_eq!(child["session"], events[i - 1]["session"]);
+        assert_eq!(child["paths"], json!([FILE]));
+        assert_eq!(child["attempts"], 2);
+        assert_eq!(child["input_tokens"], 210);
+    }
+    assert_eq!(report["fix"]["digest"], events[4]["digest"]);
+    assert_eq!(events[6]["verdict"]["approved"], true);
+    assert_eq!(repo.ok("run", &[&auth]), report);
+    assert!(!repo.call("patch", &[]).status.success());
+    assert!(!repo.call("accept", &[&auth]).status.success());
+    let digest = report["digest"].as_str().unwrap();
+    let accepted = repo.ok("accept", &[digest]);
+    assert_eq!(accepted, repo.ok("accept", &[digest]));
+    assert_eq!(accepted, repo.ok("run", &[&auth]));
+    let patch = repo.call("patch", &[]);
+    assert!(patch.status.success());
+    assert!(
+        String::from_utf8(patch.stdout)
+            .unwrap()
+            .contains("+    return points >= 50")
+    );
+    assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
+}
+
+#[test]
+fn independent_review_can_withhold_a_tested_patch() {
+    let repo = Repo::new();
+    let auth = repo.plan(task(false));
+    let report = repo.ok("run", &[&auth]);
+    assert_eq!(report["events"][6]["verdict"]["approved"], false);
+    assert!(
+        !repo
+            .call("accept", &[report["digest"].as_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(!repo.call("patch", &[]).status.success());
+}
+
+#[test]
+fn changing_source_or_naming_an_unread_target_cannot_create_a_draft() {
+    let repo = Repo::new();
+    let auth = repo.plan(task(true));
+    fs::write(repo.root.join(FILE), "drift").unwrap();
+    assert!(!repo.call("run", &[&auth]).status.success());
+    assert!(!repo.home.path().join("state/lead").exists());
+    fs::write(repo.root.join(FILE), RULE).unwrap();
+    assert!(!repo.call("run", &[&auth]).status.success());
+    let repo = Repo::new();
+    let mut plan = task(true);
+    plan["models"]["lead"] = replies(
+        "README.md",
+        json!({"file":FILE,"change":"include 50","review":"check"}),
+    );
+    let auth = repo.plan(plan);
+    for _ in 0..2 {
+        let out = repo.call("run", &[&auth]);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("uninspected"),
+            "{out:?}"
+        );
+        assert!(!repo.home.path().join("state/draft").exists());
+    }
+}
+
+#[test]
+fn returning_only_the_unchanged_header_cannot_approve_the_edit() {
+    let repo = Repo::new();
+    let mut plan = task(true);
+    let raw = &mut plan["models"]["reviewer"][0]["calls"][0][2];
+    *raw = Value::String(raw.as_str().unwrap().replace("1, 6", "1, 1"));
+    let auth = repo.plan(plan);
+    let out = repo.call("run", &[&auth]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("changed lines"),
+        "{out:?}"
+    );
+    assert!(!repo.call("patch", &[]).status.success());
+}
+
+#[test]
+fn a_discarded_candidate_cannot_record_an_acceptance_intent() {
+    let repo = Repo::new();
+    let auth = repo.plan(task(true));
+    let reviewed = repo.ok("run", &[&auth]);
+    let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .env_clear()
+        .current_dir(&repo.root)
+        .args(["fix", "discard"])
+        .arg(repo.home.path().join("state/draft/fix"))
+        .arg(reviewed["fix"]["digest"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        !repo
+            .call("accept", &[reviewed["digest"].as_str().unwrap()])
+            .status
+            .success()
+    );
+    assert_eq!(repo.ok("show", &[])["events"], reviewed["events"]);
+}

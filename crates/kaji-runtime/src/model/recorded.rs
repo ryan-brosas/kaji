@@ -7,7 +7,8 @@ use crate::{actions, session::Preview};
 use serde_json::Value;
 use std::{borrow::Cow, cell::OnceCell};
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Response {
     pub text: String,
     /// Provider call ID, action name and raw JSON arguments in wire order.

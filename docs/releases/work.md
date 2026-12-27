@@ -1,0 +1,118 @@
+# Run a local coding task
+
+Build on [supported Linux hosts](fix.md#scope-and-recovery) with
+`cargo build --locked --release -p kaji --features inspect,author`.
+The default replay build has no `work` command.
+
+One parent journal tracks a lead investigator, an exact edit, isolated
+tests and a separate reviewer. The lead chooses the file and the review
+question. The reviewer gets the candidate and the question in a fresh
+session. Both sessions must return source excerpts. The reviewer must
+cover the changed lines. A verdict alone cannot release a patch.
+
+## Plan the task
+
+Start in the root of a Git checkout. Use a trusted task file outside it.
+Choose a new private state directory on local storage outside the source.
+Keep both directories, logs, backups and JSON output private. They may
+contain full files, questions, test output, patches and provider responses.
+
+Here is the shape of a task for a synthetic project. Use the
+[provider limits and credential setup](inspect.md#live-provider-boundary).
+The example budget is illustrative. Verify the account, cold request
+price and token bound before sending. Set `guest` to false for direct
+tools. The options in this file replace the inspection profile variable.
+Only the process that runs the task needs access to the provider key.
+
+```json
+{
+  "goal": "Include customers with exactly 50 points in the reward.",
+  "files": ["README.md", "loyalty/rules.py", "check.py"],
+  "editable": ["loyalty/rules.py"],
+  "argv": ["/usr/bin/python3", "-B", "check.py"],
+  "models": {
+    "route": "zro",
+    "options": {
+      "revision": "deepseek-v4.1-flash-1214",
+      "account": "approved-account",
+      "guest": true,
+      "approved_non_thinking_tools": true,
+      "request_bound_microusd": 40000,
+      "max_cost_microusd": 680000
+    }
+  }
+}
+```
+
+Every file must be committed and unchanged. Grant up to 32 exact files.
+Only the editable subset is available for the lead to select. Use a small
+UTF-8 file that fits the [edit request](author.md). Keep test code outside
+the editable set. The absolute test executable and all arguments come from
+the operator. Tests run in fresh isolated copies of the committed project,
+including committed dependencies outside the files granted to the model.
+Review the command and the repository inputs.
+
+```sh
+kaji work plan "$state" "$task"
+kaji work show "$state"
+```
+
+Planning performs local checks. Review the base, grants, goal, provider,
+expiry and command before using the reported `authorization`. This decision
+permits the model to inspect all granted files, receive the entire selected
+edit target, propose one literal substitution, run the approved command
+on the base and candidate, and send candidate excerpts to the reviewer.
+For per-request approval use [separate edit drafting](author.md).
+
+## Run and recover
+
+```sh
+kaji work run "$state" "$authorization"
+kaji work show "$state"
+```
+
+Repeat the same run command to recover. Keep the original binary, source,
+provider configuration and state. The authorization lasts 15 minutes.
+The lead and reviewer each receive at most eight requests and an equal
+share of the whole request slots remaining after reserving one for the
+editor. A minimal plan needs five slots in guest mode or seven in direct
+mode. Allow for extra searches and context limits. Usage is recorded
+separately per child. A missing usage report does not imply a free request.
+
+The command stops on incomplete evidence, an invalid reply, a passing
+baseline, a failing candidate, a changed binding or an uncertain effect.
+Review the parent events and the underlying `lead`, `draft`, `draft/fix`
+and `reviewer` journals. Never remove or replace a child to force a retry.
+An interrupted request without a settled response requires reconciliation
+with the provider. An interrupted test with no result cannot resume
+automatically. A committed failing baseline can resume without running
+that test again. A completed task reopens without another model request.
+
+## Accept and export
+
+Review the actual diff, test results and reviewer evidence in `work show`.
+Use the **reviewed report digest**, distinct from the initial authorization.
+
+```sh
+kaji work accept "$state" "$digest"
+kaji work patch "$state" > reviewed.patch
+```
+
+A negative verdict blocks `work accept`. The nested journals remain local
+operator data. Do not independently change the child sessions through the
+standalone commands. A conflicting child decision can invalidate the
+parent. Export writes a unified diff to stdout. Kaji leaves the original
+checkout untouched and makes no commit or network publication.
+
+## Offline and Rust use
+
+[The CLI tests](../../tests/work.rs) demonstrate a recorded model with
+two response lists and one JSON edit string. Run them without credentials
+with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --features inspect,author --test work`.
+[Crash tests](../../crates/kaji-runtime/src/fix/work/tests.rs) interrupt
+the process between child and parent commits.
+
+Rust callers can use `kaji_runtime::fix::work` with `fix,guest,deepseek`.
+Use `plan`, `run`, `show`, `accept` and `Work::accepted_patch`. To revoke
+live requests, supply a fresh process-local cancellation token to
+`run_with_revocation` and keep a clone. Tokens do not survive serialization.

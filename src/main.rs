@@ -81,6 +81,8 @@ fn help() {
         "  mcp              Serve a read-only program over stdio
   import           Inspect or call an approved local MCP tool"
     );
+    #[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
+    println!("  work             Investigate, edit, test and delegate a review");
     #[cfg(all(feature = "fix", target_os = "linux"))]
     println!(
         "  fix              Preview, verify and compare local patches
@@ -109,6 +111,8 @@ fn main() -> ExitCode {
         [cmd, rest @ ..] if cmd == "mcp" => return mcp::run(rest),
         #[cfg(all(feature = "inspect", target_os = "linux"))]
         [cmd, rest @ ..] if cmd == "import" => return import::run(rest),
+        #[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "work" => return work::run(rest),
         #[cfg(all(feature = "fix", target_os = "linux"))]
         [cmd, rest @ ..] if cmd == "team" => return team::run(rest),
         #[cfg(all(feature = "fix", target_os = "linux"))]
@@ -167,3 +171,6 @@ mod job;
 
 #[cfg(all(feature = "fix", target_os = "linux"))]
 mod team;
+
+#[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
+mod work;

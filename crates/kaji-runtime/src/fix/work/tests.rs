@@ -1,0 +1,165 @@
+use super::*;
+use crate::session::Response;
+use serde_json::json;
+use std::{env, process::Command};
+use tokio_util::sync::CancellationToken;
+
+fn replies(answer: serde_json::Value) -> Vec<Response> {
+    let code = r#"{ let f = kaji.file("file").await?; Ok(kaji.read_at(f,1,1).await?) }"#;
+    vec![
+        Response {
+            text: String::new(),
+            calls: vec![(
+                "read".into(),
+                "fabric_exec".into(),
+                json!({"source":code}).to_string(),
+            )],
+            usage: Some((30, 20)),
+            interrupted: false,
+        },
+        Response {
+            text: answer.to_string(),
+            calls: vec![],
+            usage: Some((50, 20)),
+            interrupted: false,
+        },
+    ]
+}
+
+fn recorded() -> Task {
+    Task {
+        goal: "Correct the label".into(),
+        files: vec!["file".into()],
+        editable: vec!["file".into()],
+        argv: vec![
+            "/usr/bin/grep".into(),
+            "-qx".into(),
+            "right".into(),
+            "file".into(),
+        ],
+        models: Models::Recorded {
+            lead: replies(json!({"file":"file","change":"Use right","review":"Check the label."})),
+            edit: json!({"before":"wrong","after":"right"}).to_string(),
+            reviewer: replies(json!({"approved":true,"reason":"Correct label."})),
+        },
+    }
+}
+
+#[test]
+fn live_plan_must_fund_both_investigations_and_the_edit() {
+    for (guest, minimum) in [(true, 5), (false, 7)] {
+        for slots in 1..=8 {
+            let models: Models = serde_json::from_value(json!({"route":"zro","options":{
+                "revision":"deepseek-v4.1-flash-1214", "account":"test",
+                "max_cost_microusd":slots*10,"request_bound_microusd":10,
+                "approved_non_thinking_tools":true,"guest":guest
+            }}))
+            .unwrap();
+            assert_eq!(models.binding().is_ok(), slots >= minimum);
+        }
+    }
+}
+
+#[tokio::test]
+async fn restart_at_each_child_boundary_keeps_one_edit_and_one_test_pair() {
+    if let Some(path) = env::var_os("KAJI_WORK_DIR") {
+        let dir = Path::new(&path);
+        let work = show(dir).unwrap();
+        if let Ok(digest) = env::var("KAJI_WORK_ACCEPT") {
+            accept(dir, &digest).unwrap();
+        } else {
+            run(dir, &work.authorization).await.unwrap();
+        }
+        panic!("did not reach the requested boundary");
+    }
+    let (tmp, repo) = workflow::tests::fixture();
+    let dir = tmp.path().join("work");
+    let work = plan(&repo, &dir, recorded()).unwrap();
+    let revoked = CancellationToken::new();
+    revoked.cancel();
+    assert!(
+        run_with_revocation(&dir, &work.authorization, revoked)
+            .await
+            .is_err()
+    );
+    assert!(!dir.join("lead").exists());
+    let cut = |stage: &str, accept: Option<&str>| {
+        let mut cmd = Command::new(env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            concat!(
+                module_path!(),
+                "::restart_at_each_child_boundary_keeps_one_edit_and_one_test_pair"
+            )
+            .split_once("::")
+            .unwrap()
+            .1,
+            "--nocapture",
+        ])
+        .env("KAJI_WORK_DIR", &dir)
+        .env("KAJI_WORK_CUT", stage);
+        if let Some(digest) = accept {
+            cmd.env("KAJI_WORK_ACCEPT", digest);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(71), "{stage} {out:?}");
+    };
+    for (i, stage) in [
+        "investigating",
+        "assigned",
+        "drafted",
+        "proposed",
+        "verified",
+        "reviewing",
+        "reviewed",
+    ]
+    .iter()
+    .enumerate()
+    {
+        cut(stage, None);
+        assert_eq!(show(&dir).unwrap().events.len(), i);
+    }
+    let reviewed = run(&dir, &work.authorization).await.unwrap();
+    let digest = &reviewed.digest;
+    assert_eq!(reviewed.events.len(), 7);
+    cut("accepted", Some(digest));
+    let pending = show(&dir).unwrap();
+    assert!(pending.accepted_patch().is_err());
+    assert!(pending.fix.unwrap().accepted_patch().is_ok());
+    let accepted = accept(&dir, digest).unwrap();
+    assert!(
+        accepted
+            .accepted_patch()
+            .unwrap()
+            .ends_with("-wrong\n+right\n")
+    );
+    assert_eq!(accept(&dir, digest).unwrap().digest, accepted.digest);
+    assert_eq!(accepted.events.len(), 9);
+    let steps = accepted.fix.unwrap();
+    assert!(matches!(
+        steps.steps(),
+        [
+            Step::Preparing { .. },
+            Step::Proposed { .. },
+            Step::TestingBase,
+            Step::Baseline { .. },
+            Step::Applying,
+            Step::TestingCandidate,
+            Step::Candidate { .. },
+            Step::Accepted
+        ]
+    ));
+    let (_, rows) = Store::inspect(&dir.join("draft"), "kaji/edit/1").unwrap();
+    assert_eq!(rows.len(), 3);
+    for role in ["lead", "reviewer"] {
+        let v = serde_json::to_value(show(&dir).unwrap()).unwrap();
+        let result = v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|e| e.get(role))
+            .unwrap();
+        assert_eq!(result["attempts"], 2);
+        assert_eq!(result["input_tokens"], 80);
+    }
+}

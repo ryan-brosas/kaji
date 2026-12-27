@@ -19,6 +19,14 @@ These are the workflows available today. Replay is still the default.
 
 ## Harness verification
 
+[Local work sessions](../releases/work.md) connect a model investigation,
+one selected edit, a fixed test command and a delegated review. The
+[recorded CLI test](../../tests/work.rs) checks an unchanged checkout,
+a reviewer veto, stale evidence and repeatable export. The
+[restart test](../../crates/kaji-runtime/src/fix/work/tests.rs) interrupts
+one task at eight points. The broader [Fabric comparison](fabric-compatibility.md)
+tracks the differences that remain.
+
 Run the combined workflow on a [supported Linux host](../releases/job.md)
 with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --all-features`.
 The [team scenario](../../tests/fix/team.rs) starts with a recorded model

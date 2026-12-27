@@ -135,6 +135,17 @@ impl Session {
         self.client.clone()
     }
 
+    #[cfg(all(
+        feature = "fix",
+        feature = "guest",
+        feature = "deepseek",
+        target_os = "linux"
+    ))]
+    pub(crate) fn returned_reads(&self) -> Result<Vec<crate::session::EvidenceId>, Error> {
+        let turn = Arc::clone(&self.client.view.borrow().turn);
+        turn.returned_reads()
+    }
+
     /// Completion certifies that the owner joined its model task.
     pub async fn shutdown(mut self) -> Result<(), Error> {
         self.cancel.cancel();
