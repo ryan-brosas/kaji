@@ -185,6 +185,28 @@ impl<'a> Items<'a> {
         self.resolve(ty, param, arg, &mut Vec::new(), &mut 256)
     }
 
+    // Only the outermost helper input may be a reference. Its referent
+    // participates in ordinary generic inference. No Ty can contain a loan.
+    pub fn input(&self, ty: &Type, param: Option<&str>) -> Result<Ty> {
+        let Type::Reference(reference) = ty else {
+            return self.signature(ty, param, &Ty::Param);
+        };
+        if reference.mutability.is_some() || reference.lifetime.is_some() {
+            return Err(error("T005", ty.span().byte_range()));
+        }
+        let inner = match &*reference.elem {
+            Type::Slice(slice) => Ty::List(
+                Box::new(self.signature(&slice.elem, param, &Ty::Param)?),
+                32,
+            ),
+            ty => self.signature(ty, param, &Ty::Param)?,
+        };
+        if inner.may_hide_result() {
+            return Err(error("T003", ty.span().byte_range()));
+        }
+        Ok(inner)
+    }
+
     fn resolve(
         &self,
         ty: &Type,
@@ -284,9 +306,9 @@ impl Ty {
                     l.infer(r, inferred)?;
                 }
             }
-            (Self::Option(a), Self::Option(b)) | (Self::Result(a), Self::Result(b)) => {
-                a.infer(b, inferred)?
-            }
+            (Self::Option(a), Self::Option(b))
+            | (Self::Result(a), Self::Result(b))
+            | (Self::List(a, _), Self::List(b, _)) => a.infer(b, inferred)?,
             (Self::Pair(a, b), Self::Pair(x, y)) => {
                 a.infer(x, inferred)?;
                 b.infer(y, inferred)?;
@@ -445,11 +467,22 @@ impl Builder<'_> {
 
     pub(super) fn field(&mut self, f: &syn::ExprField) -> Result<Reg> {
         if let Some(field) = self.local_field(f)? {
-            return Ok(self.read_local(field.reg));
+            if field.access == Access::Shared && !self.ty(field.reg).copyable() {
+                return Err(self.err("T005"));
+            }
+            return self.read_local(field.reg);
         }
         let syn::Member::Named(key) = &f.member else {
             return Err(self.err("S001"));
         };
+        if key == "line"
+            && let Ok(hit) = self.shared_name(&f.base)
+            && self.ty(hit) == &Ty::Hit
+        {
+            let dst = self.reg(Ty::Int(u64::MAX));
+            self.emit(Op::Line(dst, hit));
+            return Ok(dst);
+        }
         let src = self.expr(&f.base)?;
         let (_, fields) = self.unpack(src)?;
         let mut result = None;

@@ -23,9 +23,7 @@ impl Tag {
 
     fn valid(&self, profile: Profile) -> bool {
         match self {
-            Self::Variant(name) | Self::UnitVariant(name) => {
-                profile == Profile::NamedV1 && valid_label(name)
-            }
+            Self::Variant(name) | Self::UnitVariant(name) => profile.named() && valid_label(name),
             _ => true,
         }
     }
@@ -67,6 +65,9 @@ pub(crate) enum Op {
     Unit(Reg),
     Move(Reg, Reg),
     Copy(Reg, Reg),
+    Require(Vec<Reg>),
+    Line(Reg, Reg),
+    IsEmpty(Reg, Reg),
     Drop(Reg),
     Array(Reg, Vec<Reg>),
     Pair(Reg, Reg, Reg),
@@ -106,11 +107,16 @@ pub(super) enum Profile {
     ReleaseA,
     CollectionsV1,
     NamedV1,
+    SharedV1,
 }
 
 impl Profile {
     fn legacy(&self) -> bool {
         *self == Self::ReleaseA
+    }
+
+    fn named(self) -> bool {
+        matches!(self, Self::NamedV1 | Self::SharedV1)
     }
 }
 
@@ -156,6 +162,7 @@ impl Image {
             Profile::ReleaseA => "kaji-rust/1 release-A compiler 1 image 1",
             Profile::CollectionsV1 => "kaji-rust/1 collections-v1 compiler 2 image 2",
             Profile::NamedV1 => "kaji-rust/1 named-v1 compiler 3 image 3",
+            Profile::SharedV1 => "kaji-rust/1 shared-v1 compiler 4 image 4",
         });
         serde_json::to_writer(
             &mut hash,
@@ -210,11 +217,17 @@ impl Op {
             Int(d, v) => d < n && (1..=65535).contains(&v),
             Bool(d, _) | Unit(d) | Drop(d) | Return(d) => d < n,
             Move(d, r) | Copy(d, r) | Try(d, r) | Push(d, r) => d < n && r < n,
+            Require(ref regs) => {
+                profile == Profile::SharedV1
+                    && (1..=16).contains(&regs.len())
+                    && regs.iter().all(|&r| r < n)
+            }
+            Line(d, r) | IsEmpty(d, r) => profile == Profile::SharedV1 && d < n && r < n,
             Array(d, ref regs) => {
                 d < n && (1..=32).contains(&regs.len()) && regs.iter().all(|&r| r < n)
             }
             Record(d, ref fields) => {
-                profile == Profile::NamedV1
+                profile.named()
                     && d < n
                     && (1..=16).contains(&fields.len())
                     && fields.iter().enumerate().all(|(i, (name, r))| {
@@ -224,7 +237,7 @@ impl Op {
                     })
             }
             Unpack(r, ref fields) => {
-                profile == Profile::NamedV1
+                profile.named()
                     && r < n
                     && (1..=16).contains(&fields.len())
                     && fields.iter().all(|d| *d < n)
@@ -376,6 +389,35 @@ mod tests {
             }
             malformed.digest = malformed.checksum().unwrap();
             assert!(!malformed.verify());
+        }
+    }
+
+    #[test]
+    fn shared_reads_require_their_profile_and_live_owners() {
+        let image = crate::guest::check::compile(
+            r#"{ fn empty(s:&String)->bool {s.is_empty()} let s="x"; Ok(empty(&s)) }"#,
+        )
+        .unwrap();
+        assert_eq!(image.profile, Profile::SharedV1);
+        assert!(image.verify());
+        let mut downgrade = image.clone();
+        downgrade.profile = Profile::NamedV1;
+        downgrade.digest = downgrade.checksum().unwrap();
+        assert!(!downgrade.verify());
+
+        for invalid in [vec![], vec![0; 17], vec![1], vec![image.must_handle.len()]] {
+            let mut bad = image.clone();
+            let regs = bad
+                .code
+                .iter_mut()
+                .find_map(|op| match op {
+                    Op::Require(regs) => Some(regs),
+                    _ => None,
+                })
+                .unwrap();
+            *regs = invalid;
+            bad.digest = bad.checksum().unwrap();
+            assert!(!bad.verify());
         }
     }
 

@@ -37,7 +37,12 @@ impl Slots {
                 self.take(r)?;
                 self.put(d)?;
             }
-            Copy(d, r) => {
+            Require(ref regs) => {
+                for &r in regs {
+                    self.require(r)?;
+                }
+            }
+            Copy(d, r) | Line(d, r) | IsEmpty(d, r) => {
                 self.require(r)?;
                 self.put(d)?;
             }

@@ -341,6 +341,27 @@ impl Vm {
                     v @ (Value::Bool(_) | Value::Int(_)) => (dst, v.clone()),
                     _ => return Err("invalid_copy"),
                 },
+                Require(ref regs) => {
+                    for &r in regs {
+                        self.get(r)?;
+                    }
+                    self.pc = next;
+                    continue;
+                }
+                Line(dst, src) => {
+                    let Value::Handle(span) = self.get(src)? else {
+                        return Err("expected_handle");
+                    };
+                    (dst, Value::Int(span.line as u64))
+                }
+                IsEmpty(dst, src) => {
+                    let empty = match self.get(src)? {
+                        Value::Text(text) => text.is_empty(),
+                        Value::List(items) => items.is_empty(),
+                        _ => return Err("expected_sequence"),
+                    };
+                    (dst, Value::Bool(empty))
+                }
                 Drop(src) => {
                     self.registers
                         .get_mut(src)

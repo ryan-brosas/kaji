@@ -57,6 +57,10 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
             "available owner",
             "Use an owned value only once on each execution path.",
         ),
+        "T005" => (
+            "synchronous shared read",
+            "Pass &local to a shared parameter. Finish the call before moving the owner or awaiting.",
+        ),
         "V001" => (
             "valid instruction",
             "The emitted program could not be verified.",
@@ -111,7 +115,7 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
             TokenTree::Punct(p)
                 if !matches!(
                     p.as_char(),
-                    '.' | ',' | ';' | '?' | '=' | '>' | '!' | ':' | '<'
+                    '.' | ',' | ';' | '?' | '=' | '>' | '!' | ':' | '<' | '&' | '*'
                 ) =>
             {
                 return Err(error("S001", span.byte_range()));
@@ -236,12 +240,23 @@ impl Ty {
             _ => true,
         }
     }
+
+    fn copyable(&self) -> bool {
+        matches!(self, Self::Bool | Self::Int(_))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Owned,
+    Mutable,
+    Shared,
 }
 
 #[derive(Clone, Copy)]
 struct Binding {
     reg: Reg,
-    mutable: bool,
+    access: Access,
 }
 
 struct Loop {
@@ -263,6 +278,8 @@ struct Builder<'a> {
     types: Vec<Ty>,
     names: HashMap<String, Binding>,
     parts: HashMap<Reg, Vec<(String, Reg)>>,
+    // Shared arguments already evaluated while lowering later arguments.
+    loans: Vec<Reg>,
     loops: Vec<Loop>,
     cost: Cost,
     collector: Option<(usize, Ty)>,
@@ -294,9 +311,11 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
         origin: block.span().byte_range(),
         ..Builder::default()
     };
-    b.check_helpers()?;
+    let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if count > 0 {
+    if shared {
+        b.profile = ir::Profile::SharedV1;
+    } else if count > 0 {
         b.profile = ir::Profile::NamedV1;
     }
     let Ty::Result(output) = b.ty(result) else {
@@ -437,24 +456,36 @@ impl Builder<'_> {
         self.bind_part(pat, r, &mut HashSet::new())
     }
 
+    fn bind_name(
+        &mut self,
+        p: &syn::PatIdent,
+        reg: Reg,
+        access: Access,
+        names: &mut HashSet<String>,
+    ) -> Result<()> {
+        if p.by_ref.is_some() || p.subpat.is_some() || p.ident == "kaji" || p.ident == "None" {
+            return Err(error("S001", p.span().byte_range()));
+        }
+        let name = p.ident.to_string();
+        if !names.insert(name.clone()) {
+            return Err(error("N002", p.ident.span().byte_range()));
+        }
+        if access != Access::Shared {
+            self.bind_fields(reg)?;
+        }
+        self.names.insert(name, Binding { reg, access });
+        Ok(())
+    }
+
     fn bind_part(&mut self, pat: &Pat, r: Reg, names: &mut HashSet<String>) -> Result<()> {
         match pat {
-            Pat::Ident(p)
-                if p.by_ref.is_none()
-                    && p.subpat.is_none()
-                    && p.ident != "kaji"
-                    && p.ident != "None" =>
-            {
-                let mutable = p.mutability.is_some();
-                if mutable && self.ty(r) != &Ty::Collector {
-                    return Err(self.err("S001"));
-                }
-                let name = p.ident.to_string();
-                if !names.insert(name.clone()) {
-                    return Err(error("N002", p.ident.span().byte_range()));
-                }
-                self.bind_fields(r)?;
-                self.names.insert(name, Binding { reg: r, mutable });
+            Pat::Ident(p) => {
+                let access = match p.mutability {
+                    None => Access::Owned,
+                    Some(_) if self.ty(r) == &Ty::Collector => Access::Mutable,
+                    Some(_) => return Err(self.err("S001")),
+                };
+                self.bind_name(p, r, access, names)?;
             }
             Pat::Wild(_) if !matches!(self.ty(r), Ty::Result(_)) => {
                 self.emit(Op::Drop(r));
@@ -491,22 +522,27 @@ impl Builder<'_> {
         self.origin = saved;
         result
     }
-    fn read_local(&mut self, src: Reg) -> Reg {
+    fn read_local(&mut self, src: Reg) -> Result<Reg> {
         let dst = self.reg(self.ty(src).clone());
         let op = if let Some(mut fields) = self.parts.get(&src).cloned() {
             for (_, child) in &mut fields {
+                if self.loans.contains(child) {
+                    return Err(self.err("T005"));
+                }
                 if self.parts.contains_key(child) {
-                    *child = self.read_local(*child);
+                    *child = self.read_local(*child)?;
                 }
             }
             Op::Record(dst, fields)
-        } else if matches!(self.ty(src), Ty::Bool | Ty::Int(_)) {
+        } else if self.ty(src).copyable() {
             Op::Copy(dst, src)
+        } else if self.loans.contains(&src) {
+            return Err(self.err("T005"));
         } else {
             Op::Move(dst, src)
         };
         self.emit(op);
-        dst
+        Ok(dst)
     }
 
     fn lower(&mut self, expr: &Expr) -> Result<Reg> {
@@ -542,6 +578,14 @@ impl Builder<'_> {
             },
             Expr::Struct(s) => self.record(s),
             Expr::Field(f) => self.field(f),
+            Expr::Reference(_) => Err(self.err("T005")),
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => {
+                let src = self.shared_name(&u.expr)?;
+                if !self.ty(src).copyable() {
+                    return Err(self.err("T005"));
+                }
+                self.read_local(src)
+            }
             Expr::Path(p) if p.qself.is_none() && p.path.segments.len() == 2 => {
                 self.variant(&p.path, None)
             }
@@ -552,8 +596,11 @@ impl Builder<'_> {
                     self.emit(Op::Wrap(r, Tag::None, None));
                     return Ok(r);
                 }
-                let src = self.names.get(&name).ok_or_else(|| self.err("N001"))?.reg;
-                Ok(self.read_local(src))
+                let binding = self.names.get(&name).ok_or_else(|| self.err("N001"))?;
+                if binding.access == Access::Shared {
+                    return Err(self.err("T005"));
+                }
+                self.read_local(binding.reg)
             }
             Expr::Tuple(t) if t.elems.is_empty() => Ok(self.unit()),
             Expr::Tuple(t) if t.elems.len() == 2 => {
@@ -614,8 +661,20 @@ impl Builder<'_> {
                 Ok(dst)
             }
             Expr::Await(_) if !self.calls.is_empty() => Err(self.err("S001")),
+            Expr::Await(_) if !self.loans.is_empty() => Err(self.err("T005")),
             Expr::Await(a) => self.awaited(&a.base),
             Expr::Try(t) => self.propagate(&t.expr),
+            Expr::MethodCall(c)
+                if c.method == "is_empty" && c.args.is_empty() && c.turbofish.is_none() =>
+            {
+                let src = self.shared_name(&c.receiver)?;
+                if !matches!(self.ty(src), Ty::Text { .. } | Ty::List(..)) {
+                    return Err(self.err("T002"));
+                }
+                let dst = self.reg(Ty::Bool);
+                self.emit(Op::IsEmpty(dst, src));
+                Ok(dst)
+            }
             Expr::MethodCall(_) => Err(self.err("A001")),
             Expr::If(i) => self.conditional(i),
             Expr::ForLoop(f) if f.label.is_none() => self.iterate(f),

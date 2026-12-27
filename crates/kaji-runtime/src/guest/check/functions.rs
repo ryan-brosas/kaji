@@ -1,7 +1,7 @@
 //! Synchronous helpers are lowered into the caller's register image. Only
 //! the compiler has a call stack. No caller names or loop targets leak in.
 use super::*;
-use syn::{FnArg, ItemFn, ReturnType};
+use syn::{FnArg, ItemFn, ReturnType, Type};
 
 pub(super) struct Call {
     name: String,
@@ -12,7 +12,8 @@ pub(super) struct Call {
 impl<'a> Builder<'a> {
     // Check even unused declarations with rigid parameters. These temporary
     // entry slots exist only for the same ownership pass used on real calls.
-    pub(super) fn check_helpers(&self) -> Result<()> {
+    pub(super) fn check_helpers(&self) -> Result<bool> {
+        let mut shared = false;
         for &f in &self.items.functions {
             let sig = &f.sig;
             let bad = || error("S001", sig.span().byte_range());
@@ -36,16 +37,67 @@ impl<'a> Builder<'a> {
                 let FnArg::Typed(p) = input else {
                     return Err(bad());
                 };
-                let ty = self.items.signature(&p.ty, param.as_deref(), &Ty::Param)?;
+                let ty = self.items.input(&p.ty, param.as_deref())?;
                 let r = check.reg(ty);
                 check.emit(Op::Unit(r));
+                if matches!(*p.ty, Type::Reference(_)) {
+                    shared = true;
+                    check.bind_fields(r)?;
+                }
                 args.push(r);
             }
             let result = check.inline(f, args)?;
             check.emit(Op::Return(result));
             check.verify_moves()?;
         }
-        Ok(())
+        Ok(shared)
+    }
+
+    pub(super) fn shared_name(&self, expr: &Expr) -> Result<Reg> {
+        simple(expr)
+            .and_then(|name| self.names.get(&name))
+            .filter(|binding| binding.access == Access::Shared)
+            .map(|binding| binding.reg)
+            .ok_or_else(|| error("T005", expr.span().byte_range()))
+    }
+
+    fn place_owners(&self, src: Reg, regs: &mut Vec<Reg>) {
+        if let Some(fields) = self.parts.get(&src) {
+            for &(_, child) in fields {
+                self.place_owners(child, regs);
+            }
+        } else {
+            regs.push(src);
+        }
+    }
+
+    fn shared_argument(&mut self, expr: &Expr) -> Result<Reg> {
+        let bad = || error("T005", expr.span().byte_range());
+        let src = match expr {
+            Expr::Reference(r) if r.mutability.is_none() => match &*r.expr {
+                Expr::Field(field) => self.local_field(field)?.ok_or_else(bad)?.reg,
+                local => {
+                    simple(local)
+                        .and_then(|name| self.names.get(&name))
+                        .filter(|b| b.access == Access::Owned)
+                        .ok_or_else(bad)?
+                        .reg
+                }
+            },
+            _ => self.shared_name(expr)?,
+        };
+        if self.ty(src).may_hide_result() {
+            return Err(bad());
+        }
+        // Even if the helper ignores its argument, the entire place must be
+        // initialized on every path. An unpacked record owns only its fields.
+        let mut regs = Vec::new();
+        self.place_owners(src, &mut regs);
+        self.loans.extend_from_slice(&regs);
+        let saved = std::mem::replace(&mut self.origin, expr.span().byte_range());
+        self.emit(Op::Require(regs));
+        self.origin = saved;
+        Ok(src)
     }
 
     pub(super) fn call(&mut self, call: &syn::ExprCall) -> Result<Reg> {
@@ -70,11 +122,18 @@ impl<'a> Builder<'a> {
         if self.names.contains_key(&name.to_string()) || f.sig.inputs.len() != call.args.len() {
             return Err(self.err("T002"));
         }
-        let args = call
-            .args
-            .iter()
-            .map(|e| self.expr(e))
-            .collect::<Result<_>>()?;
+        let first = self.loans.len();
+        let mut args = Vec::with_capacity(call.args.len());
+        for (arg, input) in call.args.iter().zip(&f.sig.inputs) {
+            if matches!(input, FnArg::Typed(p) if matches!(*p.ty, Type::Reference(_))) {
+                args.push(self.shared_argument(arg)?);
+            } else {
+                args.push(self.expr(arg)?);
+            }
+        }
+        // The callee can now see only its own parameters. Retain any outer
+        // loans until the enclosing call has finished evaluating arguments.
+        self.loans.truncate(first);
         self.inline(f, args)
     }
 
@@ -105,7 +164,7 @@ impl<'a> Builder<'a> {
             if matches!(ty, Ty::Never | Ty::Collector) {
                 return Err(self.err("T002"));
             }
-            let declared = self.items.signature(&p.ty, param.as_deref(), &Ty::Param)?;
+            let declared = self.items.input(&p.ty, param.as_deref())?;
             declared
                 .infer(ty, &mut arg)
                 .ok_or_else(|| self.err("T002"))?;
@@ -115,6 +174,16 @@ impl<'a> Builder<'a> {
             return Err(self.err("T001"));
         }
         for (p, src) in params {
+            if matches!(*p.ty, Type::Reference(_)) {
+                let Pat::Ident(ident) = &*p.pat else {
+                    return Err(self.err("T005"));
+                };
+                if ident.mutability.is_some() {
+                    return Err(self.err("T005"));
+                }
+                self.bind_name(ident, src, Access::Shared, &mut names)?;
+                continue;
+            }
             let ty = self.ty(src);
             let resolved = if ty.concrete() {
                 ty.clone()
