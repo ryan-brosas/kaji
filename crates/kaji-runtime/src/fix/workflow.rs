@@ -145,6 +145,22 @@ impl Review {
         Ok(())
     }
 
+    pub(super) fn check_pending(&self, dir: &Path) -> Result<()> {
+        if !matches!(
+            self.steps.as_slice(),
+            [Step::Preparing { .. }, Step::Proposed { .. }]
+        ) {
+            return Err(denied("expected a pending fix proposal"));
+        }
+        let (_, expires) = self.candidate()?;
+        check_window(expires)?;
+        self.verify_workspace(dir)?;
+        let proposal = self.proposal();
+        proposal.verify_source()?;
+        git::verify_base(dir, &proposal.base.head)?;
+        check_window(expires)
+    }
+
     fn candidate(&self) -> Result<(&str, u64)> {
         match self.steps.get(1) {
             Some(Step::Proposed { tree, expires, .. }) => Ok((tree, *expires)),
@@ -222,9 +238,7 @@ impl<'a> Writer<'a> {
     fn verify(&mut self, review: &Review) -> Result<()> {
         let p = review.proposal();
         let (tree, expires) = review.candidate()?;
-        check_window(expires)?;
-        p.verify_source()?;
-        git::verify_base(self.dir, &p.base.head)?;
+        review.check_pending(self.dir)?;
         self.append(Step::TestingBase)?;
         let report = self.test(p, &p.base.head, expires)?;
         let reproduced =
@@ -395,7 +409,7 @@ pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> 
     let (mut w, review) = Writer::open(dir, expected)?;
     let last = review.steps.last();
     let p = review.proposal();
-    if !matches!(decision, Decision::Discard) {
+    if matches!(decision, Decision::Accept | Decision::Resume) {
         review.verify_workspace(dir)?;
     }
     match decision {

@@ -1,6 +1,7 @@
 //! Operator-approved local fixes. Only enabled through the fix feature.
 mod git;
 mod runner;
+pub mod team;
 mod workflow;
 
 pub use git::Snapshot;
