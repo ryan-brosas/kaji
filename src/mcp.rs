@@ -122,8 +122,15 @@ fn valid_id(id: &Value) -> bool {
 
 impl Server {
     fn reply(&mut self, line: &[u8]) -> Option<Value> {
-        let Ok(request) = serde_json::from_slice::<Value>(line) else {
-            return Some(error(&Value::Null, (-32700, "Parse error")));
+        let Some(request) = program::decode_object(line) else {
+            // Syntactically valid arrays and ambiguous objects are invalid
+            // requests. Malformed JSON has its own protocol error.
+            let fault = if serde_json::from_slice::<Value>(line).is_ok() {
+                INVALID
+            } else {
+                (-32700, "Parse error")
+            };
+            return Some(error(&Value::Null, fault));
         };
         let Some(method) = request["method"].as_str() else {
             return Some(error(&Value::Null, INVALID));

@@ -63,6 +63,8 @@ jobs:
           cargo +stable test --locked --offline -p kaji --features inspect
           echo "::group::Reviewed local fixes"
           KAJI_REQUIRE_SANDBOX=1 cargo +stable test --workspace --locked --offline --features fix
+          # SSH workers and peer bindings must also work without the provider stack.
+          KAJI_REQUIRE_SANDBOX=1 cargo +stable test --locked --offline -p kaji --features remote,fix --test peer --test remote_job
           # Author must work without inspect. Also cover every combined workflow.
           cargo +stable test --locked --offline -p kaji --features author --test cli
           KAJI_REQUIRE_SANDBOX=1 cargo +stable test --workspace --locked --offline --all-features

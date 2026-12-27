@@ -127,6 +127,11 @@ impl Client {
 fn negotiates_before_discovery_and_ignores_notifications() {
     let dir = fixture();
     let mut client = Client::open(dir.path(), "one");
+    client.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping","method":"initialize"}
+"#,
+    );
+    assert_eq!(client.read()["error"]["code"], -32600);
     client.send("broken\n[]\n");
     assert_eq!(client.read()["error"]["code"], -32700);
     assert_eq!(client.read()["error"]["code"], -32600);

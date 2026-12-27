@@ -1,6 +1,6 @@
 use super::*;
 
-fn draft(f: &Fixture) -> Value {
+pub(super) fn draft(f: &Fixture) -> Value {
     f.ok(
         "draft",
         &[

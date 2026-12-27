@@ -11,18 +11,45 @@ These are the workflows available today. Replay is still the default.
 | Release | Available | Still open |
 | --- | --- | --- |
 | A · Inspect | [Direct and guest sessions](../releases/inspect.md), explicit file grants, interruption and recovery. [Guest programs](guest-release-a.md#implemented-profile-limits) support bounded loops, named data, helpers, shared borrows and inline map/filter. | A9 acceptance, target storage performance and reconciliation of earlier live usage |
-| B · Fix | [Propose a patch or exact replacement](../releases/fix.md), compare alternatives, verify in isolation, accept or discard and export. [Review skills](../releases/review.md#select-a-review-skill) pair instructions with a checked program. | Model-authored edits and reversible conversation folding |
-| C · Delegate | [Named reviewers](../releases/review.md) support narrower grants, cancellation and one durable report. The [SSH profile](../releases/remote.md) runs one prearranged review. | Test the transport and disconnect recovery on a real provisioned host. CI uses a simulated client and local helper. |
-| D · Collaborate | A [local board](../releases/team.md) tracks dependencies, competing claims, plans, messages and completion against an accepted patch. | Independent client identities and multi-host delivery. One trusted operator controls the board. |
-| E · Run unattended | [Detached verification](../releases/job.md) supports reattachment by ID and repeatable collection of an accepted patch on one resident Linux host. | Remote worker leases, disposable hosts, billing and teardown reconciliation |
-| F · Extend | [Saved programs](../releases/program.md), [read-only MCP over stdio](../releases/mcp.md) and alternative provider profiles | Independent client qualification, optional UI components and rolling replacement |
+| B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), approval, isolated tests and export. [Skills](../releases/review.md#select-a-review-skill) and [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-rust) | Authoring is limited to one disclosed file and one exact edit. The new provider edit path has recorded coverage only. |
+| C · Delegate | [Named reviewers](../releases/review.md) support narrowing, cancellation and one durable report. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
+| D · Collaborate | [Team board](../releases/team.md), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch | The host controls bindings and shares the diff and test reports with the assigned reviewer. Cross-host deployment remains unqualified. |
+| E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and a [durable lease controller](../releases/leases.md) | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
+| F · Extend | [Saved programs](../releases/program.md), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [local MCP imports](../releases/import.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
 
-The [combined CLI test](../../tests/fix/team.rs) races two peers, revises a
-rejected plan, verifies a private candidate in a detached job and runs a
-named reviewer against it. The operator accepts the patch before completion
-unlocks a dependent task. Replaying the completion leaves one receipt.
-Run it on a [supported host](../releases/job.md) with
-`KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --all-features --test fix team::`.
+## Harness verification
+
+Run the combined workflow on a [supported Linux host](../releases/job.md)
+with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --all-features`.
+The [team scenario](../../tests/fix/team.rs) starts with a recorded model
+edit. Two peers race for one task, revise a rejected plan and obtain lead
+approval. A detached job reproduces the failure and verifies the patch.
+A named reviewer checks the candidate. The operator accepts the result and
+a separate peer approves its digest. Only then can the owner complete the
+task. A restarted lead observes one completion and the original checkout
+keeps its staged, unstaged and untracked changes.
+
+- [Authoring recovery](../../crates/kaji-runtime/src/fix/workflow.rs)
+  interrupts the process after reserving a send, recording a reply and
+  starting a preview. [Remote job tests](../../tests/remote_job.rs)
+  recover both supplied and generated proposals after lost replies.
+- A local OpenSSH exercise used temporary identities and synthetic data
+  on isolated loopback. A client recovered the original job and peer claim
+  after losing output. The host withheld the patch until acceptance.
+  Wrong host pins and a mismatched peer were rejected. CI exercises the
+  helper processes and a simulated client transport.
+- [Lease tests](../../crates/kaji-runtime/src/fix/lease/tests.rs) use
+  SQLite and a simulated provider. A reappearing worker blocks later
+  claims, artifact admission and replacement across restarts.
+- An independent Python MCP client exercised prompt and tool removal and
+  republication over stdio. [Import tests](../../tests/import.rs) replay
+  the Kaji wire format and reject a changed descriptor or conflicting
+  structured result.
+- Locally assembled Node 24 bundles of the [pinned sources](upstream.md#first-imports-to-evaluate)
+  ran on synthetic fixtures. Fovea mapped two R files. Contour identified
+  the staged TypeScript change. Repeated reports matched byte for byte.
+  Fovea's TypeScript path required an unavailable `ast-grep` binary.
+  The repository does not distribute the bundles.
 
 ## Release A implementation
 

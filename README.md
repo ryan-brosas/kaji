@@ -15,10 +15,11 @@ Run `kaji --help` to see the commands in your build.
 
 | Feature | Workflows |
 | --- | --- |
-| `inspect` | [Ask a question](docs/releases/inspect.md), [run a saved program](docs/releases/program.md), [review with a named program or skill](docs/releases/review.md), [serve a read-only MCP tool](docs/releases/mcp.md) |
+| `inspect` | [Ask a question](docs/releases/inspect.md), [run a saved program](docs/releases/program.md), [review with a named program or skill](docs/releases/review.md), [publish programs and prompts](docs/releases/mcp.md), [call a registered MCP tool](docs/releases/import.md) |
 | `author` | [Ask a model for a reviewed edit](docs/releases/author.md) with a separate disclosure approval |
-| `fix` | [Review and compare patches](docs/releases/fix.md), [coordinate a team](docs/releases/team.md), [collect a detached test job](docs/releases/job.md) |
+| `fix` | [Review and compare patches](docs/releases/fix.md), [coordinate a team](docs/releases/team.md), [collect a detached test job](docs/releases/job.md), [inspect a tested patch with Fovea or Contour](docs/releases/adapters.md) |
 | `remote` | [Request a review over SSH](docs/releases/remote.md) or run local programs and reviewers without a model provider |
+| `remote,fix` | [Verify an approved job](docs/releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [coordinate authenticated peers](docs/releases/team.md#connect-independent-peers-over-ssh) over SSH |
 
 See [delivery progress](docs/planning/PROGRESS.md) for current limits and the
 [planning index](docs/planning/README.md) for design proposals.
@@ -61,6 +62,17 @@ Build with `--features fix` on Linux to [preview a patch](docs/releases/fix.md)
 in an independent checkout. Approve a test command, compare its baseline
 and candidate reports, then discard the work or export the accepted patch.
 The original checkout stays untouched.
+
+To [start with a model proposal](docs/releases/author.md), enable `author`.
+Review exactly what will be sent before generating the edit. A recorded
+reply exercises the workflow offline. The test command and final acceptance
+require their own decisions. For a team, the lead can also
+[require a second reviewer](docs/releases/team.md#require-independent-review)
+before dependent work starts.
+
+The [lease controller](docs/releases/leases.md) is a Rust API for hosts
+that already have a provider adapter. It tracks uncertain launches,
+worker claims, exported artifacts, deletion and final invoices.
 
 ## How replay works
 

@@ -268,8 +268,21 @@ fn team_uses_the_fixed_helper_and_requires_matching_member_and_receipt() {
     assert!(send("bob", "take", 2).is_none());
     assert!(send("ada", "different", 2).is_none());
     assert!(send("ada", "take", 3).is_none());
+    fs::write(&request, r#"{"id":"take","expected":1,"action":{"type":"claim","task":"other"},"action":{"type":"claim","task":"parser"}}"#).unwrap();
+    assert!(team::dispatch(&args, |_, _, _| panic!("transmitted an ambiguous claim")).is_none());
     let mut forged = body;
     forged["actor"] = json!("lee");
     fs::write(request, forged.to_string()).unwrap();
     assert!(team::dispatch(&args, |_, _, _| panic!("transmitted a forged actor")).is_none());
+}
+
+#[test]
+fn ambiguous_profile_fields_prevent_contact() {
+    let (dir, original) = profile();
+    let path = dir.path().join("profile.json");
+    let ambiguous = original
+        .to_string()
+        .replacen('{', r#"{"host":"other.example.invalid","#, 1);
+    fs::write(&path, ambiguous).unwrap();
+    assert!(client(&path, "show", |_, _| panic!("contacted an ambiguous host")).is_none());
 }
