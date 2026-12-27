@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Context Restore
+  short_description: Restore working context from /context-save. Loads the latest checkpoint (current branch first, cross-branch...
+  default_prompt: Use gstack-context-restore for this task.
+policy:
+  allow_implicit_invocation: false

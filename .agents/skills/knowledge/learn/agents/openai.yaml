@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Learn
+  short_description: Manage project learnings. Review, search, prune, and export what gstack has learned across sessions, and turn a...
+  default_prompt: Use gstack-learn for this task.
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Captain
+  short_description: 'Run a crew of coding agents (/crew): one Captain starts workers under a daily spending limit, and each worker lands...'
+  default_prompt: Use gstack-captain for this task.
+policy:
+  allow_implicit_invocation: false

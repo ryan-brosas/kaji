@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Design Shotgun
+  short_description: 'Design shotgun: generate AI design variants, open a comparison board, get feedback, iterate. Standalone design...'
+  default_prompt: Use gstack-design-shotgun for this task.
+policy:
+  allow_implicit_invocation: false

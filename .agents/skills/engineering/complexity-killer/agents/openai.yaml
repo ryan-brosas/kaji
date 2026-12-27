@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Complexity Killer
+  short_description: 'Rank safe simplifications across CI, hooks, rules, and docs: cost, harm, safe cut, and rollback. Read-only. (gstack)'
+  default_prompt: Use $complexity-killer to run gstack-complexity-killer and report ranked safe simplifications with cost, unique harm prevented, safe cut recipes, and rollback steps.
+policy:
+  allow_implicit_invocation: false

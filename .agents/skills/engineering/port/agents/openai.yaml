@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Port
+  short_description: Plan capped migration slices, track trunk drift, verify base syncs, and run isolated mutation audits for large...
+  default_prompt: Use $port to run gstack-port init-config, plan, cut, check-slice, status, sync, audit, parity, or gaps against a language/engine rewrite configured in .gstack/port.json.
+policy:
+  allow_implicit_invocation: false

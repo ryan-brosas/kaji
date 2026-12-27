@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Eval Plan
+  short_description: Run a private experiment within its approved budget, or check an eval before publishing numbers. Price the calls and...
+  default_prompt: Use gstack-eval-plan for this task.
+policy:
+  allow_implicit_invocation: false

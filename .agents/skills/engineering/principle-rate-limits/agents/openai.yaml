@@ -1,0 +1,5 @@
+interface:
+  display_name: "Respect rate limits"
+  short_description: "Bound request rates across workers and retries"
+policy:
+  allow_implicit_invocation: false

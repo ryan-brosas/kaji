@@ -1,0 +1,218 @@
+manual	poteto-mode	cursor/pstack	routing	explicit orchestration
+manual	poteto-help	cursor/pstack	routing	discover pstack workflows
+manual	ask-matt	mattpocock	routing	choose Matt's workflow
+manual	gstack	garrytan	routing	choose a gstack command
+manual	principle-subtract-before-you-add	cursor/pstack	scope	remove redundant work first
+manual	principle-laziness-protocol	cursor/pstack	scope	smallest sufficient change
+manual	principle-minimize-reader-load	cursor/pstack	scope	reduce mental overhead
+manual	principle-guard-the-context-window	cursor/pstack	scope	bound retrieval
+manual	principle-never-block-on-the-human	cursor/pstack	scope	proceed on reversible choices within scope
+manual	principle-foundational-thinking	cursor/pstack	thinking	shape data before logic
+manual	principle-redesign-from-first-principles	cursor/pstack	thinking	revisit an inherited design
+manual	principle-attack-the-premise	cursor/pstack	thinking	question repeated failed assumptions
+manual	principle-experience-first	cursor/pstack	thinking	prioritize user experience
+manual	principle-exhaust-the-design-space	cursor/pstack	thinking	compare novel alternatives
+manual	principle-build-the-lever	cursor/pstack	thinking	reusable proof when existing tools fall short
+manual	principle-model-the-domain	cursor/pstack	boundaries	represent legal states
+manual	principle-boundary-discipline	cursor/pstack	boundaries	validate inputs at edges
+manual	principle-deterministic-controls	local	boundaries	separate model judgments from workflow controls
+manual	principle-type-system-discipline	cursor/pstack	boundaries	encode invariants in types
+manual	principle-migrate-callers-then-delete-legacy-apis	cursor/pstack	boundaries	replace internal APIs
+manual	principle-make-operations-idempotent	cursor/pstack	boundaries	design safe retries
+manual	principle-rate-limits	local	boundaries	pace API calls across workers sharing a quota
+manual	principle-separate-before-serializing-shared-state	cursor/pstack	boundaries	isolate concurrent writers
+manual	principle-prove-it-works	cursor/pstack	proof	check the real artifact
+manual	principle-fast-feedback	local	proof	choose a fast discriminating check during edits
+manual	principle-verify-effects	local	proof	reconcile writes before retrying
+manual	principle-test-behavior-not-implementation	cursor/pstack	proof	observable assertions
+manual	principle-fix-root-causes	cursor/pstack	proof	find the first fault
+manual	principle-explain-the-number	cursor/pstack	proof	check measurement validity
+manual	principle-outcome-oriented-execution	cursor/pstack	delivery	define the destination
+manual	principle-sequence-verifiable-units	cursor/pstack	delivery	order changes with checks
+manual	principle-encode-lessons-in-structure	cursor/pstack	delivery	prevent repeated mistakes
+auto	office-hours	garrytan	discovery	test product demand or brainstorm
+manual	grill-me	mattpocock	discovery	quick interview entry
+manual	grilling	mattpocock	discovery	resolve branching decisions
+manual	grill-with-docs	mattpocock	discovery	also maintain glossary and decisions
+manual	loop-me	mattpocock	discovery	multi-session workflow interview
+manual	to-questionnaire	mattpocock	discovery	collect deferred answers
+manual	to-spec	mattpocock	plans	draft an agreed spec
+manual	spec	garrytan	plans	gstack product specification with tooling
+manual	to-tickets	mattpocock	plans	split approved plan into dependent slices
+manual	replan-change	local	plans	revise remaining tickets after a requirement changes
+manual	wayfinder	mattpocock	plans	multi-session exploration roadmap
+manual	software-factory	mattpocock	plans	design a work system
+manual	plan-eng-review	garrytan	plan-review	engineering risks
+manual	plan-ceo-review	garrytan	plan-review	business scope
+manual	plan-design-review	garrytan	plan-review	design critique
+manual	autoplan	garrytan	plan-review	combined plan review when requested
+manual	plan-tune	garrytan	plan-review	gstack question preferences
+auto	architect	cursor/pstack	architecture	choose a new system shape
+auto	codebase-design	mattpocock	architecture	deepen an existing module
+manual	improve-codebase-architecture	mattpocock	architecture	scan a repository for opportunities
+manual	domain-modeling	mattpocock	architecture	agree on domain language or prune glossaries and ADRs
+manual	prototype	mattpocock	architecture	disposable feasibility probe
+manual	how	cursor/pstack	investigate	trace current behavior
+manual	why	cursor/pstack	investigate	historical decisions
+manual	research	mattpocock	investigate	external primary sources
+manual	blast-radius	cursor/pstack	investigate	identify affected callers
+manual	implement	mattpocock	implementation	one approved slice
+manual	implement-spec	mattpocock	implementation	integrate a ticket graph
+manual	tdd	cursor/pstack	implementation	requested red-green cycle
+manual	matt-tdd	mattpocock	implementation	interface-first vertical tests
+manual	typescript-best-practices	cursor/pstack	implementation	TypeScript idioms
+auto	rust-best-practices	apollographql	implementation	Rust handbook chapter
+manual	api-compat	local	migration	assess public contract
+manual	migration-rehearsal	local	migration	disposable data rehearsal
+manual	port	garrytan	migration	gstack staged migration with drift checks
+manual	migrate-to-shoehorn	mattpocock	migration	replace TypeScript test casts
+manual	setup-ts-deep-modules	mattpocock	migration	dependency-cruiser boundaries
+manual	diagnosing-bugs	mattpocock	debug	uncertain cause
+manual	flake-triage	local	debug	intermittent failure
+manual	workflow-replay	local	debug	retry and interruption effects
+manual	retrieval-triage	local	debug	trace missing or misleading RAG evidence
+manual	check-compiler-errors	cursor/cursor-team-kit	debug	compiler diagnostics
+auto	verify-this	cursor/cursor-team-kit	verify	prove a concrete claim
+manual	build-check	garrytan	verify	gstack preflight without shipping
+manual	health	garrytan	verify	aggregate repository checks
+manual	test-audit	garrytan	verify	redundant tests
+manual	digital-twin	garrytan	verify	isolated API simulation
+manual	create-verification-skill	cursor/pstack	verification-skills	new behavioral harness
+manual	maintain-verification-skill	cursor/pstack	verification-skills	repair existing harness
+manual	create-formal-verification-skill	cursor/pstack	verification-skills	new formal proof
+manual	maintain-formal-verification-skill	cursor/pstack	verification-skills	update proof
+manual	statechart	cursor/pstack	verification-skills	TLA+ or Lean visualization
+manual	benchmark-checklist	cursor/pstack	performance	measurement design
+manual	benchmark	garrytan	performance	web regression
+manual	benchmark-models	garrytan	performance	gstack model comparison
+manual	eval-plan	garrytan	performance	budgeted private experiment
+manual	ci-audit	garrytan	performance	Actions cost and latency
+manual	ubicloud	garrytan	performance	explicit remote runner
+manual	code-review	mattpocock	review	diff against a fixed base
+manual	review	garrytan	review	gstack pre-landing gates
+manual	thermo-nuclear-code-quality-review	cursor/cursor-team-kit	review	strict maintainability review
+manual	no-comments	cursor/pstack	review	comment audit
+manual	pr-review-canvas	cursor/cursor-team-kit	review	HTML walkthrough
+manual	deslop	cursor/cursor-team-kit	cleanup	remove generated code noise
+manual	deslop-shared-libs	garrytan	cleanup	deduplicate utilities
+manual	complexity-killer	garrytan	cleanup	simplify CI hooks and rules
+manual	no-prose	cursor/pstack	cleanup	replace unenforced instructions
+manual	file-pr	t3dotgg	pull-request	open or update a PR
+manual	pr	mattpocock	pull-request	draft only
+manual	new-branch-and-pr	cursor/cursor-team-kit	pull-request	start on a new branch
+manual	make-pr-easy-to-review	cursor/cursor-team-kit	pull-request	history and presentation
+manual	leaving-pr-comments	t3dotgg	pull-request	authorized comment formatting
+manual	get-pr-comments	cursor/cursor-team-kit	pull-request	read feedback
+manual	babysit-pr	t3dotgg	monitor	monitor a PR within limits
+manual	loop-on-ci	cursor/cursor-team-kit	monitor	authorized CI repair loop
+manual	fix-ci	cursor/cursor-team-kit	monitor	one failed check
+manual	fix-merge-conflicts	cursor/cursor-team-kit	monitor	resolve a conflict
+manual	merge-queue	garrytan	monitor	rank landing order
+manual	landing-report	garrytan	monitor	read-only queue status
+auto	takeover	t3dotgg	continuation	assume another contributor's task
+manual	modernize	t3dotgg	continuation	refresh an old branch
+manual	gstack-modernize	garrytan	continuation	assess rework versus closure
+manual	triage	mattpocock	continuation	classify incoming issues and PRs
+manual	full-stop	t3dotgg	release	prepare without merging
+manual	review-and-ship	cursor/cursor-team-kit	release	review then prepare delivery
+manual	gstack-ship	garrytan	release	gstack release branch and PR
+manual	full-send	t3dotgg	release	explicit unattended PR workflow
+manual	setup-deploy	garrytan	release	configure deployment
+manual	land-and-deploy	garrytan	release	authorized deployment
+manual	canary	garrytan	release	post-deploy observation
+auto	fleet-run	local	coordination	one bounded queued fleet job
+manual	fleet-triage	local	coordination	diagnose missed schedules, stalled workers or unverified fleet completions
+manual	figure-it-out	cursor/pstack	coordination	unmatched cross-cutting plan
+manual	swarm	cursor/pstack	coordination	disjoint slices
+manual	arena	cursor/pstack	coordination	competing implementations
+manual	interrogate	cursor/pstack	coordination	challenge a contested design
+manual	council	t3dotgg	coordination	independent opinions
+manual	sol-loop	t3dotgg	coordination	bounded Sol review rounds
+manual	captain	garrytan	special-host	Capy crew only
+manual	runaway-stopper	garrytan	special-host	Capy spending analysis
+manual	claude-code	garrytan	special-host	explicit Claude CLI opinion
+manual	claude-handoff	mattpocock	special-host	external Claude session only
+manual	git-guardrails-claude-code	mattpocock	special-host	Claude hooks only
+manual	make-bot-ui	cursor/pstack	special-host	Cursor automation UI only
+manual	handoff	mattpocock	handoff	produce a portable handoff
+manual	recall	cursor/pstack	handoff	recover available task history
+manual	catch-up	t3dotgg	handoff	branch and PR context
+manual	ketchup	cursor/pstack	handoff	current conversation summary
+manual	ketchup-video	cursor/pstack	handoff	requested video summary
+manual	context-save	garrytan	handoff	gstack checkpoint
+manual	context-restore	garrytan	handoff	gstack checkpoint resume
+manual	show-me-your-work	cursor/pstack	handoff	long-running evidence trail
+manual	reflect	cursor/pstack	learning	extract a lesson
+manual	correct	cursor/pstack	learning	prevent recurring repo mistakes
+manual	matt-retro	mattpocock	learning	single session improvements
+manual	retro	garrytan	learning	gstack weekly metrics
+manual	weekly-review	cursor/cursor-team-kit	learning	weekly commit summary
+manual	what-did-i-get-done	cursor/cursor-team-kit	learning	custom date range
+manual	learn	garrytan	learning	gstack project knowledge
+manual	setup-gbrain	garrytan	memory	provision gbrain
+manual	sync-gbrain	garrytan	memory	refresh existing gbrain
+manual	ea	mattpocock	memory	explicit personal assistant workflow
+manual	writing-for-agents	mattpocock	authoring	agent-facing docs
+manual	write-skill	garrytan	authoring	slim a skill
+manual	automate-me	cursor/pstack	authoring	derive personal mode from supplied history
+manual	workflow-from-chats	cursor/cursor-team-kit	authoring	extract preferences
+manual	setup-pstack	cursor/pstack	authoring	configure Codex roles
+manual	harness-audit	local	authoring	audit startup visibility and duplicate skill registrations
+manual	setup-matt-pocock-skills	mattpocock	authoring	tracker conventions
+manual	gstack-upgrade	garrytan	authoring	review pinned gstack update
+manual	technical-writing	cursor/pstack	writing	engineering prose
+manual	unslop	cursor/pstack	writing	edit generated prose
+manual	perfect-docs	mattpocock	writing	library documentation structure
+manual	document-generate	garrytan	writing	gstack missing docs
+manual	document-release	garrytan	writing	release drift check
+manual	writing-fragments	mattpocock	writing	collect material
+manual	writing-shape	mattpocock	writing	outline an article
+manual	writing-beats	mattpocock	writing	draft the next beat
+manual	teach	cursor/pstack	explain	explain existing work
+manual	matt-teach	mattpocock	explain	multi-session curriculum
+manual	scaffold-exercises	mattpocock	explain	exercise layout
+manual	wizard	mattpocock	explain	interactive shell guide
+manual	bro	cursor/pstack	explain	plain restatement
+manual	in-your-own-words	cursor/pstack	explain	confirm intent
+manual	reframe	cursor/pstack	explain	expert vocabulary
+manual	sharpen	cursor/pstack	explain	focus the request
+manual	wait-what	mattpocock	explain	repair unclear explanation
+manual	design-consultation	garrytan	design	design direction
+manual	design-taste	garrytan	design	measure visual references
+manual	design-shotgun	garrytan	design	compare generated variants
+manual	design-html	garrytan	design	implement a page
+manual	design-motion	garrytan	design	motion design
+manual	diagram	garrytan	design	diagram artifacts
+manual	make-pdf	garrytan	design	PDF tooling
+manual	control-cli	cursor/cursor-team-kit	interaction	interactive terminal
+manual	control-ui	cursor/cursor-team-kit	interaction	local browser harness
+manual	run-smoke-tests	cursor/cursor-team-kit	interaction	existing Playwright checks
+manual	browse	garrytan	interaction	gstack browser automation
+manual	open-gstack-browser	garrytan	interaction	launch gstack browser
+manual	scrape	garrytan	interaction	extract page data
+manual	skillify	garrytan	interaction	save a scraping workflow
+manual	setup-browser-cookies	garrytan	interaction	host-specific browser setup
+manual	pair-agent	garrytan	interaction	explicit remote pairing
+manual	ios-qa	garrytan	ios	physical device checks
+manual	ios-design-review	garrytan	ios	visual device review
+manual	ios-fix	garrytan	ios	repair reproduced device issue
+manual	ios-sync	garrytan	ios	refresh debug bridge
+manual	ios-clean	garrytan	ios	remove debug bridge
+manual	careful	garrytan	guardrails	destructive command warnings
+manual	freeze	garrytan	guardrails	restrict edit paths
+manual	guard	garrytan	guardrails	both restrictions
+manual	unfreeze	garrytan	guardrails	release gstack boundary only
+manual	graphql-schema	apollographql	graphql	schema design
+manual	graphql-operations	apollographql	graphql	queries and fragments
+manual	apollo-client	apollographql	graphql	React client
+manual	apollo-ios	apollographql	graphql	Apple client
+manual	apollo-kotlin	apollographql	graphql	Kotlin client
+manual	apollo-server	apollographql	graphql	server implementation
+manual	apollo-federation	apollographql	graphql	subgraph composition
+manual	graphos-factory	apollographql	apollo	new connector subgraph
+manual	apollo-connectors	apollographql	apollo	legacy schema edits only
+manual	apollo-router	apollographql	apollo	router configuration
+manual	apollo-router-plugin-creator	apollographql	apollo	Rust router plugin
+manual	rover	apollographql	apollo	GraphOS CLI
+manual	apollo-mcp-server	apollographql	apollo	Apollo MCP integration
+manual	apollo-skill-creator	apollographql	apollo	Apollo skill authoring

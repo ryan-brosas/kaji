@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor pstack · Make Bot Ui
+policy:
+  allow_implicit_invocation: false

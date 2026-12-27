@@ -1,0 +1,3 @@
+### Session pickup
+
+Use only the supplied handoff, available thread and authorized repository evidence. Compare the last verified revision with HEAD, working tree and any open PR. Treat saved agent notes as leads. Recheck the named symbol or behavior before relying on it. If inputs changed, revalidate the earliest affected step and its dependents. Preserve existing work. Reconcile prior effects before writing. Use fleet-run for an interrupted job, takeover for inherited responsibility or context-restore for an existing gstack checkpoint. State what remains uncertain and resume the smallest unfinished check.

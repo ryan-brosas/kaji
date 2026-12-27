@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Gstack
+  short_description: 'Picks the right gstack skill: planning, review, QA, shipping, docs, security or design. Routes QA by intent and...'
+  default_prompt: Use gstack for this task.
+policy:
+  allow_implicit_invocation: false

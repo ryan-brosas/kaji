@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Browse
+  short_description: 'Drive a real browser via Aside: open pages, click flows, take screenshots, check console. Reads page state and...'
+  default_prompt: Use gstack-browse for this task.
+policy:
+  allow_implicit_invocation: false

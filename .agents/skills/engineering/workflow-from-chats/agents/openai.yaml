@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor Team Kit · Workflow From Chats
+policy:
+  allow_implicit_invocation: false

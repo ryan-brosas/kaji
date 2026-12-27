@@ -1,0 +1,5 @@
+interface:
+  display_name: "Harness audit"
+  short_description: "Compare installed skills with Codex startup context"
+policy:
+  allow_implicit_invocation: false

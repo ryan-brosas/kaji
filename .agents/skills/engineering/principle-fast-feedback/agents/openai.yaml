@@ -1,0 +1,5 @@
+interface:
+  display_name: "Fast feedback"
+  short_description: "Choose a focused check for each coding iteration"
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Write Skill
+  short_description: 'Write or slim an agent skill without bloat: edit ladder, levels, drift and size checks, full diets. Use when asked...'
+  default_prompt: 'Use $write-skill to change this skill the lean way: fix the tool first, edit the line that already covers the idea, and record the size before and after.'
+policy:
+  allow_implicit_invocation: false

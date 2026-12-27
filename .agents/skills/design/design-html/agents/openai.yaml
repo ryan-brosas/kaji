@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Design Html
+  short_description: Build a finished HTML page from a mockup, a plan or a description. Use when asked to "build the design", "turn this...
+  default_prompt: Use gstack-design-html for this task.
+policy:
+  allow_implicit_invocation: false

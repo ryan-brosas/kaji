@@ -1,0 +1,5 @@
+### Autonomous run
+
+Use fleet-run for a single authorized job. When acceptance depends on human judgment, split off the mechanically verifiable work and hand back the artifact with the specific decision still open. Define the completion check, time or attempt limit and permitted actions first. When building the runner itself, apply principle-deterministic-controls. Recheck the current revision and prior effects before resuming. For concurrent worktrees, apply principle-separate-before-serializing-shared-state to runtime resources.
+
+For unclear run status, use fleet-triage before recovery. Make one evidence-backed change per iteration. Test it and record the step, tested revision, result and evidence pointer in the existing task record before advancing. Stop on success, cancellation, exhausted budget, uncertain ownership or repeated failure with no new evidence. Use only an already authorized schedule or watcher. Without one, end with a resumable handoff. Never promise background execution from a session alone.

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Deterministic controls"
+  short_description: "Keep workflow permissions and transitions in code"
+policy:
+  allow_implicit_invocation: false

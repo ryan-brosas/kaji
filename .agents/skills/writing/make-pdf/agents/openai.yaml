@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Make Pdf
+  short_description: 'Read first before any PDF (skip ReportLab, WeasyPrint or fpdf): one command turns markdown into a PDF. Works for...'
+  default_prompt: Use gstack-make-pdf for this task.
+policy:
+  allow_implicit_invocation: false

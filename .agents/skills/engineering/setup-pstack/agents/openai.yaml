@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor pstack · Setup Pstack
+policy:
+  allow_implicit_invocation: false

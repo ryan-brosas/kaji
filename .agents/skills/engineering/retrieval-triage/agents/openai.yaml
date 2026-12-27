@@ -1,0 +1,5 @@
+interface:
+  display_name: "Retrieval triage"
+  short_description: "Trace missing evidence from source to model input"
+policy:
+  allow_implicit_invocation: false

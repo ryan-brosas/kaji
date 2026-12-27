@@ -1,0 +1,5 @@
+interface:
+  display_name: "Replan a changed requirement"
+  short_description: "Reconcile a changed spec with work already delivered"
+policy:
+  allow_implicit_invocation: false

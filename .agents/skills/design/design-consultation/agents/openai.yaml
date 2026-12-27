@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Design Consultation
+  short_description: 'Design consultation: researches your space, proposes a complete design system, and previews fonts and colors. Covers...'
+  default_prompt: Use gstack-design-consultation for this task.
+policy:
+  allow_implicit_invocation: false

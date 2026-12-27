@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor Team Kit · Loop On Ci
+policy:
+  allow_implicit_invocation: false

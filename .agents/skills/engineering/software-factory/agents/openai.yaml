@@ -1,0 +1,4 @@
+interface:
+  display_name: Matt Pocock · Software Factory
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Plan Design Review
+  short_description: Designer's eye plan review (interactive). Rates each design dimension 0-10, explains what would make it a 10, then...
+  default_prompt: Use gstack-plan-design-review for this task.
+policy:
+  allow_implicit_invocation: false

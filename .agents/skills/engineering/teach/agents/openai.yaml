@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor pstack · Teach
+policy:
+  allow_implicit_invocation: false

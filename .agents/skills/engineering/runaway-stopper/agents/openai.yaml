@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Runaway Stopper
+  short_description: See where a Capy crew's money goes without landing work, in dollars, and fix the cause. Use for "are we burning...
+  default_prompt: Use $runaway-stopper to run this crew's money check, name the waste in dollars, and fix its cause without cutting off running work.
+policy:
+  allow_implicit_invocation: false

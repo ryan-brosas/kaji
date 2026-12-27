@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Build Check
+  short_description: 'Use when coding: run the checks and tests /gstack-ship picks until green. Build loop: run the repo''s checks and the...'
+  default_prompt: Use gstack-build-check for this task.
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Health
+  short_description: 'Code quality dashboard: wraps typecheck, lint, tests, and dead-code checks into a weighted 0-10 score over time....'
+  default_prompt: Use gstack-health for this task.
+policy:
+  allow_implicit_invocation: false

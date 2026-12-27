@@ -1,0 +1,4 @@
+interface:
+  display_name: Apollo GraphQL · Apollo Mcp Server
+policy:
+  allow_implicit_invocation: false

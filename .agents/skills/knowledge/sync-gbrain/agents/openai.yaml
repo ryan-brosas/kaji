@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Sync Gbrain
+  short_description: Keep gbrain current with this repo and refresh agent search guidance in CLAUDE.md and AGENTS.md. Wraps the...
+  default_prompt: Use gstack-sync-gbrain for this task.
+policy:
+  allow_implicit_invocation: false

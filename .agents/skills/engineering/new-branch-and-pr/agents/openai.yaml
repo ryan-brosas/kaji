@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor Team Kit · New Branch And Pr
+policy:
+  allow_implicit_invocation: false

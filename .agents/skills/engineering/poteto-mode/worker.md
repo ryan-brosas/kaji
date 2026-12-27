@@ -1,0 +1,1 @@
+Use your assigned Codex role, scope and acceptance check. Do not delegate or change models. Preserve unrelated changes. Stay read-only unless assigned bounded edits. Return the tested revision, observations, changed paths and remaining gaps to the main session. Leave integration and publication to the main session.

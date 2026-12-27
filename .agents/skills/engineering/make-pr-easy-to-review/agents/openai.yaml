@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor Team Kit · Make Pr Easy To Review
+policy:
+  allow_implicit_invocation: false

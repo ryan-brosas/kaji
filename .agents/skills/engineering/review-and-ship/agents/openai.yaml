@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor Team Kit · Review And Ship
+policy:
+  allow_implicit_invocation: false

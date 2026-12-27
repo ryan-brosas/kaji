@@ -1,0 +1,5 @@
+interface:
+  display_name: "Fleet triage"
+  short_description: "Trace missed, stalled or unverified fleet runs"
+policy:
+  allow_implicit_invocation: false

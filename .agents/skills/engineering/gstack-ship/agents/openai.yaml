@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Gstack Ship
+  short_description: 'Ship it: merge the base, run the tests, write the VERSION and CHANGELOG entry if the project keeps them, push and...'
+  default_prompt: 'Use $gstack-ship to take this branch to a pull request: merge the base, run the tests, write the version and changelog entry if the project keeps them, then push and open or update the PR.'
+policy:
+  allow_implicit_invocation: false

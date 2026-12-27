@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Diagram
+  short_description: 'Turn English or mermaid into a diagram triplet: source, editable .excalidraw file, and rendered SVG + PNG. Open the...'
+  default_prompt: Use gstack-diagram for this task.
+policy:
+  allow_implicit_invocation: false

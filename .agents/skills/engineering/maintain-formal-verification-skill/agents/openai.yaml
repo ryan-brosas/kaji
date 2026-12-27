@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor pstack · Maintain Formal Verification Skill
+policy:
+  allow_implicit_invocation: false

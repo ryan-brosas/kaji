@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Ci Audit
+  short_description: Audit GitHub Actions speed, critical path, runner spend, cache, concurrency, and VM defaults. Catches slow PRs and...
+  default_prompt: Use $ci-audit to run gstack-ci-audit static, diff, speed, or run (with optional --billing-csv) against GitHub Actions workflows, PR critical-path latency, runtime history, and VM defaults.
+policy:
+  allow_implicit_invocation: false

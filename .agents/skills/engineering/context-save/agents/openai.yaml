@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Context Save
+  short_description: Save working context. Captures active decisions, reversals, and next steps in a lean checkpoint. Use when asked to...
+  default_prompt: Use gstack-context-save for this task.
+policy:
+  allow_implicit_invocation: false

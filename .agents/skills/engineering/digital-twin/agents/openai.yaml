@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Digital Twin
+  short_description: Use when testing or verifying external APIs, webhooks, OAuth, billing, email, multi-service workers without live...
+  default_prompt: Use $digital-twin to build contract-backed local service fakes with loopback-only BASE_URL guards and verify the E2E suite with gstack-e2e-receipt.
+policy:
+  allow_implicit_invocation: false

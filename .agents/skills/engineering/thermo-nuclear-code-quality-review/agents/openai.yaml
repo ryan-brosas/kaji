@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor Team Kit · Thermo Nuclear Code Quality Review
+policy:
+  allow_implicit_invocation: false

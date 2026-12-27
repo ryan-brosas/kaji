@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor Team Kit · What Did I Get Done
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Design Motion
+  short_description: 'Design motion: animate UI in code, or loop an approved design as MP4/GIF. Sources: a /design-shotgun PNG, a...'
+  default_prompt: Use gstack-design-motion for this task.
+policy:
+  allow_implicit_invocation: false

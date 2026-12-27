@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Autoplan
+  short_description: 'One plan, one approval, before coding a feature: CEO, design, eng and DX in one pass, then one read by another...'
+  default_prompt: Use $autoplan to think this feature through once as CEO, engineer, designer and DX lead, write one plan with its alternatives, trade-offs, what can't be undone and what's still uncertain, have one top model from another family read it once, and stop at a single approval step.
+policy:
+  allow_implicit_invocation: false

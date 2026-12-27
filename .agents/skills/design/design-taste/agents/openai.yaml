@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Design Taste
+  short_description: Measure a URL or image into a taste specimen canvas with verified tokens and DESIGN.md. (gstack)
+  default_prompt: Use $design-taste to measure a reference URL or screenshot, build an interactive specimen canvas with taste-canvas.js, verify token fidelity, and optionally emit DESIGN.md.
+policy:
+  allow_implicit_invocation: false

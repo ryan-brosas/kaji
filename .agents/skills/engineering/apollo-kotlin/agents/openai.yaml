@@ -1,0 +1,4 @@
+interface:
+  display_name: Apollo GraphQL · Apollo Kotlin
+policy:
+  allow_implicit_invocation: false

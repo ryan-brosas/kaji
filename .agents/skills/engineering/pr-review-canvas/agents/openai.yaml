@@ -1,0 +1,4 @@
+interface:
+  display_name: Cursor Team Kit · Pr Review Canvas
+policy:
+  allow_implicit_invocation: false

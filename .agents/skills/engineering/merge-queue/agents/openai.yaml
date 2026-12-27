@@ -1,0 +1,6 @@
+interface:
+  display_name: Garry Tan gstack · Merge Queue
+  short_description: Rank pull requests by what can land and who can unblock the rest. Preview a dry-run drain or measure...
+  default_prompt: Use gstack-merge-queue for this task.
+policy:
+  allow_implicit_invocation: false

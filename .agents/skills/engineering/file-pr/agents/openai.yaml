@@ -1,0 +1,4 @@
+interface:
+  display_name: T3 tstack · File Pr
+policy:
+  allow_implicit_invocation: false
