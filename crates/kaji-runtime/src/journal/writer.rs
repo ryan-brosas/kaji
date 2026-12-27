@@ -58,7 +58,7 @@ impl Checkpoint {
     fn capture(j: &Journal) -> Self {
         Self {
             view: j.snapshot(),
-            turn: j.turn.clone(),
+            turn: (*j.turn).clone(),
             attempt: j.attempt,
             reserved: j.reserved,
             stopping: j.stopping,
@@ -68,7 +68,7 @@ impl Checkpoint {
         }
     }
     fn install(self, j: &mut Journal) -> Result<(), Error> {
-        j.turn = self.turn;
+        j.turn = self.turn.into();
         j.status = self.view.status.clone();
         j.attempt = self.attempt;
         j.reserved = self.reserved;
@@ -98,11 +98,11 @@ impl Mutation {
             Self::Terminal(turn, terminal) => j.terminal(*turn, terminal.clone())?,
             Self::Tool(turn, page, ledger) => j.tool(*turn, page.clone(), ledger.clone())?,
             Self::Steer(turn, ledger) => {
-                j.turn.ledger = ledger.clone();
+                j.turn_mut().ledger = ledger.clone();
                 j.apply_steering(crate::session::Revision(j.head().0 + 1), *turn);
             }
             Self::Failed(turn, code, ledger) => {
-                j.turn.ledger = ledger.clone();
+                j.turn_mut().ledger = ledger.clone();
                 j.settle(*turn, Err(code.clone()));
             }
             #[cfg(feature = "guest")]

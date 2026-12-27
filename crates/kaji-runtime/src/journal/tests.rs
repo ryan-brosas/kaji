@@ -14,6 +14,18 @@ fn ask(journal: &mut Journal) -> TurnId {
 }
 
 #[test]
+fn retained_turn_sees_only_the_state_at_dispatch() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    let dispatched = Arc::clone(&journal.turn);
+    journal
+        .prepared(turn, 1, 42, "digest".into(), Default::default())
+        .unwrap();
+    assert_eq!(dispatched.attempts, 0);
+    assert_eq!(journal.turn.attempts, 1);
+}
+
+#[test]
 fn replay_uses_the_original_receipt_before_comparing_heads() {
     let mut journal = Journal::new(SessionId(1));
     let turn = ask(&mut journal);

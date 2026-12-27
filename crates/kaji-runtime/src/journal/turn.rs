@@ -92,8 +92,9 @@ impl Journal {
             return Err(Error::Conflict);
         }
         self.reserve(turn, attempt)?;
-        self.turn.attempts += 1;
-        self.turn.ledger = ledger;
+        let state = self.turn_mut();
+        state.attempts += 1;
+        state.ledger = ledger;
         self.append(self.head(), Some(turn), Change::Prepared { bytes, digest });
         Ok(())
     }
@@ -139,7 +140,7 @@ impl Journal {
             {
                 self.finish(turn, Err("operation_limit".into()), revision);
             } else {
-                self.turn.batches.push(Batch {
+                self.turn_mut().batches.push(Batch {
                     calls: terminal.calls,
                     results: vec![],
                 });
@@ -178,8 +179,9 @@ impl Journal {
         let revision = Revision(self.head().0 + 1);
         let content = serde_json::to_string(&page).map_err(|_| Error::Conflict)?;
         let settled = self.settle_page(turn, revision, page);
-        self.turn.ledger = ledger;
-        self.turn
+        let state = self.turn_mut();
+        state.ledger = ledger;
+        state
             .batches
             .last_mut()
             .ok_or(Error::Conflict)?
@@ -210,7 +212,7 @@ impl Journal {
             return Err(Error::Conflict);
         }
         let revision = Revision(self.head().0 + 1);
-        self.turn.ledger = ledger;
+        self.turn_mut().ledger = ledger;
         match change {
             Advance::Suspend(progress) => {
                 let visible = match progress.settled {
@@ -219,7 +221,7 @@ impl Journal {
                         charged: progress.charged,
                     },
                 };
-                self.turn.guest = Some(progress);
+                self.turn_mut().guest = Some(progress);
                 self.append(revision, Some(turn), visible);
             }
             Advance::Finish(content, pages) => {
@@ -227,8 +229,9 @@ impl Journal {
                 for page in pages {
                     evidence.push(self.settle_page(turn, revision, page));
                 }
-                self.turn.guest = None;
-                self.turn
+                let state = self.turn_mut();
+                state.guest = None;
+                state
                     .batches
                     .last_mut()
                     .ok_or(Error::Conflict)?

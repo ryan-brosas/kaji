@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{actions, session::Preview};
 use serde_json::Value;
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::OnceCell};
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Response {
@@ -18,9 +18,14 @@ pub struct Response {
 
 pub(crate) struct Recorded(pub Vec<Response>, pub Vec<(String, usize, String)>);
 
+// Ignore the tool catalog. Only messages can supply recorded evidence.
+#[derive(serde::Deserialize)]
+struct Projection {
+    messages: Vec<Value>,
+}
+
 fn excerpts(input: &[u8], guest: bool) -> Option<Vec<(String, usize, String)>> {
-    let request: Value = serde_json::from_slice(input).ok()?;
-    let messages = request["messages"].as_array()?;
+    let Projection { messages } = serde_json::from_slice(input).ok()?;
     let offset = messages.iter().rposition(|m| m["role"] != "tool")? + 1;
     let mut pages = Vec::new();
     for message in &messages[offset..] {
@@ -47,7 +52,12 @@ fn excerpts(input: &[u8], guest: bool) -> Option<Vec<(String, usize, String)>> {
 
 // Only use handles visible in the most recent projected exchange. A recording
 // has no access to the workspace or to results omitted from the request.
-fn arguments<'a>(name: &str, raw: &'a str, input: &[u8]) -> Result<Cow<'a, str>, &'static str> {
+fn arguments<'a>(
+    name: &str,
+    raw: &'a str,
+    input: &[u8],
+    projection: &OnceCell<Option<Projection>>,
+) -> Result<Cow<'a, str>, &'static str> {
     // Validate before parsing into Value, which would collapse duplicate fields.
     if name != "read" || !actions::valid(name, raw) {
         return Ok(Cow::Borrowed(raw));
@@ -61,8 +71,10 @@ fn arguments<'a>(name: &str, raw: &'a str, input: &[u8]) -> Result<Cow<'a, str>,
     } else {
         return Ok(Cow::Borrowed(raw));
     };
-    let request: Value = serde_json::from_slice(input).map_err(|_| "invalid_projection")?;
-    let messages = request["messages"].as_array().ok_or("invalid_projection")?;
+    let Projection { messages } = projection
+        .get_or_init(|| serde_json::from_slice(input).ok())
+        .as_ref()
+        .ok_or("invalid_projection")?;
     let first = messages
         .iter()
         .rposition(|m| m["role"] != "tool")
@@ -118,10 +130,11 @@ impl Model for Recorded {
                     });
                 }
             }
+            let projection = OnceCell::new();
             for (index, (id, name, raw)) in response.calls.iter().enumerate() {
                 let index = u32::try_from(index).map_err(|_| "invalid_call_identity")?;
                 stream.push(attempt, Frame::Start(index, id, name))?;
-                let args = arguments(name, raw, &request.input)?;
+                let args = arguments(name, raw, &request.input, &projection)?;
                 for bytes in args.as_bytes().chunks(args.len().div_ceil(2).max(1)) {
                     stream.push(attempt, Frame::Delta(index, bytes))?;
                 }
@@ -200,9 +213,10 @@ mod tests {
         let request =
             json!({"messages":[tool("old"),{"role":"assistant"},tool("first"),tool("second")]})
                 .to_string();
+        let projection = OnceCell::new();
         let resolve = |handle: &str| {
             let raw = json!({"handle":handle,"count":2}).to_string();
-            arguments("read", &raw, request.as_bytes())
+            arguments("read", &raw, request.as_bytes(), &projection)
                 .map(|s| serde_json::from_str::<Value>(&s).unwrap())
         };
         assert_eq!(
@@ -216,7 +230,7 @@ mod tests {
     #[test]
     fn duplicate_handles_stay_malformed_for_assembly() {
         let bad = r#"{"handle":"x","handle":"$last","count":1}"#;
-        assert_eq!(arguments("read", bad, b"").unwrap(), bad);
+        assert_eq!(arguments("read", bad, b"", &OnceCell::new()).unwrap(), bad);
         assert!(!actions::valid("read", bad));
     }
 }

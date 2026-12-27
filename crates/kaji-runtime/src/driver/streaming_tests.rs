@@ -78,7 +78,7 @@ async fn run(
     session.shutdown().await.unwrap();
     let sent = SENT.take().unwrap();
     let snapshot = client.snapshot().await.unwrap();
-    let turn = client.view.borrow().turn.clone();
+    let turn = (*client.view.borrow().turn).clone();
     assert_eq!(turn.attempts, sent.len());
     let prepared: Vec<_> = snapshot
         .recent

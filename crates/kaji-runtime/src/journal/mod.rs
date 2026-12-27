@@ -7,6 +7,7 @@ use crate::session::{
 use std::{
     collections::{HashMap, VecDeque},
     hash::{BuildHasher, RandomState},
+    sync::Arc,
 };
 
 mod turn;
@@ -16,7 +17,9 @@ const RECENT_LIMIT: usize = 32;
 
 #[derive(Clone)]
 pub(crate) struct Journal {
-    pub(crate) turn: Turn,
+    // Blocking workers can retain the current turn without copying the
+    // ledger, evidence and guest state or holding a watch lock across I/O.
+    pub(crate) turn: Arc<Turn>,
     pub(crate) attempt: u64,
     reserved: bool,
     commit_version: u8,
@@ -35,7 +38,7 @@ impl Journal {
     pub(crate) fn new(session: SessionId) -> Self {
         Self {
             session,
-            turn: Turn::default(),
+            turn: Arc::default(),
             issuer: Some(RandomState::new()),
             attempt: 0,
             reserved: false,
@@ -48,6 +51,10 @@ impl Journal {
             steering: VecDeque::new(),
             follow_ups: VecDeque::new(),
         }
+    }
+
+    fn turn_mut(&mut self) -> &mut Turn {
+        Arc::make_mut(&mut self.turn)
     }
 
     pub(crate) fn id(&self) -> SessionId {
@@ -162,7 +169,7 @@ impl Journal {
         // A turn starts at exactly one event in this append-only branch.
         let turn = TurnId(self.events.len() as u128 + 1);
         self.status = Status::Running(turn);
-        self.turn = Turn::default();
+        self.turn = Arc::default();
         self.prompt = text;
         turn
     }

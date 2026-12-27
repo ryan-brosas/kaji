@@ -3,7 +3,7 @@
 use crate::actions::{self, Page};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, sync::LazyLock};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Exchange {
@@ -145,7 +145,7 @@ impl io::Write for Render {
 #[derive(Serialize)]
 struct Request<'a> {
     catalog_version: u8,
-    tools: Vec<Value>,
+    tools: &'a [Value],
     messages: Vec<Message<'a>>,
     omitted_for_budget: usize,
 }
@@ -156,7 +156,8 @@ pub(crate) fn project(
     limit: usize,
     authorized: impl Fn(&str) -> bool,
 ) -> Result<Vec<u8>, &'static str> {
-    render(prompt, exchanges, limit, authorized, tools().into())
+    static TOOLS: LazyLock<[Value; 3]> = LazyLock::new(tools);
+    render(prompt, exchanges, limit, authorized, TOOLS.as_slice())
 }
 
 #[cfg(feature = "guest")]
@@ -191,12 +192,8 @@ pub(crate) fn guest_request(
     exchanges: &[Exchange],
     limit: usize,
 ) -> Result<Vec<u8>, &'static str> {
-    render(
-        prompt,
-        exchanges,
-        limit,
-        |_| true,
-        vec![json!({
+    static TOOLS: LazyLock<[Value; 1]> = LazyLock::new(|| {
+        [json!({
             "type":"function",
             "function":{
                 "name":"fabric_exec",
@@ -208,8 +205,9 @@ pub(crate) fn guest_request(
                     "properties":{"source":{"type":"string","maxLength":8192}}
                 }
             }
-        })],
-    )
+        })]
+    });
+    render(prompt, exchanges, limit, |_| true, TOOLS.as_slice())
 }
 
 fn render(
@@ -217,7 +215,7 @@ fn render(
     exchanges: &[Exchange],
     limit: usize,
     authorized: impl Fn(&str) -> bool,
-    catalog: Vec<Value>,
+    catalog: &[Value],
 ) -> Result<Vec<u8>, &'static str> {
     if prompt.len() > limit || exchanges.len() > 8 {
         return Err("context_limit");

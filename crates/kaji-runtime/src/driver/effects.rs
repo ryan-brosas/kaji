@@ -378,7 +378,7 @@ impl Owner {
                 let reset = previous.is_some_and(|prior| prior != turn);
                 previous = Some(turn);
                 let workspace = self.services.workspace.clone();
-                let state = self.journal.borrow().turn.clone();
+                let state = Arc::clone(&self.journal.borrow().turn);
                 let token = cancel.clone();
                 let model = self.services.model.clone();
                 let scope = format!(
