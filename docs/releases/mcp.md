@@ -50,7 +50,9 @@ connecting a client.
   scan must fit the 16 MiB read budget. Missing files, directory grants
   and links fail closed.
 - Kaji records the program's identity and bytes and each file revision.
-  It rechecks all inputs before and after each run. These extra scans
+  It rechecks all inputs on discovery and before and after each run.
+  A failed check during `tools/list` removes the tool from that connection
+  even if the original file returns before the first call. These extra scans
   have separate read budgets and are excluded from the program counters.
   If a check fails, Kaji withholds the result and revokes the tool for the
   rest of the connection. Restoring the files cannot reactivate it.

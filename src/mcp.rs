@@ -23,6 +23,11 @@ struct Binding {
     revisions: Vec<(String, String)>,
 }
 
+fn check_files(revisions: &[(String, String)]) -> Option<()> {
+    let files = revisions.iter().map(|(path, _)| path.clone()).collect();
+    (program::revisions(Path::new("."), files).ok()? == revisions).then_some(())
+}
+
 impl Binding {
     fn open(path: &Path, files: Vec<String>) -> Option<Self> {
         let (source, fingerprint) = program::source(path).ok()?;
@@ -223,6 +228,12 @@ impl Server {
         if method.ends_with("/list") {
             if !only(params, &["_meta"]) {
                 return Err(PARAMS);
+            }
+            if let Bindings::Single(Some(binding)) = &self.bindings
+                && !exhausted
+                && (binding.current().is_none() || check_files(&binding.revisions).is_none())
+            {
+                self.bindings = Bindings::Single(None);
             }
             let entries = match &self.bindings {
                 Bindings::Single(Some(_)) if !exhausted => vec![descriptor(
