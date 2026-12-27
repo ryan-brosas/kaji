@@ -88,8 +88,8 @@ For example, block 0 may receive `{"path":"src/`, block 1 may then receive `{"pa
 |---|---|
 | Valid terminal answer | Commit the authoritative text and usage. Clear previews. Check steering before ending the turn |
 | Valid terminal batch | Verify complete blocks, unique correlation IDs and supported finish semantics. Commit assistant message and ordered intents together |
-| Length limit, unexpected EOF or corrupt framing | Dispatch zero calls from that response. Record interrupted attempt, preserve accounting and consider a bounded retry |
-| Complete envelope with a well-identified invalid tool argument | Return a scoped validation error for that slot. Independent valid slots may proceed under policy |
+| Length limit, unexpected EOF or corrupt framing | Dispatch zero calls. A confirmed length stop may admit bounded repair. An uncertain send requires reconciliation before any new submission |
+| Complete envelope with a well-identified invalid tool argument | In [release A](read-path.md), reject the batch and dispatch zero siblings. When the protocol requires a result per slot, return a bounded validation failure and explicit skipped results |
 | Duplicate or late terminal | Keep the first accepted outcome. Attach late usage evidence once by attempt identity. Never admit another batch |
 
 Validate every descriptor and classify dependencies before launching anything. Start sequentially by default. Allow bounded parallel reads only when they are independent and share a stable snapshot. Treat writes, unknown effect classes and explicitly sequential actions as barriers. For `read A, read B, edit A, read A` the first two can overlap. The last read observes the verified post-edit revision. If the edit is denied, report the dependency failure or explicitly label a read of the original revision.

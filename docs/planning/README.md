@@ -67,7 +67,7 @@ The remote worker, mobile Hub, external client and fleet plans below are optiona
 | How do we replace a model, driver or workspace without changing its consumers? | [Component architecture](components.md) |
 | How do we manage a workflow across a laptop, VPS and disposable workers? | [Mobile and web Hub](hub.md) |
 | How do we preserve conversation context, uncommitted changes and job ownership during a move? | [Session continuity](continuity.md) |
-| Which parts of Pi, Fabric, DSH and Jev can we reuse? | [Upstream reuse and licensing](upstream.md) |
+| Which parts of Pi, Fabric, DSH and Jev can we reuse? | [Reuse ledger and licensing](upstream.md#release-a-reuse-ledger) |
 | What should we build first and how will we verify it? | [Delivery milestones and release gates](delivery.md) |
 
 ## First milestone

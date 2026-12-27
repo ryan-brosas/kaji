@@ -20,6 +20,10 @@ After `31f11e4`, the [read path](read-path.md) joins A4, A5 and A7. On Linux the
 
 After `2c1648a`, the [A6 contract](guest-release-a.md) includes bounded loops and independent read pairs. The unified bytecode filter passed 43 cases, including frame recovery, ownership, diagnostics and resource checks. The new mixed acceptance program still needs a production compiler. The language guide now separates the mandatory subset from later compatibility work. Next, check provenance and the release artifact gates.
 
+## Provenance and decision review
+
+After `026d133`, the [reuse ledger](upstream.md#release-a-reuse-ledger) distinguishes planned imports from behavioral references. DSH's vendored Cordis versions disagree. Reconcile the source before copying. The existing GDP Wired fixture checked three laws and rejected its deliberate mutation. Bend independently returned `ALL PROOFS CHECK`. The two checks cover different inputs. The loop guide now rejects all siblings of an invalid A batch. SQLite remains the A reference. Next, qualify the replay build procedure and define the ship decision.
+
 ## How to reproduce the offline baseline
 
 From the repository root with the stable toolchain and dependency cache available, run the following commands. Each planning workspace has its own lockfile where applicable. The future feature matrix belongs to the candidate build.

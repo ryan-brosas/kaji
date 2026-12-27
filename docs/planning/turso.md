@@ -8,6 +8,8 @@ This is a design proposal. The [current agent loop](../../crates/kaji-runtime/sr
 
 ## Where state lives
 
+For [release A](DECISIONS.md), ship the SQLite reference first. Turso is the next candidate to evaluate on a separate store. Keep hosted sync and AgentFS out of the local acceptance path. A second engine needs an independent restore, fencing and migration comparison before it can own an existing project.
+
 ```text
 CLI and TUI ── local IPC ──► project supervisor ──► embedded journal + outbox
                                     │                        │
