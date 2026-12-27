@@ -94,7 +94,7 @@ impl Builder<'_> {
         let count = requests.len();
         let pages = requests
             .iter()
-            .filter(|r| matches!(r, Request::Read(..)))
+            .filter(|r| matches!(r, Request::Read(..) | Request::ReadAt(..)))
             .count();
         self.cost = self
             .cost
@@ -127,6 +127,18 @@ impl Builder<'_> {
             }
         };
         match (name.as_str(), args.len()) {
+            ("file", 1) => {
+                if let Expr::Lit(lit) = &args[0]
+                    && let Lit::Str(path) = &lit.lit
+                    && path.suffix().is_empty()
+                {
+                    let path = path.value();
+                    if ir::exact_path(&path) {
+                        return Ok((Request::File(path), Ty::File));
+                    }
+                }
+                Err(error("T009", args[0].span().byte_range()))
+            }
             ("find" | "grep" | "lookup", 1) => {
                 let r = self.query(&args[0], name == "find")?;
                 Ok(match name.as_str() {
@@ -159,6 +171,18 @@ impl Builder<'_> {
                     return Err(self.err("T002"));
                 }
                 Ok((Request::Read(hit, lines), Ty::Page))
+            }
+            ("read_at", 3) => {
+                let file = self.expr(&args[0])?;
+                let line = self.expr(&args[1])?;
+                let count = self.expr(&args[2])?;
+                if self.ty(file) != &Ty::File
+                    || !matches!(self.ty(line), Ty::Int(1..))
+                    || !matches!(self.ty(count), Ty::Int(1..=8))
+                {
+                    return Err(self.err("T002"));
+                }
+                Ok((Request::ReadAt(file, line, count), Ty::Page))
             }
             _ => Err(error("S001", call.method.span().byte_range())),
         }

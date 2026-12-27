@@ -100,6 +100,69 @@ fn mixed_reverse_join_restores_only_the_missing_lane() {
 }
 
 #[test]
+fn exact_reads_replay_the_original_line_and_only_the_unsettled_lane() {
+    let image = compile(
+        r#"{
+        let first = kaji.file("source.rs").await?;
+        let second = kaji.file("source.rs").await?;
+        let mut pages = kaji.collector(2)?;
+        for lane in kaji.join2(kaji.read_at(first, 23, 8), kaji.read(second, 1)).await? {
+            pages.push(lane?)?;
+        }
+        Ok(pages)
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(image.cost.children, 4);
+    assert_eq!(image.cost.parallel, 2);
+    assert_eq!(image.cost.page_bytes, 16384);
+    assert_eq!(image.cost.constant_bytes, 2 * "source.rs".len());
+    let mut vm = Vm::new(&image, "fixture", 4).unwrap();
+    for (ordinal, handle) in [(0, "a"), (1, "b")] {
+        let calls = waiting(&mut vm, &image);
+        assert_eq!(calls[0].name, "find");
+        assert_eq!(calls[0].arguments, r#"{"glob":"source.rs"}"#);
+        vm.settle(ordinal, Ok(page(handle, None))).unwrap();
+        vm = restore(&vm, &image);
+    }
+    let pair = waiting(&mut vm, &image);
+    assert_eq!(pair[0].name, "read");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&pair[0].arguments).unwrap(),
+        json!({"handle":"a","line":23,"count":8})
+    );
+    let left = page("l", Some("line 23"));
+    let right = page("r", Some("line 1"));
+    vm.settle(3, Ok(right.clone())).unwrap();
+    vm = restore(&vm, &image);
+    assert_eq!(waiting(&mut vm, &image), pair[..1]);
+    vm.settle(2, Ok(left.clone())).unwrap();
+    vm = restore(&vm, &image);
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Ok(json!([left, right])))
+    );
+    assert_eq!(vm.charged(), 4);
+}
+
+#[test]
+fn exact_file_requires_one_complete_matching_receipt() {
+    let image = compile(r#"{ Ok(kaji.file("source.rs").await?) }"#).unwrap();
+    for reason in ["incomplete_search", "ambiguous_file", "invalid_file"] {
+        let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+        waiting(&mut vm, &image);
+        let mut files = page("file", None);
+        match reason {
+            "incomplete_search" => files.complete = false,
+            "ambiguous_file" => files.items.push(files.items[0].clone()),
+            _ => files.items[0].path = "other.rs".into(),
+        }
+        vm.settle(0, Ok(files)).unwrap();
+        assert_eq!(vm.run(&image).unwrap(), Step::Complete(Err(reason.into())));
+    }
+}
+
+#[test]
 fn collection_keeps_complete_misses_distinct_from_unsettled_lanes() {
     let source =
         include_str!("../../../../../docs/planning/examples/native-guest/collection-guest.rs");

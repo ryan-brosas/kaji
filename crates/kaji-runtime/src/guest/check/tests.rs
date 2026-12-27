@@ -19,6 +19,40 @@ fn collection_and_dependent_reads_share_one_entry_point() {
 }
 
 #[test]
+fn exact_reads_check_paths_ranges_types_and_ownership() {
+    for path in [
+        "",
+        "*.rs",
+        "a?",
+        "[ab]",
+        "{a,b}",
+        "a\\b",
+        "/a",
+        "a/../b",
+        "./a",
+        "a//b",
+        "a/",
+        "a\nb",
+        &"a".repeat(129),
+    ] {
+        let source = format!("{{ Ok(kaji.file({path:?}).await?) }}");
+        assert_eq!(compile(&source).unwrap_err().code, "T009", "{source}");
+    }
+    for (expr, code) in [
+        (r#"kaji.file(if true {"a"} else {"b"})"#, "T009"),
+        ("kaji.read_at(f,0,1)", "T008"),
+        ("kaji.read_at(f,1,0)", "T008"),
+        ("kaji.read_at(f,1,if true {1} else {9})", "T002"),
+        ("kaji.read_at(f,true,1)", "T002"),
+        (r#"kaji.read_at(kaji.grep("x").await?,1,1)"#, "T002"),
+        ("kaji.join2(kaji.read_at(f,1,1),kaji.read(f,2))", "T004"),
+    ] {
+        let source = format!(r#"{{ let f=kaji.file("a").await?; {expr}.await?; Ok(true) }}"#);
+        assert_eq!(compile(&source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
 fn branches_charge_the_maximum_and_check_skipped_bodies() {
     let source = r#"{ let hit = if true { kaji.grep("a").await? } else { kaji.grep("b").await? }; Ok(kaji.read(hit, 1).await?) }"#;
     let image = compile(source).unwrap();

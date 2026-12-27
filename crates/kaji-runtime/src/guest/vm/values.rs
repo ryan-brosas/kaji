@@ -120,7 +120,7 @@ impl Value {
     }
 
     fn from_page(request: &Request, page: &Page) -> Check<Self> {
-        if matches!(request, Request::Read(..)) {
+        if matches!(request, Request::Read(..) | Request::ReadAt(..)) {
             if page.text.is_none() || page.items.len() != 1 {
                 return Err("invalid_read");
             }
@@ -128,6 +128,16 @@ impl Value {
         }
         if !page.complete || !page.partial.is_empty() || page.next.is_some() {
             return Err("incomplete_search");
+        }
+        if let Request::File(path) = request {
+            return match page.items.as_slice() {
+                [] => Err("missing_file"),
+                [file] if page.text.is_none() && &file.path == path => {
+                    Ok(Self::Handle(file.clone()))
+                }
+                [_] => Err("invalid_file"),
+                _ => Err("ambiguous_file"),
+            };
         }
         if matches!(request, Request::Find(_)) {
             if page.items.len() > crate::guest::ir::FIND_LIMIT {
@@ -151,6 +161,7 @@ impl Value {
 impl Vm {
     pub(super) fn intent(&mut self, ordinal: u32, request: &Request) -> Check<Intent> {
         let (name, args) = match *request {
+            Request::File(ref path) => ("find", json!({"glob":path})),
             Request::Find(glob) => ("find", json!({"glob":self.take(glob)?.text()?})),
             Request::Grep(q) | Request::Lookup(q) => {
                 ("grep", json!({"query":self.take(q)?.text()?}))
@@ -159,12 +170,19 @@ impl Vm {
                 "grep",
                 json!({"file":self.take(file)?.handle()?,"query":self.take(q)?.text()?}),
             ),
-            Request::Read(reference, count) => {
+            Request::Read(reference, count) | Request::ReadAt(reference, _, count) => {
                 let handle = self.take(reference)?.handle()?;
                 let Value::Int(count) = self.take(count)? else {
                     return Err("expected_count");
                 };
-                ("read", json!({"handle":handle,"count":count}))
+                let mut args = json!({"handle":handle,"count":count});
+                if let Request::ReadAt(_, line, _) = *request {
+                    let Value::Int(line) = self.take(line)? else {
+                        return Err("expected_line");
+                    };
+                    args["line"] = line.into();
+                }
+                ("read", args)
             }
         };
         let arguments = args.to_string();

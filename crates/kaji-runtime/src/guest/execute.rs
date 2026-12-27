@@ -118,6 +118,40 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn resumed_exact_read_revalidates_the_granted_revision_before_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("demo");
+        std::fs::write(&file, "first\nsecond").unwrap();
+        let open = || Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let mut inspector = open();
+        let source = r#"{ let f=kaji.file("demo").await?; Ok(kaji.read_at(f,2,1).await?) }"#;
+        let raw = json!({"source":source}).to_string();
+        let image = crate::guest::check::compile(source).unwrap();
+        let mut prior = None;
+        // Record the find intent, then its receipt, then the pending read.
+        for _ in 0..3 {
+            let steps =
+                advance(&mut inspector, &raw, "scope", prior.as_ref(), Some(&image)).unwrap();
+            let Advance::Suspend(saved) = &steps[0].0 else {
+                panic!("expected a suspended program")
+            };
+            prior = Some(saved.clone());
+        }
+        let prior = prior.unwrap();
+        assert_eq!(prior.waiting[0].name, "read");
+        let saved = serde_json::to_vec(&(prior, inspector.ledger())).unwrap();
+        let (saved, ledger): (Progress, Ledger) = serde_json::from_slice(&saved).unwrap();
+        std::fs::write(file, "first\nchanged").unwrap();
+        let mut resumed = open();
+        resumed.restore(ledger).unwrap();
+        assert_eq!(
+            advance(&mut resumed, &raw, "scope", Some(&saved), Some(&image)),
+            Err("guest_evidence_revoked")
+        );
+        assert_eq!(resumed.calls(), 1);
+    }
+
+    #[test]
     fn pending_calls_require_the_original_image_before_any_dispatch() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("demo"), "needle").unwrap();

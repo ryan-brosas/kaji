@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inspect", target_os = "linux"))]
+#![cfg(all(any(feature = "inspect", feature = "remote"), target_os = "linux"))]
 
 use serde_json::Value;
 use std::{
@@ -105,6 +105,52 @@ fn every_run_uses_only_the_current_source_files_and_grants() {
     assert_eq!(changed["calls"], 0);
     assert_eq!(changed["bytes_read"], 0);
     assert_eq!(fs::read_dir(root).unwrap().count(), 4);
+}
+
+#[test]
+fn exact_read_ignores_comments_and_never_widens_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("lib.rs"), "// fn load() is in src/lib.rs\n").unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        "// fn load() changed\nfn load() {\n    work();\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("review.kaji"),
+        r#"{
+            let file = kaji.file("src/lib.rs").await?;
+            Ok(kaji.read_at(file, 2, 2).await?)
+        }"#,
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "review.kaji",
+        "--file",
+        "lib.rs",
+        "--file",
+        "src/lib.rs",
+    ];
+    let run = report(root, &args, 0);
+    assert_eq!(run["calls"], 2);
+    assert_eq!(run["evidence"][0]["items"][0]["path"], "src/lib.rs");
+    assert_eq!(run["result"]["Ok"], run["evidence"][1]);
+    assert_eq!(run["result"]["Ok"]["items"][0]["line"], 2);
+    assert_eq!(run["result"]["Ok"]["text"], "fn load() {\n    work();\n");
+
+    fs::write(root.join("src/lib.rs"), "// fn load()\nUNGRANTED").unwrap();
+    let denied = report(root, &args[..4], 1);
+    assert_eq!(denied["calls"], 1);
+    assert_eq!(denied["result"]["Err"], "missing_file");
+    assert!(
+        denied["evidence"][0]["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
