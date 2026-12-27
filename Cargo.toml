@@ -19,6 +19,7 @@ description = "A Rust agent runtime inspired by Pi and Fabric"
 
 [dependencies]
 serde_json = "1"
+tempfile = { version = "3", optional = true }
 kaji-runtime = { path = "crates/kaji-runtime" }
 
 [lints]
@@ -27,7 +28,7 @@ workspace = true
 [features]
 fix = ["kaji-runtime/fix"]
 author = ["fix", "kaji-runtime/deepseek", "dep:tokio"]
-inspect = ["kaji-runtime/guest", "kaji-runtime/deepseek", "dep:tokio"]
+inspect = ["kaji-runtime/guest", "kaji-runtime/deepseek", "dep:tokio", "dep:tempfile"]
 remote = ["kaji-runtime/guest"]
 
 [dependencies.tokio]

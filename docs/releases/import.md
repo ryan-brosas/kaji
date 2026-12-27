@@ -1,0 +1,89 @@
+# Import a trusted local MCP tool
+
+The Linux [inspect build](inspect.md) includes a one-shot MCP stdio client.
+An operator can list and call explicitly approved read-only tools.
+Imported tools stay outside model prompts, guest programs and the
+[outward-facing MCP server](mcp.md). There is no HTTP transport,
+credential forwarding, automatic reconnection or install step.
+
+## Prepare a private registration
+
+Use only trusted, reviewed standalone servers. Choose a private directory
+(mode 0700) outside both the working directory and any Git checkout. The
+current user must own it and both files below. Use canonical absolute
+paths and regular files without symlinks or hard links.
+
+* Install the reviewed executable as `server` (mode 0700, up to 32 MiB).
+  Use a Linux ELF executable or a self-contained Python script starting
+  exactly with `#!/usr/bin/python3 -IBS` followed by a newline. Kaji passes
+  no command-line arguments. The server must work without user files.
+* Create `PROFILE.json` (mode 0600, up to 8 KiB). Pick a unique server ID
+  and allow 1–16 distinct tool names. Use 1–64 ASCII letters, digits,
+  underscores or hyphens per name. Classify the effects yourself.
+
+```json
+{"id":"docs","read_only":["lookup","status"]}
+```
+
+```sh
+profile=/trusted/docs/PROFILE.json
+kaji import register "$profile"
+kaji import list "$profile" REGISTRATION
+kaji import call "$profile" REGISTRATION docs.lookup DIGEST "argument text"
+kaji import call "$profile" REGISTRATION docs.status STATUS_DIGEST
+```
+
+`register` prints the registration fingerprint without launching the
+server or writing a registry. Review the profile and executable before
+using its `registration` value in place of REGISTRATION. `list` starts
+the approved image and returns the handshake, permitted aliases, wire
+names, schemas and descriptor digests. Treat the metadata and descriptions
+as untrusted. Inspect each descriptor before substituting its own `digest`
+for DIGEST or STATUS_DIGEST.
+
+A call opens a fresh channel and repeats discovery. The digest binds the
+registration, negotiated version, capabilities, server identity and exact
+tool descriptor. A missing or changed descriptor blocks invocation. A
+changed registration requires fresh review. Output is withheld if the
+registration changes before orderly shutdown.
+
+## Results and limits
+
+The client accepts MCP `2025-11-25` with a static tools capability.
+Servers may also advertise prompts, resources, logging and completions.
+Their advertisements are pinned in the handshake. The client uses only
+`tools/list` and `tools/call` after initialization.
+It supports closed object input schemas with `additionalProperties: false`
+and either no properties or one required plain string. Supply that string
+as one argument of at most 1,024 UTF-8 bytes. Keep secrets out of arguments,
+profiles and output. Shell history and process listings may retain them.
+
+Each connection allows 4 listing pages, 32 advertised tools and at most
+one invocation. The client accepts one newline-terminated JSON-RPC response
+per request, up to 32 KiB per frame. It rejects reverse requests, progress,
+schema references, resource links, media and independent structured results.
+The [Kaji server](mcp.md) can send a JSON object as both text and
+`structuredContent`. The client accepts this shape only when the one text
+block parses to the same object with unique keys. It discards the duplicate
+structure. This is wire compatibility only. The sandbox cannot launch a
+checkout-backed `kaji mcp serve` invocation that requires arguments or files.
+
+Successful output is JSON with `isError: false` and an `untrusted_text` array of up
+to 8 blocks totaling 8 KiB. The array may be empty. Tool errors keep the
+text and set `isError: true` with exit status 1. Protocol errors, timeouts
+and lost connections fail with a diagnostic. Never run returned text as
+instructions. Check failures before any manual retry.
+
+The host needs Bubblewrap, Linux user and PID namespaces, a merged
+`/usr`, GNU timeout and prlimit. Kaji stages the exact pinned bytes in the private registration
+directory and mounts only that file at `/server`. The directory must
+allow temporary file creation. Use an executable filesystem for ELF
+servers. After an interrupted host process, check for leftover
+`.kaji-import-*` copies when no sessions are running. The server runs in
+an empty read-only `/work`, with a cleared environment, system binaries and
+libraries, no checkout and no host network. A private PID namespace bounds
+descendants. The server has a three-second wall deadline and the exchange
+has four seconds including shutdown. Per-process limits include two CPU
+seconds, 256 MiB of address space and 64 file descriptors. No unsandboxed
+fallback is available. These limits provide no aggregate cgroup quotas
+or syscall filtering. Keep the host and its system libraries trusted.
