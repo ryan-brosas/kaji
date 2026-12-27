@@ -95,13 +95,20 @@ address space, 8 MiB file size and 128 descriptors. These limits provide
 no aggregate cgroup or syscall filtering. Use reviewed tests on a trusted
 host. Setup failure blocks verification.
 
-Each irreversible step has a durable intent. If the last step is
-`applying`, use `kaji fix resume "$state" DIGEST` before expiry. Recovery
-can apply an unchanged base or adopt the exact expected candidate. A test
-interrupted during dispatch has an unknown outcome and will never be
-repeated automatically. Inspect the session and any `test-copy-*` leftovers
-before discarding. A stale decision or an expired proposal cannot authorize
-new work. Create a new proposal for a fresh attempt.
+After an interruption, use `kaji fix show "$state"` to check the latest step
+and digest. Before expiry, `kaji fix resume "$state" DIGEST` can continue
+from either of these steps.
+
+- `baseline` with a recorded failure (exit 1–124, no timeout). Kaji rechecks
+  the source and private base, then applies the patch and runs the candidate
+  test. It never repeats the baseline.
+- `applying`. Kaji can apply the patch to an unchanged base or adopt the
+  exact expected candidate.
+
+A test interrupted at `testing_base` or `testing_candidate` has an unknown
+outcome. Kaji refuses to rerun it. Inspect the session and any `test-copy-*`
+leftovers before discarding. A stale decision or an expired proposal cannot
+authorize new work. Create a new proposal for a fresh attempt.
 
 ## Compare two approaches
 

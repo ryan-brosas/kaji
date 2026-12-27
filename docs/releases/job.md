@@ -45,7 +45,8 @@ The JSON includes the latest fix `review`, worker `error`, any
 
 The private launch receipt binds the fix session and original digest.
 Keep it and the journal together. A worker interruption never triggers an
-automatic retry. Only a recorded `applying` step is eligible for explicit
+automatic retry. After a confirmed failing `baseline` or during `applying`,
+use [explicit recovery](fix.md#scope-and-recovery) with
 `kaji fix resume "$state" CURRENT_DIGEST`. An interrupted test has unknown
 effects. Inspect the session and any `test-copy-*` leftovers before using
 `kaji fix discard "$state" CURRENT_DIGEST`.

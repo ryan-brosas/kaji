@@ -155,6 +155,10 @@ impl Review {
         ) {
             return Err(denied("expected a pending fix proposal"));
         }
+        self.check_base(dir)
+    }
+
+    fn check_base(&self, dir: &Path) -> Result<()> {
         let (_, expires) = self.candidate()?;
         check_window(expires)?;
         self.verify_workspace(dir)?;
@@ -256,18 +260,29 @@ impl<'a> Writer<'a> {
     fn verify(&mut self, review: &Review) -> Result<()> {
         let p = review.proposal();
         let (tree, expires) = review.candidate()?;
-        review.check_pending(self.dir)?;
-        self.append(Step::TestingBase)?;
-        let report = self.test(p, &p.base.head, expires)?;
-        let reproduced =
-            !report.success && !report.timed_out && matches!(report.code, Some(1..=124));
-        self.append(Step::Baseline { report })?;
-        if !reproduced {
+        let reproduced = |report: &runner::Report| {
+            !report.success && !report.timed_out && matches!(report.code, Some(1..=124))
+        };
+        let failed = match review.steps() {
+            [
+                Step::Preparing { .. },
+                Step::Proposed { .. },
+                Step::TestingBase,
+                Step::Baseline { report },
+            ] => reproduced(report),
+            _ => {
+                review.check_pending(self.dir)?;
+                self.append(Step::TestingBase)?;
+                let report = self.test(p, &p.base.head, expires)?;
+                let failed = reproduced(&report);
+                self.append(Step::Baseline { report })?;
+                failed
+            }
+        };
+        if !failed {
             return Err(denied("the original test did not reproduce a failure"));
         }
-        p.verify_source()?;
-        git::verify_base(self.dir, &p.base.head)?;
-        check_window(expires)?;
+        review.check_base(self.dir)?;
         self.append(Step::Applying)?;
         self.apply(p, tree, expires)
     }
@@ -447,8 +462,9 @@ pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> 
     let (mut w, review) = Writer::open(dir, expected)?;
     let last = review.steps.last();
     let p = review.proposal();
-    match decision {
-        Decision::Verify if matches!(last, Some(Step::Proposed { .. })) => {
+    match (decision, last) {
+        (Decision::Verify, Some(Step::Proposed { .. }))
+        | (Decision::Resume, Some(Step::Baseline { .. })) => {
             let before = w.revision;
             if let Err(e) = w.verify(&review) {
                 if w.revision > before {
@@ -463,18 +479,18 @@ pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> 
                 return Err(e);
             }
         }
-        Decision::Resume if matches!(last, Some(Step::Applying)) => {
+        (Decision::Resume, Some(Step::Applying)) => {
             review.verify_workspace(dir)?;
             let (tree, expires) = review.candidate()?;
             p.verify_source()?;
             check_window(expires)?;
             w.apply(p, tree, expires)?;
         }
-        Decision::Accept => {
+        (Decision::Accept, _) => {
             review.check_candidate(dir)?;
             w.append(Step::Accepted)?;
         }
-        Decision::Discard => w.discard(&review)?,
+        (Decision::Discard, _) => w.discard(&review)?,
         _ => {
             return Err(denied(
                 "decision unavailable, inspect the session before taking further action",
@@ -713,16 +729,22 @@ mod tests {
     }
 
     #[test]
-    fn only_an_interrupted_edit_can_be_recovered() {
+    fn resume_requires_a_reproduced_baseline_and_no_in_flight_test() {
         let (tmp, repo) = fixture();
         let patch = "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-wrong\n+right\n";
-        for cut in [3, 5, 6] {
-            let dir = tmp.path().join(format!("state-{cut}"));
+        for (cut, pattern) in [
+            (3, "right"),
+            (4, "right"),
+            (4, "wrong"),
+            (5, "right"),
+            (6, "right"),
+        ] {
+            let dir = tmp.path().join(format!("state-{cut}-{pattern}"));
             let plan = propose(
                 &repo,
                 &dir,
                 patch.into(),
-                ["/usr/bin/grep", "-q", "right", "file"]
+                ["/usr/bin/grep", "-q", pattern, "file"]
                     .map(String::from)
                     .into(),
             )
@@ -742,12 +764,32 @@ mod tests {
             assert_eq!(child.status.code(), Some(71), "{view:?} {child:?}");
             assert_eq!(view.revision, cut);
             assert!(decide(&dir, &plan.digest, Decision::Verify).is_err());
+            assert!(decide(&dir, &plan.digest, Decision::Resume).is_err());
+            if cut == 4 && pattern == "right" {
+                for path in [repo.join("extra"), dir.join("tree/extra")] {
+                    fs::write(&path, "changed\n").unwrap();
+                    assert!(decide(&dir, &view.digest, Decision::Resume).is_err());
+                    assert_eq!(Review::show(&dir).unwrap().digest, view.digest);
+                    fs::remove_file(path).unwrap();
+                }
+            }
             let result = decide(&dir, &view.digest, Decision::Resume);
-            if cut == 5 {
+            if matches!(cut, 4 | 5) && pattern == "right" {
                 let recovered = result.unwrap();
-                assert!(
-                    matches!(recovered.steps().last(), Some(Step::Candidate { report }) if report.success)
-                );
+                let [
+                    Step::Preparing { .. },
+                    Step::Proposed { .. },
+                    Step::TestingBase,
+                    Step::Baseline { report: base },
+                    Step::Applying,
+                    Step::TestingCandidate,
+                    Step::Candidate { report: candidate },
+                ] = recovered.steps()
+                else {
+                    panic!("unexpected recovery steps: {:?}", recovered.steps());
+                };
+                assert_eq!(base.code, Some(1));
+                assert!(candidate.success);
                 assert!(decide(&dir, &view.digest, Decision::Resume).is_err());
                 assert_eq!(recovered.revision, 7);
             } else {
