@@ -10,6 +10,7 @@ const HELP: &str = "Usage: kaji review start DIR CATALOG NAME --file RELATIVE [-
        kaji review skill SKILL_DIR
        kaji review start-skill DIR SKILL_DIR SKILL_DIGEST --file RELATIVE [--file RELATIVE ...]
        kaji review show DIR
+       kaji review history DIR
        kaji review steer DIR DIGEST --file RELATIVE [--file RELATIVE ...]
        kaji review run DIR DIGEST
        kaji review cancel DIR DIGEST
@@ -42,6 +43,12 @@ fn command(args: &[OsString]) -> io::Result<()> {
         let preview = review::skill(dir)?;
         let mut out = io::stdout().lock();
         serde_json::to_writer(&mut out, &preview)?;
+        return writeln!(out);
+    }
+    if op == "history" && rest.is_empty() {
+        let entries = review::history(dir)?;
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(&mut out, &entries)?;
         return writeln!(out);
     }
     let review = match (op.to_str(), rest) {

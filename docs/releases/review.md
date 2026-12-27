@@ -39,11 +39,18 @@ change between checks. The runner compares revisions before and after a
 read and verifies each returned span. It does not lock the source tree.
 Use an immutable checkout when exact snapshot isolation is required.
 
-The private journal holds path and revision history, plus the program's
-returned value. Protect it like the original source. `show` retrieves that
-history even if the program is later removed. A crash before commit may
-require repeating local reads. The journal admits only one committed
-report. A remote SSH reviewer needs separate host qualification.
+Use `kaji review show "$dir"` for the latest assignment and outcome.
+For a local audit, `kaji review history "$dir"` returns the original
+assignment, each narrower assignment and any final report or cancellation
+in order. Rust callers can use `kaji_runtime::review::history`. Both reads
+work after the program is removed.
+
+Keep the journal and its output private. History includes earlier file
+paths and revision identifiers, even for revoked grants. Reading it never
+reopens those files or restores access. The SSH reviewer exposes only the
+current outcome. A crash before commit may require repeating local reads.
+The journal admits only one committed report. Separate VPS qualification
+remains deferred.
 
 ## Select a review skill
 

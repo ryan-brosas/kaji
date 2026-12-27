@@ -12,7 +12,7 @@ These are the workflows available today. Replay is still the default.
 | --- | --- | --- |
 | A · Inspect | [Direct and guest sessions](../releases/inspect.md), explicit file grants, interruption and recovery. [Guest programs](guest-release-a.md#implemented-profile-limits) support bounded loops, named data, helpers, shared borrows and inline map/filter. | A7 captured stream replay, A9 acceptance, target storage performance and reconciliation of earlier live usage |
 | B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), approval, isolated tests, [accept or discard](../releases/work.md#accept-or-discard) and [local job stop](../releases/job.md#stop-a-local-job). [Skills](../releases/review.md#select-a-review-skill) and [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-rust) | Authoring is limited to one disclosed file and one exact edit. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. |
-| C · Delegate | [Work tasks](../releases/work.md) delegate candidate review. [Named reviewers](../releases/review.md) support narrowing, cancellation and one durable report. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
+| C · Delegate | [Work tasks](../releases/work.md) delegate candidate review. [Named reviewers](../releases/review.md) support narrowing, local assignment history, cancellation and one durable report. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
 | D · Collaborate | [Team board](../releases/team.md), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch, plus [local two-patch integration](../releases/fix.md#integrate-two-accepted-patches) | The host controls bindings and shares the diff and test reports with the assigned reviewer. The board counts claims. Shared execution limits and automatic routing of conflicts to a resolver remain open. Cross-host deployment remains unqualified. |
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and a [durable lease controller](../releases/leases.md) | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
 | F · Extend | [Saved programs](../releases/program.md), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [local MCP imports](../releases/import.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
@@ -38,6 +38,9 @@ a separate peer approves its digest. Only then can the owner complete the
 task. A restarted lead observes one completion and the original checkout
 keeps its staged, unstaged and untracked changes.
 
+- [Reviewer history](../../tests/review.rs) reopens a steered review
+  after catalog removal. Earlier grants remain visible to the local
+  operator. The current report and the SSH response keep their prior scope.
 - [Patch integration](../../tests/fix/integration.rs) exercises clean and
   conflicting pairs on a dirty checkout. An additional clean merge fails
   its own test despite two passing parents. Both inputs require acceptance

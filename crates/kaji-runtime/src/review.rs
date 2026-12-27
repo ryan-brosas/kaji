@@ -81,6 +81,17 @@ pub fn show(dir: &Path) -> Result<Review> {
     decode(id, &rows)
 }
 
+/// Read the local operator's assignment history from one journal snapshot.
+/// Each narrowing removes at least one of at most 32 files. At most one
+/// final report or cancellation follows the last assignment.
+pub fn history(dir: &Path) -> Result<Vec<Review>> {
+    let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+    if !(1..=33).contains(&rows.len()) {
+        return Err(denied("invalid review history length"));
+    }
+    (1..=rows.len()).map(|n| decode(id, &rows[..n])).collect()
+}
+
 fn commit(mut store: Store, view: View) -> Result<Review> {
     let bytes = serde_json::to_vec(&view)?;
     if bytes.len() > 512 * 1024 {
