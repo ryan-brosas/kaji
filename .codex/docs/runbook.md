@@ -46,7 +46,9 @@ Use this request in a Cloud session with Kaji checked out.
 
 A successful check demonstrates live dispatch. To check automatic delegation, start a fresh session at the checkout root and give it a substantial task with an independent verification step. Simple tasks can stay with the main session. With four total slots, the main session can run three workers concurrently and start the reviewer when a worker finishes.
 
-The main session reads the [role definitions](../agents/) and assigns each worker its scope. If the host accepts only a task name, model and effort, pass the role instructions explicitly. Wait for a free worker slot before dispatching the next role. Check each returned result against `src/main.rs`, `crates/kaji-runtime/src/fabric.rs` and `tests/cli.rs`. Verify the builder artifact and run `git status --short`. A role's instructions describe its responsibilities. Cloud determines its actual permissions.
+The main session reads the [role definitions](../agents/) and assigns each worker its scope. Resolve the checkout with `git rev-parse --show-toplevel` in the target repository. Start each worker assignment with “Work in <absolute checkout root>. Read and follow that checkout's AGENTS.md first.” Include the role instructions, limits and acceptance check. This is a worker handoff only. Keep the first-run prompts above free of setup hints.
+
+Wait for a free worker slot before dispatching the next role. Check each returned result against `src/main.rs`, `crates/kaji-runtime/src/fabric.rs` and `tests/cli.rs`. Verify the builder artifact and run `git status --short`. A role's instructions describe its responsibilities. Cloud determines its actual permissions.
 
 ## Check routing
 

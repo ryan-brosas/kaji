@@ -8,7 +8,9 @@ Look up the outcome in the [route index](.codex/skills/engineering/poteto-mode/r
 
 In the main session, delegate useful independent work to a native Cloud subagent as soon as the scope is clear. This applies to ordinary sessions, including read-only planning. For example, have Explorer trace an existing protocol while you design its extension, or have Evidence Reviewer check a proposed change against acceptance criteria. Keep tightly coupled work local. Respect user limits. Only the main session delegates, integrates changes and independently verifies the outcome.
 
-Read the matching `.codex/agents/<role>.toml` before dispatch. Pass the role instructions, exact scope and acceptance check to the worker. Use its model and effort when supported and report any substitutions. Keep Scout (discovery), Explorer (focused questions) and Evidence Reviewer (independent review) read-only. Assign bounded edits only to Scoped Builder. Workers must not delegate. Cloud determines actual permissions. Report any required isolation the host cannot provide.
+Read the matching `.codex/agents/<role>.toml` before dispatch. Give the worker the absolute checkout root and tell it to read and follow that checkout's `AGENTS.md` first. Workers can start above the repository without the parent's project instructions. Pass the role instructions, exact scope and acceptance check. Use its model and effort when supported and report any substitutions.
+
+Keep Scout (discovery), Explorer (focused questions) and Evidence Reviewer (independent review) read-only. Assign bounded edits only to Scoped Builder. Workers must not delegate. Cloud determines actual permissions. Report any required isolation the host cannot provide.
 
 Count the main session against the host concurrency limit. Reuse an idle role for follow-up work or queue it until a slot opens. If delegation is unavailable, report the limitation and complete the work directly.
 
