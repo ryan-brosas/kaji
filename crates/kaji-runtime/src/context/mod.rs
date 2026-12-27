@@ -1,9 +1,9 @@
 mod project;
 
-pub(crate) use project::{Exchange, project};
+pub(crate) use project::{Exchange, for_turn};
 
-#[cfg(feature = "guest")]
-pub(crate) use project::guest_request;
+#[cfg(all(test, any(feature = "deepseek", target_os = "linux")))]
+pub(crate) use project::project;
 
 #[cfg(feature = "deepseek")]
 pub(crate) mod outline;

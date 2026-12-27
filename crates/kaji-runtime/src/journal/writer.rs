@@ -227,10 +227,11 @@ impl Writer {
     pub(crate) async fn view<T: Send + 'static>(
         dir: PathBuf,
         expected: SessionId,
+        binding: Option<String>,
         read: impl FnOnce(&Journal) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         tokio::task::spawn_blocking(move || {
-            let (id, rows) = Store::view(&dir, None, Some(expected))?;
+            let (id, rows) = Store::view(&dir, binding.as_deref(), Some(expected))?;
             read(&restore(id, rows)?)
         })
         .await

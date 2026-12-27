@@ -3,9 +3,11 @@ use super::*;
 use crate::model::deepseek::Route;
 use crate::{
     actions::{Inspector, Ledger, Page, Repository},
-    context::project,
+    context::for_turn,
     model::{Failure, recorded::Recorded, stream::Terminal},
-    session::{Change, ModelProfile, OpenOptions, Response, Target, TurnId},
+    session::{
+        Change, ContextFold, ContextProjection, ModelProfile, OpenOptions, Response, Target, TurnId,
+    },
 };
 use std::path::PathBuf;
 
@@ -67,7 +69,7 @@ impl Session {
 
     /// Load a snapshot without activating a workspace, model, or writer.
     pub async fn inspect(dir: PathBuf, id: SessionId) -> Result<Snapshot, Error> {
-        Writer::view(dir, id, |journal| Ok(journal.snapshot())).await
+        Writer::view(dir, id, None, |journal| Ok(journal.snapshot())).await
     }
 
     /// Read up to 32 committed events in order, starting after an optional
@@ -78,18 +80,66 @@ impl Session {
         id: SessionId,
         after: Option<Cursor>,
     ) -> Result<crate::session::HistoryPage, Error> {
-        Writer::view(dir, id, move |journal| journal.history(after.as_ref())).await
+        Writer::view(dir, id, None, move |journal| {
+            journal.history(after.as_ref())
+        })
+        .await
     }
 
-    async fn workspace(
+    /// Rebuild the active turn's private context without reserving or sending
+    /// a model request. Supply the original profile, grants and Existing ID.
+    /// With a fold, return the full original projection or fail if the cut,
+    /// permissions or evidence changed, or if it exceeds the new budget.
+    /// The host budget is 1 to 262,144 bytes. Provider formatting and
+    /// optional navigation hints are excluded. This never raises a live limit.
+    pub async fn context(
+        options: OpenOptions,
+        max_bytes: usize,
+        expand: Option<ContextFold>,
+    ) -> Result<ContextProjection, Error> {
+        let Target::Existing(id) = options.target else {
+            return Err(Error::Denied);
+        };
+        if !(1..=256 * 1024).contains(&max_bytes) {
+            return Err(Error::Denied);
+        }
+        let (mut inspector, binding, model) = Self::bind(
+            options.root,
+            options.allowed,
+            options.profile,
+            Some(options.state_dir.clone()),
+            options.allow_directories,
+        )
+        .await?;
+        let guest = model.guest();
+        Writer::view(options.state_dir, id, Some(binding), move |journal| {
+            let (turn, prompt) = journal.context()?;
+            inspector
+                .restore(journal.turn.ledger.clone())
+                .map_err(|_| Error::Denied)?;
+            inspector
+                .revalidate(journal.turn.pages())
+                .map_err(|_| Error::Denied)?;
+            for_turn(
+                (id, turn),
+                &journal.turn,
+                prompt,
+                guest,
+                max_bytes,
+                expand.as_ref(),
+            )
+            .map_err(|_| Error::Conflict)
+        })
+        .await
+    }
+
+    async fn bind(
         root: PathBuf,
         allowed: Vec<String>,
         profile: ModelProfile,
         state: Option<PathBuf>,
-        target: Option<Target>,
         allow_directories: bool,
-        pause_after_tool: bool,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Inspector, String, Arc<dyn crate::model::Model>), Error> {
         let (script, model): (Vec<u8>, Arc<dyn crate::model::Model>) = match profile {
             ModelProfile::Fixture {
                 responses,
@@ -116,8 +166,6 @@ impl Session {
             return Err(Error::Denied);
         }
         let (inspector, binding) = tokio::task::spawn_blocking({
-            let state = state.clone();
-
             move || {
                 let mut digest = blake3::Hasher::new_derive_key("kaji recorded profile v1");
                 let inspector = Inspector::open_bound(
@@ -135,6 +183,20 @@ impl Session {
         .await
         .map_err(|_| Error::Closed)??;
 
+        Ok((inspector, binding, model))
+    }
+
+    async fn workspace(
+        root: PathBuf,
+        allowed: Vec<String>,
+        profile: ModelProfile,
+        state: Option<PathBuf>,
+        target: Option<Target>,
+        allow_directories: bool,
+        pause_after_tool: bool,
+    ) -> Result<Self, Error> {
+        let (inspector, binding, model) =
+            Self::bind(root, allowed, profile, state.clone(), allow_directories).await?;
         if let Some(dir) = state {
             let (writer, mut journal) = Writer::acquire(dir, binding, target).await?;
             if journal.needs_hold() {
@@ -161,17 +223,21 @@ fn prepare(
     turn: &crate::journal::Turn,
     prompt: &str,
     model: &dyn crate::model::Model,
-    scope: &str,
+    owner: (SessionId, TurnId),
 ) -> Completion {
-    #[cfg(not(feature = "guest"))]
-    let _ = (scope, model);
     if let Some(call) = turn.pending() {
         #[cfg(feature = "guest")]
         if call.name == "fabric_exec" {
             return match crate::guest::execute::advance(
                 inspector,
                 &call.arguments,
-                &format!("{scope}:{}", call.wire_id),
+                &format!(
+                    "{}:{}:{}:{}",
+                    owner.0,
+                    owner.1,
+                    turn.batches.len(),
+                    call.wire_id
+                ),
                 turn.guest.as_ref(),
                 call.image.as_deref(),
             ) {
@@ -199,16 +265,7 @@ fn prepare(
     } else {
         limit
     };
-    let input = turn
-        .exchanges()
-        .map_err(|_| "invalid_exchange")
-        .and_then(|groups| {
-            #[cfg(feature = "guest")]
-            if model.guest() {
-                return crate::context::guest_request(prompt, &groups, limit);
-            }
-            project(prompt, &groups, limit, |_| true)
-        });
+    let input = for_turn(owner, turn, prompt, model.guest(), limit, None).map(|view| view.input);
     #[cfg(feature = "deepseek")]
     let input = input.and_then(|bytes| {
         if model.rust_outline() && !turn.batches.is_empty() {
@@ -394,18 +451,14 @@ impl Owner {
                 let state = Arc::clone(&self.journal.borrow().turn);
                 let token = cancel.clone();
                 let model = self.services.model.clone();
-                let scope = format!(
-                    "{}:{turn}:{}",
-                    self.journal.borrow().id(),
-                    state.batches.len()
-                );
+                let owner = (self.journal.borrow().id(), turn);
                 tasks.spawn_blocking(move || {
                     with_inspector(workspace, |i| {
                         if reset {
                             i.reset()
                         }
                         i.set_cancel(token);
-                        prepare(i, &state, &prompt, model.as_ref(), &scope)
+                        prepare(i, &state, &prompt, model.as_ref(), owner)
                     })
                 });
             } else {
