@@ -52,7 +52,7 @@ jobs:
           work=$(mktemp -d)
           host=$(rustc +stable -vV | sed -n 's/^host: //p')
           test "$host" = x86_64-unknown-linux-gnu
-          cargo +stable tree --locked --offline -p kaji --target "$host" --no-default-features \
+          cargo +stable tree --locked --offline -p kaji --target "$host" \
             -e normal,build --prefix none --format '{p}' | awk '{print $1, $2}' | LC_ALL=C sort -u | tee "$work/packages"
           # Serde derive already uses syn 3. A guest parser edge brings in syn 2.
           awk '$1 == "syn" && $2 !~ /^v3\./ { exit 1 }' "$work/packages"
@@ -63,13 +63,25 @@ jobs:
           git diff --exit-code HEAD --
           for profile in replay inspect; do
             echo "::group::Clean Linux release $profile"
-            features=(--no-default-features)
+            features=()
             if [[ $profile == inspect ]]; then features+=(--features inspect); fi
             cargo +stable build --locked --offline --release -p kaji "${features[@]}" \
               --target "$host" --target-dir "$work/$profile"
             bin="$work/$profile/$host/release/kaji"
             sha256sum "$bin"
+            # Compare stripped copies so symbols and checkout paths don't affect the gate.
+            strip -o "$work/$profile.stripped" "$bin"
+            bytes=$(stat -c %s "$work/$profile.stripped")
+            limit=$((576 * 1024))
+            if [[ $profile == inspect ]]; then limit=$((14 * 1024 * 1024)); fi
+            echo "$profile stripped size $bytes bytes (limit $limit)"
+            test "$bytes" -le "$limit"
             env -i "$bin" --version
+            if [[ $profile == replay ]]; then
+              code=0
+              env -i "$bin" ask --help > "$work/stdout" 2> "$work/stderr" || code=$?
+              test "$code" = 2
+            fi
             env -i "$bin" run examples/members.json Cargo.toml > "$work/actual"
             printf 'members = ["crates/kaji-runtime"]\n' | cmp - "$work/actual"
             code=0
@@ -82,13 +94,9 @@ jobs:
             echo "::endgroup::"
           done
 
-          cp -R tests/fixtures/inspect/repo "$work/repo"
-          for mode in direct guest; do
-            (cd "$work/repo" && env -i "$work/inspect/$host/release/kaji" ask \
-              --profile scripted --mode "$mode" --state-dir "$work/$mode" --json \
-              "Where does this CLI reject extra arguments, and which test covers it?")
-          done
-          diff -r tests/fixtures/inspect/repo "$work/repo"
+          echo "::group::Verify all scripted answers, citations and charges"
+          python3 -B docs/planning/examples/evals/inspect_latency.py --verify "$work/inspect/$host/release/kaji"
+          echo "::endgroup::"
           bash docs/planning/examples/regressions.sh
           OFFLINE
 

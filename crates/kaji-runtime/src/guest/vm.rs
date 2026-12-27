@@ -353,6 +353,30 @@ impl Vm {
                     dst,
                     Value::List(regs.iter().map(|&r| self.take(r)).collect::<Check<_>>()?),
                 ),
+                Record(dst, ref fields) => {
+                    let mut record = Vec::with_capacity(fields.len());
+                    for (name, r) in fields {
+                        self.bytes_left = self
+                            .bytes_left
+                            .checked_sub(name.len())
+                            .ok_or("memory_limit")?;
+                        record.push((name.clone(), self.take(*r)?));
+                    }
+                    (dst, Value::Record(record))
+                }
+                Unpack(src, ref fields) => {
+                    let Value::Record(values) = self.take(src)? else {
+                        return Err("expected_record");
+                    };
+                    if fields.len() != values.len() {
+                        return Err("invalid_record");
+                    }
+                    for (&dst, (_, value)) in fields.iter().zip(values) {
+                        self.put(dst, value)?;
+                    }
+                    self.pc = next;
+                    continue;
+                }
                 Pair(dst, a, b) => (dst, Value::Pair(Box::new((self.take(a)?, self.take(b)?)))),
                 Split(a, b, src) => {
                     let Value::Pair(pair) = self.take(src)? else {
@@ -397,10 +421,21 @@ impl Vm {
                     error @ Value::Tagged(Tag::Err, _) => return self.complete(error),
                     _ => return Err("expected_result"),
                 },
-                Wrap(dst, tag, src) => (
-                    dst,
-                    Value::Tagged(tag, src.map(|r| self.take(r).map(Box::new)).transpose()?),
-                ),
+                Wrap(dst, ref tag, src) => {
+                    if let Tag::Variant(name) | Tag::UnitVariant(name) = tag {
+                        self.bytes_left = self
+                            .bytes_left
+                            .checked_sub(name.len())
+                            .ok_or("memory_limit")?;
+                    }
+                    (
+                        dst,
+                        Value::Tagged(
+                            tag.clone(),
+                            src.map(|r| self.take(r).map(Box::new)).transpose()?,
+                        ),
+                    )
+                }
                 Test(src, ref tags, ref literal, mismatch) => {
                     if !self.get(src)?.matches(tags, literal.as_ref()) {
                         next = mismatch;
@@ -408,8 +443,8 @@ impl Vm {
                     self.pc = next;
                     continue;
                 }
-                Unwrap(dst, src, tag, mismatch) => {
-                    if !self.get(src)?.matches(&[tag], None) {
+                Unwrap(dst, src, ref tag, mismatch) => {
+                    if !self.get(src)?.matches(std::slice::from_ref(tag), None) {
                         self.pc = mismatch;
                         continue;
                     }

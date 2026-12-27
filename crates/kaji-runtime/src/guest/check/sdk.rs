@@ -1,8 +1,11 @@
 use super::*;
 
-impl Builder {
+impl Builder<'_> {
     pub(super) fn propagate(&mut self, expr: &Expr) -> Result<Reg> {
         if let Expr::MethodCall(call) = expr {
+            if !self.calls.is_empty() {
+                return Err(self.err("S001"));
+            }
             let name = simple(&call.receiver).ok_or_else(|| self.err("S001"))?;
             if call.turbofish.is_some() || call.args.len() != 1 {
                 return Err(self.err("S001"));
@@ -55,6 +58,9 @@ impl Builder {
         let Ty::Result(item) = self.ty(result).clone() else {
             return Err(self.err("T003"));
         };
+        if !self.calls.is_empty() {
+            self.propagate_local(result)?;
+        }
         let dst = self.reg(*item);
         self.emit(Op::Try(dst, result));
         Ok(dst)

@@ -133,11 +133,24 @@ for profile in local guest deepseek guest,deepseek; do
   cargo +stable test --locked --offline -p kaji-runtime --no-default-features --features "$profile"
 done
 cargo +stable test --locked --offline -p kaji --features inspect
-cargo +stable tree --locked --offline -p kaji --no-default-features -e normal,build
+cargo +stable tree --locked --offline -p kaji -e normal,build
 bash docs/planning/examples/regressions.sh
 ```
 
 Inspect the last dependency tree for any newly reachable runtime, transport, SQLite or guest parser edge. Serde derives already depend on a syntax parser. Check the specific dependency path as described in the [Cargo experiment](rust-architecture.md#what-the-dependency-experiment-established).
+
+On pushes and pull requests, [CI](../../.github/workflows/ci.yml) checks
+the default replay build rejects `ask`. It limits stripped Linux x86-64
+release binaries to 576 KiB for replay and 14 MiB for inspect. These
+limits allow growth over the local `9a1495b` measurements of 481,392
+and 12,561,824 bytes. Investigate dependency and code changes before
+raising either limit. The shipped binaries are left intact.
+
+Run the same three scripted questions in both modes against a trusted
+Linux inspect binary with
+`python3 -B docs/planning/examples/evals/inspect_latency.py --verify target/release/kaji`.
+This checks answers, citation ranges, charges and fixture integrity once
+per case. Timing comparisons remain a separate manual run.
 
 ### Ship decision and rollback
 

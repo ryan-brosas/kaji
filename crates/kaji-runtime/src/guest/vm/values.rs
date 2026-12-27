@@ -14,6 +14,7 @@ pub(super) enum Value {
     Handle(Span),
     Page(Page),
     Pair(Box<(Value, Value)>),
+    Record(Vec<(String, Value)>),
     Tagged(Tag, Option<Box<Value>>),
     List(VecDeque<Value>),
     Collector(usize, VecDeque<Value>),
@@ -89,6 +90,14 @@ impl Value {
             Self::Tagged(Tag::Some, Some(v)) => v.output()?,
             Self::Tagged(Tag::Ok, Some(v)) => json!({"Ok":v.output()?}),
             Self::Tagged(Tag::Err, Some(v)) => json!({"Err":v.output()?}),
+            Self::Tagged(Tag::Variant(name), Some(v)) => json!({name:v.output()?}),
+            Self::Tagged(Tag::UnitVariant(name), None) => Json::String(name),
+            Self::Record(fields) => Json::Object(
+                fields
+                    .into_iter()
+                    .map(|(name, value)| Ok((name, value.output()?)))
+                    .collect::<Check<_>>()?,
+            ),
             Self::Tagged(..) => return Err("invalid_tag"),
             Self::List(items) | Self::Collector(_, items) => {
                 Json::Array(items.into_iter().map(Self::output).collect::<Check<_>>()?)

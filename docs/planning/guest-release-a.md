@@ -45,14 +45,57 @@ The compiler marks images that use these features with `CollectionsV1`.
 Keep a compatible reader for their recovery. Programs using only Release A
 features retain the previous image format and existing sessions can resume.
 
+## NamedV1
+
+Declare private records, enums and synchronous helpers at the start of
+the guest block. Only the entry block can call tools. This example keeps
+the hit and read length together until the read.
+
+```rust
+{
+    struct Snippet { hit: Hit, lines: u64 }
+    fn plan(hit: Hit) -> Snippet { Snippet { hit, lines: 3 } }
+    let Some(hit) = kaji.lookup("fn load(").await? else { return Err("missing"); };
+    let Snippet { hit, lines } = plan(hit);
+    Ok(kaji.read(hit, lines).await?)
+}
+```
+
+- Fields are named. Equal layouts with different type names stay distinct.
+  Expressions run in written order, and records store fields in declaration
+  order. A local record's fields have separate owners. After moving a field
+  you can use its siblings. Whole-record access requires every field.
+- Enums support unit variants and variants with one payload, such as
+  `enum Decision<T> { Read(T), Skip }`. Use qualified constructors such as
+  `Decision::Read(hit)` and an exhaustive `match`. Output uses a JSON object
+  for a record or a variant with a payload, and a string for a unit variant.
+- Annotate each helper parameter and return type. Use `bool`, `u64`,
+  `String`, `File`, `Hit`, `Page`, `ToolError`, `()`, pairs, `Option<T>`,
+  `Result<T, ToolError>` or named types. One inferred type parameter per
+  declaration is supported. Handle results before putting them in records
+  or enum payloads. Helpers may call later declarations. Both `return`
+  and `?` exit only the current helper.
+- The checker validates unused helpers too. It rejects captures, recursive
+  calls, recursive layouts, and tool calls inside helpers before dispatch.
+  It allows 16 declarations, 16 fields or variants per type, eight arguments
+  per helper, eight nested calls and 64 inlined calls per checked body.
+  Each expanded type must fit within 256 nodes. The final image still has
+  the 1,024-register, 4,096-instruction and 100,000-fuel limits.
+
+The compiler inlines helper calls into the existing register image. A
+[restart test](../../crates/kaji-runtime/src/driver/guest_tests.rs) keeps
+record data across an awaited lookup and checks the exact operation history
+after a process exit. Programs with declarations require a NamedV1 reader.
+The Release A and CollectionsV1 image formats are unchanged.
+
 ## What the agent sees
 
 Expose `fabric_exec` with one source string. Bind the language, source size, feature manifest, descriptors, evidence scope and remaining budget in the host. The model may request narrower limits. Reject unknown options and profiles. Never retry source as TypeScript, shell, Cargo input or a more permissive Rust dialect.
 
 | Feature | Required for A | Deferred or rejected |
 |---|---|---|
-| Source | One complete block, immutable locals, UTF-8 literals, positive bounded integer literals, tuples and bounded literal arrays | Items, imports, attributes, macros, paths into host crates, raw pointers, unsafe blocks and arbitrary dispatch |
-| Types | Local inference against concrete SDK signatures. Owned strings, booleans, integers, file and hit handles, pages, bounded lists, pairs, Option and Result | User-defined structs, enums, generic functions, traits, closures and references across suspension |
+| Source | One complete block, immutable locals, UTF-8 literals, positive bounded integer literals, tuples and bounded literal arrays | Items outside NamedV1, imports, attributes, macros, paths into host crates, raw pointers, unsafe blocks and arbitrary dispatch |
+| Types | Local inference against concrete SDK signatures. Owned strings, booleans, integers, file and hit handles, pages, bounded lists, pairs, Option and Result | Traits, closures and references across suspension |
 | Control | Scalar equality, `if/else`, exhaustive non-guarded patterns over supported types, `?`, early error, final `Ok`, bounded `for`, `break` and `continue` | Unbounded loops, recursion, dynamic iterators, callbacks and detached tasks |
 | State | One mutable form for a capacity-checked local collector. Allow a synchronous push with one consumed item | General reassignment, aliasing a mutable value, retaining a borrow or serializing host objects |
 | Async | Immediate awaited SDK reads and a special two-lane join over independent read-only requests | Stored futures, dynamic fan-out, nested arbitrary async blocks and simultaneous writes |

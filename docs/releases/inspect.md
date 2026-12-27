@@ -126,8 +126,10 @@ incomplete evidence.
 
 Guest programs can use [CollectionsV1](../planning/guest-release-a.md#collectionsv1)
 to limit or reverse a list and handle missing lookup results. These operations
-use the same read grants. Keep an inspector that supports CollectionsV1
-to resume sessions that used it.
+use the same read grants. [NamedV1](../planning/guest-release-a.md#namedv1)
+adds records, enums and bounded helper functions. Only the entry block can
+request reads. Keep an inspector that supports the session's guest profile
+for recovery.
 
 Protect state, backups, terminal output, and JSON logs as private data.
 They can contain questions, paths, excerpts, and answers. Keep secrets
