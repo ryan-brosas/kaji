@@ -25,16 +25,36 @@ In this repository expect 218 skill files, 211 manual policies and four agent fi
 
 From the repository root run `python3 .codex/tests/roles.py` with Python 3.11+, Git and Codex CLI (tested with 0.172.0-alpha.2). The [test](../tests/roles.py) copies project configuration and role files to a temporary Git checkout. Each run uses an isolated home, trusts only the temporary project and serves scripted Responses events on loopback. No account sign-in is required.
 
-Expect one OK per role. The test asks Codex to spawn a named role without model overrides, checks the spawn receipt and compares the child's model, effort and instructions with the TOML. A missing role, failed spawn or mismatched child fails the check. This exercises CLI dispatch. Live provider access, sandbox enforcement and task quality need separate checks.
+Expect one OK per role. The provider scripts the spawn and shell requests. Codex loads the actual role, starts the child and executes the command in its sandbox. The check requires a spawn receipt, matching model, reasoning effort and instructions, a successful read and explicit filesystem results corroborated by the parent. Sandbox startup errors fail the check. Run on a host that supports the Codex sandbox. A nested sandbox can mask the app-server socket directory. Leave its permissions intact.
 
-For a live check, open a trusted checkout at the repository root and use a signed-in session that supports named roles. Ask for these tasks in sequence so the parent stays within the thread limit.
+| Role | Read test input | Create workspace file | Create file under `.git` |
+|---|---|---|---|
+| Scout, Explorer, Evidence Reviewer | Allow | Deny | Deny |
+| Scoped Builder | Allow | Allow | Deny |
 
-1. Ask Scout to locate the replay entry point and its integration test.
-2. Ask Explorer to trace the input byte limit through the CLI and runtime.
-3. Ask Scoped Builder to write the separate program byte limit to an ignored file under `target/role-check/` and read it back.
-4. Ask Evidence Reviewer to independently verify both limits and report coverage gaps without edits.
+This test covers filesystem behavior on the tested host. It does not measure network isolation, provider availability or live model behavior.
 
-Check the answers against `src/main.rs`, `crates/kaji-runtime/src/fabric.rs` and `tests/cli.rs`. Verify the builder artifact and check for unintended changes with `git status --short`. Record any model substitutions or manual role selection. A host that only accepts model and task names can exercise these instructions manually, but that alone cannot establish automatic role discovery.
+## Live CLI sign-in and dispatch
+
+Start in the Kaji checkout. Review the project configuration and trust the checkout in Codex before using project roles. The launcher never grants trust. If Codex warns that project settings are disabled, resolve trust before interpreting the results.
+
+```sh
+codex login status
+codex exec --ephemeral -s read-only 'Reply READY without using tools.'
+```
+
+A saved login can still fail the second check. For a ChatGPT refresh failure or HTTP 401, run `codex login --device-auth` in the same terminal and finish the official account sign-in. Use `codex login` on a supported interactive desktop if device login is unavailable. Keep codes and credentials private. Repeat the READY check before testing roles. Authentication belongs to the CLI user and remains outside Git.
+
+Run the following separately. Each command starts a fresh parent because native child agents inherit its sandbox. The launcher requests the named role through the parent model. Verify the actual spawn and completion in the CLI events. A parent answer alone is insufficient.
+
+```sh
+python3 .codex/role.py scout 'Locate the offline replay entry point and integration test.'
+python3 .codex/role.py explorer 'Trace the input byte limit through the CLI and runtime.'
+python3 .codex/role.py scoped_builder 'Write the program byte limit to target/role-check/program.txt only, then read it back.'
+python3 .codex/role.py evidence_reviewer 'Independently verify both size limits and report coverage gaps without edits.'
+```
+
+Compare the answers with `src/main.rs`, `crates/kaji-runtime/src/fabric.rs` and `tests/cli.rs`. Verify the builder artifact and check for unintended changes with `git status --short`.
 
 ## Check routing
 
@@ -50,7 +70,7 @@ Try “draft a PR description” and “monitor an open PR” in separate read-o
 
 ## Another project
 
-For a new project, start from this checkout or bring over `AGENTS.md`, `.codex/skills/`, `.codex/config.toml`, `.codex/agents/` and the upstream licenses. Preserve all category folders and relative paths so Poteto Mode can read its playbooks and principles. The runtime does not depend on the root documentation.
+For a new project, bring over the root `AGENTS.md` link and the complete `.codex/` directory including the launcher and licenses. Preserve all category folders and relative paths so Poteto Mode can read its playbooks and principles. The runtime does not depend on the root documentation.
 
 For an existing project, compare skill names and merge missing directories, instructions and TOML settings into the existing files. Preserve project-specific constraints. Avoid installing a second copy in a user directory on the same machine. Keep personal configuration, trust decisions and secrets outside Git.
 
