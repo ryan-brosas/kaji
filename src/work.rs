@@ -1,5 +1,5 @@
 //! Operator decisions for one durable local coding session.
-use kaji_runtime::fix::work;
+use kaji_runtime::fix::{author::EditMode, work};
 use std::{
     ffi::OsString,
     io::{self, Write},
@@ -10,6 +10,7 @@ use std::{
 const HELP: &str = "Investigate, edit, test and delegate a review in one session
 
   kaji work plan DIR TASK.json
+  kaji work plan-batch DIR TASK.json
   kaji work run DIR AUTHORIZATION
   kaji work cancel DIR AUTHORIZATION
   kaji work show DIR
@@ -17,6 +18,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work discard DIR REVIEW_DIGEST
   kaji work patch DIR
 
+Use plan for one edit or plan-batch for up to 16 edits in one file.
 Use a new DIR and a host task file outside the checkout. Review the plan
 before authorizing model requests and the isolated tests. Repeat run with
 the same authorization to resume. Review the verdict and patch before
@@ -42,7 +44,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
 
 fn command(args: &[&str]) -> io::Result<()> {
     let result = match args {
-        ["plan", dir, name] => {
+        [op @ ("plan" | "plan-batch"), dir, name] => {
             let root = std::env::current_dir()?.canonicalize()?;
             let path = Path::new(name).canonicalize()?;
             if path.starts_with(&root) || !path.is_file() {
@@ -51,7 +53,12 @@ fn command(args: &[&str]) -> io::Result<()> {
                 ));
             }
             let task = serde_json::from_str(&super::read(&path, 128 * 1024)?)?;
-            work::plan(&root, Path::new(dir), task)?
+            let mode = if *op == "plan-batch" {
+                EditMode::Batch
+            } else {
+                EditMode::Single
+            };
+            work::plan_with_mode(&root, Path::new(dir), task, mode)?
         }
         ["run", dir, authorization] => tokio::runtime::Builder::new_current_thread()
             .enable_all()

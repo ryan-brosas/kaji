@@ -11,7 +11,7 @@ These are the workflows available today. Replay is still the default.
 | Release | Available | Still open |
 | --- | --- | --- |
 | A · Inspect | [Direct and guest sessions](../releases/inspect.md), explicit file grants, interruption and recovery. [Guest programs](guest-release-a.md#implemented-profile-limits) support bounded loops, named data, helpers, shared borrows and inline map/filter. | A7 captured stream replay, A9 acceptance, target storage performance and reconciliation of earlier live usage |
-| B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), withdrawal of pending plan and draft approvals, isolated tests, [accept or discard](../releases/work.md#accept-or-discard) and [local job stop](../releases/job.md#stop-a-local-job). [Skills](../releases/review.md#select-a-review-skill) and [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-rust) | An [edit batch](../releases/author.md#review-multiple-edits-in-one-file) can contain up to 16 replacements in one disclosed file. Work sessions still request one replacement. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. |
+| B · Fix | [Model proposals](../releases/author.md), [private patch alternatives](../releases/fix.md), withdrawal of pending plan and draft approvals, isolated tests, [accept or discard](../releases/work.md#accept-or-discard) and [local job stop](../releases/job.md#stop-a-local-job). [Skills](../releases/review.md#select-a-review-skill) and [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-rust) | [Work batches](../releases/work.md#plan-several-edits-in-one-file) cover one disclosed file and require evidence across the whole changed range. Multi-file model edits remain open. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. |
 | C · Delegate | [Work tasks](../releases/work.md) delegate candidate review. [Named reviewers](../releases/review.md) support narrowing, local assignment history, cancellation and one durable report. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
 | D · Collaborate | [Team board](../releases/team.md), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch, plus [local two-patch integration](../releases/fix.md#integrate-two-accepted-patches) | The host controls bindings and shares the diff and test reports with the assigned reviewer. [Shared approval limits](../releases/team.md#limit-team-verifications) cover board-authorized test pairs. Host-wide resource limits, model budgets and automatic conflict routing remain open. Cross-host deployment remains unqualified. |
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [lease recovery](../releases/leases.md) across unsettled jobs, with separate reporting for missing exports, unconfirmed cleanup and pending invoices | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
@@ -20,7 +20,7 @@ These are the workflows available today. Replay is still the default.
 ## Harness verification
 
 [Local work sessions](../releases/work.md) connect a model investigation,
-one selected edit, a fixed test command and a delegated review. The
+one selected file, a fixed test command and a delegated review. The
 [recorded CLI test](../../tests/work.rs) checks an unchanged checkout,
 a reviewer veto, stale evidence, repeatable export and discard after either
 verdict. The [restart tests](../../crates/kaji-runtime/src/fix/work/tests.rs)
@@ -40,8 +40,10 @@ keeps its staged, unstaged and untracked changes.
 
 - [Pending plans](../../tests/work.rs) and [drafts](../../tests/fix/author.rs)
   reject late approvals after withdrawal. Batch proposals require an explicit
-  draft mode. The [single-edit restart check](../../crates/kaji-runtime/src/fix/author.rs)
-  reopens a plan without a mode field and refuses to adopt a batch in its place.
+  plan or draft mode. The [restart check](../../crates/kaji-runtime/src/fix/author.rs)
+  reopens legacy single edits and rejects mode changes in either direction.
+  Both work modes run the eight process exits. The batch CLI check withholds
+  a patch when the reviewer reads only the second change.
 - [Peer inbox tests](../../tests/peer.rs) separate message storage, processing
   and a reply. Each request goes through a fresh helper process. The original
   sender receives both receipts. Other peers cannot claim or answer the message.

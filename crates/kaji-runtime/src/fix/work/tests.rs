@@ -113,9 +113,26 @@ async fn restart_at_each_child_boundary_keeps_one_edit_and_one_test_pair() {
         }
         panic!("did not reach the requested boundary");
     }
+    for mode in [author::EditMode::Single, author::EditMode::Batch] {
+        restart_work(mode).await;
+    }
+}
+
+async fn restart_work(mode: author::EditMode) {
     let (tmp, repo) = workflow::tests::fixture();
     let dir = tmp.path().join("work");
-    let work = plan(&repo, &dir, recorded()).unwrap();
+    let mut task = recorded();
+    if mode == author::EditMode::Batch {
+        let Models::Recorded { edit, .. } = &mut task.models else {
+            unreachable!()
+        };
+        *edit = json!({"edits":[
+            {"before":"wr","after":"ri"},
+            {"before":"ong","after":"ght"}
+        ]})
+        .to_string();
+    }
+    let work = plan_with_mode(&repo, &dir, task, mode).unwrap();
     let revoked = CancellationToken::new();
     revoked.cancel();
     assert!(

@@ -95,13 +95,81 @@ impl Repo {
         serde_json::from_slice(&result.stdout).unwrap()
     }
     fn plan(&self, task: Value) -> String {
+        self.plan_as("plan", task)
+    }
+    fn plan_as(&self, operation: &str, task: Value) -> String {
         let path = self.home.path().join("task.json");
         fs::write(&path, task.to_string()).unwrap();
-        let plan = self.ok("plan", &[path.to_str().unwrap()]);
+        let plan = self.ok(operation, &[path.to_str().unwrap()]);
+        if operation == "plan-batch" {
+            assert_eq!(plan["plan"]["edit_mode"], "batch");
+        } else {
+            assert!(plan["plan"].get("edit_mode").is_none());
+        }
         assert_eq!(plan, self.ok("show", &[]));
         assert_eq!(plan["events"], json!([]));
         assert!(!self.home.path().join("state/lead").exists());
         plan["authorization"].as_str().unwrap().to_owned()
+    }
+}
+
+fn batch_task() -> Value {
+    let mut plan = task(true);
+    plan["models"]["edit"] = json!({"edits":[
+        {"before":"points > 50","after":"points >= 50"},
+        {"before":"qualifies(points)","after":"qualifies(points: int)"}
+    ]})
+    .to_string()
+    .into();
+    plan
+}
+
+#[test]
+fn work_batch_requires_review_of_both_edits_before_export() {
+    let repo = Repo::new();
+    let auth = repo.plan_as("plan-batch", batch_task());
+    let reviewed = repo.ok("run", &[&auth]);
+    assert_eq!(reviewed["events"][3]["lines"], json!([1, 2]));
+    assert_eq!(reviewed, repo.ok("run", &[&auth]));
+    assert!(!repo.call("patch", &[]).status.success());
+    repo.ok("accept", &[reviewed["digest"].as_str().unwrap()]);
+    let patch = repo.call("patch", &[]);
+    assert!(patch.status.success());
+    assert!(
+        String::from_utf8(patch.stdout)
+            .unwrap()
+            .contains("+def qualifies(points: int):\n+    return points >= 50")
+    );
+    assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
+
+    let repo = Repo::new();
+    let mut incomplete = batch_task();
+    let raw = &mut incomplete["models"]["reviewer"][0]["calls"][0][2];
+    *raw = Value::String(raw.as_str().unwrap().replace("1, 6", "2, 1"));
+    let auth = repo.plan_as("plan-batch", incomplete);
+    let out = repo.call("run", &[&auth]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("changed lines"),
+        "{out:?}"
+    );
+    assert!(!repo.call("patch", &[]).status.success());
+}
+
+#[test]
+fn work_batch_cannot_be_selected_or_downgraded_by_the_model() {
+    for (mode, reply) in [("plan", batch_task()), ("plan-batch", task(true))] {
+        let repo = Repo::new();
+        let auth = repo.plan_as(mode, reply);
+        for _ in 0..2 {
+            let out = repo.call("run", &[&auth]);
+            assert!(!out.status.success());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("no usable reply"),
+                "{out:?}"
+            );
+            assert!(!repo.home.path().join("state/draft/fix").exists());
+        }
     }
 }
 

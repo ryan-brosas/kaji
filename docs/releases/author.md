@@ -41,7 +41,8 @@ are allowed. Overlaps, ambiguous matches (including `aa` in `aaa`), empty
 changes and references to text introduced by another edit reject the whole
 batch. Kaji applies the ranges from the end of the file, preserving untouched
 bytes. Review, verify and accept the resulting patch as a unit.
-Ordinary `draft` and `work` approvals still authorize only one replacement.
+For a delegated task use [work plan-batch](work.md#plan-several-edits-in-one-file).
+Ordinary `fix draft` and `work plan` approvals authorize one replacement.
 
 ## Cancel or verify a draft
 

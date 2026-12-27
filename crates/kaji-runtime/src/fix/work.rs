@@ -42,6 +42,8 @@ struct Plan {
     revisions: Vec<(String, String)>,
     binding: String,
     expires: u64,
+    #[serde(default, skip_serializing_if = "author::EditMode::is_single")]
+    edit_mode: author::EditMode,
     task: Task,
 }
 
@@ -147,6 +149,17 @@ impl Plan {
 /// Freeze the operator's disclosure, edit and sandboxed test permissions.
 /// Planning never connects to a model or runs a test.
 pub fn plan(root: &Path, dir: &Path, task: Task) -> Result<Work> {
+    plan_with_mode(root, dir, task, author::EditMode::Single)
+}
+
+/// Pin the permitted edit format in the authorization before investigating.
+/// A batch still targets one file and gets one test pair and one review.
+pub fn plan_with_mode(
+    root: &Path,
+    dir: &Path,
+    task: Task,
+    edit_mode: author::EditMode,
+) -> Result<Work> {
     let source = root.canonicalize()?;
     let parent = std::path::absolute(dir)?
         .parent()
@@ -184,6 +197,7 @@ pub fn plan(root: &Path, dir: &Path, task: Task) -> Result<Work> {
         revisions,
         binding,
         expires: workflow::now()? + 900,
+        edit_mode,
         task,
     };
     store
@@ -389,15 +403,17 @@ pub async fn run_with_revocation(
                         &instruction,
                         &task.argv,
                         provider,
+                        plan.edit_mode,
                     )?
                 } else {
-                    author::draft(
+                    author::draft_with_mode(
                         &plan.source,
                         &draft,
                         &assignment.file,
                         &instruction,
                         task.argv.clone(),
                         provider,
+                        plan.edit_mode,
                     )?
                 };
                 Event::Drafted {

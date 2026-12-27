@@ -4,7 +4,7 @@ Build on [supported Linux hosts](fix.md#scope-and-recovery) with
 `cargo build --locked --release -p kaji --features inspect,author`.
 The default replay build has no `work` command.
 
-One parent journal tracks a lead investigator, an exact edit, isolated
+One parent journal tracks a lead investigator, a proposed patch, isolated
 tests and a separate reviewer. The lead chooses the file and the review
 question. The reviewer gets the candidate and the question in a fresh
 session. Both sessions must return source excerpts. The reviewer must
@@ -70,6 +70,29 @@ event with `work show`. Repeating the cancellation is safe. The original
 authorization can no longer start work, even after a restart. If a run has
 already started, cancellation of the plan is refused.
 
+## Plan several edits in one file
+
+For a change that needs more than one replacement, start a fresh plan
+with the same task file and a new state directory.
+
+```sh
+kaji work plan-batch "$state" "$task"
+kaji work show "$state"
+```
+
+Check that `plan.edit_mode` is `batch` before authorizing it. The
+[batch rules](author.md#review-multiple-edits-in-one-file) allow 1–16
+nonoverlapping replacements against the same original file. The editor
+still gets one request. The lead selects one inspected file from
+`editable`. The operator's choice survives restart. An ordinary `plan`
+omits the mode and accepts only a single replacement. A reply in the
+wrong format stops the run before tests.
+
+The test pair and final decision cover the whole patch. The reviewer
+must return evidence for the entire range from the first through the
+last changed line in the candidate, including intervening lines.
+Widely separated edits can exceed the reviewer's read budget.
+
 ## Run and recover
 
 ```sh
@@ -127,12 +150,14 @@ checkout untouched and makes no commit or network publication.
 ## Offline and Rust use
 
 [The CLI tests](../../tests/work.rs) demonstrate a recorded model with
-two response lists and one JSON edit string. Run them without credentials
+two response lists and one JSON edit string in either format. Run them without credentials
 with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --features inspect,author --test work`.
 [Crash tests](../../crates/kaji-runtime/src/fix/work/tests.rs) interrupt
 the process between child and parent commits.
 
 Rust callers can use `kaji_runtime::fix::work` with `fix,guest,deepseek`.
-Use `plan`, `run`, `show`, `accept`, `discard` and `Work::accepted_patch`.
+Use `plan` for one edit or `plan_with_mode` with `author::EditMode::Batch`
+for several. Both use `run`, `show`, `accept`, `discard` and
+`Work::accepted_patch`.
 To revoke live requests, supply a fresh process-local cancellation token to
 `run_with_revocation` and keep a clone. Tokens do not survive serialization.
