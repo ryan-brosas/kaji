@@ -403,3 +403,82 @@ fn model_page_budget_counts_both_layers_of_json_escaping() {
     assert_eq!(model_read_len(&"x".repeat(8193), 1), Err(Fault::Limit));
     assert_eq!(model_read_len("", 1), Ok(0));
 }
+
+// The second source fails after a first page has begun to accumulate. A
+// second variant delivers a read just as ownership of the call is revoked.
+struct InterruptedWorkspace {
+    cancel_at_reply: bool,
+}
+
+impl Files for InterruptedWorkspace {
+    fn files(&self, _: &CancellationToken) -> Result<(Vec<String>, bool), Fault> {
+        Ok((vec!["src.rs".into(), "unavailable.rs".into()], true))
+    }
+
+    fn source(
+        &self,
+        path: &str,
+        remaining: &mut usize,
+        cancel: &CancellationToken,
+    ) -> Result<Source, Fault> {
+        if path == "unavailable.rs" {
+            return Err(Fault::Denied);
+        }
+        let source = Mock {
+            text: DATA,
+            revision: "v1",
+        }
+        .source(path, remaining, cancel)?;
+        if self.cancel_at_reply {
+            cancel.cancel();
+        }
+        Ok(source)
+    }
+}
+
+#[test]
+fn interrupted_workspaces_keep_charges_without_publishing_unreturned_handles() {
+    for cancel_at_reply in [false, true] {
+        let mut first = inspector(DATA, "v1");
+        let hits = first.execute("grep", GREP).unwrap();
+        let raw = json!({"handle":hits.items[0].handle,"count":1}).to_string();
+        let before = first.ledger();
+        first.files = std::sync::Arc::new(InterruptedWorkspace { cancel_at_reply });
+        if cancel_at_reply {
+            assert_eq!(first.execute("read", &raw), Err(Fault::Cancelled));
+        } else {
+            assert_eq!(first.execute("grep", GREP), Err(Fault::Denied));
+        }
+        assert_eq!(first.calls(), 2);
+        assert_eq!(first.bytes_read(), 2 * DATA.len());
+        let mut reopened = inspector(DATA, "v1");
+        let record = serde_json::to_vec(&first.ledger()).unwrap();
+        reopened
+            .restore(serde_json::from_slice(&record).unwrap())
+            .unwrap();
+        assert_eq!(reopened.ledger.refs, before.refs);
+        assert_eq!(reopened.ledger.pages, before.pages);
+        let page = reopened.execute("read", &raw).unwrap();
+        assert_eq!(page.text.as_deref(), Some("hello\n"));
+        assert!(page.next.is_some());
+    }
+}
+
+#[cfg(feature = "guest")]
+#[test]
+fn a_resumed_lane_keeps_only_the_successful_siblings_handles_after_failure() {
+    let mut original = inspector(DATA, "v1");
+    let pair = original.pair([("grep", GREP); 2]).unwrap();
+    let (_, page, saved) = &pair[0];
+    assert_eq!(page.as_ref().unwrap().items.len(), 2);
+    let mut resumed = Inspector::new(Box::new(InterruptedWorkspace {
+        cancel_at_reply: false,
+    }));
+    resumed.restore(saved.clone()).unwrap();
+    assert_eq!(resumed.resume_lane("grep", GREP), Err(Fault::Denied));
+    assert!(!resumed.has_reservation());
+    assert_eq!(resumed.calls(), 2);
+    assert_eq!(resumed.bytes_read(), 3 * DATA.len());
+    assert_eq!(resumed.ledger.refs, saved.refs);
+    assert_eq!(resumed.ledger.pages, saved.pages);
+}

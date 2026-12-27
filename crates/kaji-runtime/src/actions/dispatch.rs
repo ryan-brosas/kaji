@@ -449,7 +449,7 @@ impl Inspector {
         }
         self.ledger.calls += 1;
         let request = self.ledger.prepare(name, raw)?;
-        self.run(request)
+        self.dispatch(request)
     }
 }
 
@@ -517,6 +517,18 @@ impl Ledger {
 }
 
 impl Inspector {
+    // Admission has charged the call and resolved all input handles.
+    // Charge the bytes on any outcome, but publish only a complete reply.
+    fn dispatch(&mut self, request: Prepared) -> Result<Page, Fault> {
+        let mut attempt = self.isolated(self.ledger.remaining);
+        let result = attempt.run(request);
+        self.ledger.remaining = attempt.ledger.remaining;
+        let page = result?;
+        self.ledger.refs.extend(attempt.ledger.refs);
+        self.ledger.pages.extend(attempt.ledger.pages);
+        Ok(page)
+    }
+
     fn run(&mut self, request: Prepared) -> Result<Page, Fault> {
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
@@ -769,7 +781,7 @@ impl Inspector {
         }
         let request = self.ledger.prepare(name, raw)?;
         self.ledger.reserved_lane = None;
-        self.run(request)
+        self.dispatch(request)
     }
 
     pub(crate) fn pair(&mut self, calls: [(&str, &str); 2]) -> Result<Vec<Settlement>, Fault> {
