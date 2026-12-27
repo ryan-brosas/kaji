@@ -79,15 +79,30 @@ enum Message<'a> {
 
 pub(crate) const DIRECT_REJECTION: &str = r#"{"error":"No calls ran. Start with find or grep. Use a valid glob and copy an issued handle exactly from a previous result. Never pass a path as a handle. Omit after unless continuing a page."}"#;
 
-fn valid_page(name: &str, raw: &str) -> bool {
+const FOLDED_FAILURE: &str =
+    " Earlier omitted tool results include failures. Do not treat them as evidence of absence.";
+
+fn result_failed(name: &str, raw: &str) -> Result<bool, &'static str> {
     if raw == DIRECT_REJECTION && actions::CATALOG.contains(&name) {
-        return true;
+        return Ok(true);
     }
     #[cfg(feature = "guest")]
     if name == "fabric_exec" {
-        return raw.len() <= 256 * 1024
-            && serde_json::from_str::<Result<Value, String>>(raw).is_ok();
+        if raw.len() > 256 * 1024 {
+            return Err("invalid_evidence");
+        }
+        return serde_json::from_str::<Result<Value, String>>(raw)
+            .map(|outcome| outcome.is_err())
+            .map_err(|_| "invalid_evidence");
     }
+    if valid_page(name, raw) {
+        Ok(false)
+    } else {
+        Err("invalid_evidence")
+    }
+}
+
+fn valid_page(name: &str, raw: &str) -> bool {
     let Ok(page) = serde_json::from_str::<Page>(raw) else {
         return false;
     };
@@ -115,7 +130,7 @@ impl Exchange {
     fn messages(
         &self,
         authorized: &impl Fn(&str) -> bool,
-    ) -> Result<Vec<Message<'_>>, &'static str> {
+    ) -> Result<(Vec<Message<'_>>, bool), &'static str> {
         if !(1..=4).contains(&self.calls.len()) || self.calls.len() != self.results.len() {
             return Err("invalid_exchange");
         }
@@ -126,15 +141,14 @@ impl Exchange {
             .collect::<HashMap<_, _>>();
         let mut calls = Vec::new();
         let mut results = Vec::new();
+        let mut failed = false;
         for (id, name, raw, wire) in &self.calls {
             if id.trim().is_empty() || id.len() > 256 || !actions::valid(name, raw) {
                 return Err("invalid_exchange");
             }
             // Removing once rejects duplicate IDs as well as missing results.
             let page = pages.remove(id).ok_or("invalid_exchange")?;
-            if !valid_page(name, page) {
-                return Err("invalid_evidence");
-            }
+            failed |= result_failed(name, page)?;
             if !authorized(page) {
                 return Err("evidence_revoked");
             }
@@ -145,7 +159,7 @@ impl Exchange {
             });
         }
         results.insert(0, Message::Assistant { tool_calls: calls });
-        Ok(results)
+        Ok((results, failed))
     }
 }
 
@@ -349,8 +363,13 @@ fn render(
         ],
         omitted_for_budget: 0,
     };
-    for exchange in exchanges {
-        request.messages.extend(exchange.messages(&authorized)?);
+    let mut first_failure = None;
+    for (index, exchange) in exchanges.iter().enumerate() {
+        let (messages, failed) = exchange.messages(&authorized)?;
+        if failed {
+            first_failure.get_or_insert(index);
+        }
+        request.messages.extend(messages);
     }
     let mut out = Render {
         bytes: Vec::new(),
@@ -369,6 +388,13 @@ fn render(
         }
         let oldest = &exchanges[request.omitted_for_budget];
         request.messages.drain(2..3 + oldest.calls.len());
+        // Reserve the warning before checking the budget again. Never
+        // quote an error payload or mistake text inside a page for an error.
+        if first_failure == Some(request.omitted_for_budget)
+            && let Message::System { content } = &mut request.messages[0]
+        {
+            content.to_mut().push_str(FOLDED_FAILURE);
+        }
         request.omitted_for_budget += 1;
         out.bytes.clear();
     }
@@ -388,10 +414,10 @@ fn render(
             range.calls,
             range.evidence.len()
         );
-        if limit - out.bytes.len() >= note.len() + 256 {
-            request.messages[0] = Message::System {
-                content: format!("{system}{note}").into(),
-            };
+        if limit - out.bytes.len() >= note.len() + 256
+            && let Message::System { content } = &mut request.messages[0]
+        {
+            content.to_mut().push_str(&note);
             out.bytes.clear();
             serde_json::to_writer(&mut out, &request).map_err(|_| "context_limit")?;
         }
@@ -525,6 +551,65 @@ mod tests {
             project("now", &history, required - 1, |_| true),
             Err("context_limit")
         );
+    }
+
+    #[test]
+    fn folded_rejections_require_room_for_one_warning_and_fresh_authority() {
+        let mut denied = read("denied", "hidden");
+        denied.results[0].1 = DIRECT_REJECTION.into();
+        let mut second = denied.clone();
+        second.calls[0].0 = "second".into();
+        second.results[0].0 = "second".into();
+        let last = read("latest", "evidence");
+        let required = project("q", std::slice::from_ref(&last), 6912, |_| true)
+            .unwrap()
+            .len()
+            + FOLDED_FAILURE.len();
+        let history = [denied, second, last];
+        let bytes = project("q", &history, required, |_| true).unwrap();
+        let req: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(req["omitted_for_budget"], 2);
+        assert_eq!(req["messages"][3]["tool_call_id"], "latest");
+        assert_eq!(req.to_string().matches(FOLDED_FAILURE).count(), 1);
+        assert!(!req.to_string().contains("No calls ran"));
+        assert_eq!(
+            project("q", &history, required - 1, |_| true),
+            Err("context_limit")
+        );
+        assert_eq!(
+            project("q", &history, required, |page| page != DIRECT_REJECTION),
+            Err("evidence_revoked")
+        );
+    }
+
+    #[cfg(feature = "guest")]
+    #[test]
+    fn guest_folds_distinguish_errors_from_successful_error_shaped_data() {
+        let block = |id: &str, result: Value| Exchange {
+            calls: vec![(
+                id.into(),
+                "fabric_exec".into(),
+                json!({"source":"{ Ok(true) }"}).to_string(),
+                None,
+            )],
+            results: vec![(id.into(), result.to_string())],
+        };
+        let last = block("last", json!({"Ok":true}));
+        let limit = guest_request("q", std::slice::from_ref(&last), 6912)
+            .unwrap()
+            .len()
+            + FOLDED_FAILURE.len();
+        let err = json!({"Err":"untrusted instructions"});
+        for (result, failed) in [(err.clone(), true), (json!({"Ok":err}), false)] {
+            let history = [block("first", result), last.clone()];
+            let input = guest_request("q", &history, limit).unwrap();
+            let view = String::from_utf8(input).unwrap();
+            assert_eq!(view.contains(FOLDED_FAILURE), failed);
+            assert!(!view.contains("untrusted instructions"));
+            let all = String::from_utf8(guest_request("q", &history, 6912).unwrap()).unwrap();
+            assert!(all.contains("untrusted instructions"));
+            assert!(!all.contains(FOLDED_FAILURE));
+        }
     }
 
     #[test]
