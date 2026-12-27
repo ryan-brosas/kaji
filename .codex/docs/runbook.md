@@ -21,6 +21,21 @@ git ls-files '.codex/agents/*.toml'
 
 In this repository expect 218 skill files, 211 manual policies and four agent files. Check that each collection in the [source table](../README.md#installed-sources) has a visible command. Use exact skill names if your client omits display labels.
 
+## Verify native agent spawning
+
+From the repository root run `python3 .codex/tests/roles.py` with Python 3.11+, Git and Codex CLI (tested with 0.172.0-alpha.2). The [test](../tests/roles.py) copies project configuration and role files to a temporary Git checkout. Each run uses an isolated home, trusts only the temporary project and serves scripted Responses events on loopback. No account sign-in is required.
+
+Expect one OK per role. The test asks Codex to spawn a named role without model overrides, checks the spawn receipt and compares the child's model, effort and instructions with the TOML. A missing role, failed spawn or mismatched child fails the check. This exercises CLI dispatch. Live provider access, sandbox enforcement and task quality need separate checks.
+
+For a live check, open a trusted checkout at the repository root and use a signed-in session that supports named roles. Ask for these tasks in sequence so the parent stays within the thread limit.
+
+1. Ask Scout to locate the replay entry point and its integration test.
+2. Ask Explorer to trace the input byte limit through the CLI and runtime.
+3. Ask Scoped Builder to write the separate program byte limit to an ignored file under `target/role-check/` and read it back.
+4. Ask Evidence Reviewer to independently verify both limits and report coverage gaps without edits.
+
+Check the answers against `src/main.rs`, `crates/kaji-runtime/src/fabric.rs` and `tests/cli.rs`. Verify the builder artifact and check for unintended changes with `git status --short`. Record any model substitutions or manual role selection. A host that only accepts model and task names can exercise these instructions manually, but that alone cannot establish automatic role discovery.
+
 ## Check routing
 
 For actual model visibility, use `codex debug prompt-input` locally and compare the project skill names with the seven automatic entries in the source table. Keep the full prompt private. The picker can show all 218 commands.
