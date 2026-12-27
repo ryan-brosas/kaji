@@ -101,3 +101,18 @@ interrupted during dispatch has an unknown outcome and will never be
 repeated automatically. Inspect the session and any `test-copy-*` leftovers
 before discarding. A stale decision or an expired proposal cannot authorize
 new work. Create a new proposal for a fresh attempt.
+
+## Compare two approaches
+
+Run `kaji fix fork DIR DIGEST NEW_DIR PATCH` to preview an alternative
+against the same committed base and excluded local edits. Supply a complete
+replacement patch, relative to that base. Use a new directory outside the
+parent session and checkout. This leaves the first proposal available and
+records its session ID, revision and digest in the new proposal.
+
+Each branch has its own checkout, approval window, journal and test results.
+Only the proposed command is inherited. Review and authorize each separately.
+Use `kaji fix compare DIR NEW_DIR` for a compact JSON summary of compatible
+branches, including patch identifiers, test exit codes and decisions.
+Use `kaji fix show` on either directory for the full patch and evidence.
+Inspecting a branch never follows paths from a different journal.

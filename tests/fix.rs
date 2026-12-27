@@ -96,6 +96,39 @@ impl Fixture {
 }
 
 #[test]
+fn alternatives_pin_the_parent_revision_without_sharing_authority_or_test_output() {
+    let f = Fixture::new();
+    let base = f.propose();
+    let token = base["digest"].as_str().unwrap();
+    let other = f.root.with_file_name("alternative");
+    let child = other.to_str().unwrap();
+    let patch = PATCH.replace("+right", "+other");
+    fs::write(&f.patch, &patch).unwrap();
+    assert!(!f.call("fork", &["stale", child, &f.patch]).status.success());
+    assert!(!other.exists());
+    let branch = f.ok("fork", &[token, child, &f.patch]);
+    assert_ne!(branch["session"], base["session"]);
+    assert_eq!(branch["steps"][0]["proposal"]["parent"]["digest"], token);
+    assert_eq!(branch["steps"][0]["proposal"]["patch"], patch);
+    assert_eq!(base, f.ok("show", &[]));
+    let compare = f.ok("compare", &[child]);
+    assert_eq!(compare[0]["session"], base["session"]);
+    assert_eq!(compare[1]["session"], branch["session"]);
+    assert_ne!(compare[0]["patch_digest"], compare[1]["patch_digest"]);
+    assert!(!compare.to_string().contains("wrong"));
+    f.ok("discard", &[token]);
+    assert!(other.join("tree").is_dir());
+    let child_fixture = Fixture {
+        state: child.into(),
+        ..f
+    };
+    assert!(!child_fixture.call("verify", &[token]).status.success());
+    assert!(!child_fixture.call("patch", &[]).status.success());
+    assert_eq!(child_fixture.ok("show", &[]), branch);
+    child_fixture.original();
+}
+
+#[test]
 fn review_requires_current_approval_and_preserves_the_callers_workspace() {
     let f = Fixture::new();
     let before = f.git(&["status", "--porcelain=v2", "-z"]);

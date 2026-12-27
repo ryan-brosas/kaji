@@ -13,6 +13,8 @@ const HELP: &str = "Review a local patch in a private checkout of committed HEAD
 
   kaji fix propose DIR PATCH -- /absolute/test/program [ARG ...]
   kaji fix replace DIR RELATIVE BEFORE_FILE AFTER_FILE -- /absolute/test/program [ARG ...]
+  kaji fix fork DIR DIGEST NEW_DIR PATCH
+  kaji fix compare DIR OTHER_DIR
   kaji fix show DIR
   kaji fix verify DIR DIGEST
   kaji fix resume DIR DIGEST
@@ -43,15 +45,32 @@ pub fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
+fn read_patch(path: &str) -> io::Result<String> {
+    let mut patch = String::new();
+    File::open(path)?
+        .take((fix::MAX_PATCH + 1) as u64)
+        .read_to_string(&mut patch)?;
+    Ok(patch)
+}
+
 fn command(args: &[&str]) -> io::Result<()> {
     let argv = |words: &[&str]| words.iter().map(|s| (*s).to_owned()).collect();
     let review = match args {
-        ["propose", dir, path, "--", test @ ..] if !test.is_empty() => {
-            let mut patch = String::new();
-            File::open(path)?
-                .take((fix::MAX_PATCH + 1) as u64)
-                .read_to_string(&mut patch)?;
-            fix::propose(&std::env::current_dir()?, Path::new(dir), patch, argv(test))?
+        ["propose", dir, path, "--", test @ ..] if !test.is_empty() => fix::propose(
+            &std::env::current_dir()?,
+            Path::new(dir),
+            read_patch(path)?,
+            argv(test),
+        )?,
+        ["fork", dir, digest, child, path] => {
+            fix::fork(Path::new(dir), digest, Path::new(child), read_patch(path)?)?
+        }
+        ["compare", dir, other] => {
+            let entries =
+                Review::show(Path::new(dir))?.compare(&Review::show(Path::new(other))?)?;
+            let mut out = io::stdout().lock();
+            serde_json::to_writer(&mut out, &entries)?;
+            return writeln!(out);
         }
         ["replace", dir, name, before, after, "--", test @ ..] if !test.is_empty() => fix::replace(
             &std::env::current_dir()?,

@@ -21,6 +21,8 @@ pub const MAX_PATCH: usize = 256 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Parent>,
     pub source: PathBuf,
     device: u64,
     inode: u64,
@@ -297,7 +299,9 @@ pub fn propose(source: &Path, dir: &Path, patch: String, argv: Vec<String>) -> R
     if patch.is_empty() || patch.len() > MAX_PATCH || patch.contains('\0') {
         return Err(Error::new(ErrorKind::InvalidInput, "invalid patch"));
     }
-    prepare(source, dir, argv, |root| Ok((git::snapshot(root)?, patch)))
+    prepare(source, dir, argv, None, |root| {
+        Ok((git::snapshot(root)?, patch))
+    })
 }
 
 /// Preview one literal substitution in a clean tracked file. The decision
@@ -310,7 +314,7 @@ pub fn replace(
     after: &Path,
     argv: Vec<String>,
 ) -> Result<Review> {
-    prepare(source, dir, argv, |root| {
+    prepare(source, dir, argv, None, |root| {
         git::replacement(root, name, before, after)
     })
 }
@@ -319,6 +323,7 @@ fn prepare(
     source: &Path,
     dir: &Path,
     argv: Vec<String>,
+    origin: Option<Parent>,
     inputs: impl FnOnce(&Path) -> Result<(git::Snapshot, String)>,
 ) -> Result<Review> {
     if argv.is_empty()
@@ -346,6 +351,7 @@ fn prepare(
     let m = source.metadata()?;
     let (base, patch) = inputs(&source)?;
     let p = Proposal {
+        parent: origin,
         source,
         device: m.dev(),
         inode: m.ino(),
@@ -430,6 +436,105 @@ pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> 
         }
     }
     w.finish()
+}
+
+/// Receipt for the revision that a new alternative was based on. No
+/// directory is stored or opened implicitly when inspecting a branch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parent {
+    pub session: String,
+    pub revision: u64,
+    pub digest: String,
+}
+
+/// Try a different patch on the same committed base. No decisions, test
+/// results or filesystem changes carry from one proposal to another.
+pub fn fork(dir: &Path, expected: &str, child: &Path, patch: String) -> Result<Review> {
+    let (_guard, review) = Writer::open(dir, expected)?;
+    let p = review.proposal();
+    if !matches!(
+        review.steps.last(),
+        Some(Step::Proposed { .. } | Step::Candidate { .. } | Step::Failed { .. } | Step::Accepted)
+    ) || patch.is_empty()
+        || patch.len() > MAX_PATCH
+        || patch.contains('\0')
+        || patch == p.patch
+    {
+        return Err(denied("expected an alternate patch for a settled proposal"));
+    }
+    let parent = child
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    if parent.starts_with(dir.canonicalize()?) {
+        return Err(denied("keep alternatives in separate directories"));
+    }
+    let from = Parent {
+        session: review.session.clone(),
+        revision: review.revision,
+        digest: review.digest.clone(),
+    };
+    prepare(&p.source, child, p.argv.clone(), Some(from), |_| {
+        p.verify_source()?;
+        Ok((p.base.clone(), patch))
+    })
+}
+
+impl Review {
+    /// Compare only runs with identical base, exclusions and command.
+    /// Fold output into receipt metadata. Full output stays in each journal.
+    pub fn compare(&self, other: &Self) -> Result<serde_json::Value> {
+        let a = self.proposal();
+        let b = other.proposal();
+        if a.base != b.base
+            || a.source != b.source
+            || (a.device, a.inode) != (b.device, b.inode)
+            || a.argv != b.argv
+            || a.timeout_seconds != b.timeout_seconds
+        {
+            return Err(denied("proposals do not have the same source and test"));
+        }
+        Ok(serde_json::Value::Array(
+            [self, other].map(|r| r.summary()).into(),
+        ))
+    }
+
+    fn summary(&self) -> serde_json::Value {
+        use serde_json::json;
+        let p = self.proposal();
+        let mut tests = Vec::new();
+        let mut state = "preparing";
+        for step in self.steps() {
+            state = match step {
+                Step::Preparing { .. } => "preparing",
+                Step::Proposed { .. } => "proposed",
+                Step::TestingBase => "testing_base",
+                Step::Applying => "applying",
+                Step::TestingCandidate => "testing_candidate",
+                Step::Baseline { report } | Step::Candidate { report } => {
+                    let kind = if matches!(step, Step::Baseline { .. }) {
+                        "baseline"
+                    } else {
+                        "candidate"
+                    };
+                    tests.push(
+                        json!({"kind":kind,"code":report.code,"success":report.success,
+                        "timed_out":report.timed_out,"truncated":report.truncated}),
+                    );
+                    kind
+                }
+                Step::Failed { .. } => "failed",
+                Step::Accepted => "accepted",
+                Step::Discarded => "discarded",
+                Step::Cleaned => "cleaned",
+            };
+        }
+        json!({"session":self.session,"revision":self.revision,"digest":self.digest,
+            "parent":p.parent,"head":p.base.head,"state":state,"tests":tests,
+            "patch_digest":blake3::hash(p.patch.as_bytes()).to_hex().to_string()})
+    }
 }
 
 #[cfg(test)]
