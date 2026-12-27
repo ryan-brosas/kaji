@@ -321,6 +321,9 @@ fn discard_preserves_dirty_or_replaced_workspaces_and_interrupted_copies() {
     }
 }
 
+#[path = "fix/integration.rs"]
+mod integration;
+
 #[path = "fix/team.rs"]
 mod team;
 

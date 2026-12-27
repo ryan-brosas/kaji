@@ -395,8 +395,7 @@ pub async fn generate(
         &plan.source,
         &child,
         plan.argv.clone(),
-        None,
-        Some(digest),
+        workflow::Origin::Draft(digest),
         |_| {
             plan.target()?
                 .replace(&plan.file, &edit.before, &edit.after)

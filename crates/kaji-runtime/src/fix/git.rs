@@ -168,6 +168,15 @@ impl Repo {
         })();
         match result {
             Ok((status, bytes)) if status.success() => Ok(bytes),
+            Ok((status, bytes)) if status.code() == Some(1) && args[0] == "merge-tree" => {
+                // Git can emit a tree ID even on conflict. Only expose the
+                // bounded, escaped stage records for the operator.
+                let output = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+                let stages = output.lines().skip(1).take(24).collect::<Vec<_>>();
+                Err(Error::other(format!(
+                    "patches conflict, supply a complete resolution for {stages:?}"
+                )))
+            }
             // A successful --no-index comparison exits 1 for different files.
             Ok((status, bytes))
                 if status.code() == Some(1) && args.starts_with(&["diff", "--no-index"]) =>
@@ -786,6 +795,64 @@ fn projected(repo: &Repo, patch: &[u8]) -> Result<String> {
     require(id != repo.base_tree()?)?;
     preview.manifest(&id)?;
     Ok(id)
+}
+
+// Reconstruct both parents in disposable metadata. Never install objects,
+// refs or checkout files in either accepted proposal or the source.
+pub(super) fn integrate(
+    source: &Path,
+    base: &str,
+    parents: [(&str, &str); 2],
+    scratch: &Path,
+    resolution: Option<String>,
+) -> Result<String> {
+    let tmp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(scratch)?;
+    create(source, base, tmp.path())?;
+    let repo = Repo::at(&tmp.path().join("tree"))?;
+    if let Some(patch) = resolution {
+        projected(&repo, patch.as_bytes())?;
+        return Ok(patch);
+    }
+    // A project may specify a union merge driver that hides text conflicts.
+    fs::write(
+        repo.admin.join("info/attributes"),
+        [RAW_ATTRS, b"* !merge !diff\n"].concat(),
+    )?;
+    let commit = |(patch, expected): (&str, &str)| {
+        let tree = projected(&repo, patch.as_bytes())?;
+        require(tree == expected)?;
+        repo.oid(&[
+            "-c",
+            "user.name=Kaji",
+            "-c",
+            "user.email=kaji@example.invalid",
+            "commit-tree",
+            &tree,
+            "-p",
+            base,
+            "-m",
+            "Reviewed proposal",
+        ])
+    };
+    let left = commit(parents[0])?;
+    let right = commit(parents[1])?;
+    let tree = repo.oid(&["merge-tree", "--write-tree", "--no-messages", &left, &right])?;
+    let diff = repo.run(
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "HEAD",
+            &tree,
+            "--",
+        ],
+        &[],
+    )?;
+    require(projected(&repo, &diff)? == tree)?;
+    Ok(utf8(&diff)?.to_owned())
 }
 
 pub(super) fn preview(dir: &Path, base: &str, patch: &[u8]) -> Result<String> {
