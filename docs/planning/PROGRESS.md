@@ -6,6 +6,14 @@
 
 **A1–A6 and A8 scripted checks passed after review. A7 and A9 need live qualification.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. The binary restricts both modes to two exact files. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### Clean private trial at de91a11
+
+Keep inspect opt-in pending review. No live requests. Built offline on Linux x86-64 from an archived tree with an empty target directory and the locked dependency cache. Checked source, manifests, tests and release instructions against `de91a11eaf903494faebf753b5ddbc4ce2c7b0cf`. The local candidate matrix and planning regressions passed. [Hosted check](https://github.com/ryan-brosas/kaji/actions/runs/52070896327).
+
+Private archive outside Git at `target/qualification/kaji-0.1.0-inspect-de91a11-x86_64-unknown-linux-gnu.tar.gz`, SHA-256 `1574e99fa1a728b0f24c10fd917efc0c00dedef7252fd0779a6f25f80df0ed3c`. Extracted executable SHA-256 `a13828aea72f37bc0029ca720aba31a27fb36b459cc3009525a09411780dad85`. Verified internal checksums, replay commands and both scripted modes. The terminal drills covered lock exclusion, Ctrl-C, view, resume and unchanged inputs. Stalled stdout timed out. Simulated lost responses stayed uncertain with one reservation. Scripted commands under connect denial made no INET calls.
+
+[Installed paired measurements](../releases/measurements/clean-output.jsonl) against A8 `da30424` passed citation and operation checks. Three p95 comparisons failed. Independent direct rose from 18.503 to 22.998 ms, dependent guest from 27.799 to 37.704 ms and ambiguous guest from 55.004 to 98.088 ms. Median latency fell in five cases. The failing cases changed across builds. Prior same-binary controls also varied. Repeat on an isolated host with stable storage before attributing tail latency or changing durability. Keep the original 10% threshold. Live authorization, account, budget, credential and operator acceptance remain outstanding.
+
 ### A8 output ordering and A9 timing
 
 Starting at `5416682`, the CLI flushes command acceptance immediately and shares a single bounded sink write across at most four ready committed records. A scripted direct trace emitted 23 JSON lines with 15 output writes versus 23 before grouping. No journal transactions were combined. Both terminal interrupt drills and stalled-output timeout passed. The [first paired trial](../releases/measurements/ready-output.jsonl) passed five comparisons. Dependent direct p95 was 15.858 ms against 12.270 ms, above the 10% limit.
