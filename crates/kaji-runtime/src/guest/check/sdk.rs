@@ -166,7 +166,7 @@ impl Builder<'_> {
                 let hit = self.expr(&args[0])?;
                 let lines = self.expr(&args[1])?;
                 if !matches!(self.ty(hit), Ty::Hit | Ty::File)
-                    || !matches!(self.ty(lines), Ty::Int(1..=8))
+                    || !matches!(self.ty(lines), Ty::Int(n) if (1..=crate::actions::MAX_READ_LINES as u64).contains(n))
                 {
                     return Err(self.err("T002"));
                 }
@@ -178,7 +178,7 @@ impl Builder<'_> {
                 let count = self.expr(&args[2])?;
                 if self.ty(file) != &Ty::File
                     || !matches!(self.ty(line), Ty::Int(1..))
-                    || !matches!(self.ty(count), Ty::Int(1..=8))
+                    || !matches!(self.ty(count), Ty::Int(n) if (1..=crate::actions::MAX_READ_LINES as u64).contains(n))
                 {
                     return Err(self.err("T002"));
                 }

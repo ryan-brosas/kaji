@@ -67,7 +67,7 @@ impl Route {
     pub(crate) fn bind(self, options: DeepSeekOptions) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
         let (mut binding, model) = self.connect(options)?;
         // Pin the inspection contract separately from tool-free author drafts.
-        binding.extend_from_slice(b"\0programs-v2");
+        binding.extend_from_slice(b"\0programs-v3");
         Ok((binding, Arc::new(model)))
     }
 
@@ -217,8 +217,29 @@ impl DeepSeek {
         if input.len() > INPUT as usize {
             return Err("context_limit");
         }
-        let projection: Projection =
+        let mut projection: Projection =
             serde_json::from_slice(input).map_err(|_| "invalid_projection")?;
+        if !self.options.guest {
+            // The direct API takes a line number. The private journal also
+            // needs byte offsets for evidence revalidation. Exposing both
+            // led models to pass a byte offset as the next line number.
+            for message in &mut projection.messages {
+                if message["role"] != "tool" {
+                    continue;
+                }
+                let raw = message["content"].as_str().ok_or("invalid_projection")?;
+                let mut page: Value =
+                    serde_json::from_str(raw).map_err(|_| "invalid_projection")?;
+                if let Some(items) = page["items"].as_array_mut() {
+                    for span in items {
+                        let fields = span.as_object_mut().ok_or("invalid_projection")?;
+                        fields.remove("start");
+                        fields.remove("end");
+                    }
+                    message["content"] = Value::String(page.to_string());
+                }
+            }
+        }
         let expected: &[&str] = if self.options.guest {
             &["fabric_exec"]
         } else {

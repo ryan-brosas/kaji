@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 pub use workspace::Fault;
 
 pub const VERSION: u8 = 1;
+pub(crate) const MAX_READ_LINES: usize = 64;
 pub const CATALOG: [&str; 3] = ["find", "grep", "read"];
 
 #[derive(Deserialize)]
@@ -74,7 +75,9 @@ impl Action {
             {
                 Err(Fault::Denied)
             }
-            Self::Read(a) if !(1..=8).contains(&a.count) || a.line == Some(0) => Err(Fault::Denied),
+            Self::Read(a) if !(1..=MAX_READ_LINES).contains(&a.count) || a.line == Some(0) => {
+                Err(Fault::Denied)
+            }
             _ => Ok(action),
         }
     }

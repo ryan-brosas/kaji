@@ -212,7 +212,10 @@ For offline custom queries, try [saved programs](program.md),
 Use regular UTF-8 files without NUL bytes, symlinks, or mount
 crossings. Each file can contain up to 1 MiB. The turn allows 16 MiB of
 file reads and up to 32 inspection operations. A search page contains
-up to 32 hits. A read returns up to 8 KiB. Treat partial results as
+up to 32 hits. A read returns up to 64 lines or 8 KiB, whichever comes first.
+Direct requests use one-based lines. The model sees line numbers and
+handles. Byte offsets remain in private evidence and the host feed.
+Treat partial results as
 incomplete evidence.
 
 Guest programs can use [CollectionsV1](../planning/guest-release-a.md#collectionsv1)

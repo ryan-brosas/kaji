@@ -2,7 +2,9 @@
 
 The [inspect](inspect.md) and [remote](remote.md) builds run a saved `kaji-rust/1` block
 offline. It needs no model, credentials, Git checkout or session directory.
-A program is UTF-8 source of at most 8,192 bytes. The
+A program is UTF-8 source of at most 8,192 bytes. The outer braces are
+optional. A bare block body still needs a final result expression. The
+compiler checks the original tokens and keeps their byte ranges. The
 [guest compiler and VM](../planning/guest-release-a.md) enforce the same
 read-only language and budgets used by guest mode.
 
@@ -58,7 +60,7 @@ result with exactly that path. An absent or ungranted path returns
 `missing_file` without dispatching a read.
 
 `read_at(file, line, count)` consumes a `File` from `file` or `find` and
-returns a `Page` starting at the one-based line. Use a count from 1 to 8.
+returns a `Page` starting at the one-based line. Use a count from 1 to 64.
 The usual guest integer literals range from 1 to 65,535. Each read costs
 one child call and reserves 8,192 page bytes, including in `join2`.
 Kaji rechecks the granted revision on resume. Source-only programs using

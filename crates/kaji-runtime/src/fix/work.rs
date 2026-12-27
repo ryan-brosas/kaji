@@ -320,7 +320,7 @@ pub async fn run_with_revocation(
         let event = match events.last() {
             None | Some(Event::Investigating { .. }) => {
                 let question = format!(
-                    "Investigate this task by reading granted source. Choose an editable file you actually read. Delegate an independent review of the change. End with only a JSON object with string fields file (exact path), change (specific fix), review (question for reviewer). No markdown. Task and grants: {}",
+                    "Investigate by reading the relevant granted source with tools. Select one editable file you read. Delegate a specific question to an independent reviewer. Task data: {}\nOnce you locate the defect, stop reading. Your entire final answer must be ONE JSON object with string fields file (exact path), change (specific fix), review (question for reviewer). No commentary or markdown.",
                     serde_json::json!({"goal":task.goal,"files":task.files,"editable":task.editable})
                 );
                 let expected = child_id(&events)?;
@@ -423,7 +423,7 @@ pub async fn run_with_revocation(
                     .ok_or_else(|| Error::other("missing changed lines"))?;
                 let digest = verification(&events)?;
                 let question = format!(
-                    "Independently review the tested change. Read and return all changed lines (inclusive) and inspect relevant granted files. End with only JSON containing approved (boolean) and reason (string). No markdown. Task data: {}",
+                    "Review this tested candidate independently. Task data: {}\nUse tools to read the changed line range (inclusive) with surrounding context. Evidence is recorded automatically. Check other files only if necessary. Stop once you can decide. Put all explanation inside reason. Your entire final answer must be ONE JSON object with fields approved (boolean) and reason (string). No other text or markdown.",
                     serde_json::json!({"goal":task.goal,"changed":assignment.file,"lines":lines,"question":assignment.review,"files":task.files})
                 );
                 let expected = child_id(&events)?;

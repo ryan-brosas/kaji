@@ -560,6 +560,11 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
             } else {
                 &listing["items"][0]
             };
+            if !guest {
+                assert_eq!(file["line"], 1);
+                assert!(file.get("start").is_none() && file.get("end").is_none());
+                assert!(file["revision"].is_string());
+            }
             let block = &file["rust_outline"][0];
             assert_eq!(block["block"], "remote_only");
             assert_eq!(block["count"], 1);
