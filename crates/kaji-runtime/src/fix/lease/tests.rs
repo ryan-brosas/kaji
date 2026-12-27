@@ -9,6 +9,7 @@ struct Cloud {
     account: &'static str,
     quote: u64,
     lost_reply: bool,
+    unreachable: Option<String>,
     creates: u32,
     deletes: u32,
     observed: Inventory,
@@ -24,6 +25,7 @@ impl Cloud {
             account: "account-1",
             quote: 40,
             lost_reply: false,
+            unreachable: None,
             creates: 0,
             deletes: 0,
             observed: Inventory::Unknown,
@@ -87,7 +89,10 @@ impl Provider for Cloud {
         require(!self.lost_reply, "create disconnected")
     }
 
-    fn inventory(&mut self, _: &str) -> Result<Inventory> {
+    fn inventory(&mut self, key: &str) -> Result<Inventory> {
+        if self.unreachable.as_deref() == Some(key) {
+            return Err(Error::other("inventory disconnected"));
+        }
         Ok(self.observed.clone())
     }
 
@@ -194,6 +199,74 @@ fn duplicate_claim_and_interrupted_export_never_dispatch_or_release_twice() {
     );
     assert!(c.reserve(&mut cloud, Plan { epoch: 2, ..plan() }).is_err());
     assert_eq!((cloud.creates, cloud.deletes), (1, 1));
+}
+
+#[test]
+fn a_fenced_controller_or_foreign_profile_cannot_sweep_pending_deletes() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let a = cloud.ready(&mut c);
+    c.cancel(&a.operation).unwrap();
+    cloud.account = "different";
+    assert!(c.reconcile_all(&mut cloud).is_err());
+    cloud.account = "account-1";
+    c.revision = None;
+    assert!(c.reconcile_all(&mut cloud).is_err());
+    assert_eq!(cloud.deletes, 0);
+    let mut c = cloud.reopen(c);
+    c.reconcile_all(&mut cloud).unwrap();
+    assert_eq!(cloud.deletes, 1);
+}
+
+#[test]
+fn recovery_checks_other_deadlines_after_a_provider_error_and_retains_missing_exports() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    cloud.quote = 20;
+    let blocked = Plan {
+        task: "blocked".into(),
+        quote_microusd: 20,
+        ..plan()
+    };
+    let first = c.reserve(&mut cloud, blocked).unwrap();
+    cloud.unreachable = Some(first.clone());
+    cloud.quote = 40;
+    let allocation = cloud.ready(&mut c);
+    let second = &allocation.operation;
+    assert!(c.claim(&mut cloud, &allocation, "ada").unwrap());
+    let mut c = cloud.reopen(c);
+    c.clock = || Ok(180);
+    let pass = c.reconcile_all(&mut cloud).unwrap();
+    assert!(pass[&first].is_err());
+    assert_eq!(pass[second].as_ref().unwrap(), &Phase::Releasing);
+    assert_eq!((cloud.creates, cloud.deletes), (2, 1));
+    let mut c = cloud.reopen(c);
+    let report = c.ledger().recovery();
+    assert_eq!(
+        report.unconfirmed_resources,
+        [first.as_str(), second.as_str()]
+    );
+    assert_eq!(report.incomplete_exports, [second.as_str()]);
+    assert_eq!(c.ledger().committed_microusd(), 60);
+
+    cloud.confirm(second, None);
+    c.reconcile_all(&mut cloud).unwrap();
+    let report = c.ledger().recovery();
+    assert_eq!(report.unconfirmed_resources, [first.as_str()]);
+    assert_eq!(report.awaiting_invoice, [second.as_str()]);
+    assert_eq!(c.ledger().committed_microusd(), 60);
+    cloud.confirm(second, Some(10));
+    c.reconcile_all(&mut cloud).unwrap();
+    let mut c = cloud.reopen(c);
+    assert_eq!(c.ledger().committed_microusd(), 30);
+    cloud.unreachable = None;
+    cloud.confirm(&first, Some(5));
+    assert_eq!(c.reconcile_all(&mut cloud).unwrap().len(), 1);
+    assert!(c.reconcile_all(&mut cloud).unwrap().is_empty());
+    let final_report = c.ledger().recovery();
+    assert_eq!(final_report.incomplete_exports, [second.as_str()]);
+    assert_eq!(c.ledger().committed_microusd(), 15);
+    assert_eq!((cloud.creates, cloud.deletes), (2, 1));
 }
 
 #[test]
@@ -320,15 +393,23 @@ fn contradictory_inventory_is_quarantined_across_restart() {
     let mut c = cloud.start();
     let allocation = cloud.ready(&mut c);
     let key = allocation.operation.clone();
+    assert!(c.claim(&mut cloud, &allocation, "ada").unwrap());
+    assert!(c.ledger().recovery().incomplete_exports.is_empty());
     cloud.confirm(&key, None);
     assert_eq!(
         c.reconcile(&mut cloud, &key).unwrap(),
         Phase::AwaitingInvoice
     );
+    let missing = c.ledger().recovery().incomplete_exports;
+    assert_eq!(missing, [key.as_str()]);
     cloud.observed = Inventory::Present(allocation);
     assert!(c.reconcile(&mut cloud, &key).is_err());
     let c = cloud.reopen(c);
     assert_eq!(c.ledger().leases[&key].phase, Phase::Quarantined);
+    let report = c.ledger().recovery();
+    assert_eq!(report.incomplete_exports, missing);
+    assert_eq!(report.unconfirmed_resources, [key.as_str()]);
+    assert!(report.awaiting_invoice.is_empty());
     assert_eq!(cloud.deletes, 0);
 }
 

@@ -109,7 +109,34 @@ pub struct Ledger {
     pub leases: BTreeMap<String, Lease>,
 }
 
+/// Operation keys grouped by the evidence that is still missing.
+#[derive(Debug, Default, Serialize)]
+pub struct Recovery {
+    pub unconfirmed_resources: Vec<String>,
+    pub awaiting_invoice: Vec<String>,
+    /// Claimed attempts closed for export without a verified artifact.
+    /// These remain visible after cleanup and billing finish.
+    pub incomplete_exports: Vec<String>,
+}
+
 impl Ledger {
+    /// Read the last durable observations, without calling the provider.
+    pub fn recovery(&self) -> Recovery {
+        let mut report = Recovery::default();
+        for (key, lease) in &self.leases {
+            match lease.phase {
+                Phase::Settled => (),
+                Phase::AwaitingInvoice => report.awaiting_invoice.push(key.clone()),
+                _ => report.unconfirmed_resources.push(key.clone()),
+            }
+            let missing = lease.worker.is_some() && lease.exported.is_none();
+            if missing && lease.phase != Phase::Claimed {
+                report.incomplete_exports.push(key.clone());
+            }
+        }
+        report
+    }
+
     /// Outstanding holds plus final invoices, including any provider overrun.
     pub fn committed_microusd(&self) -> u128 {
         self.leases
@@ -308,6 +335,32 @@ impl Controller {
         })?;
         provider.create(&operation, &plan)?;
         Ok(operation)
+    }
+
+    /// Visit each unsettled operation once, checking resources before invoices.
+    /// A provider error belongs to that key. An uncertain journal write fences
+    /// the entire controller and requires reopening before any further calls.
+    pub fn reconcile_all(
+        &mut self,
+        provider: &mut impl Provider,
+    ) -> Result<BTreeMap<String, Result<Phase>>> {
+        require(self.revision.is_some(), "reopen the lease controller")?;
+        require(
+            self.ledger.profile == provider.profile(),
+            "different provider",
+        )?;
+        let pending = self.ledger.recovery();
+        let mut results = BTreeMap::new();
+        for key in pending
+            .unconfirmed_resources
+            .into_iter()
+            .chain(pending.awaiting_invoice)
+        {
+            let result = self.reconcile(provider, &key);
+            require(self.revision.is_some(), "reopen the lease controller")?;
+            results.insert(key, result);
+        }
+        Ok(results)
     }
 
     /// Poll one operation. The host must drive this after restart, at
