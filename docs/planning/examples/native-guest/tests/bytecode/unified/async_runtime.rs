@@ -1,5 +1,7 @@
 //! Trusted read-only fixture. One SQLite authority, one coordinator per epoch.
 //! Gates force a completion order without wall-clock sleeps.
+#[path = "migration.rs"]
+mod migration;
 use super::*;
 use rusqlite::Transaction;
 use std::{collections::BTreeMap, num::NonZeroUsize};

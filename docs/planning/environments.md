@@ -103,6 +103,8 @@ If SSH drops, invalidate connection-bound handles. Reconnect for safe reads afte
 
 ### Resident and disposable workers
 
+For a running Rust guest, use the [worker migration protocol](guest-migration.md#vps-and-disposable-placement) to check remaining lifetime, restore a private workspace and transfer authority before scheduling.
+
 An operator can install a verified worker binary as a dedicated service on a VPS. A disposable image can preinstall the same build. Bind the pairing challenge to the expected instance, project and expiry. Deliver a short-lived one-use enrollment grant through an approved bootstrap channel. Keep provider secrets, long-lived machine credentials and model keys out of images and startup logs.
 
 The worker connects outbound using the [worker protocol](daemon.md#worker-protocol). Issue a revocable machine identity, check the running binary and sandbox profile, and negotiate the precise execution subset. Test storage capacity, verified artifact transfer, cancellation and output limits with harmless fixtures. Distinguish self-reported capabilities from properties enforced by the launcher or provider. A successful heartbeat proves connectivity only.

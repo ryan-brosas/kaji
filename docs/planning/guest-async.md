@@ -4,7 +4,7 @@
 
 **Keep guest execution in a synchronous, resumable Rust VM. Give Tokio ownership of the live work around it.** A guest `.await` leaves behind a typed continuation and a set of durable operation IDs. A worker can lose every Rust future and still know which instruction to resume, which results it has and which effects need investigation.
 
-This is the proposed execution contract for one code-mode call inside the local harness. The [runnable prototype](examples/native-guest/tests/bytecode/unified/async_runtime.rs) exercises the existing compiler, SQLite VM and Tokio on a trusted file. Network handoff, isolation and production tool adapters remain integration work.
+This is the proposed execution contract for one code-mode call inside the local harness. The [runnable prototype](examples/native-guest/tests/bytecode/unified/async_runtime.rs) exercises the existing compiler, SQLite VM and Tokio on a trusted file. The [migration experiment](guest-migration.md#run-the-experiment) adds loopback transfer between processes. Enrolled hosts, isolation and production tool adapters remain integration work.
 
 ## Follow a join across two workers
 
@@ -211,6 +211,8 @@ A known miss, a known failed call and an absent receipt are three distinct state
 
 ## Move a suspended invocation
 
+The [cross-machine migration protocol](guest-migration.md) specifies portable checkpoints, resumable object transfer, evidence from old attempts and activation on a VPS or disposable worker.
+
 Use the [session ownership protocol](continuity.md#transfer-authority-exactly-once-at-the-coordinator) once for the enclosing actor. A guest cannot independently elect a worker. A local harness needs no Hub for ordinary execution. The first remote promotion establishes a durable authority and freezes local scheduling across restart before any target can run.
 
 1. **Prepare.** Record a move ID, source worker and epoch, destination and expected journal head. Close the gate to new effects, finish or discard bounded pure proposals and drain local children. Keep receiving evidence during quiescence. Block the move on an uncontrolled writer or an unresolved effect with no safe recovery path.
@@ -236,7 +238,7 @@ cargo +stable test --locked --offline --manifest-path "$manifest" \
   --target-dir target/native-guest --test bytecode unified::async_runtime
 ```
 
-The [four tests](examples/native-guest/tests/bytecode/unified/async_runtime.rs) use the [recursive frontend](guest-frontend.md), existing resource admission and the same VM commit function as the [crash matrix](unified-vm.md#run-the-crash-matrix). One-shot channels control real Tokio lane tasks without sleeps.
+This command runs the four [cross-process migration tests](guest-migration.md#run-the-experiment) as well as the four local tests below. It needs loopback access. The [local tests](examples/native-guest/tests/bytecode/unified/async_runtime.rs) use the [recursive frontend](guest-frontend.md), existing resource admission and the same VM commit function as the [crash matrix](unified-vm.md#run-the-crash-matrix). One-shot channels control real Tokio lane tasks without sleeps.
 
 | Test | Assertion |
 |---|---|
@@ -245,7 +247,7 @@ The [four tests](examples/native-guest/tests/bytecode/unified/async_runtime.rs) 
 | Handoff | Reject the old connection, launch only missing lane 0, ignore a duplicate and reopen after both receipts. Match the uninterrupted VM output, revision and fuel |
 | Conflicting receipt | Change a hit into a miss after the group is ready. Preserve the committed revision and block resume |
 
-The fixture uses one coordinator per epoch, a current-thread Tokio runtime, synchronous SQLite calls, a single database authority and trusted assertion-based decoding. Its only tools are repeatable lookups. It models ownership transfer between local connections and controls lane completion explicitly. It omits transport claims, actual process migration, a production writer thread, physical capacity pools, live credentials and network faults. The [planning regression runner](examples/regressions.sh) includes it.
+The local fixture uses one coordinator per epoch, a current-thread Tokio runtime, synchronous SQLite calls, a single database authority and trusted assertion-based decoding. Its only tools are repeatable lookups. It models ownership transfer between local connections and controls lane completion explicitly. It omits transport claims, actual process migration, a production writer thread, physical capacity pools, live credentials and network faults. The [planning regression runner](examples/regressions.sh) includes it.
 
 ## Integration gates
 

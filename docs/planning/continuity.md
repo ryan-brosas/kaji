@@ -71,6 +71,8 @@ The first remote release can accept clean snapshots only. Enable dirty workspace
 
 ## Transfer authority exactly once at the coordinator
 
+When a code-mode call is suspended, include its [guest checkpoint and recovery plan](guest-migration.md) in the actor move. The destination must verify the pending frame and operation ledger before reporting readiness.
+
 Use a single durable authority for ownership decisions. Each operation has a move ID. Each write is scoped to a monotonically increasing epoch. An epoch prevents a stale writer from committing new state. It cannot undo an external request already accepted by another service.
 
 ```mermaid
