@@ -113,3 +113,22 @@ has stopped before reassigning it.
 Rust hosts can use `kaji_runtime::fix::team::{create, send, show}` with
 typed `Create` and `Request` inputs. These functions perform synchronous
 local I/O. Use a blocking worker from an async host.
+
+## Read an inbox after restarting
+
+Run `kaji team inbox DIR MEMBER BOARD_ID 0` for the first read. The
+operator sees that member's direct messages. The lead also receives plan
+submissions and completions. The peer who submitted a plan receives its
+approval or rejection even if another peer later claims the task.
+
+Save the returned board ID and revision after processing the entries.
+Pass that revision as the last argument on the next read. An old cursor
+replays the same receipts. Deduplicate by board and request ID if a client
+could stop between processing an entry and saving its cursor. A cursor
+from another board is rejected. This filtered view is for navigation.
+All members still share one operator trust boundary.
+
+After approval you can use [a detached job](job.md) instead of foreground
+verification. The job ID is the fix session. Collecting a patch requires
+the same explicit acceptance and submitting the matching completion still
+requires the current task epoch.

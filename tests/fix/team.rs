@@ -109,17 +109,37 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
             .status
             .success()
     );
-    let out = f.call("verify", &[proposal["digest"].as_str().unwrap()]);
-    let tested = f.ok("show", &[]);
-    if !out.status.success() && std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none() {
-        assert_eq!(
-            tested["steps"].as_array().unwrap().last().unwrap()["reason"],
-            "sandbox unavailable"
+    let job = |op: &str, key: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .args(["job", op, &f.state, key])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let launch = job("start", proposal["digest"].as_str().unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let tested = loop {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let view = job("show", launch["id"].as_str().unwrap());
+        if view["status"] == "failed" && std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none() {
+            assert_eq!(
+                view["review"]["steps"].as_array().unwrap().last().unwrap()["reason"],
+                "sandbox unavailable"
+            );
+            assert_eq!(show()["tasks"]["followup"]["status"], "blocked");
+            return;
+        }
+        if view["status"] == "awaiting_acceptance" {
+            break view["review"].clone();
+        }
+        assert!(
+            matches!(view["status"].as_str(), Some("running" | "uncertain"))
+                && std::time::Instant::now() < deadline,
+            "{view:?}"
         );
-        assert_eq!(show()["tasks"]["followup"]["status"], "blocked");
-        return;
-    }
-    assert!(out.status.success(), "{tested:?}");
+    };
     let accepted = f.ok("accept", &[tested["digest"].as_str().unwrap()]);
     let completion = request(
         "done",
@@ -151,5 +171,24 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
         json!({"type":"claim","task":"followup"}),
     ));
     assert_eq!(show()["tasks"]["followup"]["owner"], peer);
+    let inbox = |actor: &str, after: &str| {
+        let out = cli(&dir, "inbox", None)
+            .args([actor, init["board"].as_str().unwrap(), after])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let message = request(
+        "notice",
+        owner,
+        8,
+        json!({"type":"message","to":peer,"text":"Ready for followup"}),
+    );
+    assert_eq!(send(&message), send(&message));
+    assert_eq!(inbox(peer, "0")["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox(owner, "0")["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(inbox("lead", "6")["entries"], json!([receipt]));
+    assert_eq!(inbox("lead", "9")["entries"], json!([]));
     f.original();
 }

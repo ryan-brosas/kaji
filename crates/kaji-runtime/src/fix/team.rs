@@ -263,6 +263,14 @@ pub fn show(dir: &Path) -> Result<Board> {
     replay(id, rows)
 }
 
+/// A non-consuming view. Save the returned board ID and revision together.
+#[derive(Debug, Serialize)]
+pub struct Inbox<'a> {
+    pub board: &'a str,
+    pub revision: u64,
+    pub entries: Vec<&'a Receipt>,
+}
+
 impl Receipt {
     fn proof(&self) -> Option<&Artifact> {
         self.completion.as_ref().or(self.proposal.as_ref())

@@ -10,6 +10,7 @@ use std::{
 const USAGE: &str = "Usage: kaji team create DIR REQUEST.json
        kaji team send DIR REQUEST.json
        kaji team show DIR
+       kaji team inbox DIR MEMBER BOARD_ID AFTER_REVISION
 
 Create a local team, submit a revision-bound request or inspect the board.
 Use a private directory outside the project. Output is JSON.";
@@ -32,6 +33,22 @@ fn command(args: &[OsString]) -> io::Result<()> {
     let mut out = io::stdout().lock();
     match args {
         [op, dir] if op == "show" => serde_json::to_writer(&mut out, &team::show(Path::new(dir))?)?,
+        [op, dir, actor, id, after] if op == "inbox" => {
+            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+            let after = after
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?;
+            let board = team::show(Path::new(dir))?;
+            serde_json::to_writer(
+                &mut out,
+                &board.inbox(
+                    actor.to_str().ok_or_else(invalid)?,
+                    id.to_str().ok_or_else(invalid)?,
+                    after,
+                )?,
+            )?;
+        }
         [op, dir, file] if op == "create" || op == "send" => {
             let json = super::read(Path::new(file), team::MAX_REQUEST)?;
             let dir = Path::new(dir);

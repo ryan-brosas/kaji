@@ -129,6 +129,36 @@ impl Board {
         self.lead == actor || self.peers.iter().any(|peer| peer == actor)
     }
 
+    /// Route plan decisions to the submitting peer, even after a release.
+    /// A restarted lead receives one receipt per committed completion.
+    pub fn inbox(&self, actor: &str, board: &str, after: u64) -> Result<Inbox<'_>> {
+        require(
+            self.member(actor) && self.board == board && after <= self.revision,
+            "unknown member or invalid inbox cursor",
+        )?;
+        let entries = self
+            .log
+            .iter()
+            .filter(|r| {
+                r.revision > after
+                    && match &r.request.action {
+                        Action::Message { to, .. } => to == actor,
+                        Action::Plan { .. } | Action::Complete { .. } => self.lead == actor,
+                        Action::Approve { plan, .. } | Action::Reject { plan, .. } => self
+                            .log
+                            .iter()
+                            .any(|prior| prior.revision == *plan && prior.request.actor == actor),
+                        _ => false,
+                    }
+            })
+            .collect();
+        Ok(Inbox {
+            board: &self.board,
+            revision: self.revision,
+            entries,
+        })
+    }
+
     fn task(&mut self, id: &str) -> Result<&mut Work> {
         self.tasks.get_mut(id).ok_or_else(|| denied("unknown task"))
     }
