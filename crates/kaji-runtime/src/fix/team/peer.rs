@@ -1,7 +1,8 @@
 //! A peer never supplies a sender, local directory or lead decision.
 //! The operator provisions one private binding per forced command.
 use super::{
-    Action, Artifact, Board, Request, bounded, denied, evidence, require, show, state, submit,
+    Action, Artifact, Board, Request, Status, bounded, denied, evidence, require, show, state,
+    submit,
 };
 use rustix::{
     fs::{CWD, Mode, OFlags, ResolveFlags, openat2},
@@ -73,6 +74,24 @@ enum Command {
         text: String,
         fix: String,
         digest: String,
+    },
+    RequestReview {
+        task: String,
+        epoch: u32,
+        plan: u64,
+        digest: String,
+    },
+    Review {
+        task: String,
+        epoch: u32,
+        plan: u64,
+        digest: String,
+    },
+    Reject {
+        task: String,
+        epoch: u32,
+        plan: u64,
+        reason: String,
     },
     Complete {
         task: String,
@@ -193,6 +212,39 @@ impl Binding {
                 fix_dir: self.fix(&fix)?,
                 digest,
             },
+            Command::RequestReview {
+                task,
+                epoch,
+                plan,
+                digest,
+            } => Action::RequestReview {
+                task,
+                epoch,
+                plan,
+                digest,
+            },
+            Command::Review {
+                task,
+                epoch,
+                plan,
+                digest,
+            } => Action::Review {
+                task,
+                epoch,
+                plan,
+                digest,
+            },
+            Command::Reject {
+                task,
+                epoch,
+                plan,
+                reason,
+            } => Action::Reject {
+                task,
+                epoch,
+                plan,
+                reason,
+            },
             Command::Complete {
                 task,
                 epoch,
@@ -228,6 +280,23 @@ impl Binding {
         for (id, work) in &board.tasks {
             let mine = work.owner.as_ref() == Some(&self.member);
             let mut task = json!({"status":work.status, "requires":work.requires, "mine":mine});
+            if let Some(reviewer) = &work.reviewer {
+                task["review_required"] = json!(true);
+                if reviewer == &self.member {
+                    task["reviewer"] = json!(true);
+                    if let Some(plan) = work
+                        .plan
+                        .as_ref()
+                        .filter(|_| work.status != Status::Completed)
+                    {
+                        task["epoch"] = json!(work.epoch);
+                        task["plan"] = json!(plan.revision);
+                        if let Some(proof) = &plan.verified {
+                            task["digest"] = json!(proof.digest);
+                        }
+                    }
+                }
+            }
             if mine {
                 task["epoch"] = json!(work.epoch);
                 if let Some(plan) = work.plan.as_ref().filter(|p| self.scoped(&p.fix_dir)) {
@@ -247,7 +316,23 @@ impl Binding {
         for receipt in inbox.entries {
             match &receipt.request.action {
                 Action::Message { .. } => (),
+                Action::RequestReview {
+                    task, epoch, plan, ..
+                } => {
+                    let current = board.tasks.get(task).is_some_and(|work| {
+                        work.reviewer.as_ref() == Some(&self.member)
+                            && work.status == Status::AwaitingReview
+                            && work.epoch == *epoch
+                            && work.plan.as_ref().is_some_and(|p| p.revision == *plan)
+                    });
+                    if !current {
+                        continue;
+                    }
+                }
                 Action::Approve { task, epoch, plan }
+                | Action::Review {
+                    task, epoch, plan, ..
+                }
                 | Action::Reject {
                     task, epoch, plan, ..
                 } => {
