@@ -1,6 +1,6 @@
 //! The public CLI projection is versioned independently of the journal.
 use kaji_runtime::session::{
-    Change, Committed, Cursor, Preview, Revision, SessionId, Snapshot, Status, TurnId,
+    Change, Committed, Cursor, HistoryPage, Preview, Revision, SessionId, Snapshot, Status, TurnId,
 };
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -43,6 +43,56 @@ impl<W: Write> Renderer<W> {
             None,
             json!({"attempt":p.attempt.to_string(),"text":p.text}),
             &format!("Draft {}  {}", p.attempt, p.text),
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn history(&mut self, page: &HistoryPage, compact: bool) -> io::Result<()> {
+        let mut pending = page.events.as_slice();
+        while let Some((first, rest)) = pending.split_first() {
+            let mut count = 0;
+            let (mut attempts, mut settled) = (0, 0);
+            // Preserve decisions, citations, user actions and every failure.
+            // A fold can cover only adjacent progress events in the same turn.
+            if compact {
+                for event in pending.iter().take_while(|e| e.turn == first.turn) {
+                    match event.change {
+                        Change::Reserved(_) => attempts += 1,
+                        Change::GuestSettled { .. } => settled += 1,
+                        Change::Prepared { .. } | Change::GuestComplete => {}
+                        _ => break,
+                    }
+                    count += 1;
+                }
+            }
+            if count < 2 {
+                self.event(first)?;
+                pending = rest;
+                continue;
+            }
+            let last = &pending[count - 1];
+            self.write_record(
+                "fold",
+                first.turn,
+                Some((last.revision, &last.cursor)),
+                json!({"first":first.cursor.as_str(),"events":count,
+                    "attempts":attempts,"guest_settled":settled}),
+                &format!("{count} events  {attempts} reservations  {settled} guest results"),
+            )?;
+            pending = &pending[count..];
+        }
+        let next = page.next.as_str();
+        let label = if page.more {
+            "More events after"
+        } else {
+            "End of history at"
+        };
+        self.write_record(
+            "page",
+            None,
+            None,
+            json!({"more":page.more,"next":next}),
+            &format!("{label} {next}"),
         )?;
         self.flush()
     }

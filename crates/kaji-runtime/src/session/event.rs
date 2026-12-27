@@ -4,6 +4,29 @@ use super::{CommandId, EvidenceId, Revision, TurnId};
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cursor(pub(crate) String);
 
+/// Parsing a cursor never grants access. Only its issuing journal can
+/// verify the position and session.
+impl std::str::FromStr for Cursor {
+    type Err = super::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        // At most 16 hexadecimal digits, a dot and a 64-digit tag.
+        if value.is_empty() || value.len() > 81 {
+            return Err(super::Error::ExpiredCursor);
+        }
+        Ok(Self(value.into()))
+    }
+}
+
+/// An ordered, exclusive page of committed events from one journal read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryPage {
+    pub events: Vec<Committed>,
+    /// Position after the last returned event, even at the end of the feed.
+    pub next: Cursor,
+    pub more: bool,
+}
+
 impl Cursor {
     pub fn as_str(&self) -> &str {
         &self.0

@@ -155,6 +155,7 @@ fn scripted_sessions_replay_the_same_two_sources_without_resending() {
         let show = ["session", "show", id, "--state-dir", state, "--json"];
         let before = rows(&run(&root, &show));
         assert_eq!(history(&before), history(&ask));
+        check_pages(&root, state, id, &before);
         let head = before.last().unwrap();
         assert_eq!(head["kind"], "status");
         assert_eq!(head["payload"]["status"], "finished");
@@ -183,6 +184,60 @@ fn scripted_sessions_replay_the_same_two_sources_without_resending() {
         assert!(replay.iter().all(|r| r["kind"] != "preview"));
         assert_eq!(rows(&run(&root, &show)), before);
         unchanged(&root);
+    }
+}
+
+fn check_pages(root: &Path, state: &str, id: &str, snapshot: &[Value]) {
+    let args = ["session", "history", id, "--state-dir", state, "--json"];
+    let page = rows(&run(root, &args));
+    let detailed = history(&page);
+    assert_eq!(detailed, history(snapshot));
+    let end = page.last().unwrap();
+    assert_eq!(end["kind"], "page");
+    assert_eq!(end["payload"]["more"], false);
+    assert_eq!(end["payload"]["next"], snapshot.last().unwrap()["cursor"]);
+
+    let compact = rows(&run(root, &[&args[..], &["--compact"]].concat()));
+    assert_eq!(compact.last(), Some(end));
+    assert!(compact.len() < page.len());
+    let mut next = 0;
+    for row in history(&compact) {
+        if row["kind"] == "fold" {
+            let count = row["payload"]["events"].as_u64().unwrap() as usize;
+            let group = &detailed[next..next + count];
+            assert_eq!(row["payload"]["first"], group[0]["cursor"]);
+            assert_eq!(row["cursor"], group.last().unwrap()["cursor"]);
+            assert!(group.iter().all(|event| event["turn"] == row["turn"]
+                && matches!(
+                    event["kind"].as_str(),
+                    Some("reserved" | "prepared" | "guest_settled" | "guest_complete")
+                )));
+            next += count;
+        } else {
+            assert_eq!(row, detailed[next]);
+            next += 1;
+        }
+    }
+    assert_eq!(next, detailed.len());
+    assert_eq!(sources(&compact), sources(snapshot));
+
+    let after = detailed[0]["cursor"].as_str().unwrap();
+    let tail = rows(&run(root, &[&args[..], &["--after", after]].concat()));
+    assert_eq!(tail, page[1..]);
+    for flags in [
+        &["--after", "bad"][..],
+        &["--profile", "scripted"],
+        &["--compact", "--compact"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(root)
+            .env_clear()
+            .args(args)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
     }
 }
 
