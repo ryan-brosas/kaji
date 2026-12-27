@@ -15,7 +15,7 @@ This skill follows gstack shared preamble `45923aab0d12` (Claims Need Evidence, 
 
 ```bash
 [ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${CODEX_HOME:-~/.codex}/skills/gstack
-[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack
+[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack
 [ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2
 "$GSTACK_ROOT/bin/gstack-skill-start" --skill "eval-plan" --model "gpt"
 ```
@@ -90,7 +90,7 @@ comparison. `<!-- -->` guidance does not count as content:
 | No-gstack arm | required with `stack: loaded` (below) |
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-eval-plan prereg --init <path>
 $GSTACK_ROOT/bin/gstack-eval-plan prereg --check <path>
 ```
@@ -153,7 +153,7 @@ On every plan, `prereg` and `results` warn rather than refuse if the smoke run o
 `RESULTS_WARN` lines (or JSON `warnings`), including `EVAL_STAGE0_UNPROVEN`, in the published record.
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-eval-plan selftest --grader "bash grader.sh {fixture}" --cwd . --pass fixtures/gold --broken fixtures/broken --out selftest.json
 $GSTACK_ROOT/bin/gstack-eval-plan aa-noise --mode sessions --input aa.json --mdd 0.10 --out aa-noise.json
 $GSTACK_ROOT/bin/gstack-eval-plan verify-grader --materialize --root grader --files "grader.sh,lib/**" --out grader-ro --lock grader.lock.json
@@ -176,7 +176,7 @@ $GSTACK_ROOT/bin/gstack-eval-plan verify-grader --lock grader.lock.json
 ### Step 1b: Arms and their price
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-eval-plan arms
 ```
 
@@ -277,7 +277,7 @@ scoring starts a new preregistration. Verify these in the suite before freezing
 Run the pipeline over the real development rows with a stub model that costs nothing:
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-eval-plan dry-run --input <path> --arms <picked-models> --prereg <prereg-path> --retry-prompt <path> --out <outdir>
 ```
 
@@ -304,7 +304,7 @@ outputs by hand as `{"id", "human", "judge"}` JSONL (development or calibration 
 then:
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-eval-plan judge --check <prereg-path> --labels <labels-path>
 ```
 
@@ -331,7 +331,7 @@ Write the text into each printed file with your file-write tool (Claude Code's W
 Write the exact gate command, one line, into the printed file, then price it:
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 GATE_FILE="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.gstack/tmp/<gate-file-name>"
 $GSTACK_ROOT/bin/gstack-eval-plan price-gate --gate-file "$GATE_FILE" --cap-usd <cap-usd>
 ```
@@ -367,7 +367,7 @@ from the Arms section, each `<model>#no-gstack` row beside its variants. Before 
 leaves the run (a report, a READY block, a PR body), check it:
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-eval-plan results --check <prereg-path> <results-path> [--labels <labels-path>]
 ```
 

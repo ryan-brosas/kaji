@@ -15,7 +15,7 @@ This skill follows gstack shared preamble `45923aab0d12` (Claims Need Evidence, 
 
 ```bash
 [ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${CODEX_HOME:-~/.codex}/skills/gstack
-[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack
+[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack
 [ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2
 "$GSTACK_ROOT/bin/gstack-skill-start" --skill "plan-tune" --model "gpt"
 ```
@@ -123,7 +123,7 @@ explicit.
 
 1. Detect contributor state (for prompt framing only, not for auto-action):
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    _QT=$($GSTACK_ROOT/bin/gstack-config get question_tuning 2>/dev/null || echo "false")
    _CONTRIB=$($GSTACK_ROOT/bin/gstack-config get gstack_contributor 2>/dev/null || echo "false")
    echo "QUESTION_TUNING: $_QT"
@@ -164,14 +164,14 @@ explicit.
 
 3. ALWAYS touch the marker, regardless of choice:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
    touch "$GSTACK_STATE_ROOT"/.question-tuning-prompted
    ```
 
 4. If A or B: enable:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    $GSTACK_ROOT/bin/gstack-config set question_tuning true
    ```
 
@@ -223,7 +223,7 @@ explicit.
    `$GSTACK_STATE_ROOT/developer-profile.json` under `declared.{dimension}`:
 
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    # Ensure profile exists
    $GSTACK_ROOT/bin/gstack-developer-profile --read >/dev/null
    # Update declared dimensions atomically
@@ -247,7 +247,7 @@ explicit.
 
 2. Touch the marker so the Setup gate doesn't re-fire:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
    touch "$GSTACK_STATE_ROOT"/.declared-setup-prompted
    ```
@@ -265,7 +265,7 @@ explicit.
 ## Inspect profile
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-developer-profile --profile
 ```
 
@@ -307,7 +307,7 @@ Parse the JSON. Present in **plain English**, not raw floats:
 ## Review question log
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 SLUG=$($GSTACK_ROOT/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 _LOG="$GSTACK_STATE_ROOT/projects/$SLUG/question-log.jsonl"
@@ -370,7 +370,7 @@ scope expansion comes up", etc).
    `.gstack/tmp/tune-words.txt` under the project root with your file-write tool
    (their words never go into the shell command), then:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    $GSTACK_ROOT/bin/gstack-question-preference --write '{"question_id":"<id>","preference":"<never-ask|always-ask|ask-only-for-one-way>","source":"plan-tune"}' --free-text-file .gstack/tmp/tune-words.txt
    ```
    The helper records the phrase as the event's `free_text` and removes the file.
@@ -407,7 +407,7 @@ is a trust boundary.
 
 3. After Y, write:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
    _PROFILE="$GSTACK_STATE_ROOT/developer-profile.json"
    bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e "
@@ -429,7 +429,7 @@ is a trust boundary.
 ## Show gap
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-developer-profile --gap
 ```
 
@@ -455,7 +455,7 @@ Shows: host-aware breakdown (claude hook vs codex import vs agent-enriched),
 marked vs hash-only, auto-decided count, and dream cycle cost-to-date.
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-question-preference --stats
 SLUG=$($GSTACK_ROOT/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
@@ -514,7 +514,7 @@ Show the last 10 questions where the PreToolUse hook auto-decided (source=
 any that misfired via `always-ask`.
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 SLUG=$($GSTACK_ROOT/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 _LOG="$GSTACK_STATE_ROOT/projects/$SLUG/question-log.jsonl"
@@ -547,7 +547,7 @@ marker in the skill template). Surfacing them drives marker
 adoption: high-traffic unmarked questions are the next candidates to retrofit.
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 SLUG=$($GSTACK_ROOT/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 _LOG="$GSTACK_STATE_ROOT/projects/$SLUG/question-log.jsonl"
@@ -591,7 +591,7 @@ invokes via `/plan-tune distill` / `dream`.
 
 1. Show the proposals:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    $GSTACK_ROOT/bin/gstack-distill-apply --list
    ```
 
@@ -607,7 +607,7 @@ invokes via `/plan-tune distill` / `dream`.
 
    For `memory-nugget`:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    # If gbrain is configured, mirror via MCP first.
    # (Pseudo — actual gbrain call happens at the agent layer via
    # mcp__gbrain__put_page; the bin records the published flag.)
@@ -616,13 +616,13 @@ invokes via `/plan-tune distill` / `dream`.
 
    For `preference`:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    $GSTACK_ROOT/bin/gstack-distill-apply --proposal N
    ```
 
    For `declared-nudge`:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    # Same bin; updates developer-profile.json declared dim with the
    # clamped delta.
    $GSTACK_ROOT/bin/gstack-distill-apply --proposal N
@@ -653,7 +653,7 @@ invokes via `/plan-tune distill` / `dream`.
 
 1. Run distill:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    $GSTACK_ROOT/bin/gstack-distill-free-text
    ```
 
@@ -667,7 +667,7 @@ invokes via `/plan-tune distill` / `dream`.
 
 For background mode (e.g., the user wants to keep working):
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-distill-free-text --background
 ```
 

@@ -15,7 +15,7 @@ This skill follows gstack shared preamble `45923aab0d12` (Claims Need Evidence, 
 
 ```bash
 [ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${CODEX_HOME:-~/.codex}/skills/gstack
-[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack
+[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack
 [ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2
 "$GSTACK_ROOT/bin/gstack-skill-start" --skill "ship" --model "gpt"
 ```
@@ -79,7 +79,7 @@ Name the worst harm that's still there after a revert. Only these count: Data lo
 ## 4. Push
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 $GSTACK_ROOT/bin/gstack-ship-release push --branch "$(git branch --show-current)" --base <base> --sha <tested-sha>
 ```
 

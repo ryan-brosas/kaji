@@ -727,7 +727,7 @@ _gstack_config_is_vendored_source() {
     esac
   fi
   case "$p" in
-    */.claude/skills/gstack|*/.agents/skills/gstack|*/.agents/skills/tools/gstack) return 0 ;;
+    */.claude/skills/gstack|*/.agents/skills/gstack|*/.codex/skills/tools/gstack) return 0 ;;
   esac
   return 1
 }
@@ -752,8 +752,8 @@ _gstack_config_project_label() {
   if [ -n "$root" ] && [ "$root" != "-" ]; then
     clean="$(_gstack_config_trim_slashes "$root")"
     case "$clean" in
-      */.agents/skills/tools/gstack)
-        _gstack_config_trim_slashes "${clean%/.agents/skills/tools/gstack}"
+      */.codex/skills/tools/gstack)
+        _gstack_config_trim_slashes "${clean%/.codex/skills/tools/gstack}"
         return 0
         ;;
       */.agents/skills/gstack|*/.claude/skills/gstack)
@@ -802,8 +802,8 @@ _gstack_config_apply_command() {
     [ -n "$install_root" ] && clean_root="$(_gstack_config_trim_slashes "$install_root")"
     [ -n "$project" ] && clean_proj="$(_gstack_config_trim_slashes "$project")"
     case "$clean_root" in
-      */.agents/skills/tools/gstack)
-        derived_proj="${clean_root%/.agents/skills/tools/gstack}"
+      */.codex/skills/tools/gstack)
+        derived_proj="${clean_root%/.codex/skills/tools/gstack}"
         ;;
       */.agents/skills/gstack|*/.claude/skills/gstack)
         derived_proj="$(_gstack_config_trim_slashes "$(dirname -- "$(dirname -- "$(dirname -- "$clean_root")")")")"
@@ -823,10 +823,10 @@ _gstack_config_apply_command() {
       src_real="$(cd -P -- "$src" 2>/dev/null && pwd -P)" || return 1
       for try in \
         "$clean_root" \
-        "${derived_proj:+${derived_proj%/}/.agents/skills/tools/gstack}" \
+        "${derived_proj:+${derived_proj%/}/.codex/skills/tools/gstack}" \
         "${derived_proj:+${derived_proj%/}/.agents/skills/gstack}" \
         "${derived_proj:+${derived_proj%/}/.claude/skills/gstack}" \
-        "${clean_proj:+${clean_proj%/}/.agents/skills/tools/gstack}" \
+        "${clean_proj:+${clean_proj%/}/.codex/skills/tools/gstack}" \
         "${clean_proj:+${clean_proj%/}/.agents/skills/gstack}" \
         "${clean_proj:+${clean_proj%/}/.claude/skills/gstack}"; do
         [ -n "$try" ] && _gstack_config_is_vendored_source "$try" && [ -f "$try/setup" ] || continue

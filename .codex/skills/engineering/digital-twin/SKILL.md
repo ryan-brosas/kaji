@@ -11,7 +11,7 @@ description: Use when testing or verifying external APIs, webhooks, OAuth, billi
 
 ```bash
 [ -d "${GSTACK_ROOT:-/-}/lib" ]&&[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=${CODEX_HOME:-~/.codex}/skills/gstack
-[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack
+[ -d "$GSTACK_ROOT/bin" ]||GSTACK_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack
 [ -d "$GSTACK_ROOT/bin" ]||echo "gstack: no install found (tried $GSTACK_ROOT). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2
 "$GSTACK_ROOT/bin/gstack-skill-start" --skill "digital-twin" --model "gpt"
 ```
@@ -42,7 +42,7 @@ Ban:`env`,bare `printenv`,`set`/`-x`,`export`/`-p`/`-n`/`$(...)`,`declare -p`/`-
 ## Completion Status & Questions
 DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no;RIFC:Full
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 GSTACK_BIN=$GSTACK_ROOT/bin
 $GSTACK_BIN/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
 ```
@@ -96,7 +96,7 @@ Read on demand (do not preload both):
 Run `gstack-e2e-receipt run` **without `.gstack/e2e.json`** via `-- <test-cmd>` (replace `bun test tests/e2e/` with `pytest`, `npm test`, `go test`, etc.). Without config, `required_twins` and `expected_scenarios` are empty, so confirm the receipt lists every claimed service (`twins>=1`) and scenario. Use `--advisory` only while iterating uncommitted; on a clean committed tree, omit it, capture `RECEIPT_PATH`, and run `verify` + `summarize`:
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 OUT=$($GSTACK_ROOT/bin/gstack-e2e-receipt run --suite e2e-twins -- bun test tests/e2e/) || { printf '%s\n' "$OUT"; exit 1; } # add --advisory if uncommitted
 printf '%s\n' "$OUT"
 RECEIPT_PATH=$(printf '%s\n' "$OUT" | sed -n 's/^RECEIPT_PATH: //p')

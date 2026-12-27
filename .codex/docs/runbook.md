@@ -12,8 +12,8 @@ To inspect the files from the root, run these native commands.
 
 ```sh
 git status --short
-git ls-files '.agents/skills/*/SKILL.md' | wc -l
-git ls-files '.agents/skills/*/SKILL.md' | while IFS= read -r skill; do
+git ls-files '.codex/skills/*/SKILL.md' | wc -l
+git ls-files '.codex/skills/*/SKILL.md' | while IFS= read -r skill; do
   if grep -qs 'allow_implicit_invocation: false' "${skill%/*}/agents/openai.yaml"; then echo "$skill"; fi
 done | wc -l
 git ls-files '.codex/agents/*.toml'
@@ -28,14 +28,14 @@ For actual model visibility, use `codex debug prompt-input` locally and compare 
 From the checkout root, search the relevant group without opening every skill.
 
 ```sh
-awk -F '\t' '$4 == "pull-request" {print $2, $5}' .agents/skills/engineering/poteto-mode/references/catalog.tsv
+awk -F '\t' '$4 == "pull-request" {print $2, $5}' .codex/skills/engineering/poteto-mode/references/catalog.tsv
 ```
 
 Try “draft a PR description” and “monitor an open PR” in separate read-only Poteto sessions. Expect pr and babysit-pr respectively. A draft should never trigger filing. If a host-specific skill needs an unavailable executable or integration, report the missing dependency. Skill discovery alone cannot verify that integration.
 
 ## Another project
 
-For a new project, start from this checkout or bring over `AGENTS.md`, `.agents/skills/`, `.codex/config.toml`, `.codex/agents/` and the upstream licenses. Preserve all category folders and relative paths so Poteto Mode can read its playbooks and principles. The runtime does not depend on the root documentation.
+For a new project, start from this checkout or bring over `AGENTS.md`, `.codex/skills/`, `.codex/config.toml`, `.codex/agents/` and the upstream licenses. Preserve all category folders and relative paths so Poteto Mode can read its playbooks and principles. The runtime does not depend on the root documentation.
 
 For an existing project, compare skill names and merge missing directories, instructions and TOML settings into the existing files. Preserve project-specific constraints. Avoid installing a second copy in a user directory on the same machine. Keep personal configuration, trust decisions and secrets outside Git.
 

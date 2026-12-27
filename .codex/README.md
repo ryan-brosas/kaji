@@ -2,7 +2,7 @@
 
 An engineering fleet for Codex Local and Cloud. A main session owns one task at a time and can call on four specialized roles. The first usable workflow is a read-only check with a verifiable handoff.
 
-This project includes the [codex-cloud snapshot](https://github.com/ryan-brosas/codex-cloud/tree/b12e7db6ecf40c90da53d93496747db17e7d620e). The 218 skills, four roles, config, instructions, guides and licenses live under `.codex/`. The repository root exposes `AGENTS.md` and `.agents/skills` as relative links for discovery. The following guides describe the upstream fleet. Check model availability in your environment. Kaji does not install the upstream schedule.
+This project includes the [codex-cloud snapshot](https://github.com/ryan-brosas/codex-cloud/tree/b12e7db6ecf40c90da53d93496747db17e7d620e). The 218 skills, four roles, config, instructions, guides and licenses live under `.codex/`. The root `AGENTS.md` links to the project instructions. Resolve skills directly from `.codex/skills/`. The following guides describe the upstream fleet. Check model availability in your environment. Kaji does not install the upstream schedule.
 
 **Upstream status** — An hourly [cloud health check](docs/fleet.md#continuous-dispatch) monitors the private GitHub catalog. Engineering jobs still start on request. Cloning this repo does not install a schedule.
 
@@ -13,7 +13,7 @@ Open the repository root in Local or select it as the checkout in a Cloud enviro
 | Native location | Purpose |
 |---|---|
 | [AGENTS.md](AGENTS.md) | Operating instructions |
-| [.agents/skills/](skills/) | Skills, invocation policies and reference material |
+| [.codex/skills/](skills/) | Skills, invocation policies and reference material |
 | [.codex/config.toml](config.toml) | Main model and delegation limits |
 | [.codex/agents/](agents/) | Four [role configurations](docs/fleet.md#ownership) |
 
@@ -91,11 +91,11 @@ Seven focused skills can be selected automatically. The other 211 use `allow_imp
 
 ## Provenance
 
-[sources.tsv](sources.tsv) records Git URLs, exact revisions, base directories and selections. An asterisk selects immediate skill directories. Matt Pocock’s two-level selection includes the nine in-progress skills. For gstack, run `bun scripts/gen-skill-docs.ts --host codex --out-dir <temporary-directory>` at the pinned revision. Use the generated Codex skills, excluding unrelated host variants and fixtures. Keep the existing office-hours adaptation. Include gstack’s shared bin, lib, browse and review support files once under `.agents/skills/tools/gstack/`. Update generated project paths to use the tools folder. Preserve the [upstream notices](skills/tools/gstack/NOTICE.md).
+[sources.tsv](sources.tsv) records Git URLs, exact revisions, base directories and selections. An asterisk selects immediate skill directories. Matt Pocock’s two-level selection includes the nine in-progress skills. For gstack, run `bun scripts/gen-skill-docs.ts --host codex --out-dir <temporary-directory>` at the pinned revision. Use the generated Codex skills, excluding unrelated host variants and fixtures. Keep the existing office-hours adaptation. Include gstack’s shared bin, lib, browse and review support files once under `.codex/skills/tools/gstack/`. Update generated project paths to use the tools folder. Preserve the [upstream notices](skills/tools/gstack/NOTICE.md).
 
 The skill list includes specialized workflows for other tools and platforms. Browser builds, external services, Capy and platform-specific dependencies are optional and are not provisioned by this checkout.
 
-To refresh, check out the recorded commits in clean clones, compare selected directories with .agents/skills/, and review changes before updating the pins and [licenses](licenses). Preserve Codex metadata and local edits.
+To refresh, check out the recorded commits in clean clones, compare selected directories with .codex/skills/, and review changes before updating the pins and [licenses](licenses). Preserve Codex metadata and local edits.
 
 Cursor pstack supplies the principles, playbooks and engineering skills. Team Kit supplies verification. T3 supplies PR and takeover workflows. Matt Pocock supplies design and decomposition. Apollo supplies Rust guidance. The office-hours entry uses gstack discovery sections with a local introduction, omitting generator templates and setup.
 

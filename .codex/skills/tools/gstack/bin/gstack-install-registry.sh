@@ -247,7 +247,7 @@ _gstack_install_source() {
 _gstack_vendored_source() {
   case "$1" in
     "$HOME/.claude/skills/gstack"|"$HOME/.agents/skills/gstack") return 1 ;;
-    */.claude/skills/gstack|*/.agents/skills/gstack|*/.agents/skills/tools/gstack) return 0 ;;
+    */.claude/skills/gstack|*/.agents/skills/gstack|*/.codex/skills/tools/gstack) return 0 ;;
   esac
   return 1
 }
@@ -276,8 +276,8 @@ gstack_install_known_roots() {
   proj="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$proj" ] && [ "$proj" != "$HOME" ]; then
     printf 'claude\tproject\t%s\t%s\n' "$proj/.claude/skills" "$proj/.claude/skills/gstack"
-    if [ -d "$proj/.agents/skills/tools/gstack/bin" ]; then
-      printf 'codex\tproject\t%s\t%s\n' "$proj/.agents/skills" "$proj/.agents/skills/tools/gstack"
+    if [ -d "$proj/.codex/skills/tools/gstack/bin" ]; then
+      printf 'codex\tproject\t%s\t%s\n' "$proj/.agents/skills" "$proj/.codex/skills/tools/gstack"
     elif [ "$(_gstack_install_source "$proj/.agents/skills/gstack")" != "$(cd "$proj" 2>/dev/null && pwd -P)" ]; then
       printf 'codex\tproject\t%s\t%s\n' "$proj/.agents/skills" "$proj/.agents/skills/gstack"
     fi

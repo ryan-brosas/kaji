@@ -14,7 +14,7 @@ description: 'Build a finished HTML page from a mockup, a plan or a description.
 **Run this first.** It prints the folder with this project's designs and plans, and an id for this run that line 9 needs:
 
 ```bash
-[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+[ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
 GSTACK_BIN=$GSTACK_ROOT/bin
 GSTACK_STATE_ROOT=$($GSTACK_BIN/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 echo "$GSTACK_STATE_ROOT/projects/$($GSTACK_BIN/gstack-slug --get SLUG)"; echo "$$-$(date +%s)"
@@ -37,7 +37,7 @@ echo "$GSTACK_STATE_ROOT/projects/$($GSTACK_BIN/gstack-slug --get SLUG)"; echo "
 8. **Look at it.** Take screenshots at 390 and 1440 pixels wide. With no browser of your own, use gstack's. Put the HTML file, or the address of the running project, where it says PAGE. It saves one picture per screen in a temporary folder:
 
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    GSTACK_BIN=$GSTACK_ROOT/bin
    bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run $GSTACK_BIN/gstack-render.ts "PAGE" --screens
    ```
@@ -47,7 +47,7 @@ echo "$GSTACK_STATE_ROOT/projects/$($GSTACK_BIN/gstack-slug --get SLUG)"; echo "
 9. **Record the run,** also when you stop early: `error` or `abort` instead of `success`. ID is the run id and TS the part of it after the dash. YN is `yes` if you used gstack's browser, else `no`. MODEL_FAMILY is your model's name. It sends no usage data unless the user turned telemetry on.
 
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    GSTACK_BIN=$GSTACK_ROOT/bin
    $GSTACK_BIN/gstack-skill-end --skill design-html --outcome success --session-id ID --tel-start TS --used-browse YN --model-family MODEL_FAMILY
    ```

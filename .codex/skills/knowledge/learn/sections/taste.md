@@ -59,7 +59,7 @@ Approved items are written together. Nothing is written until DESIGN.md's new te
 
 1. Make the temporary copy from the repo root. Set CONVERT to `yes` only when the user approved converting a legacy file; the copy is then the converted text, and the real file is not touched:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    CONVERT="no"
    GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
    REAL=$(realpath DESIGN.md 2>/dev/null || printf '%s/DESIGN.md' "$PWD")
@@ -82,7 +82,7 @@ Approved items are written together. Nothing is written until DESIGN.md's new te
 2. Edit only the candidate: add each approved rule to its section (create the section if the file has none), with an HTML comment above it holding today's date and the user's words (`<!-- taste 2026-11-30: "too much padding on cards" -->`), and one Decisions Log row per rule: `| <date> | <rule> | <why> (/learn taste) |`. An approved stricter rewrite, merge or removal (every `taste prune` item is one) edits those rule lines in place, with the same dated comment above what remains and one Decisions Log row saying what changed. For a new file, write the spec format with only these rules and the Decisions Log. Leave every other line as it is.
 3. Check the candidate and replace DESIGN.md only when it passes. Set WANT to the format the file had before (`spec` for a new or converted file), and run it from the repo root:
    ```bash
-   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.agents/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
+   [ -d "${GSTACK_ROOT:-/-}/bin" ]&&[ -d "$GSTACK_ROOT/lib" ]||{ _r=${CODEX_HOME:-~/.codex}/skills/gstack;[ -d "$_r/bin" ]||_r=$(git rev-parse --show-toplevel 2>/dev/null)/.codex/skills/tools/gstack;[ -d "$_r/bin" ]||{ echo "gstack: no install found (tried $_r). Fix: ./setup --host codex from your gstack checkout; ./setup --status shows it.">&2;exit 1;};GSTACK_ROOT=$_r;}
    WANT="spec"
    REAL=$(realpath DESIGN.md 2>/dev/null || printf '%s/DESIGN.md' "$PWD")
    GSTACK_STATE_ROOT=$($GSTACK_ROOT/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
