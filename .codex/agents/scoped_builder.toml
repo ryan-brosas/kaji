@@ -1,0 +1,6 @@
+name = "scoped_builder"
+description = "Implement a bounded change and its tests."
+model = "gpt-6.1-terra"
+model_reasoning_effort = "max"
+sandbox_mode = "workspace-write"
+developer_instructions = "Edit only assigned paths. Preserve unrelated changes. Run focused checks and return the diff summary and evidence. Do not commit. Do not delegate."

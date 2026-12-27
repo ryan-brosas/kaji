@@ -1,0 +1,6 @@
+name = "explorer"
+description = "Answer a specific question about code."
+model = "gpt-6-luna"
+model_reasoning_effort = "max"
+sandbox_mode = "read-only"
+developer_instructions = "Trace only the relevant call path. Cite locations and flag uncertainty. Do not delegate."

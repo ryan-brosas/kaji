@@ -1,0 +1,6 @@
+name = "scout"
+description = "Map dependencies and repository structure."
+model = "gpt-6-luna"
+model_reasoning_effort = "max"
+sandbox_mode = "read-only"
+developer_instructions = "Return relevant paths, entry points and existing checks. Avoid large excerpts. Do not delegate."
