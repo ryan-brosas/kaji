@@ -1,0 +1,281 @@
+//! One read-only session behind a trusted HTTPS gateway on a private Unix socket.
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
+use kaji_runtime::session::{InspectorGrant, Session, SessionId};
+use serde_json::json;
+use std::{
+    ffi::OsString,
+    fs,
+    future::IntoFuture,
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::PathBuf,
+    process::ExitCode,
+    sync::Arc,
+};
+use tokio::{
+    net::UnixListener,
+    signal::unix::{SignalKind, signal},
+    sync::Semaphore,
+};
+
+const USAGE: &str = "Usage: kaji hub ID --state-dir DIR --socket-dir NEW_DIR --origin https://HOST --viewer NAME [--inspector < cursors.json]
+
+Expose one read-only timeline at NEW_DIR/hub.sock. The HTTPS gateway must authenticate
+each request and replace X-Kaji-Viewer with the user's identity. SIGHUP revokes
+Inspector access. Ctrl-C stops the viewer and leaves the session running.";
+
+struct Options {
+    id: SessionId,
+    state: PathBuf,
+    socket_dir: PathBuf,
+    origin: Uri,
+    viewer: String,
+    inspector: bool,
+}
+
+fn parse(args: &[OsString]) -> Option<Options> {
+    let (id, rest) = args.split_first()?;
+    let mut words = rest.iter();
+    let (mut state, mut socket, mut origin, mut viewer) = (None, None, None, None);
+    let mut inspector = false;
+    while let Some(arg) = words.next() {
+        match arg.to_str()? {
+            "--state-dir" if state.is_none() => state = Some(PathBuf::from(words.next()?)),
+            "--socket-dir" if socket.is_none() => socket = Some(PathBuf::from(words.next()?)),
+            "--origin" if origin.is_none() => {
+                let raw = words.next()?.to_str()?;
+                let uri: Uri = raw.parse().ok()?;
+                let authority = uri.authority()?.as_str();
+                if authority.contains('@')
+                    || uri.host()?.is_empty()
+                    || raw != format!("https://{authority}")
+                {
+                    return None;
+                }
+                origin = Some(uri);
+            }
+            "--viewer" if viewer.is_none() => {
+                let name = words.next()?.to_str()?;
+                if !(1..=128).contains(&name.len())
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"@._-".contains(&b))
+                {
+                    return None;
+                }
+                viewer = Some(name.to_owned());
+            }
+            "--inspector" if !inspector => inspector = true,
+            _ => return None,
+        }
+    }
+    Some(Options {
+        id: id.to_str()?.parse().ok()?,
+        state: state?,
+        socket_dir: socket?,
+        origin: origin?,
+        viewer: viewer?,
+        inspector,
+    })
+}
+
+pub(super) fn run(args: &[OsString]) -> ExitCode {
+    if args == ["--help"] {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let Some(options) = parse(args) else {
+        eprintln!("{USAGE}");
+        return 2.into();
+    };
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(Into::into)
+        .and_then(|rt| rt.block_on(start(options)));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("kaji hub: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+struct Hub {
+    options: Options,
+    inspector: Option<InspectorGrant>,
+    reads: Semaphore,
+}
+
+async fn start(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    let inspector = if options.inspector {
+        Some(crate::inspect::inspector(options.state.clone(), options.id).await?)
+    } else {
+        None
+    };
+    let hub = Arc::new(Hub {
+        options,
+        inspector,
+        reads: Semaphore::new(4),
+    });
+    // Reject an unavailable journal or an oversized view before announcing readiness.
+    hub.timeline().await?;
+    let dir = std::path::absolute(&hub.options.socket_dir)?;
+    if dir
+        .parent()
+        .ok_or("invalid socket directory")?
+        .canonicalize()?
+        .starts_with(hub.options.state.canonicalize()?)
+    {
+        return Err("place the socket outside session state".into());
+    }
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let socket = dir.join("hub.sock");
+    let listener = UnixListener::bind(&socket).inspect_err(|_| {
+        let _ = fs::remove_dir(&dir);
+    })?;
+    let bound = socket.symlink_metadata()?;
+    let result = listen(hub, listener).await;
+    // A replacement belongs to its new owner. Leave it and its directory alone.
+    if let Ok(current) = socket.symlink_metadata()
+        && (bound.dev(), bound.ino()) == (current.dev(), current.ino())
+    {
+        fs::remove_file(socket)?;
+        fs::remove_dir(dir)?;
+    }
+    Ok(result?)
+}
+
+async fn listen(hub: Arc<Hub>, listener: UnixListener) -> io::Result<()> {
+    let mut unload = signal(SignalKind::hangup())?;
+    let mut stop = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let app = Router::new().fallback(serve).with_state(hub.clone());
+    let server = axum::serve(listener, app).into_future();
+    tokio::pin!(server);
+    writeln!(io::stdout().lock(), "ready")?;
+    loop {
+        tokio::select! {
+            result = &mut server => break result,
+            _ = stop.recv() => break Ok(()),
+            _ = terminate.recv() => break Ok(()),
+            _ = unload.recv() => {
+                if let Some(grant) = &hub.inspector {
+                    grant.revoke();
+                }
+            }
+        }
+    }
+}
+
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut all = headers.get_all(name).iter();
+    let value = all.next()?.to_str().ok()?;
+    all.next().is_none().then_some(value)
+}
+
+impl Hub {
+    fn authorized(&self, headers: &HeaderMap) -> bool {
+        let Some(host) = self.options.origin.authority() else {
+            return false;
+        };
+        single(headers, "host") == Some(host.as_str())
+            && single(headers, "x-kaji-viewer") == Some(&self.options.viewer)
+            && (!headers.contains_key("origin")
+                || single(headers, "origin") == Some(&format!("https://{host}")))
+            && (!headers.contains_key("sec-fetch-site")
+                || matches!(
+                    single(headers, "sec-fetch-site"),
+                    Some("same-origin" | "none")
+                ))
+    }
+
+    async fn timeline(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let raw =
+            Session::trace_json(self.options.state.clone(), self.options.id, None, None).await?;
+        Ok(String::from_utf8(raw)?)
+    }
+
+    async fn read(&self, request: axum::http::request::Parts) -> Result<Response, StatusCode> {
+        let headers = &request.headers;
+        if !self.authorized(headers) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if request.method != Method::GET {
+            return Err(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        if request.uri.query().is_some() || request.uri.authority().is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let path = request.uri.path();
+        let asset = match path {
+            "/" => Some(("text/html; charset=utf-8", include_str!("hub/index.html"))),
+            "/style.css" => Some(("text/css; charset=utf-8", include_str!("hub/style.css"))),
+            "/app.js" => Some(("text/javascript; charset=utf-8", include_str!("hub/app.js"))),
+            _ => None,
+        };
+        if let Some((mime, bytes)) = asset {
+            return Ok(([(header::CONTENT_TYPE, mime)], bytes).into_response());
+        }
+        if single(headers, "x-kaji-view") != Some("1") {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let _permit = self
+            .reads
+            .try_acquire()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let view = if path == "/api/session" {
+            let trace = self
+                .timeline()
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            let report = self
+                .inspector
+                .as_ref()
+                .and_then(|grant| grant.report().ok());
+            // Keep the runtime's JSON verbatim. Reordering fields changes the trace digest.
+            format!(r#"{{"v":1,"trace":{trace},"report":{}}}"#, json!(report))
+        } else {
+            let first = path
+                .strip_prefix("/api/event/")
+                .and_then(|p| p.parse().ok())
+                .ok_or(StatusCode::NOT_FOUND)?;
+            let trace = single(headers, "x-kaji-trace").ok_or(StatusCode::NOT_FOUND)?;
+            let grant = self.inspector.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+            let event = grant
+                .expand(trace, first)
+                .await
+                .map_err(|_| StatusCode::NOT_FOUND)?;
+            json!({"v":1, "event":event}).to_string()
+        };
+        Ok(([(header::CONTENT_TYPE, "application/json")], view).into_response())
+    }
+}
+
+async fn serve(State(hub): State<Arc<Hub>>, request: Request) -> Response {
+    let mut response = hub
+        .read(request.into_parts().0)
+        .await
+        .unwrap_or_else(IntoResponse::into_response);
+    for (key, value) in [
+        ("cache-control", "no-store"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "content-security-policy",
+            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
+        ("x-content-type-options", "nosniff"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ] {
+        response
+            .headers_mut()
+            .insert(key, HeaderValue::from_static(value));
+    }
+    response
+}

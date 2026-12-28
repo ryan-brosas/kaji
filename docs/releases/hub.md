@@ -1,0 +1,79 @@
+# Follow one session in a browser
+
+Use the opt-in Linux Hub to watch a local session from a phone or desktop.
+You can see event kinds, the order of commits, and links between events.
+You can also open repeated deliveries in an optional Inspector report.
+Only the CLI owner can advance the session.
+
+## Prepare an authenticated gateway
+
+Use a dedicated HTTPS origin with a trusted reverse proxy running as the
+same Linux user as Kaji. The proxy authenticates the browser. Kaji accepts
+one exact viewer name for one session. **Anyone who can connect to the
+Unix socket can assert that identity.** Keep the socket and its parent
+under the operator's control, outside the checkout and session state.
+Do not forward the socket through an unauthenticated endpoint.
+
+Configure the gateway before starting Kaji.
+
+1. Require a valid browser session on every request. Use a Secure,
+   HttpOnly, same-site cookie and check expiry and device revocation.
+2. Discard any client-supplied `X-Kaji-Viewer` headers. Set one
+   `X-Kaji-Viewer` to the authenticated account name. Strip cookies
+   and authorization headers before forwarding the request.
+3. Forward only GET requests on this origin to `hub.sock`. Preserve
+   `Host`, `Origin`, `Sec-Fetch-Site`, `X-Kaji-View`, and `X-Kaji-Trace`.
+   Keep request and connection limits at the gateway. Disable caching,
+   response logging, and logging of private headers.
+4. Allow the viewer to see activity across **all branches** of the
+   selected session. Use a different session if this is too broad.
+
+## Start the viewer
+
+Build with `--features hub` in the [installation procedure](inspect.md#install-a-private-copy).
+This includes `inspect`. The [terminal panel](inspect.md#inspect-repeated-events-in-the-terminal)
+has its own feature. Use a private parent directory you control.
+Choose a new directory name for the socket. Kaji refuses existing paths.
+
+```sh
+"$bin" hub "$id" --state-dir "$state" \
+	--socket-dir "$trial/view" --origin https://hub.example --viewer alice
+```
+
+Use the exact HTTPS origin without a trailing slash. Include a nonstandard
+port if applicable. The account name accepts up to 128 ASCII letters,
+digits, dots, hyphens, underscores, or `@` signs.
+
+Wait for `ready`. Route the dedicated origin to `$trial/view/hub.sock`.
+Open the origin in the browser. The view refreshes while visible.
+After a disconnect, it replaces the timeline with a fresh verified
+snapshot. Refreshing sends no commands, starts no model, and cannot
+repeat an accepted action.
+
+For the Inspector, add `--inspector < cursors.json` to the command at
+startup. Use a [private delivery list](inspect.md#check-repeated-event-deliveries)
+from the same session. The report stays pinned while the session grows.
+Its numbers are one-based positions in the supplied list. Timeline
+numbers refer to events in the journal. Opening a position checks the
+report handle and verifies the source again. The report handle can
+correlate views. Keep it private.
+
+Send SIGHUP to the Hub process to revoke its Inspector grant. The next
+refresh closes any open detail and keeps the timeline. Restart the Hub
+to install a new report. Stop the Hub with Ctrl-C or SIGTERM. On a clean
+exit it removes its socket and empty directory. After an abnormal exit,
+use a fresh path and check ownership before cleaning up any old socket.
+
+## Limits
+
+The Hub uses [structural trace v1](inspect.md#export-a-structural-trace).
+It excludes question and answer text, file paths, private identifiers,
+and raw cursors. Counts, event kinds, and relationships still reveal
+activity. A session must fit in one trace of up to 256 events and 64 KiB.
+An unreadable or oversized trace stops startup or makes the view
+unavailable. The viewer does not display a partial history.
+
+The gateway checks access on each new request. Removing access cannot
+recall already delivered data or stop a response in flight. Stop the
+Hub to end the local viewer. There is no public listener, built-in
+login, live token stream, approval, steering, or worker control.

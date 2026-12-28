@@ -5,6 +5,9 @@ use std::{
     process::{Command, Output},
 };
 
+#[cfg(feature = "hub")]
+#[path = "hub.rs"]
+mod hub;
 #[cfg(feature = "terminal")]
 #[path = "terminal.rs"]
 mod terminal;

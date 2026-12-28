@@ -23,6 +23,7 @@ tempfile = { version = "3", optional = true }
 kaji-runtime = { path = "crates/kaji-runtime" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"], optional = true }
 
 [lints]
@@ -34,6 +35,7 @@ fix = ["kaji-runtime/fix"]
 author = ["fix", "kaji-runtime/deepseek", "dep:tokio"]
 inspect = ["kaji-runtime/guest", "kaji-runtime/deepseek", "dep:tokio", "dep:tempfile"]
 terminal = ["inspect", "dep:crossterm"]
+hub = ["inspect", "dep:axum"]
 remote = ["kaji-runtime/guest"]
 
 [dependencies.tokio]
