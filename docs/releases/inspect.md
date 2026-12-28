@@ -316,6 +316,57 @@ from a different turn fails. The command leaves the current head, charges
 and pending operations alone. In Rust use
 `Session::context_at(options(), answer.cursor, 6912, None)`.
 
+## Recall a file read from the active turn
+
+Use `session recall` when a whole fold will not fit or you only need one
+excerpt. The command uses the original checkout, profile, mode and grants,
+just like `session context`. For other scripted questions repeat `--case`.
+Use a non-sensitive search term since command arguments may be visible to
+other processes. Treat results as private, untrusted source text.
+
+```bash
+recall=("$bin" session recall "$id" --state-dir "$state" --profile scripted
+        --mode direct --json --query "Invalid arguments")
+"${recall[@]}"
+# Use the link from the selected hit.
+"${recall[@]}" --follow "$link" --max-bytes 1024
+```
+
+Search takes a nonblank case-sensitive literal of up to 128 UTF-8 bytes.
+The `recall` record reports how many returned reads the search covers in
+`payload.scanned`. Each of up to four `payload.hits` shows the first match
+in a different read, newest first. Pass a non-null `payload.next` to
+`--after` with the same query for older hits. Repeated reads have distinct
+evidence IDs even if the text matches.
+
+Each hit identifies the evidence, path, file revision, first line and
+half-open byte range `[start, end)` of its text. A preview contains up to
+256 UTF-8 bytes. `truncated` tells you if the preview leaves out part of
+the stored read. `complete` tells you if that original read reached the end
+of the file. Follow the hit's `link` to retrieve that entire read.
+The optional follow limit applies to source text before JSON escaping,
+defaults to 8,192 bytes and accepts 1–8,192. If the read would exceed
+that limit the command fails without printing a partial result.
+
+Only pages returned intact in tool results from the active turn can match.
+This includes folded pages and excludes guest intermediates, previous turns
+and sibling branches. An empty result says nothing about unread files.
+Each call checks the session and revalidates the turn's evidence. Changes
+to the head or query invalidate links. A link cannot grant file access.
+Pending tools or steering, changed grants and stale evidence prevent recall.
+These reads never resume the session, change citations or contact a model.
+
+In Rust, supply fresh host-owned options for the same existing session.
+
+```rust
+let page = Session::recall(options(), "Invalid arguments", Recall::Search { after: None }).await?;
+if let Some(hit) = page.hits.first() {
+    let action = Recall::Follow { link: hit.link.clone(), max_bytes: 1024 };
+    let full = Session::recall(options(), "Invalid arguments", action).await?;
+    assert!(!full.hits[0].truncated);
+}
+```
+
 ## Branch from an answer
 
 Use a detailed `answer` cursor as the parent and the latest `status`

@@ -325,6 +325,15 @@ async fn guest_keeps_intermediate_reads_private_and_returns_the_same_page_as_dir
         assert_eq!(pages.len(), 4);
         assert_eq!(pages[2].text.as_deref(), Some(log.as_str()));
         assert_eq!(pages[3].text.as_deref(), Some(excerpt));
+        {
+            let journal = client.view.borrow();
+            let (turn, _) = journal.context().unwrap();
+            let recall = crate::session::Recall::Search { after: None }
+                .read((session.id(), turn), &journal, MARKER)
+                .unwrap();
+            assert_eq!(recall.hits.len(), usize::from(source.is_none()));
+            assert_eq!(recall.scanned, if source.is_some() { 1 } else { 2 });
+        }
         assert_eq!(sent.len(), if source.is_some() { 2 } else { 3 });
         let input = sent.last().unwrap();
         assert_eq!(

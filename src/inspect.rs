@@ -17,6 +17,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand] [--json]
+       kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] --query TEXT [--after LINK | --follow LINK [--max-bytes N]] --json
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
 Context --expand reads a private context JSON report from stdin.
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
@@ -36,6 +37,7 @@ struct Context {
     at: Option<Cursor>,
     limit: Option<usize>,
     expand: bool,
+    recall: Option<(String, Recall)>,
 }
 
 enum Summary {
@@ -71,6 +73,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let (mut from, mut expected) = (None, None);
     let mut history = None;
     let mut context = None;
+    let mut recall = false;
+    let (mut query, mut after, mut follow) = (None, None, None);
     let id = match command {
         "ask" => None,
         "session" => {
@@ -82,6 +86,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 "withdraw" => withdraw = true,
                 "history" => history = Some(History::default()),
                 "context" => context = Some(Context::default()),
+                "recall" => {
+                    recall = true;
+                    context = Some(Context::default());
+                }
                 "show" => {}
                 _ => return None,
             }
@@ -109,7 +117,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--expected" if (branch || withdraw) && expected.is_none() => {
                 expected = Some(words.next()??.parse().ok()?)
             }
-            "--at" if context.as_ref()?.at.is_none() => {
+            "--query" if recall && query.is_none() => query = Some(words.next()??.to_owned()),
+            "--follow" if recall && follow.is_none() => follow = Some(words.next()??.to_owned()),
+            "--after" if recall && after.is_none() => after = Some(words.next()??.to_owned()),
+            "--at" if !recall && context.as_ref()?.at.is_none() => {
                 context.as_mut()?.at = Some(words.next()??.parse().ok()?);
             }
             "--max-bytes" if context.as_ref()?.limit.is_none() => {
@@ -119,7 +130,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 }
                 context.as_mut()?.limit = Some(limit);
             }
-            "--expand" if !context.as_ref()?.expand => context.as_mut()?.expand = true,
+            "--expand" if !recall && !context.as_ref()?.expand => context.as_mut()?.expand = true,
             "--after" if history.as_ref()?.after.is_none() => {
                 history.as_mut()?.after = Some(words.next()??.parse().ok()?);
             }
@@ -141,6 +152,18 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             }
             _ => return None,
         }
+    }
+    if recall {
+        let ctx = context.as_mut()?;
+        let action = match (after, follow, ctx.limit) {
+            (after, None, None) if json => Recall::Search { after },
+            (None, Some(link), limit) if json && limit.unwrap_or(8192) <= 8192 => Recall::Follow {
+                link,
+                max_bytes: limit.unwrap_or(8192),
+            },
+            _ => return None,
+        };
+        ctx.recall = Some((query?, action));
     }
     if (command == "ask" || branch) && question.is_none() {
         return None;
@@ -316,6 +339,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     };
     if let Some(context) = args.context {
         let id = args.id.ok_or(Error::Denied)?;
+        if let Some((query, action)) = context.recall {
+            let page = Session::recall(options, &query, action).await?;
+            Renderer::new(output::stdout()?, true, id).recall(page)?;
+            return Ok(0);
+        }
         let expand = context.expand.then(read_fold).transpose()?;
         let limit = context.limit.unwrap_or(6912);
         let view = match context.at {

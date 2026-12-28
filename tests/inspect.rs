@@ -960,6 +960,75 @@ fn zro_guest_accepts_non_rust_and_larger_grant_sets_before_credential_access() {
 }
 
 #[test]
+fn recall_follows_only_the_original_query_and_source_revision() {
+    let needle = "Invalid arguments";
+    for mode in ["direct", "guest"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        checkout(&root);
+        let state = dir.path().join("state");
+        let state = state.to_str().unwrap();
+        let profile = [
+            "--state-dir",
+            state,
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+        ];
+        let args = [&["ask", QUESTION, "--json"][..], &profile].concat();
+        let ask = rows(&run(&root, &args));
+        let id = ask[0]["session"].as_str().unwrap();
+        let show = ["session", "show", id, "--state-dir", state, "--json"];
+        let before = run(&root, &show);
+        let base = [&["session", "recall", id][..], &profile].concat();
+        let query = ["--json", "--query", needle];
+        let recall = |extra: &[&str]| {
+            let args = [&base[..], &query, extra].concat();
+            let report: Value = serde_json::from_str(&run(&root, &args)).unwrap();
+            assert_eq!(report["v"], 1);
+            assert_eq!(report["kind"], "recall");
+            let hits = report["payload"]["hits"].as_array().unwrap();
+            assert_eq!(hits.len(), 1);
+            hits[0].clone()
+        };
+        let span = sources(&ask).remove(0);
+        let (path, source) = FILES[0];
+        let start = span["start"].as_u64().unwrap() as usize;
+        let end = span["end"].as_u64().unwrap() as usize;
+        let hit = recall(&[]);
+        assert_eq!(hit["path"], path);
+        assert_eq!(hit["revision"], span["revision"]);
+        let first = hit["start"].as_u64().unwrap() as usize;
+        let last = hit["end"].as_u64().unwrap() as usize;
+        assert!(start <= first && last <= end && source[first..last].contains(needle));
+        assert!(hit["text"].as_str().unwrap().contains(needle));
+        let link = hit["link"].as_str().unwrap();
+        assert!(link.len() == 64 && link.bytes().all(|b| b.is_ascii_hexdigit()));
+        let follow = ["--follow", link];
+        assert_eq!(recall(&follow)["text"], &source[start..end]);
+
+        let denied = |flags: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(&root)
+                .env_clear()
+                .args(&base)
+                .args(flags)
+                .output()
+                .unwrap();
+            assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        };
+        denied(&["--json", "--query", "arguments", "--follow", link]);
+        denied(&["--query", needle]);
+        denied(&[&query[..], &follow, &["--max-bytes", "1"]].concat());
+        fs::write(root.join(path), format!("{source}// changed\n")).unwrap();
+        denied(&query);
+        denied(&[&query[..], &follow].concat());
+        assert_eq!(run(&root, &show), before);
+    }
+}
+
+#[test]
 fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
     use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
