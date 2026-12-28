@@ -229,6 +229,56 @@ fn model_binding_and_framing_limits_are_enforced() {
 }
 
 #[test]
+fn response_limit_retains_only_complete_usage_regardless_of_chunking() {
+    use super::super::ZRO_MODEL;
+    use crate::session::CacheCounters;
+    const LIMIT: usize = 1024 * 1024;
+    let counters = CacheCounters {
+        hits: Some(8),
+        misses: Some(4),
+        cached_tokens: Some(8),
+    };
+    for (route, model) in [
+        (Route::Native, "deepseek-20250101"),
+        (Route::Zro, ZRO_MODEL),
+    ] {
+        let decoder = || {
+            let mut d = Decoder::new(1);
+            d.require_model(model, route);
+            d
+        };
+        let mut stop = json!({"id":"one","model":model,"choices":[{"index":0,"delta":{"content":"café"},"finish_reason":"stop"}]});
+        let usage = json!({"prompt_tokens":12,"completion_tokens":5,"prompt_cache_hit_tokens":8,
+            "prompt_cache_miss_tokens":4,"prompt_tokens_details":{"cached_tokens":8}});
+        let records = if route == Route::Zro {
+            let tail = json!({"id":"one","model":model,"choices":[],"usage":usage});
+            format!("data: {stop}\n\ndata: {tail}\n\n")
+        } else {
+            stop["usage"] = usage;
+            format!("data: {stop}\n\n")
+        };
+        let padding = "\n".repeat(LIMIT - records.len() - DONE.len());
+        let wire = format!("{padding}{records}{DONE}x");
+        for split in [LIMIT, 0] {
+            let (prefix, rest) = wire.as_bytes().split_at(split);
+            let mut d = decoder();
+            let mut preview = String::new();
+            d.push(prefix, |s| preview.push_str(s)).unwrap();
+            assert_eq!(d.push(rest, |s| preview.push_str(s)), Err("response_limit"));
+            assert_eq!(preview, "café", "{model} split {split}");
+            assert_eq!(d.usage(), Some(TokenUsage(12, 5, Some(counters))));
+            assert!(d.finish(|_, _| false).is_err());
+        }
+        let mut d = decoder();
+        d.push(&vec![b'\n'; LIMIT + 1 - records.len()], |_| panic!())
+            .unwrap();
+        assert_eq!(d.push(records.as_bytes(), |_| {}), Err("response_limit"));
+        assert_eq!(d.usage(), None);
+        assert!(d.finish(|_, _| false).is_err());
+    }
+}
+
+#[test]
 fn preview_latency_from_the_final_record_byte() {
     let mut direct = Vec::new();
     let mut framed = Vec::new();
