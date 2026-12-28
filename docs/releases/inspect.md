@@ -368,6 +368,19 @@ The optional follow limit applies to source text before JSON escaping,
 defaults to 8,192 bytes and accepts 1–8,192. If the read would exceed
 that limit the command fails without printing a partial result.
 
+To read in smaller pieces, start at byte zero of the stored read.
+
+```bash
+"${recall[@]}" --follow "$link" --offset 0 --max-bytes 64
+```
+
+Repeat the command with `payload.next_offset` as the new `--offset`.
+Stop when it is null. Both offsets count bytes within the read. The
+hit's line and byte range still refer to the file. Each piece ends at
+a UTF-8 character boundary. An offset outside the read or inside a
+character fails. The limit must fit at least one character. Each call
+has its own limit. Search and whole-read results omit `next_offset`.
+
 Only pages returned intact in tool results from the active turn can match.
 This includes folded pages and excludes guest intermediates, previous turns
 and sibling branches. An empty result says nothing about unread files.
@@ -384,6 +397,9 @@ if let Some(hit) = page.hits.first() {
     let action = Recall::Follow { link: hit.link.clone(), max_bytes: 1024 };
     let full = Session::recall(options(), "Invalid arguments", action).await?;
     assert!(!full.hits[0].truncated);
+    let (part, next) = Session::recall_slice(options(), "Invalid arguments", &hit.link, 0, 64).await?;
+    assert!(part.hits[0].text.len() <= 64);
+    assert_eq!(next.is_some(), full.hits[0].text.len() > 64);
 }
 ```
 

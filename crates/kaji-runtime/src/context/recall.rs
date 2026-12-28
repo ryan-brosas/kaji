@@ -33,6 +33,30 @@ pub struct RecallHit {
     pub link: String,
 }
 
+impl RecallHit {
+    pub(crate) fn slice(
+        &mut self,
+        offset: usize,
+        max_bytes: usize,
+    ) -> Result<Option<usize>, Error> {
+        if !self.text.is_char_boundary(offset) {
+            return Err(Error::Denied);
+        }
+        let end = self.text.floor_char_boundary(offset + max_bytes);
+        if end <= offset {
+            return Err(Error::Conflict);
+        }
+        let more = end < self.text.len();
+        self.first += self.text[..offset].bytes().filter(|&b| b == b'\n').count();
+        self.end = self.start + end;
+        self.start += offset;
+        self.truncated = offset != 0 || more;
+        self.text.truncate(end);
+        self.text.drain(..offset);
+        Ok(more.then_some(end))
+    }
+}
+
 /// Coverage is limited to returned reads in the active turn, including folds.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RecallPage {

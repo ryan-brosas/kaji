@@ -237,6 +237,36 @@ async fn recall_recovers_a_folded_read_in_a_smaller_budget_without_advancing_the
     assert!(hit.truncated && hit.text.len() <= 256 && hit.text.contains("海岸"));
     assert_eq!(hit.text, long[hit.start..hit.end]);
     assert!(fold.evidence.contains(&hit.evidence));
+    let slice = |offset, cap| Session::recall_slice(existing(), "海岸", &hit.link, offset, cap);
+    for (offset, cap) in [
+        (0, 0),
+        (0, 8193),
+        (5, 8),
+        (4, 2),
+        (long.len(), 8),
+        (usize::MAX, 8),
+    ] {
+        assert!(slice(offset, cap).await.is_err());
+    }
+    let mut joined = String::new();
+    loop {
+        let (part, next) = slice(joined.len(), 512).await.unwrap();
+        assert_eq!(part.scanned, page.scanned);
+        assert!(part.next.is_none());
+        let [chunk] = part.hits.as_slice() else {
+            panic!("one slice")
+        };
+        assert_eq!(chunk.link, hit.link);
+        assert_eq!(chunk.evidence, hit.evidence);
+        assert_eq!(chunk.complete, hit.complete);
+        assert!(chunk.truncated && (1..=512).contains(&chunk.text.len()));
+        assert_eq!(chunk.start, joined.len());
+        joined.push_str(&chunk.text);
+        assert_eq!(chunk.end, joined.len());
+        let Some(offset) = next else { break };
+        assert_eq!(offset, joined.len());
+    }
+    assert_eq!(joined, long);
     let page = Session::recall(existing(), "second", search())
         .await
         .unwrap();
@@ -254,10 +284,22 @@ async fn recall_recovers_a_folded_read_in_a_smaller_budget_without_advancing_the
     assert_eq!(hit.first, 2);
     assert_eq!(hit.start, long.len());
     assert_eq!(hit.text, "second\n");
+    let (tail, next) = Session::recall_slice(existing(), "second", &hit.link, 3, 4)
+        .await
+        .unwrap();
+    assert_eq!(next, None);
+    let last = &tail.hits[0];
+    assert_eq!((last.start, last.end), (long.len() + 3, hit.end));
+    assert_eq!(last.text, "ond\n");
+    assert!(last.truncated && !last.complete);
     let mut denied = existing();
     denied.allowed.clear();
     assert!(Session::recall(denied, "second", follow()).await.is_err());
     fs::remove_file(path).unwrap();
+    assert_eq!(
+        Session::recall_slice(existing(), "second", &hit.link, 3, 4).await,
+        Err(Error::Denied)
+    );
     assert_eq!(
         Session::recall(existing(), "second", follow()).await,
         Err(Error::Denied)
@@ -761,6 +803,10 @@ async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() 
         link: old.hits[0].link.clone(),
         max_bytes: 8192,
     };
+    assert_eq!(
+        Session::recall_slice(existing(), "second", &old.hits[0].link, 0, 3).await,
+        Err(Error::ExpiredCursor)
+    );
     assert_eq!(
         Session::recall(existing(), "second", stale).await,
         Err(Error::ExpiredCursor)

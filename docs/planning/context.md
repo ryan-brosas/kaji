@@ -129,8 +129,11 @@ The [local recall command](../releases/inspect.md#recall-a-file-read-from-the-ac
 and Rust API scan the active turn's returned file reads, including folded
 exchanges. Every lookup rebuilds the view from the journal. The
 [runtime checks](../../crates/kaji-runtime/tests/context.rs) recover a
-seven-byte read when the full fold exceeds 6,912 bytes, paginate five
-joined reads, reject a sibling link and stop after source removal.
+seven-byte read when the full fold exceeds 6,912 bytes and paginate five
+joined reads. They also reconstruct a folded UTF-8 read in pieces of
+at most 512 bytes, reject a sibling link and stop after source removal.
+The [direct and guest CLI test](../../tests/inspect.rs) checks that each
+piece keeps the original evidence ID and file coordinates.
 The [guest test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
 keeps an intermediate read out of both search and the model request.
 The [exchange command](../releases/inspect.md#read-one-omitted-exchange)

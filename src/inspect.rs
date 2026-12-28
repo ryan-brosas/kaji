@@ -17,7 +17,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand [--exchange N]] [--json]
-       kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] --query TEXT [--after LINK | --follow LINK [--max-bytes N]] --json
+       kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] --query TEXT [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
 Context --expand reads a private context JSON report from stdin.
 Add --exchange N --json to read one omitted call group, starting at 1.
@@ -40,6 +40,7 @@ struct Context {
     expand: bool,
     exchange: Option<usize>,
     recall: Option<(String, Recall)>,
+    offset: Option<usize>,
 }
 
 enum Summary {
@@ -121,6 +122,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             }
             "--query" if recall && query.is_none() => query = Some(words.next()??.to_owned()),
             "--follow" if recall && follow.is_none() => follow = Some(words.next()??.to_owned()),
+            "--offset" if recall && context.as_ref()?.offset.is_none() => {
+                context.as_mut()?.offset = Some(words.next()??.parse().ok()?);
+            }
             "--after" if recall && after.is_none() => after = Some(words.next()??.to_owned()),
             "--at" if !recall && context.as_ref()?.at.is_none() => {
                 context.as_mut()?.at = Some(words.next()??.parse().ok()?);
@@ -167,7 +171,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     if recall {
         let ctx = context.as_mut()?;
         let action = match (after, follow, ctx.limit) {
-            (after, None, None) if json => Recall::Search { after },
+            (after, None, None) if json && ctx.offset.is_none() => Recall::Search { after },
             (None, Some(link), limit) if json && limit.unwrap_or(8192) <= 8192 => Recall::Follow {
                 link,
                 max_bytes: limit.unwrap_or(8192),
@@ -351,8 +355,16 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     if let Some(context) = args.context {
         let id = args.id.ok_or(Error::Denied)?;
         if let Some((query, action)) = context.recall {
-            let page = Session::recall(options, &query, action).await?;
-            Renderer::new(output::stdout()?, true, id).recall(page)?;
+            let (page, continuation) = match (action, context.offset) {
+                (Recall::Follow { link, max_bytes }, Some(offset)) => {
+                    let (page, next) =
+                        Session::recall_slice(options, &query, &link, offset, max_bytes).await?;
+                    (page, Some(next))
+                }
+                (action, None) => (Session::recall(options, &query, action).await?, None),
+                _ => return Err(Error::Denied.into()),
+            };
+            Renderer::new(output::stdout()?, true, id).recall(page, continuation)?;
             return Ok(0);
         }
         let expand = context.expand.then(read_fold).transpose()?;

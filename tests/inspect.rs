@@ -985,18 +985,20 @@ fn recall_follows_only_the_original_query_and_source_revision() {
         let query = ["--json", "--query", needle];
         let recall = |extra: &[&str]| {
             let args = [&base[..], &query, extra].concat();
-            let report: Value = serde_json::from_str(&run(&root, &args)).unwrap();
+            let mut report: Value = serde_json::from_str(&run(&root, &args)).unwrap();
             assert_eq!(report["v"], 1);
             assert_eq!(report["kind"], "recall");
-            let hits = report["payload"]["hits"].as_array().unwrap();
-            assert_eq!(hits.len(), 1);
-            hits[0].clone()
+            let payload = report["payload"].take();
+            assert_eq!(payload["hits"].as_array().unwrap().len(), 1);
+            payload
         };
         let span = sources(&ask).remove(0);
         let (path, source) = FILES[0];
         let start = span["start"].as_u64().unwrap() as usize;
         let end = span["end"].as_u64().unwrap() as usize;
-        let hit = recall(&[]);
+        let search = recall(&[]);
+        assert!(search.get("next_offset").is_none());
+        let hit = &search["hits"][0];
         assert_eq!(hit["path"], path);
         assert_eq!(hit["revision"], span["revision"]);
         let first = hit["start"].as_u64().unwrap() as usize;
@@ -1006,7 +1008,34 @@ fn recall_follows_only_the_original_query_and_source_revision() {
         let link = hit["link"].as_str().unwrap();
         assert!(link.len() == 64 && link.bytes().all(|b| b.is_ascii_hexdigit()));
         let follow = ["--follow", link];
-        assert_eq!(recall(&follow)["text"], &source[start..end]);
+        let whole = recall(&follow);
+        assert!(whole.get("next_offset").is_none());
+        assert_eq!(whole["hits"][0]["text"], &source[start..end]);
+
+        // The continuation is relative to this read, but the spans index the file.
+        let split = source[start..end].find('\n').unwrap() + 1;
+        let slice = ["--follow", link, "--offset", "0"];
+        let prefix = recall(&[&slice[..], &["--max-bytes", &split.to_string()]].concat());
+        assert_eq!(prefix["next_offset"], split);
+        let next = prefix["next_offset"].to_string();
+        let suffix = recall(&["--follow", link, "--offset", &next]);
+        assert_eq!(suffix.get("next_offset"), Some(&Value::Null));
+        assert_eq!(
+            suffix["hits"][0]["first"],
+            hit["first"].as_u64().unwrap() + 1
+        );
+        let mut joined = String::new();
+        for (page, from, to) in [
+            (&prefix, start, start + split),
+            (&suffix, start + split, end),
+        ] {
+            let part = &page["hits"][0];
+            assert_eq!(part["evidence"], hit["evidence"]);
+            assert_eq!(part["start"], from);
+            assert_eq!(part["end"], to);
+            joined.push_str(part["text"].as_str().unwrap());
+        }
+        assert_eq!(joined, &source[start..end]);
 
         let denied = |flags: &[&str]| {
             let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
@@ -1021,9 +1050,21 @@ fn recall_follows_only_the_original_query_and_source_revision() {
         denied(&["--json", "--query", "arguments", "--follow", link]);
         denied(&["--query", needle]);
         denied(&[&query[..], &follow, &["--max-bytes", "1"]].concat());
+        denied(&[&query[..], &["--offset", "0"]].concat());
+        for offset in ["bad", &(end - start).to_string(), &end.to_string()] {
+            denied(&[&query[..], &follow, &["--offset", offset]].concat());
+        }
+        for extra in [
+            ["--offset", "1"],
+            ["--max-bytes", "0"],
+            ["--max-bytes", "8193"],
+        ] {
+            denied(&[&query[..], &slice, &extra].concat());
+        }
         fs::write(root.join(path), format!("{source}// changed\n")).unwrap();
         denied(&query);
         denied(&[&query[..], &follow].concat());
+        denied(&[&query[..], &slice].concat());
         assert_eq!(run(&root, &show), before);
     }
 }
