@@ -6,13 +6,20 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod agent;
 pub mod fabric;
 
+#[cfg(all(feature = "herdr", target_os = "linux"))]
+pub mod herdr;
+
 #[cfg(all(feature = "pi", target_os = "linux"))]
 pub mod pi;
 
 #[cfg(all(target_os = "linux", any(feature = "local", feature = "profiles")))]
 mod confined;
 
-#[cfg(any(feature = "local", feature = "profiles"))]
+#[cfg(any(
+    feature = "local",
+    feature = "profiles",
+    all(feature = "herdr", target_os = "linux")
+))]
 mod json;
 
 #[cfg(feature = "profiles")]

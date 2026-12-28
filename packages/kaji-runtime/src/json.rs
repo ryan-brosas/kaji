@@ -3,6 +3,7 @@
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::{collections::HashSet, fmt};
 
+#[cfg(any(feature = "local", feature = "profiles"))]
 pub(crate) fn unique(raw: &str) -> bool {
     bounded(raw, usize::MAX, usize::MAX)
 }

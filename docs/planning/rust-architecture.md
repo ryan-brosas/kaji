@@ -44,7 +44,7 @@ grep -EH '^(pub )?mod [[:alnum:]_]+;' apps/cli/src/main.rs packages/kaji-runtime
 | B · Fix | `fix`, `work` | `fix` owns the proposal, tests, and acceptance. `fix::work` tracks delegated edits |
 | C · Delegate | `review`, `remote` | `review` handles assignments and reports |
 | D · Collaborate | `team` | `fix::team` owns the board and shared budgets |
-| E · Run unattended | `job`, `inspect::daemon` | `fix::lease` tracks remote resources. `protocol` routes session control to the existing owner |
+| E · Run unattended | `job`, `inspect::daemon` | `fix::lease` tracks remote resources. `protocol` routes session control to the existing owner. [`herdr`](../releases/herdr.md) reads one local screen |
 | F · Extend | `program`, `mcp`, `import`, `hub`, `profile`, `skills` | `program`, `inspector`, `protocol`, `profile`, `skills`, [`pi`](../releases/pi.md) |
 | Shared support | [Process tests](../../apps/cli/tests) | `confined` resolves Linux files. `json` checks input bounds. [Interface tests](../../packages/kaji-runtime/tests) exercise the public library |
 
