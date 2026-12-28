@@ -2,7 +2,9 @@
 //! inspection, draft and fix journals remain authoritative for their effects.
 mod child;
 mod models;
+mod supervisor;
 mod usage;
+pub use supervisor::BoardSupervisor;
 pub use usage::{Counts, Usage, usage};
 #[cfg(test)]
 mod tests;
@@ -383,19 +385,24 @@ fn approved_plan(events: &[Event]) -> Option<u64> {
     })
 }
 
-fn approval_status_at(dir: &Path, authorization: &str, now: u64) -> Result<ApprovalStatus> {
-    let work = show(dir)?;
-    let plan = &work.plan;
+fn recorded_claim<'a>(work: &'a Work, authorization: &str) -> Result<&'a Claim> {
     require(
         authorization == work.authorization,
         "stale work authorization",
     )?;
-    let team = plan
+    work.plan
         .team
         .as_ref()
-        .filter(|team| team.await_approval && matches!(plan.task.models, Models::Recorded { .. }))
-        .ok_or_else(|| Error::other("expected recorded work with team approval"))?;
-    require(now < plan.expires, "approval window expired")?;
+        .filter(|team| {
+            team.await_approval && matches!(work.plan.task.models, Models::Recorded { .. })
+        })
+        .ok_or_else(|| Error::other("expected recorded work with team approval"))
+}
+
+fn approval_status_at(dir: &Path, authorization: &str, now: u64) -> Result<ApprovalStatus> {
+    let work = show(dir)?;
+    let team = recorded_claim(&work, authorization)?;
+    require(now < work.plan.expires, "approval window expired")?;
     let fix = dir.join("draft/fix");
     let review = work
         .fix
@@ -420,7 +427,7 @@ fn approval_status_at(dir: &Path, authorization: &str, now: u64) -> Result<Appro
     }
     match team.approval(authorization, &fix, session, digest, pinned, review)? {
         None => Ok(ApprovalStatus::Waiting {
-            expires: plan.expires,
+            expires: work.plan.expires,
         }),
         Some(_) => Ok(ApprovalStatus::Ready),
     }

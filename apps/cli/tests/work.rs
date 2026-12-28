@@ -605,14 +605,33 @@ mod team_budget {
 
     impl Supervisor {
         fn start(repo: &Repo, auth: &str) -> Self {
-            let stdout = tempfile::NamedTempFile::new().unwrap();
-            let stderr = tempfile::NamedTempFile::new().unwrap();
-            let child = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kaji"));
+            command
                 .env_clear()
                 .current_dir(&repo.root)
                 .args(["work", "supervise"])
                 .arg(repo.home.path().join("state"))
-                .arg(auth)
+                .arg(auth);
+            Self::spawn(command)
+        }
+
+        fn start_board(board: &Path, members: [(&Repo, &str); 2]) -> Self {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kaji"));
+            command
+                .env_clear()
+                .current_dir(&members[0].0.root)
+                .args(["work", "supervise-board"])
+                .arg(board);
+            for (repo, auth) in members {
+                command.arg(repo.home.path().join("state")).arg(auth);
+            }
+            Self::spawn(command)
+        }
+
+        fn spawn(mut command: Command) -> Self {
+            let stdout = tempfile::NamedTempFile::new().unwrap();
+            let stderr = tempfile::NamedTempFile::new().unwrap();
+            let child = command
                 .stdout(Stdio::from(stdout.reopen().unwrap()))
                 .stderr(Stdio::from(stderr.reopen().unwrap()))
                 .spawn()
@@ -625,26 +644,37 @@ mod team_budget {
         }
 
         fn waiting(&mut self, expected: &str) {
-            let deadline = Instant::now() + Duration::from_secs(30);
+            self.announced(expected);
+            assert!(fs::read(self.stdout.path()).unwrap().is_empty());
+        }
+
+        fn announced(&mut self, expected: &str) {
+            assert_eq!(
+                self.line(self.stderr.path().to_owned()),
+                expected.as_bytes()
+            );
+        }
+
+        fn first_line(&mut self) -> Vec<u8> {
+            self.line(self.stdout.path().to_owned())
+        }
+
+        fn line(&mut self, path: PathBuf) -> Vec<u8> {
+            let deadline = Instant::now() + Duration::from_secs(45);
             loop {
-                let stderr = fs::read(self.stderr.path()).unwrap();
-                if stderr.ends_with(b"\n") {
-                    assert_eq!(stderr, expected.as_bytes());
-                    break;
-                }
+                let data = fs::read(&path).unwrap();
                 assert!(
                     self.child.try_wait().unwrap().is_none(),
-                    "supervisor exited before waiting: {}",
-                    String::from_utf8_lossy(&stderr)
+                    "early exit, stderr {:?}",
+                    fs::read_to_string(self.stderr.path())
                 );
-                assert!(
-                    Instant::now() < deadline,
-                    "supervisor did not report waiting"
-                );
+                if data.ends_with(b"\n") {
+                    assert_eq!(data.iter().filter(|&&b| b == b'\n').count(), 1);
+                    return data;
+                }
+                assert!(Instant::now() < deadline, "supervisor did not emit a line");
                 thread::sleep(Duration::from_millis(10));
             }
-            assert!(self.child.try_wait().unwrap().is_none());
-            assert!(fs::read(self.stdout.path()).unwrap().is_empty());
         }
 
         fn signal(&mut self, signal: &str) {
@@ -692,16 +722,29 @@ mod team_budget {
         team::send(dir, serde_json::from_value(req).unwrap()).unwrap();
     }
 
+    fn assert_result(line: &[u8], index: usize, digest: &str) {
+        assert!(line.ends_with(b"\n"));
+        assert!(!line[..line.len() - 1].iter().any(u8::is_ascii_whitespace));
+        assert_eq!(
+            serde_json::from_slice::<Value>(line).unwrap(),
+            json!({"index":index,"status":"reviewed","digest":digest})
+        );
+    }
+
     fn board(dir: &Path) {
+        board_with_limits(dir, 17, 1);
+    }
+
+    fn board_with_limits(dir: &Path, requests: u32, verifications: u32) {
         let graph = json!({"id":"test","lead":"lee","peers":["ada","bob","cy"],"attempts":4,
-            "verifications":{"total":1,"concurrent":1},
+            "verifications":{"total":verifications,"concurrent":verifications},
             "tasks":[{"id":"left","requires":[],"reviewer":"bob"},{"id":"right","requires":[]},
                      {"id":"followup","requires":["left"]}]});
         team::create(dir, serde_json::from_value(graph).unwrap()).unwrap();
         send(
             dir,
             "lee",
-            json!({"type":"limit_models","budget":{"requests":17,"cost_microusd":0}}),
+            json!({"type":"limit_models","budget":{"requests":requests,"cost_microusd":0}}),
         );
         send(dir, "ada", json!({"type":"claim","task":"left"}));
         send(dir, "bob", json!({"type":"claim","task":"right"}));
@@ -835,6 +878,134 @@ mod team_budget {
         assert_eq!(receipt.digest, *digest);
         assert_eq!(done.tasks["followup"].status, team::Status::Ready);
         assert_eq!(repo.ok("usage", &[])["total"]["reservations"], 5);
+    }
+
+    #[test]
+    fn supervise_board_advances_a_later_proposal_and_recovers_after_interrupt() {
+        let left = Repo::new();
+        let right = Repo::new();
+        let dir = left.home.path().join("board");
+        board_with_limits(&dir, 34, 2);
+        let board_view = || serde_json::to_value(team::show(&dir).unwrap()).unwrap();
+        let propose = |repo: &Repo, name: &str, actor: &str, guest| {
+            let auth = prepare_with(repo, &dir, name, multi_task(guest), &["--await-approval"]);
+            let pending = repo.ok("run", &[&auth]);
+            let proposal = pending["events"].as_array().unwrap().last().unwrap();
+            assert_eq!(proposal["stage"], "proposed");
+            send(
+                &dir,
+                actor,
+                json!({"type":"plan","task":name,"epoch":1,"text":"Verify both changes",
+                    "fix_dir":repo.home.path().join("state/draft/fix"),"digest":proposal["digest"]}),
+            );
+            (auth, pending, team::show(&dir).unwrap().revision)
+        };
+        let (left_auth, pending_left, left_plan) = propose(&left, "left", "ada", false);
+        let (right_auth, pending_right, right_plan) = propose(&right, "right", "bob", true);
+        let left_usage = left.ok("usage", &[]);
+        let start = || {
+            Supervisor::start_board(
+                &dir,
+                [(&left, left_auth.as_str()), (&right, right_auth.as_str())],
+            )
+        };
+        let banner = "watching 2 recorded proposals\n";
+        let mut watcher = start();
+        watcher.waiting(banner);
+        let second = start().finish(Duration::from_secs(10));
+        assert!(!second.status.success() && second.stdout.is_empty());
+        send(
+            &dir,
+            "lee",
+            json!({"type":"approve","task":"right","epoch":1,"plan":right_plan}),
+        );
+        let approved_right = board_view();
+        let first_line = watcher.first_line();
+        let reviewed_right = right.ok("show", &[]);
+        assert_result(&first_line, 1, reviewed_right["digest"].as_str().unwrap());
+        let right_usage = right.ok("usage", &[]);
+        assert_eq!(right_usage["total"]["reservations"], 5);
+        assert_eq!(left.ok("show", &[]), pending_left);
+        assert_eq!(left.ok("usage", &[]), left_usage);
+        assert_eq!(board_view(), approved_right);
+
+        watcher.signal("-TERM");
+        let stopped = watcher.finish(Duration::from_secs(10));
+        assert_eq!(stopped.status.code(), Some(143), "{stopped:?}");
+        assert_eq!(stopped.stderr, banner.as_bytes());
+        assert_eq!(stopped.stdout, first_line);
+        let mut resumed = start();
+        resumed.announced(banner);
+        let replayed = resumed.first_line();
+        assert_result(&replayed, 1, reviewed_right["digest"].as_str().unwrap());
+        assert_eq!(right.ok("show", &[]), reviewed_right);
+        assert_eq!(right.ok("usage", &[]), right_usage);
+        assert_eq!(left.ok("show", &[]), pending_left);
+        assert_eq!(left.ok("usage", &[]), left_usage);
+        assert_eq!(board_view(), approved_right);
+
+        send(
+            &dir,
+            "lee",
+            json!({"type":"approve","task":"left","epoch":1,"plan":left_plan}),
+        );
+        let done = resumed.finish(Duration::from_secs(45));
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(done.stderr, banner.as_bytes());
+        let reviewed_left = left.ok("show", &[]);
+        let lines: Vec<_> = done.stdout.split_inclusive(|&b| b == b'\n').collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], replayed.as_slice());
+        assert_result(lines[1], 0, reviewed_left["digest"].as_str().unwrap());
+        assert_eq!(right.ok("show", &[]), reviewed_right);
+        assert_eq!(right.ok("usage", &[]), right_usage);
+        for (repo, pending, reviewed, reservations) in [
+            (&left, &pending_left, &reviewed_left, 7),
+            (&right, &pending_right, &reviewed_right, 5),
+        ] {
+            let events = reviewed["events"].as_array().unwrap();
+            let prior = pending["events"].as_array().unwrap();
+            assert_eq!(&events[..prior.len()], prior.as_slice());
+            let stages: Vec<_> = events[prior.len()..]
+                .iter()
+                .map(|event| event["stage"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                stages,
+                ["team_approved", "verified", "reviewing", "reviewed"]
+            );
+            assert_eq!(events.last().unwrap()["verdict"]["approved"], true);
+            let steps = reviewed["fix"]["steps"].as_array().unwrap();
+            for step in ["testing_base", "baseline", "testing_candidate", "candidate"] {
+                assert_eq!(steps.iter().filter(|s| s["step"] == step).count(), 1);
+            }
+            assert_eq!(repo.ok("usage", &[])["total"]["reservations"], reservations);
+            assert!(!repo.call("patch", &[]).status.success());
+            assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
+        }
+        let board = team::show(&dir).unwrap();
+        for name in ["left", "right"] {
+            assert_eq!(board.tasks[name].status, team::Status::Approved);
+            assert!(board.tasks[name].completion.is_none());
+        }
+        let budget = board.remaining_models.unwrap();
+        assert_eq!((budget.requests, budget.cost_microusd), (0, 0));
+        let slots = board.verifications.unwrap();
+        assert_eq!(slots.remaining, 0);
+        assert_eq!(slots.active, [right_plan, left_plan]);
+
+        // A terminal decision for one task must not swallow a sibling receipt.
+        left.ok("discard", &[reviewed_left["digest"].as_str().unwrap()]);
+        let partial = start().finish(Duration::from_secs(10));
+        assert_eq!(partial.status.code(), Some(1));
+        let lines: Vec<_> = partial.stdout.split_inclusive(|&b| b == b'\n').collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            serde_json::from_slice::<Value>(lines[0]).unwrap(),
+            json!({"index":0,"status":"blocked"})
+        );
+        assert_eq!(lines[1], replayed.as_slice());
+        assert_eq!(right.ok("usage", &[]), right_usage);
     }
 
     #[test]

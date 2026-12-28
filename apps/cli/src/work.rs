@@ -7,7 +7,7 @@ use std::{
     process::ExitCode,
     time::Duration,
 };
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const HELP: &str = "Investigate, edit, test and delegate a review in one session
 
@@ -16,6 +16,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work plan-files DIR TASK.json
   kaji work run DIR AUTHORIZATION
   kaji work supervise DIR AUTHORIZATION
+  kaji work supervise-board BOARD DIR AUTHORIZATION [DIR AUTHORIZATION ...]
   kaji work cancel DIR AUTHORIZATION
   kaji work show DIR
   kaji work usage DIR
@@ -30,6 +31,8 @@ and reserve its model allowance from the board when the plan runs.
 Add --await-approval after TASK to pause until the lead approves the proposed fix.
 For a recorded proposal, supervise waits for that approval and resumes the
 same plan. Ctrl-C ends the wait. The original deadline still applies.
+For multiple recorded proposals on one board, supervise-board watches
+the listed tasks in the foreground and reports each result as a JSON line.
 Use a new DIR and a host task file outside the checkout. Review the plan
 before authorizing model requests and the isolated tests. Repeat run with
 the same authorization to resume. Review the verdict and patch before
@@ -45,10 +48,10 @@ pub fn run(args: &[OsString]) -> ExitCode {
         return ExitCode::from(2);
     };
     let result = match words.as_slice() {
-        ["supervise", dir, authorization] => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .and_then(|rt| rt.block_on(supervise(Path::new(dir), authorization))),
+        ["supervise", dir, authorization] => block_on(supervise(Path::new(dir), authorization)),
+        ["supervise-board", board, items @ ..] if !items.is_empty() => {
+            block_on(supervise_board(Path::new(board), items))
+        }
         _ => command(&words).map(|()| ExitCode::SUCCESS),
     };
     match result {
@@ -60,20 +63,48 @@ pub fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
+fn block_on<T>(task: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(task)
+}
+
+struct ApprovalPoll {
+    interrupt: Signal,
+    terminate: Signal,
+    timer: tokio::time::Interval,
+}
+
+impl ApprovalPoll {
+    fn new() -> io::Result<Self> {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+            timer,
+        })
+    }
+
+    async fn wait(&mut self) -> Option<ExitCode> {
+        tokio::select! {
+            biased;
+            _ = self.interrupt.recv() => Some(130.into()),
+            _ = self.terminate.recv() => Some(143.into()),
+            _ = self.timer.tick() => None,
+        }
+    }
+}
+
 // Observe the durable proposal without holding either writer across a wait.
 // Once admitted, let the normal runner finish at a journal boundary.
 async fn supervise(dir: &Path, authorization: &str) -> io::Result<ExitCode> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut timer = tokio::time::interval(Duration::from_secs(1));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut poll = ApprovalPoll::new()?;
     let mut announced = false;
     loop {
-        tokio::select! {
-            biased;
-            _ = interrupt.recv() => return Ok(130.into()),
-            _ = terminate.recv() => return Ok(143.into()),
-            _ = timer.tick() => (),
+        if let Some(code) = poll.wait().await {
+            return Ok(code);
         }
         match work::approval_status(dir, authorization)? {
             work::ApprovalStatus::Waiting { expires } => {
@@ -93,6 +124,44 @@ async fn supervise(dir: &Path, authorization: &str) -> io::Result<ExitCode> {
     let work = work::run(dir, authorization).await?;
     report(&work)?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn supervise_board(board: &Path, items: &[&str]) -> io::Result<ExitCode> {
+    let (pairs, []) = items.as_chunks::<2>() else {
+        return Err(io::Error::other(HELP));
+    };
+    let mut poll = ApprovalPoll::new()?;
+    let proposals: Vec<_> = pairs
+        .iter()
+        .map(|[dir, auth]| (Path::new(dir), *auth))
+        .collect();
+    let mut group = work::BoardSupervisor::open(board, &proposals)?;
+    writeln!(
+        io::stderr().lock(),
+        "watching {} recorded proposals",
+        proposals.len()
+    )?;
+    let mut exit = ExitCode::SUCCESS;
+    while !group.is_empty() {
+        if let Some(code) = poll.wait().await {
+            return Ok(code);
+        }
+        if let Some((index, result)) = group.advance().await {
+            let line = match result {
+                Ok(digest) => {
+                    serde_json::json!({"index":index,"status":"reviewed","digest":digest})
+                }
+                Err(_) => {
+                    exit = ExitCode::FAILURE;
+                    serde_json::json!({"index":index,"status":"blocked"})
+                }
+            };
+            writeln!(io::stdout().lock(), "{line}")?;
+            // Let a queued signal stop admission after a blocking verification.
+            poll.timer.reset();
+        }
+    }
+    Ok(exit)
 }
 
 fn command(args: &[&str]) -> io::Result<()> {
@@ -136,10 +205,7 @@ fn command(args: &[&str]) -> io::Result<()> {
                 _ => return Err(io::Error::other(HELP)),
             }
         }
-        ["run", dir, authorization] => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(work::run(Path::new(dir), authorization))?,
+        ["run", dir, authorization] => block_on(work::run(Path::new(dir), authorization))?,
         ["show", dir] => work::show(Path::new(dir))?,
         ["usage", dir] => {
             let usage = tokio::runtime::Builder::new_current_thread()

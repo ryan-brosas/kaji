@@ -129,6 +129,41 @@ fn submit_and_approve(dir: &Path, board: &Path, work: &Work) -> u64 {
 }
 
 #[tokio::test]
+async fn board_supervision_checks_membership_and_releases_ownership_without_taking_a_writer() {
+    let (_tmp, dir, board, work) = proposed_team_work().await;
+    let (_other, other_dir, other_board, other_work) = proposed_team_work().await;
+    let pair = (dir.as_path(), work.authorization.as_str());
+    let before = journal_rows(&dir, &board);
+    let unrelated = journal_rows(&other_dir, &other_board);
+    assert!(BoardSupervisor::open(&board, &[]).is_err());
+    assert!(BoardSupervisor::open(&board, &[pair, pair]).is_err());
+    assert!(BoardSupervisor::open(&board, &[(&dir, "wrong")]).is_err());
+    assert!(BoardSupervisor::open(&other_board, &[pair]).is_err());
+    let mut owner = BoardSupervisor::open(&board, &[pair]).unwrap();
+    assert!(BoardSupervisor::open(&board, &[pair]).is_err());
+    let other =
+        BoardSupervisor::open(&other_board, &[(&other_dir, &other_work.authorization)]).unwrap();
+    assert!(owner.advance().await.is_none());
+    assert!(!owner.is_empty());
+    drop(owner);
+    let mut resumed = BoardSupervisor::open(&board, &[pair]).unwrap();
+    assert_eq!(journal_rows(&dir, &board), before);
+    team_send(
+        &board,
+        "ada",
+        json!({"type":"release","task":"a","epoch":1}),
+    );
+    let released = journal_rows(&dir, &board);
+    let (index, result) = resumed.advance().await.unwrap();
+    assert_eq!(index, 0);
+    assert!(result.is_err());
+    assert!(resumed.is_empty());
+    assert_eq!(journal_rows(&dir, &board), released);
+    assert!(!other.is_empty());
+    assert_eq!(journal_rows(&other_dir, &other_board), unrelated);
+}
+
+#[tokio::test]
 async fn approval_status_observes_the_original_window_and_exact_active_approval() {
     let (_tmp, dir, board, work) = proposed_team_work().await;
     let auth = &work.authorization;
