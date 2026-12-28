@@ -47,6 +47,48 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn usage(
+        &mut self,
+        summary: &kaji_runtime::session::UsageSummary,
+    ) -> io::Result<()> {
+        let first = summary.first_missing.map(|n| n.to_string());
+        let outstanding = summary.outstanding.map(|n| n.to_string());
+        let mut line = format!(
+            "Reservations  {}  Reports  {}  Missing  {}",
+            summary.reservations, summary.reports, summary.missing_reports
+        );
+        if let Some(n) = &first {
+            line.push_str(&format!("  First missing  {n}"));
+        }
+        line.push_str(&format!(
+            "\nReported tokens  {} in, {} out",
+            summary.input_tokens, summary.output_tokens
+        ));
+        if let Some(n) = &outstanding {
+            line.push_str(&format!("  Outstanding attempt  {n}"));
+        }
+        if summary.reconciliation_required {
+            line.push_str("  Reconciliation required");
+        }
+        self.write_record(
+            "usage_summary",
+            None,
+            Some((summary.revision, &summary.cursor)),
+            json!({
+                "reservations": summary.reservations,
+                "reports": summary.reports,
+                "missing_reports": summary.missing_reports,
+                "first_missing": first,
+                "input_tokens": summary.input_tokens.to_string(),
+                "output_tokens": summary.output_tokens.to_string(),
+                "outstanding": outstanding,
+                "reconciliation_required": summary.reconciliation_required
+            }),
+            &line,
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn queue(&mut self, queue: &kaji_runtime::session::PendingInputs) -> io::Result<()> {
         let steering: Vec<_> = queue.steering.iter().map(ToString::to_string).collect();
         let follow_ups: Vec<_> = queue.follow_ups.iter().map(ToString::to_string).collect();

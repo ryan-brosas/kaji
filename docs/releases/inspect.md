@@ -159,6 +159,34 @@ Source citations, user actions, answers, failures, charges and reported
 token usage stay visible. The view never changes the journal or the
 prompt sent to a model.
 
+## Check session usage
+
+Read the whole session, including earlier branches, from one committed
+journal position. No checkout, profile or credential is required. In Rust
+use `Session::usage(dir, id)` to obtain a `UsageSummary`.
+
+```bash
+"$bin" session usage "$id" --state-dir "$state"
+"$bin" session usage "$id" --state-dir "$state" --json
+```
+
+The JSON output is one `usage_summary` record with a revision and cursor.
+The report excludes message text, file paths, remote IDs and tool payloads.
+
+| Field | Meaning |
+| --- | --- |
+| `reservations` | Attempts reserved by this session. A reservation can precede a send. |
+| `reports`, `missing_reports` | Reservations with and without validated usage. An explicit zero counts as a report. |
+| `first_missing` | First attempt without a report, as a decimal string, or null. Look for that `reserved` event in the full history. |
+| `input_tokens`, `output_tokens` | Reported totals, including failures and interruptions. Decimal strings preserve large totals. |
+| `outstanding` | Attempt still awaiting a terminal decision, as a decimal string, or null. An active request may finish after this snapshot. |
+| `reconciliation_required` | The owner recorded an uncertain outcome. This can be true even when the provider reported tokens. Do not resend. |
+
+A missing report leaves usage unknown. Reported totals alone cannot
+establish the bill. Compare with the provider account before committing
+more spend. A work session may also have separate editor and review
+journals. The command covers only the supplied inspection session.
+
 ## Inspect and withdraw queued input
 
 A Rust host can submit steering and follow-ups to an active turn. Use

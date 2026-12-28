@@ -241,6 +241,90 @@ fn check_pages(root: &Path, state: &str, id: &str, snapshot: &[Value]) {
     }
 }
 
+fn usage(root: &Path, id: &str, state: &str) -> Value {
+    let args = ["session", "usage", id, "--state-dir", state, "--json"];
+    let output = run(root, &args);
+    let report = rows(&output);
+    assert_eq!(report.len(), 1);
+    assert_eq!(report[0]["kind"], "usage_summary");
+    for private in [
+        QUESTION,
+        "src/main.rs",
+        "tests/cli.rs",
+        "invalid_call",
+        "target_function",
+    ] {
+        assert!(!output.contains(private), "{output}");
+    }
+    report[0]["payload"].clone()
+}
+
+#[test]
+fn usage_counts_each_branch_once_in_both_modes_without_reopening_the_workspace() {
+    for (mode, per_turn) in [("direct", 3), ("guest", 2)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        checkout(&root);
+        let dir = tmp.path().join("state");
+        let state = dir.to_str().unwrap();
+        let args = [
+            "--state-dir",
+            state,
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+            "--json",
+        ];
+        let original = rows(&run(&root, &[&["ask", QUESTION][..], &args].concat()));
+        let id = original[0]["session"].as_str().unwrap();
+        let parent = original.iter().find(|e| e["kind"] == "answer").unwrap()["cursor"]
+            .as_str()
+            .unwrap();
+        let mut revision = original.last().unwrap()["revision"].to_string();
+        for _ in 0..3 {
+            let child = rows(&run(
+                &root,
+                &[
+                    &[
+                        "session",
+                        "branch",
+                        id,
+                        "--from",
+                        parent,
+                        "--expected",
+                        &revision,
+                        QUESTION,
+                    ][..],
+                    &args,
+                ]
+                .concat(),
+            ));
+            revision = child.last().unwrap()["revision"].to_string();
+        }
+        fs::remove_dir_all(&root).unwrap();
+        let view = ["session", "show", id, "--state-dir", state, "--json"];
+        let before = run(tmp.path(), &view);
+        let summary = usage(tmp.path(), id, state);
+        let n = 4 * per_turn;
+        assert_eq!(
+            summary,
+            serde_json::json!({
+                "reservations":n,"reports":n,"missing_reports":0,"first_missing":null,
+                "input_tokens":(n*80).to_string(),"output_tokens":(n*12).to_string(),
+                "outstanding":null,"reconciliation_required":false,
+            })
+        );
+        assert_eq!(usage(tmp.path(), id, state), summary);
+        let plain = run(tmp.path(), &["session", "usage", id, "--state-dir", state]);
+        assert!(
+            plain.contains(&format!("Reported tokens  {} in, {} out", n * 80, n * 12)),
+            "{plain}"
+        );
+        assert_eq!(before, run(tmp.path(), &view));
+    }
+}
+
 #[tokio::test]
 async fn failed_or_interrupted_usage_survives_reopening_and_cli_inspection() {
     use kaji_runtime::session::{
@@ -326,6 +410,20 @@ async fn failed_or_interrupted_usage_survives_reopening_and_cli_inspection() {
             serde_json::json!({"input":37,"output":5})
         );
         assert_eq!(records[3]["revision"], records[4]["revision"]);
+        let summary = usage(&root, &id, state.to_str().unwrap());
+        assert_eq!(summary["reports"], 1);
+        assert_eq!(summary["missing_reports"], 0);
+        assert_eq!(summary["input_tokens"], "37");
+        assert_eq!(summary["output_tokens"], "5");
+        assert_eq!(summary["reconciliation_required"], interrupted);
+        assert_eq!(
+            summary["outstanding"],
+            if interrupted {
+                Value::from("1")
+            } else {
+                Value::Null
+            }
+        );
         assert_eq!(records[5]["payload"]["status"], status);
         if !interrupted {
             assert_eq!(records[4]["payload"]["code"], "invalid_call");
@@ -377,6 +475,14 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
         let before = run(
             &root,
             &["session", "show", id, "--state-dir", state, "--json"],
+        );
+        let summary = usage(&root, id, state);
+        assert_eq!(
+            summary,
+            serde_json::json!({
+                "reservations":1,"reports":0,"missing_reports":1,"first_missing":"1",
+                "input_tokens":"0","output_tokens":"0","outstanding":"1","reconciliation_required":true,
+            })
         );
         let resume = attempt("resume", id);
         assert_eq!(resume, rows(&before));

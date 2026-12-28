@@ -72,6 +72,12 @@ impl Session {
         Writer::view(dir, id, None, None, |journal| Ok(journal.snapshot())).await
     }
 
+    /// Sum recorded token counts across all turns and branches in a single
+    /// read-only journal view. Never resumes a turn or accesses a provider.
+    pub async fn usage(dir: PathBuf, id: SessionId) -> Result<crate::session::UsageSummary, Error> {
+        Writer::view(dir, id, None, None, |journal| journal.usage()).await
+    }
+
     /// Inspect both queues at one committed revision without opening the
     /// workspace, admitting input, or activating a model.
     pub async fn pending_inputs(
