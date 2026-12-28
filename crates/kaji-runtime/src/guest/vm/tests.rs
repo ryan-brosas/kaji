@@ -936,3 +936,36 @@ fn match_lists_resume_in_order_without_repeating_the_search() {
     );
     assert_eq!(vm.charged(), 3);
 }
+
+#[test]
+fn a_resumed_listing_reuses_one_scoped_search_and_rejects_off_prefix_or_partial_pages() {
+    let image = crate::guest::check::compile_with_payloads(
+        r#"{ Ok(kaji.ls(kaji.payload("dir")).await?) }"#,
+        [("dir".into(), "src".into())].into(),
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    let call = waiting(&mut vm, &image);
+    assert_eq!(call.len(), 1);
+    assert_eq!(call[0].name, "find");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&call[0].arguments).unwrap(),
+        json!({"glob":"src/**"})
+    );
+    for (path, complete, expected) in [
+        ("src/sub/f", true, Ok(json!(["sub/"]))),
+        ("src/lib.rs", true, Ok(json!(["lib.rs"]))),
+        ("src2/lib.rs", true, Err("invalid_listing".into())),
+        ("src/../never", true, Err("invalid_listing".into())),
+        ("src/part", false, Err("incomplete_search".into())),
+    ] {
+        let mut vm = restore(&vm, &image);
+        assert_eq!(waiting(&mut vm, &image), call);
+        let mut result = page("file", None);
+        result.items[0].path = path.into();
+        result.complete = complete;
+        vm.settle(0, Ok(result)).unwrap();
+        let mut vm = restore(&vm, &image);
+        assert_eq!(vm.run(&image).unwrap(), Step::Complete(expected));
+    }
+}

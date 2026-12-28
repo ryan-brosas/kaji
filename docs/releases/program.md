@@ -232,3 +232,34 @@ before any sibling runs. A different source string or payload value
 resets the count. Display IDs, key order and explicit empty maps do
 not affect it. The counter uses the original batches, including any
 exchanges omitted to fit the context limit. Each new turn starts fresh.
+
+## List granted names
+
+To see the immediate entries in the workspace root and one directory,
+save this block as `names.kaji`.
+
+```rust
+{
+    let root = kaji.ls(".").await?;
+    let src = kaji.ls("src").await?;
+    Ok((root, src))
+}
+```
+
+For an existing tree containing these three files, run
+
+```sh
+kaji program run names.kaji --file README.md --file src/main.rs --file src/bin/check.rs
+```
+
+The result contains `[["README.md","src/"],["bin/","main.rs"]]`.
+Directories have a trailing slash. Only names backed by a granted file
+appear. An empty list cannot distinguish a missing directory from a
+directory without any grants. Each call uses one `find` search and can read
+matching granted files to verify their revisions. The CLI evidence includes
+those paths. A partial scan returns `incomplete_search`.
+
+Pass `"."` or an exact relative directory of up to 125 UTF-8 bytes,
+without globs, traversal or a trailing slash. A named string payload also
+works in a model request. Results are strings. Use `kaji.find` or
+`kaji.file` when the next operation requires a file handle.

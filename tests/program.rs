@@ -383,3 +383,102 @@ fn scoped_match_lists_distinguish_empty_ambiguous_and_incomplete_searches() {
         assert_eq!(report(root, &args, 1)["result"]["Err"], "ambiguous_hit");
     }
 }
+
+#[test]
+fn guest_listing_projects_only_immediate_granted_names_under_the_selected_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src/sub")).unwrap();
+    fs::create_dir(root.join("src2")).unwrap();
+    for path in [
+        "alpha",
+        "src/one",
+        "src/sub/x",
+        "src/sub/y",
+        "src2/out",
+        "src/UNGRANTED",
+    ] {
+        fs::write(root.join(path), "UNGRANTED").unwrap();
+    }
+    fs::write(
+        root.join("list.kaji"),
+        r#"{
+        let all=kaji.ls(".").await?;
+        let src=kaji.ls("src").await?;
+        let miss=kaji.ls("missing").await?;
+        Ok((all,(src,miss)))
+    }"#,
+    )
+    .unwrap();
+    let check = report(root, &["check", "list.kaji"], 0);
+    assert_eq!(check["profile"], "ListingV1");
+    assert_eq!(check["operations"], serde_json::json!(["ls"]));
+    let run = report(
+        root,
+        &[
+            "run",
+            "list.kaji",
+            "--file",
+            "src/sub/y",
+            "--file",
+            "src/one",
+            "--file",
+            "src2/out",
+            "--file",
+            "src/sub/x",
+            "--file",
+            "alpha",
+        ],
+        0,
+    );
+    assert_eq!(run["calls"], 3);
+    assert_eq!(
+        run["result"]["Ok"],
+        serde_json::json!([["alpha", "src/", "src2/"], [["one", "sub/"], []]])
+    );
+    assert_eq!(run["evidence"][1]["items"].as_array().unwrap().len(), 3);
+    assert!(
+        run["evidence"][1]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["path"].as_str().unwrap().starts_with("src/"))
+    );
+}
+
+#[test]
+fn listing_accepts_thirty_two_grants_without_issuing_file_handles_to_the_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let list = root.join("list.kaji");
+    let files: Vec<_> = (0..32).map(|i| format!("file-{i:02}")).collect();
+    let mut args = vec!["run", "list.kaji"];
+    for file in files.iter().rev() {
+        fs::write(root.join(file), "UNGRANTED").unwrap();
+        args.extend(["--file", file.as_str()]);
+    }
+    fs::write(&list, r#"{ Ok(kaji.ls(".").await?) }"#).unwrap();
+    let run = report(root, &args, 0);
+    assert_eq!(run["result"]["Ok"], serde_json::json!(files));
+    assert_eq!(run["calls"], 1);
+    fs::write(
+        &list,
+        r#"{ for name in kaji.ls(".").await? { let page=kaji.read(name,1).await?; } Ok(1) }"#,
+    )
+    .unwrap();
+    assert!(invoke(root, &["check", "list.kaji"], 1).stdout.is_empty());
+    for path in [
+        "/tmp",
+        "..",
+        "a/../b",
+        "src/",
+        "src/*",
+        "src//nested",
+        "./src",
+        &"a".repeat(126),
+    ] {
+        fs::write(&list, format!(r#"{{ Ok(kaji.ls("{path}").await?) }}"#)).unwrap();
+        let fail = invoke(root, &["check", "list.kaji"], 1);
+        assert!(String::from_utf8_lossy(&fail.stderr).contains("T009"));
+    }
+}

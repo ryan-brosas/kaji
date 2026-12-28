@@ -131,7 +131,7 @@ impl Builder<'_> {
             }
         };
         match (name.as_str(), args.len()) {
-            ("file", 1) => {
+            ("file" | "ls", 1) => {
                 let invalid = || error("T009", args[0].span().byte_range());
                 let path = match &args[0] {
                     Expr::Lit(lit) => match &lit.lit {
@@ -144,6 +144,18 @@ impl Builder<'_> {
                     }
                     _ => return Err(invalid()),
                 };
+                if name == "ls" {
+                    if !ir::directory(&path) {
+                        return Err(invalid());
+                    }
+                    // Project names only. They are neither handles nor
+                    // validated inputs for an additional dispatch.
+                    let entry = Ty::Text {
+                        find: false,
+                        grep: false,
+                    };
+                    return Ok((Request::Ls(path), Ty::List(entry.into(), 32)));
+                }
                 if !ir::exact_path(&path) {
                     return Err(invalid());
                 }

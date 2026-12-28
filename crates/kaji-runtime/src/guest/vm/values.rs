@@ -3,7 +3,7 @@ use crate::actions::{self, Page, Span};
 use crate::guest::ir::{Literal, Request, Transform};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Value {
@@ -129,6 +129,38 @@ impl Value {
         if !page.complete || !page.partial.is_empty() || page.next.is_some() {
             return Err("incomplete_search");
         }
+        if let Request::Ls(dir) = request {
+            if page.items.len() > 32 || page.text.is_some() {
+                return Err("invalid_listing");
+            }
+            let mut entries = BTreeSet::new();
+            for file in &page.items {
+                let relative = if dir == "." {
+                    file.path.as_str()
+                } else {
+                    file.path
+                        .strip_prefix(dir)
+                        .and_then(|s| s.strip_prefix('/'))
+                        .ok_or("invalid_listing")?
+                };
+                if relative.split('/').any(|s| matches!(s, "" | "." | ".."))
+                    || relative.chars().any(char::is_control)
+                {
+                    return Err("invalid_listing");
+                }
+                let name = relative
+                    .split_inclusive('/')
+                    .next()
+                    .ok_or("invalid_listing")?;
+                entries.insert(name);
+            }
+            return Ok(Self::List(
+                entries
+                    .into_iter()
+                    .map(|name| Self::Text(name.into()))
+                    .collect(),
+            ));
+        }
         if let Request::File(path) = request {
             return match page.items.as_slice() {
                 [] => Err("missing_file"),
@@ -169,6 +201,14 @@ impl Vm {
     pub(super) fn intent(&mut self, ordinal: u32, request: &Request) -> Check<Intent> {
         let (name, args) = match *request {
             Request::File(ref path) => ("find", json!({"glob":path})),
+            Request::Ls(ref path) => {
+                let glob = if path == "." {
+                    "**".to_owned()
+                } else {
+                    format!("{path}/**")
+                };
+                ("find", json!({"glob":glob}))
+            }
             Request::Find(glob) => ("find", json!({"glob":self.take(glob)?.text()?})),
             Request::Grep(q) | Request::GrepAll(q) | Request::Lookup(q) => {
                 ("grep", json!({"query":self.take(q)?.text()?}))
