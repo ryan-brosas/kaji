@@ -310,7 +310,8 @@ pub(crate) fn for_turn(
     if let Some(note) = turn.repeats()?.warning() {
         system.push_str(&note);
     }
-    let reads = turn.citations().len();
+    // This counts work performed, independent of any earlier request's fold.
+    let reads = turn.pages().filter(|page| page.text.is_some()).count();
     if reads > 0 {
         system.push_str(&format!(
             " You already read {reads} excerpts. Finish now if you can answer. Do not reread the same ranges or try to finish every file. Follow the requested output format."

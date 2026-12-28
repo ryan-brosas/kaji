@@ -355,6 +355,41 @@ fn changing_source_or_naming_an_unread_target_cannot_create_a_draft() {
 }
 
 #[test]
+fn folded_guest_reads_cannot_authorize_an_assignment_or_review() {
+    for (role, reason) in [("lead", "uninspected"), ("reviewer", "changed lines")] {
+        let repo = Repo::new();
+        let mut task = task(true);
+        let steps = task["models"][role].as_array_mut().unwrap();
+        let mut next = replies("README.md", Value::Null)[0].take();
+        next["calls"][0][0] = "check".into();
+        steps.insert(1, next);
+        // Both reads succeed. Only the second exchange fits beside the task.
+        for step in &mut steps[..2] {
+            let raw = &mut step["calls"][0][2];
+            let mut call: Value = serde_json::from_str(raw.as_str().unwrap()).unwrap();
+            call["source"] = format!(
+                "{} //{}",
+                call["source"].as_str().unwrap(),
+                "x".repeat(1850)
+            )
+            .into();
+            *raw = call.to_string().into();
+        }
+        let auth = repo.plan(task);
+        for _ in 0..2 {
+            let output = repo.call("run", &[&auth]);
+            assert!(!output.status.success());
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(reason),
+                "{output:?}"
+            );
+            assert_eq!(repo.ok("usage", &[])[role]["reservations"], 3);
+            assert!(!repo.call("patch", &[]).status.success());
+        }
+    }
+}
+
+#[test]
 fn returning_only_the_unchanged_header_cannot_approve_the_edit() {
     let repo = Repo::new();
     let mut plan = task(true);

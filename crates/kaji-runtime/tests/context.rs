@@ -536,7 +536,9 @@ async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() 
             .contains("SIBLING_PAGE")
     );
 
-    replace("FRESH_PAGE");
+    let irrelevant = format!("LOG IRRELEVANT_TOOL {}\nsecond\n", "x".repeat(4160));
+    let final_line = "final FRESH_PAGE\n";
+    fs::write(&source, format!("{irrelevant}{final_line}")).unwrap();
     let owner = Session::open(existing()).await.unwrap();
     let client = owner.handle();
     let mut feed = client.subscribe(Some(sibling.cursor));
@@ -550,10 +552,12 @@ async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() 
     let head = client.snapshot().await.unwrap();
     owner.shutdown().await.unwrap();
 
-    let input = Session::context_at(existing(), answer.cursor, 6912, None)
+    let view = Session::context_at(existing(), answer.cursor.clone(), 6912, None)
         .await
-        .unwrap()
-        .input;
+        .unwrap();
+    let link = view.fold.unwrap();
+    assert_eq!((link.exchanges, link.evidence.len()), (2, 4));
+    let input = view.input;
     let sent = head
         .recent
         .iter()
@@ -567,9 +571,30 @@ async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() 
     let body = String::from_utf8(input).unwrap();
     assert!(body.contains("original\\nnew child"));
     assert!(body.contains("FRESH_PAGE"));
-    for private in ["SIBLING_QUESTION", "SIBLING_PAGE", "STALE_ROOT"] {
+    for private in [
+        "SIBLING_QUESTION",
+        "SIBLING_PAGE",
+        "STALE_ROOT",
+        "IRRELEVANT_TOOL",
+    ] {
         assert!(!body.contains(private));
     }
+    let Change::Answer { cites, .. } = &answer.change else {
+        unreachable!()
+    };
+    assert_eq!(cites.len(), 1, "folded reads cannot support the answer");
+    assert!(!link.evidence.contains(&cites[0]));
+    assert!(head.recent.iter().any(|event| matches!(&event.change,
+        Change::Source {evidence, path, first: 3, last: 3, start, end, ..}
+        if evidence == &cites[0] && path == "report" && *start == irrelevant.len()
+            && *end == irrelevant.len() + final_line.len()
+    )));
+    let expanded = Session::context_at(existing(), answer.cursor, 32768, Some(link))
+        .await
+        .unwrap();
+    let full = String::from_utf8(expanded.input).unwrap();
+    assert!(full.contains("IRRELEVANT_TOOL"));
+    assert!(!full.contains("SIBLING_"));
     assert!(matches!(
         Session::context_at(existing(), root.cursor, 6912, None).await,
         Err(Error::Denied)

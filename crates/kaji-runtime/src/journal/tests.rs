@@ -19,7 +19,7 @@ fn retained_turn_sees_only_the_state_at_dispatch() {
     let turn = ask(&mut journal);
     let dispatched = Arc::clone(&journal.turn);
     journal
-        .prepared(turn, 1, 42, "digest".into(), Default::default())
+        .prepared(turn, 1, 42, "digest".into(), Default::default(), None)
         .unwrap();
     assert_eq!(dispatched.attempts, 0);
     assert_eq!(journal.turn.attempts, 1);
