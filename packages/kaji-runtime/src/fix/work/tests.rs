@@ -45,6 +45,216 @@ fn recorded() -> Task {
     }
 }
 
+fn team_send(board: &Path, actor: &str, action: serde_json::Value) -> team::Receipt {
+    let state = team::show(board).unwrap();
+    team::send(
+        board,
+        team::Request {
+            id: format!("step-{}", state.revision),
+            board: state.board,
+            expected: state.revision,
+            actor: actor.into(),
+            action: serde_json::from_value(action).unwrap(),
+        },
+    )
+    .unwrap()
+}
+
+fn fund_and_claim(board: &Path) {
+    team_send(
+        board,
+        "lee",
+        json!({"type":"limit_models","budget":{"requests":17,"cost_microusd":0}}),
+    );
+    team_send(board, "ada", json!({"type":"claim","task":"a"}));
+}
+
+async fn proposed_team_work() -> (tempfile::TempDir, PathBuf, PathBuf, Work) {
+    let (tmp, repo) = workflow::tests::fixture();
+    let board = tmp.path().join("board");
+    team::create(
+        &board,
+        serde_json::from_value(json!({
+            "id":"start","lead":"lee","peers":["ada","bob"],"attempts":2,
+            "tasks":[{"id":"a","requires":[],"reviewer":"bob"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fund_and_claim(&board);
+    let cancelled = tmp.path().join("cancelled");
+    let unused = plan_for_team_approval(
+        &repo,
+        &cancelled,
+        recorded(),
+        EditScope::Single,
+        &board,
+        "a",
+    )
+    .unwrap();
+    cancel(&cancelled, &unused.authorization).unwrap();
+    assert!(approval_status(&cancelled, &unused.authorization).is_err());
+    let dir = tmp.path().join("work");
+    let plan =
+        plan_for_team_approval(&repo, &dir, recorded(), EditScope::Single, &board, "a").unwrap();
+    assert!(approval_status(&dir, &plan.authorization).is_err());
+    let work = run(&dir, &plan.authorization).await.unwrap();
+    assert!(matches!(work.events.last(), Some(Event::Proposed { .. })));
+    (tmp, dir, board, work)
+}
+
+fn journal_rows(dir: &Path, board: &Path) -> [(u128, Vec<Vec<u8>>); 3] {
+    [
+        Store::inspect(dir, PROFILE).unwrap(),
+        Store::inspect(board, "kaji/team/1").unwrap(),
+        Store::inspect(&dir.join("draft/fix"), "kaji/fix/1").unwrap(),
+    ]
+}
+
+fn submit_and_approve(dir: &Path, board: &Path, work: &Work) -> u64 {
+    let (_, digest) = proposal(&work.events).unwrap();
+    let planned = team_send(
+        board,
+        "ada",
+        json!({"type":"plan","task":"a","epoch":1,"text":"Check",
+               "fix_dir":dir.join("draft/fix"),"digest":digest}),
+    );
+    let plan = planned.revision;
+    team_send(
+        board,
+        "lee",
+        json!({"type":"approve","task":"a","epoch":1,"plan":plan}),
+    );
+    plan
+}
+
+#[tokio::test]
+async fn approval_status_observes_the_original_window_and_exact_active_approval() {
+    let (_tmp, dir, board, work) = proposed_team_work().await;
+    let auth = &work.authorization;
+    let expires = work.plan.expires;
+    let before = journal_rows(&dir, &board);
+    for _ in 0..2 {
+        assert_eq!(
+            approval_status(&dir, auth).unwrap(),
+            ApprovalStatus::Waiting { expires }
+        );
+    }
+    assert_eq!(
+        approval_status_at(&dir, auth, expires - 1).unwrap(),
+        ApprovalStatus::Waiting { expires }
+    );
+    assert!(approval_status_at(&dir, auth, expires).is_err());
+    assert!(approval_status_at(&dir, auth, expires + 1).is_err());
+    assert!(approval_status(&dir, "wrong authorization").is_err());
+    assert_eq!(journal_rows(&dir, &board), before);
+
+    let (_, digest) = proposal(&work.events).unwrap();
+    let submitted = team_send(
+        &board,
+        "ada",
+        json!({"type":"plan","task":"a","epoch":1,"text":"Check",
+               "fix_dir":dir.join("draft/fix"),"digest":digest}),
+    );
+    let approved = submitted.revision;
+    let before = journal_rows(&dir, &board);
+    assert_eq!(
+        approval_status(&dir, auth).unwrap(),
+        ApprovalStatus::Waiting { expires }
+    );
+    assert_eq!(journal_rows(&dir, &board), before);
+    team_send(
+        &board,
+        "lee",
+        json!({"type":"approve","task":"a","epoch":1,"plan":approved}),
+    );
+    let before = journal_rows(&dir, &board);
+    assert_eq!(approval_status(&dir, auth).unwrap(), ApprovalStatus::Ready);
+    assert_eq!(approval_status(&dir, auth).unwrap(), ApprovalStatus::Ready);
+    assert_eq!(journal_rows(&dir, &board), before);
+
+    let (mut writer, _) = Writer::open(&dir).unwrap();
+    writer
+        .append(Event::TeamApproved { plan: approved })
+        .unwrap();
+    drop(writer);
+    assert_eq!(approval_status(&dir, auth).unwrap(), ApprovalStatus::Ready);
+    team_send(
+        &board,
+        "bob",
+        json!({"type":"reject","task":"a","epoch":1,"plan":approved,"reason":"revise"}),
+    );
+    assert!(approval_status(&dir, auth).is_err());
+    submit_and_approve(&dir, &board, &work);
+    assert!(approval_status(&dir, auth).is_err());
+    team_send(
+        &board,
+        "lee",
+        json!({"type":"release","task":"a","epoch":1}),
+    );
+    team_send(&board, "ada", json!({"type":"claim","task":"a"}));
+    assert!(approval_status(&dir, auth).is_err());
+}
+
+#[tokio::test]
+async fn approval_status_refuses_a_discarded_fix_after_approval_is_pinned() {
+    let (_tmp, dir, board, work) = proposed_team_work().await;
+    let approved = submit_and_approve(&dir, &board, &work);
+    let (mut writer, _) = Writer::open(&dir).unwrap();
+    writer
+        .append(Event::TeamApproved { plan: approved })
+        .unwrap();
+    drop(writer);
+    let fix = dir.join("draft/fix");
+    let review = Review::show(&fix).unwrap();
+    workflow::decide(&fix, &review.digest, Decision::Discard).unwrap();
+    let before = journal_rows(&dir, &board);
+    assert!(approval_status(&dir, &work.authorization).is_err());
+    assert_eq!(journal_rows(&dir, &board), before);
+}
+
+#[tokio::test]
+async fn approval_status_refuses_non_gated_and_non_recorded_plans() {
+    let (tmp, _dir, _board, work) = proposed_team_work().await;
+    for (name, models, team) in [
+        ("no-team", None, Some(serde_json::Value::Null)),
+        ("no-gate", None, Some(json!(false))),
+        (
+            "live",
+            Some(json!({"route":"zro","options":{
+                "revision":"deepseek-v4.1-flash-1214", "account":"test",
+                "max_cost_microusd":70,"request_bound_microusd":10,
+                "approved_non_thinking_tools":true,"guest":false
+            }})),
+            None,
+        ),
+    ] {
+        let dir = tmp.path().join(name);
+        let mut store = Store::acquire(&dir, PROFILE, Some(Target::New)).unwrap();
+        let mut plan = serde_json::to_value(&work.plan).unwrap();
+        plan["session"] = json!(store.incarnation().to_string());
+        if let Some(models) = models {
+            plan["task"]["models"] = models;
+        }
+        if let Some(team) = team {
+            if team.is_null() {
+                plan["team"] = team;
+            } else {
+                plan["team"]["await_approval"] = team;
+            }
+        }
+        store
+            .append(0, &serde_json::to_vec(&plan).unwrap())
+            .unwrap();
+        drop(store);
+        let auth = show(&dir).unwrap().authorization;
+        assert_eq!(
+            approval_status(&dir, &auth).unwrap_err().to_string(),
+            "expected recorded work with team approval"
+        );
+    }
+}
+
 #[test]
 fn live_plan_must_fund_both_investigations_and_the_edit() {
     for (guest, minimum) in [(true, 5), (false, 7)] {
@@ -223,7 +433,7 @@ async fn restart_work(mode: EditScope, gated: bool) {
     }
     let board = tmp.path().join("board");
     let work = if mode == EditScope::Files {
-        let init = team::create(
+        team::create(
             &board,
             serde_json::from_value(json!({
                 "id":"start","lead":"lee","peers":["ada"],"attempts":1,
@@ -232,26 +442,7 @@ async fn restart_work(mode: EditScope, gated: bool) {
             .unwrap(),
         )
         .unwrap();
-        for (expected, actor, action) in [
-            (
-                1,
-                "lee",
-                json!({"type":"limit_models","budget":{"requests":17,"cost_microusd":0}}),
-            ),
-            (2, "ada", json!({"type":"claim","task":"a"})),
-        ] {
-            team::send(
-                &board,
-                team::Request {
-                    id: actor.to_owned(),
-                    board: init.board.clone(),
-                    expected,
-                    actor: actor.to_owned(),
-                    action: serde_json::from_value(action).unwrap(),
-                },
-            )
-            .unwrap();
-        }
+        fund_and_claim(&board);
         if gated {
             plan_for_team_approval(&repo, &dir, task, mode, &board, "a")
         } else {
@@ -296,20 +487,6 @@ async fn restart_work(mode: EditScope, gated: bool) {
         let out = cmd.output().unwrap();
         assert_eq!(out.status.code(), Some(71), "{stage} {out:?}");
     };
-    let send = |actor: &str, action| {
-        let state = team::show(&board).unwrap();
-        team::send(
-            &board,
-            team::Request {
-                id: format!("step-{}", state.revision),
-                board: state.board,
-                expected: state.revision,
-                actor: actor.into(),
-                action: serde_json::from_value(action).unwrap(),
-            },
-        )
-        .unwrap()
-    };
     for (i, stage) in [
         "investigating",
         "assigned",
@@ -324,16 +501,7 @@ async fn restart_work(mode: EditScope, gated: bool) {
     {
         if gated && *stage == "verified" {
             let pending = run(&dir, &work.authorization).await.unwrap();
-            let (_, digest) = proposal(&pending.events).unwrap();
-            let plan = send(
-                "ada",
-                json!({"type":"plan","task":"a","epoch":1,"text":"Check labels",
-                "fix_dir":dir.join("draft/fix"),"digest":digest}),
-            );
-            send(
-                "lee",
-                json!({"type":"approve","task":"a","epoch":1,"plan":plan.revision}),
-            );
+            submit_and_approve(&dir, &board, &pending);
             cut("team_approved", None);
             assert_eq!(show(&dir).unwrap().digest, pending.digest);
         }
@@ -373,7 +541,11 @@ async fn restart_work(mode: EditScope, gated: bool) {
     if gated {
         // No new effect is required once the child accepted. A later board
         // release cannot prevent recovery of that existing receipt.
-        send("lee", json!({"type":"release","task":"a","epoch":1}));
+        team_send(
+            &board,
+            "lee",
+            json!({"type":"release","task":"a","epoch":1}),
+        );
     }
     let accepted = accept(&dir, digest).unwrap();
     let patch = accepted.accepted_patch().unwrap();

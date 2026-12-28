@@ -175,9 +175,11 @@ impl Connection {
                 .then_some(())
                 .ok_or("feature_required")
         };
+        #[cfg(not(all(feature = "daemon", target_os = "linux")))]
+        let Request::Read(body) = request;
+        #[cfg(all(feature = "daemon", target_os = "linux"))]
         let body = match request {
             Request::Read(body) => body,
-            #[cfg(all(feature = "daemon", target_os = "linux"))]
             Request::Control(body) => {
                 let owner = self.owner.as_ref().ok_or("invalid_record")?;
                 let action = owner.prepare(body)?;

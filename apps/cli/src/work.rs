@@ -5,7 +5,9 @@ use std::{
     io::{self, Write},
     path::Path,
     process::ExitCode,
+    time::Duration,
 };
+use tokio::signal::unix::{SignalKind, signal};
 
 const HELP: &str = "Investigate, edit, test and delegate a review in one session
 
@@ -13,6 +15,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work plan-batch DIR TASK.json
   kaji work plan-files DIR TASK.json
   kaji work run DIR AUTHORIZATION
+  kaji work supervise DIR AUTHORIZATION
   kaji work cancel DIR AUTHORIZATION
   kaji work show DIR
   kaji work usage DIR
@@ -25,6 +28,8 @@ Use plan-files for up to 16 edits across all 2–4 editable files.
 Append --team BOARD TASK to any plan command to use the current claim
 and reserve its model allowance from the board when the plan runs.
 Add --await-approval after TASK to pause until the lead approves the proposed fix.
+For a recorded proposal, supervise waits for that approval and resumes the
+same plan. Ctrl-C ends the wait. The original deadline still applies.
 Use a new DIR and a host task file outside the checkout. Review the plan
 before authorizing model requests and the isolated tests. Repeat run with
 the same authorization to resume. Review the verdict and patch before
@@ -39,13 +44,55 @@ pub fn run(args: &[OsString]) -> ExitCode {
         eprintln!("Expected UTF-8 arguments");
         return ExitCode::from(2);
     };
-    match command(&words) {
-        Ok(()) => ExitCode::SUCCESS,
+    let result = match words.as_slice() {
+        ["supervise", dir, authorization] => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .and_then(|rt| rt.block_on(supervise(Path::new(dir), authorization))),
+        _ => command(&words).map(|()| ExitCode::SUCCESS),
+    };
+    match result {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("kaji work failed {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+// Observe the durable proposal without holding either writer across a wait.
+// Once admitted, let the normal runner finish at a journal boundary.
+async fn supervise(dir: &Path, authorization: &str) -> io::Result<ExitCode> {
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut announced = false;
+    loop {
+        tokio::select! {
+            biased;
+            _ = interrupt.recv() => return Ok(130.into()),
+            _ = terminate.recv() => return Ok(143.into()),
+            _ = timer.tick() => (),
+        }
+        match work::approval_status(dir, authorization)? {
+            work::ApprovalStatus::Waiting { expires } => {
+                if !announced {
+                    writeln!(
+                        io::stderr().lock(),
+                        "waiting for team approval until {expires}"
+                    )?;
+                    announced = true;
+                }
+            }
+            work::ApprovalStatus::Ready => break,
+        }
+    }
+    // The observation above grants no authority. Reopen the work journal
+    // and recheck all permissions, source revisions and the team plan.
+    let work = work::run(dir, authorization).await?;
+    report(&work)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn command(args: &[&str]) -> io::Result<()> {
@@ -114,7 +161,11 @@ fn command(args: &[&str]) -> io::Result<()> {
         }
         _ => return Err(io::Error::other(HELP)),
     };
+    report(&result)
+}
+
+fn report(work: &work::Work) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, &result)?;
+    serde_json::to_writer(&mut out, work)?;
     writeln!(out)
 }
