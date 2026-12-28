@@ -2,6 +2,7 @@
 //! No package can register an executable, grant access, or change its caller.
 mod files;
 mod header;
+pub(crate) use files::staged;
 #[cfg(test)]
 mod tests;
 
@@ -30,13 +31,8 @@ struct Package {
 }
 
 impl Package {
-    fn supported(&self) -> bool {
-        matches!(self.header.kernel.as_deref(), None | Some("kaji-rust/1"))
-            && self.header.metadata.is_empty()
-    }
-
     fn available(&self, invoker: Invoker) -> bool {
-        self.supported() && (!self.header.user_only || invoker == Invoker::Operator)
+        self.header.supported() && (!self.header.user_only || invoker == Invoker::Operator)
     }
 }
 
@@ -85,7 +81,7 @@ impl Catalog {
                 json!({
                     "id":id, "directory":package.directory, "digest":package.digest,
                     "description":h.description, "user_only":h.user_only,
-                    "kernel":h.kernel, "supported":package.supported(), "metadata":h.metadata,
+                    "kernel":h.kernel, "supported":h.supported(), "metadata":h.metadata,
                     "instruction_bytes":h.instructions.len(), "resources":resources,
                 })
             })

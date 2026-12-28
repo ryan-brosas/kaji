@@ -10,6 +10,12 @@ pub(super) struct Header {
     pub(super) instructions: String,
 }
 
+impl Header {
+    pub(super) fn supported(&self) -> bool {
+        matches!(self.kernel.as_deref(), None | Some("kaji-rust/1")) && self.metadata.is_empty()
+    }
+}
+
 pub(super) fn slug(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64

@@ -10,6 +10,12 @@ const CONFINED: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_XDEV);
 
+#[cfg(feature = "profiles")]
+pub(crate) fn staged_path(path: &str) -> bool {
+    !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
 pub(crate) fn identity(meta: &Metadata) -> [u64; 7] {
     [
         meta.dev(),

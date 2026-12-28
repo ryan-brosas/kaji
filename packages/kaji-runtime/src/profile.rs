@@ -1,4 +1,4 @@
-//! Offline comparisons and isolated generations of MCP declarations.
+//! Offline comparisons of settings and skills, and isolated generations of MCP declarations.
 //! A snapshot grants no installation authority. Reports omit private settings.
 use crate::json::{Checked, decode_object};
 use serde::{Deserialize, Serialize};
@@ -489,18 +489,8 @@ fn compare(bytes: &[u8], show_changes: bool) -> Option<Value> {
             .is_some_and(|entry| declaration(client, entry.value, false).is_none())
     {
         "name_conflict"
-    } else if base.is_none() && live.is_some() {
-        "unowned"
-    } else if base.as_ref() != live.as_ref() {
-        "local_change"
-    } else if live.as_ref() == desired {
-        "keep"
-    } else if live.is_none() {
-        "install"
-    } else if desired.is_none() {
-        "remove"
     } else {
-        "replace"
+        change(base.as_ref(), live.as_ref(), desired)
     };
     let mut report = json!({"dialect":client, "action":action});
     if show_changes {
@@ -509,6 +499,69 @@ fn compare(bytes: &[u8], show_changes: bool) -> Option<Value> {
             json!((!disagreement).then(|| changes(client, live.as_ref(), desired)));
     }
     Some(report)
+}
+
+fn change<T: PartialEq>(base: Option<&T>, live: Option<&T>, desired: Option<&T>) -> &'static str {
+    if base.is_none() && live.is_some() {
+        "unowned"
+    } else if base != live {
+        "local_change"
+    } else if live == desired {
+        "keep"
+    } else if live.is_none() {
+        "install"
+    } else if desired.is_none() {
+        "remove"
+    } else {
+        "replace"
+    }
+}
+
+/// Preview one shared project skill from operator-staged directories.
+/// Both clients must declare their intent, including a released claim.
+/// Only accept requests from an operator allowed to read every named tree.
+#[cfg(target_os = "linux")]
+pub fn skill_preview(bytes: &[u8]) -> Option<Value> {
+    let request = envelope(bytes)?;
+    let desired = request.get("desired")?.as_object()?;
+    if request.as_object()?.len() != 4 || desired.len() != 2 {
+        return None;
+    }
+    let name = request.get("name")?.as_str()?;
+    let snapshot = |key| match request.get(key)? {
+        Value::Null => Some(None),
+        path => path.as_str().map(Some),
+    };
+    let mut consumers = Vec::new();
+    let mut hidden = false;
+    let mut claim = |key| match desired.get(key)? {
+        Value::Null => Some(None),
+        Value::String(path) => {
+            consumers.push(key);
+            Some(Some(path.as_str()))
+        }
+        rule if rule == &json!({"hidden":true}) => {
+            hidden = true;
+            Some(None)
+        }
+        _ => None,
+    };
+    let [base, project, codex, pi] = crate::skills::staged(
+        name,
+        [
+            snapshot("base")?,
+            snapshot("project")?,
+            claim("codex-v1")?,
+            claim("pi-v1")?,
+        ],
+    )?;
+    let action =
+        if (hidden && !consumers.is_empty()) || (codex.is_some() && pi.is_some() && codex != pi) {
+            "consumer_conflict"
+        } else {
+            change(base.as_ref(), project.as_ref(), codex.or(pi).as_ref())
+        };
+    Some(json!({"action": action, "consumers": consumers}))
 }
 
 // Only fixed labels can leave this comparison, including for unknown keys.

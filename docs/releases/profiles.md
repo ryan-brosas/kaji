@@ -1,10 +1,10 @@
-# Compare MCP settings and stage isolated projects
+# Compare client profiles and stage isolated projects
 
 Build with `cargo build --locked --features profiles`. The `inventory`,
 `resolve`, `exposure`, `preview` and `diff` commands read snapshots from stdin. On Linux,
-`scan` reads files you name. None of these commands looks for installed
-clients, expands variables, writes settings or starts a server. Keep
-snapshots private and remove credentials before use.
+`scan` reads files you name and `skill-preview` compares staged skill trees.
+None of these commands looks for installed clients, expands variables,
+writes settings or starts a server. Keep snapshots private and remove credentials before use.
 
 On Linux, [`sandbox apply` and `sandbox rollback`](#stage-an-isolated-project)
 write new project directories in a private sandbox. They leave installed
@@ -117,6 +117,61 @@ scope gives `incomplete`. An unreadable or invalid file fails the whole
 scan. Kaji rechecks each file and its path after parsing. Keep the copies
 unchanged during the scan because these checks cannot guarantee an
 atomic snapshot of both files.
+
+## Preview a skill shared by Codex and Pi
+
+Codex and Pi can use the same project directory under `.agents/skills`.
+On Linux, compare private staging copies before changing a shared directory.
+From the repository root with `kaji` on your PATH, try the same skill
+for both clients. The shell creates two temporary copies.
+
+```sh
+(
+set -eu
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/codex" "$stage/pi"
+cp -R examples/skills/inspect-unwrap "$stage/codex/"
+cp -R examples/skills/inspect-unwrap "$stage/pi/"
+cd "$stage"
+kaji profile skill-preview <<'JSON'
+{
+  "name": "inspect-unwrap",
+  "base": null,
+  "project": null,
+  "desired": {
+    "codex-v1": "codex/inspect-unwrap",
+    "pi-v1": "pi/inspect-unwrap"
+  }
+}
+JSON
+)
+```
+
+Use `base` for the last jointly managed copy and `project` for the copy
+currently on disk. Use `null` for absence. Supply both client decisions.
+A path requests that copy. A client with `null` releases its claim and
+permits the other client to keep the directory. Use `{"hidden":true}`
+when the client must not discover the skill.
+
+If the example copies match, the result is
+`{"action":"install","consumers":["codex-v1","pi-v1"]}`. Different
+requests, or one client requiring a skill that the other must not see,
+give `consumer_conflict`. Use separate roots to resolve that conflict.
+An existing tree without a managed base gives `unowned`. Changes or
+deletions since the base give `local_change`. Otherwise the action is
+`keep`, `install`, `replace` or `remove`. The consumer list includes
+only clients that requested a copy.
+
+Review the request yourself. The [scan path rules](#scan-staged-files)
+apply to all four directories. Each must end in the skill name and
+contain a [supported SKILL.md](skill-format.md). Unknown header fields
+and unsupported kernels invalidate the request. Kaji compares relative
+file names and exact UTF-8 contents, including resources and scripts.
+It ignores empty subdirectories and permission bits and never runs
+scripts. The report omits paths and text. Keep all copies stable
+during comparison. This preview changes no files, records no ownership
+and cannot confirm what an installed client will load.
 
 ## Input
 

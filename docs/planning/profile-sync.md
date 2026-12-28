@@ -189,7 +189,7 @@ Exact-key order does not affect this comparison.
 OpenCode uses its [V2 guide](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/services/site/src/docs/content/mcp-servers.mdx).
 The Claude Code and Codex formats are local fixtures. No installed
 client has been qualified. Version detection, complete scope resolution,
-trust and approval checks, skills, agents and hooks remain open.
+trust and approval checks, native skill discovery, agents and hooks remain open.
 The [read-only preview](../releases/profiles.md#preview-a-project-change)
 implements the three-way decision for a supplied project `kaji` entry.
 `profile diff` uses the same decision and reports local and requested
@@ -201,6 +201,16 @@ order and clean changes. Preview and diff never write settings. The caller suppl
 the base and consumer set. [Enrollment and approval decisions](examples/profile_sync.rs)
 remain simulated. The preview cannot verify ownership, authorize installation,
 publish a revision or confirm activation.
+
+The Linux [shared skill preview](../releases/profiles.md#preview-a-skill-shared-by-codex-and-pi)
+checks the Codex and Pi case from the [ownership example](examples/profile_sync.rs)
+using staged packages. [Process tests](../../apps/cli/tests/profile/skills.rs)
+cover matching copies, resource conflicts, releasing one or both claims,
+incompatible visibility, local edits and unowned trees. Comparison uses
+file names and contents. The [catalog](../../packages/kaji-runtime/src/skills/files.rs)
+still binds selection to a root and label. The operator supplies all
+claims and the base. Gate 3 still requires discovering actual consumers,
+recording ownership and preserving existing installations through recovery.
 
 The Linux [sandbox](../releases/profiles.md#stage-an-isolated-project)
 implements the configuration part of gate 2. The

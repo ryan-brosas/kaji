@@ -16,6 +16,8 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         [cmd] if cmd == "diff" => diff,
         #[cfg(target_os = "linux")]
         [cmd] if cmd == "scan" => kaji_runtime::profile::scan,
+        #[cfg(target_os = "linux")]
+        [cmd] if cmd == "skill-preview" => kaji_runtime::profile::skill_preview,
         [arg] if arg == "-h" || arg == "--help" => {
             println!(
                 "kaji profile inventory < snapshots.json\nCount declarations in user or project snapshots.\n\nkaji profile resolve < snapshots.json\nIdentify the source of the kaji declaration across both snapshots.\n\nkaji profile exposure < snapshots.json\nReport the configured Pi exposure of one raw kaji tool name.\n\nkaji profile preview < change.json\nCompare both snapshots with a base entry and desired entries for the project kaji server.\n\nkaji profile diff < change.json\nInclude redacted categories of local and requested changes in the preview. These commands never write settings."
@@ -23,6 +25,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
             #[cfg(target_os = "linux")]
             println!(
                 "\nkaji profile scan < request.json\nRead explicitly named snapshots beneath the current directory and report inventory and source.\n\n\
+                 kaji profile skill-preview < change.json\nCompare staged copies of a shared Codex and Pi skill without installing it.\n\n\
                  kaji profile sandbox apply ROOT EXPECTED < request.json\n\
                  kaji profile sandbox status ROOT\n\
                  kaji profile sandbox rollback ROOT EXPECTED TO\n\
