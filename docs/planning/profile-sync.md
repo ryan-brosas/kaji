@@ -183,8 +183,9 @@ uses exact entries before the first matching wildcard, then the server
 exposure or `codemode`. The [exposure report](../releases/profiles.md#inspect-pi-tool-exposure)
 applies these rules to one supplied raw name. It reads matching wildcard
 rules in their original order. A [project override](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/src/extensions/mcp/config.ts#L101-L111)
-can replace the entire tool map. The separate preview still rejects
-comparisons with multiple wildcard keys because its maps lose that order.
+can replace the entire tool map. Preview and diff retain wildcard order
+from the project, base and each consumer when comparing Pi declarations.
+Exact-key order does not affect this comparison.
 OpenCode uses its [V2 guide](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/services/site/src/docs/content/mcp-servers.mdx).
 The Claude Code and Codex formats are local fixtures. No installed
 client has been qualified. Version detection, complete scope resolution,
@@ -195,9 +196,9 @@ implements the three-way decision for a supplied project `kaji` entry.
 changes by category. It withholds the requested list when consumers
 disagree. The comparison covers supplied declarations only.
 [CLI tests](../../tests/profile.rs) cover conflicting consumers, prospective
-user-scope collisions, unowned entries, local edits and deletion, and clean
-changes. No client settings are written. The caller supplies the base and
-consumer set. [Enrollment and approval decisions](examples/profile_sync.rs)
+user-scope collisions, unowned entries, local edits and deletion, Pi wildcard
+order and clean changes. No client settings are written. The caller supplies
+the base and consumer set. [Enrollment and approval decisions](examples/profile_sync.rs)
 remain simulated. The preview cannot verify ownership, authorize installation,
 publish a revision or confirm activation.
 

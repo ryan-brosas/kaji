@@ -1,5 +1,7 @@
 //! Resolve one raw tool name from supplied Pi declarations only.
-use super::{Declaration, Dialect, Snapshots, envelope, pi_exposure, snapshots};
+use super::{
+    Declaration, Dialect, Snapshots, envelope, ordered_json, pi_exposure, pi_wildcards, snapshots,
+};
 use serde_json::{Value, json};
 
 // Pi's wildcard is a literal glob: only `*` is special. Tool names are
@@ -80,17 +82,13 @@ fn configured(
     }
     if let Some((map, origin)) = rules {
         let raw = input.get(origin)?.as_str()?;
-        let doc = jsonc_parser::parse_to_ast(raw, &Default::default(), &Default::default())
-            .ok()?
-            .value?;
-        let entries = doc
+        let doc = ordered_json(raw)?;
+        let entry = doc
             .as_object()?
             .get_object("mcpServers")?
-            .get_object("kaji")?
-            .get_object("toolExposure")?;
-        for property in &entries.properties {
-            let pattern = property.name.as_str();
-            if pattern.contains('*') && pi_pattern_matches(pattern, tool) {
+            .get_object("kaji")?;
+        for pattern in pi_wildcards(entry) {
+            if pi_pattern_matches(pattern, tool) {
                 return Some((pi_exposure(map.get(pattern)?)?, "wildcard", origin));
             }
         }

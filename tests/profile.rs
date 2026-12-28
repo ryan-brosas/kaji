@@ -487,29 +487,137 @@ fn preview_requires_both_scopes_explicit_ownership_and_complete_consumers() {
     reject_comparison(&large);
 }
 
+fn ordered_pi_input(project: &str, base: &str, desired: &str) -> String {
+    format!(
+        r#"{{"dialect":"pi-v1","user":"{{}}","project":{},"base":{base},"desired":{desired}}}"#,
+        serde_json::to_string(project).unwrap()
+    )
+}
+
 #[test]
-fn preview_refuses_order_sensitive_pi_patterns_in_any_compared_entry() {
-    // Pi exposes read_file differently depending on which pattern comes first.
-    let project = r#"{"mcpServers":{"kaji":{"command":"kaji","toolExposure":{"read*":"direct","*":"hidden"}}}}"#;
-    let entry = json!({"command":"kaji","toolExposure":{"*":"hidden","read*":"direct"}});
-    let input = json!({"dialect":"pi-v1","user":"{}","project":project});
-    assert_resolve(input, "project", Some("declared"), false);
-    for (current, base, desired) in [
-        (project, &entry, json!([entry])),
-        (project, &Value::Null, json!([])),
-        ("{}", &entry, json!([])),
-        ("{}", &Value::Null, json!([entry])),
+fn preview_and_diff_preserve_pi_wildcard_order_in_each_comparison() {
+    let broad = r#"{"command":"SECRET_MARKER","toolExposure":{"*":"hidden","read_file":"deferred","SECRET_*":"direct","other":"direct"}}"#;
+    let narrow = r#"{"command":"SECRET_MARKER","toolExposure":{"SECRET_*":"direct","read_file":"deferred","*":"hidden","other":"direct"}}"#;
+    let exacts_reordered = r#"{"toolExposure":{"other":"direct","*":"hidden","SECRET_*":"direct","read_file":"deferred"},"command":"SECRET_MARKER"}"#;
+    let independent = r#"{"command":"SECRET_MARKER","toolExposure":{"a*":"hidden","b*":"hidden"}}"#;
+    let independent_reversed =
+        r#"{"command":"SECRET_MARKER","toolExposure":{"b*":"hidden","a*":"hidden"}}"#;
+    let project = |entry: &str| format!(r#"{{"mcpServers":{{"kaji":{entry}}}}}"#);
+    for (live, base, desired, action, local, requested) in [
+        (
+            project(broad),
+            broad,
+            format!("[{broad},{broad}]"),
+            "keep",
+            json!([]),
+            json!([]),
+        ),
+        (
+            project(narrow),
+            broad,
+            format!("[{narrow}]"),
+            "local_change",
+            json!(["tools"]),
+            json!([]),
+        ),
+        (
+            project(broad),
+            broad,
+            format!("[{narrow},{narrow}]"),
+            "replace",
+            json!([]),
+            json!(["tools"]),
+        ),
+        (
+            project(broad),
+            broad,
+            format!("[{broad},{narrow}]"),
+            "consumer_conflict",
+            json!([]),
+            Value::Null,
+        ),
+        (
+            project(independent),
+            independent,
+            format!("[{independent_reversed}]"),
+            "replace",
+            json!([]),
+            json!(["tools"]),
+        ),
+        (
+            project(exacts_reordered),
+            broad,
+            format!("[{broad},{exacts_reordered}]"),
+            "keep",
+            json!([]),
+            json!([]),
+        ),
+        (
+            "{}".to_owned(),
+            "null",
+            format!("[{broad}]"),
+            "install",
+            json!([]),
+            json!(["command", "presence", "tools"]),
+        ),
     ] {
-        let input =
-            json!({"dialect":"pi-v1","user":"{}","project":current,"base":base,"desired":desired});
-        reject_comparison(input.to_string().as_bytes());
+        let raw = ordered_pi_input(&live, base, &desired);
+        assert_eq!(
+            success(run("preview", raw.as_bytes())),
+            json!({"dialect":"pi-v1","action":action})
+        );
+        assert_eq!(
+            success(run("diff", raw.as_bytes())),
+            json!({"dialect":"pi-v1","action":action,
+                "local_changes":local,"requested_changes":requested})
+        );
     }
-    let exact = json!({"command":"kaji","toolExposure":{"*":"hidden","read_file":"direct"}});
-    assert_preview(
-        json!({"dialect":"pi-v1","user":"{}","project":"{}",
-                          "base":null,"desired":[exact]}),
-        "install",
+}
+
+#[test]
+fn pi_comparison_reads_escaped_object_names_and_wildcards_in_raw_inputs() {
+    let project = r#"{"\u006dcpServers":{"\u006baji":{"\u0063ommand":"SECRET_MARKER","\u0074oolExposure":{"r\u0065ad\u002a":"direct","\u002a":"hidden"}}}}"#;
+    let same = r#"{"\u0063ommand":"SECRET_MARKER","\u0074oolExposure":{"r\u0065ad\u002a":"direct","\u002a":"hidden"}}"#;
+    let reversed = r#"{"command":"SECRET_MARKER","toolExposure":{"*":"hidden","read*":"direct"}}"#;
+    let raw = format!(
+        r#"{{"dialect":"pi-v1","user":"{{}}","project":{},"\u0062ase":{same},"\u0064esired":[{same},{reversed}]}}"#,
+        serde_json::to_string(project).unwrap()
     );
+    assert_eq!(
+        success(run("preview", raw.as_bytes())),
+        json!({"dialect":"pi-v1","action":"consumer_conflict"})
+    );
+    assert_eq!(
+        success(run("diff", raw.as_bytes())),
+        json!({"dialect":"pi-v1","action":"consumer_conflict",
+            "local_changes":[],"requested_changes":null})
+    );
+}
+
+#[test]
+fn wildcard_object_order_is_ignored_for_other_clients() {
+    let project = r#"{"mcpServers":{"kaji":{"command":"SECRET_MARKER","toolExposure":{"read*":"direct","*":"hidden"}}}}"#;
+    let base = r#"{"command":"SECRET_MARKER","toolExposure":{"*":"hidden","read*":"direct"}}"#;
+    let raw = format!(
+        r#"{{"dialect":"claude-code-v1","user":"{{}}","project":{},"base":{base},"desired":[{base}]}}"#,
+        serde_json::to_string(project).unwrap()
+    );
+    assert_eq!(
+        success(run("diff", raw.as_bytes())),
+        json!({"dialect":"claude-code-v1","action":"keep",
+            "local_changes":[],"requested_changes":[]})
+    );
+}
+
+#[test]
+fn pi_comparison_rejects_invalid_or_duplicate_wildcard_entries() {
+    for entry in [
+        r#"{"command":"SECRET_MARKER","toolExposure":{"*":"hidden","read*":false}}"#,
+        r#"{"command":"SECRET_MARKER","toolExposure":{"*":"hidden","\u002a":"direct"}}"#,
+    ] {
+        reject_comparison(ordered_pi_input("{}", entry, "[]").as_bytes());
+        reject_comparison(ordered_pi_input("{}", "null", &format!("[{entry}]")).as_bytes());
+    }
 }
 
 #[test]
