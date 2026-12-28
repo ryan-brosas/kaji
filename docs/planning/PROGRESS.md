@@ -199,6 +199,14 @@ The [CLI and owner cases](../../tests/inspect.rs) check deterministic
 reports on both branch modes and unchanged held and uncertain heads.
 Recovery from another authority remains open.
 
+The [delivery report](../releases/inspect.md#check-repeated-event-deliveries)
+checks a reader's list of event cursors against one verified snapshot.
+The [subscription test](../../crates/kaji-runtime/tests/deliveries.rs)
+distinguishes two events at one revision after reconnect. The
+[CLI tests](../../tests/inspect/deliveries.rs) cover scripted direct and
+guest histories. [Inspector activation](plugins.md#delivery-gates)
+remains open.
+
 ### Content skills in F
 
 The [operator catalog](../releases/skills.md) reads explicitly enabled

@@ -1,5 +1,6 @@
 //! Allowlisted structural projection. Never serialize a Committed value here.
 use super::*;
+use crate::session::DeliveryReport;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -23,6 +24,32 @@ struct Trace {
 }
 
 impl Journal {
+    pub(crate) fn deliveries(&self, observed: &[Cursor]) -> Result<DeliveryReport, Error> {
+        let mut first = HashMap::new();
+        for (index, cursor) in observed.iter().enumerate() {
+            let position = self.position(Some(cursor))?;
+            // Position zero is a valid starting point, never an event.
+            if position == 0 {
+                return Err(Error::ExpiredCursor);
+            }
+            first
+                .entry(position)
+                .and_modify(|(_, repeated)| *repeated = true)
+                .or_insert((index + 1, false));
+        }
+        let distinct = first.len();
+        let mut repeated: Vec<_> = first
+            .into_values()
+            .filter_map(|(index, seen_again)| seen_again.then_some(index))
+            .collect();
+        repeated.sort_unstable();
+        Ok(DeliveryReport {
+            deliveries: observed.len(),
+            distinct,
+            repeated,
+        })
+    }
+
     pub(crate) fn trace_json(
         &self,
         after: Option<&Cursor>,

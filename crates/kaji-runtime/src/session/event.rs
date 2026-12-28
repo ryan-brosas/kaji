@@ -41,6 +41,20 @@ pub struct Verification {
     pub checkpoints: usize,
 }
 
+/// Counts from a caller's observations of one verified journal. They do
+/// not establish how many times a consumer applied an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeliveryReport {
+    /// Number of observations supplied, including repeats.
+    pub deliveries: usize,
+    /// Number of different committed events observed.
+    pub distinct: usize,
+    /// First observation of each repeated event, numbered from one in
+    /// input order. The report contains no absolute journal positions.
+    pub repeated: Vec<usize>,
+}
+
 /// A verified, non-runnable copy of one session journal. Keep the digest
 /// separately to distinguish generations. It does not authenticate a sender.
 #[derive(Debug, Clone, PartialEq, Eq)]

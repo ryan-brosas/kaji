@@ -93,6 +93,19 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn deliveries(
+        &mut self,
+        report: &kaji_runtime::session::DeliveryReport,
+    ) -> io::Result<()> {
+        // The normal record envelope would expose the session ID.
+        let summary = json!({
+            "v": 1, "kind": "deliveries", "deliveries": report.deliveries,
+            "distinct": report.distinct, "repeated": report.repeated,
+        });
+        writeln!(self.writer, "{summary}")?;
+        self.flush()
+    }
+
     pub(crate) fn backup(&mut self, backup: &kaji_runtime::session::Backup) -> io::Result<()> {
         let summary = &backup.verified;
         self.write_record(

@@ -169,8 +169,16 @@ and a false operator claim. Neither reveals the body. The
 adds the model projection to a question. With 100 user-only skills the
 request bytes match the empty catalog. One public skill increases the size.
 This measures the local request, without provider billing or automatic
-prompt insertion. The [Inspector example](examples/plugins/src/main.rs)
-still simulates tool activation. Gates 2 through 4 remain open.
+prompt insertion.
+
+The [delivery report](../releases/inspect.md#check-repeated-event-deliveries)
+checks observations against a real journal. The
+[reconnect test](../../crates/kaji-runtime/tests/deliveries.rs) reads
+two events from one commit through overlapping subscriptions. Each event
+counts separately. The [Inspector example](examples/plugins/src/main.rs)
+still simulates activation. The report runs as an operator command.
+Tool admission, direct and guest dispatch, and replacement during a
+session remain open for gate 2. Gates 3 and 4 also remain open.
 
 1. **Content only.** Discover explicitly enabled skills, inspect provenance and expand by digest. Test duplicate aliases, path escapes, excessive size, unsupported kernels and invocation through a child. Measure prompt cost with 100 user-only skills installed.
 2. **Trusted package.** Run Inspector in a real session through direct and code mode. Compare schema, grant denial and journal outcome. Fail staging after each contribution and verify the old generation still serves calls.
