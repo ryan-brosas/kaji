@@ -235,6 +235,12 @@ impl Board {
         })
     }
 
+    pub(crate) fn processed(&self, message: u64) -> bool {
+        self.log
+            .iter()
+            .any(|r| matches!(r.request.action, Action::Processed { message: id } if id == message))
+    }
+
     fn task(&mut self, id: &str) -> Result<&mut Work> {
         self.tasks.get_mut(id).ok_or_else(|| denied("unknown task"))
     }
@@ -285,19 +291,30 @@ impl Board {
                 require(to != actor && self.member(to), "invalid message recipient")?;
                 content(text)?;
             }
-            Action::Processed { message } | Action::Reply { message, .. } => {
+            Action::AdmitReview { message, .. }
+            | Action::Processed { message }
+            | Action::Reply { message, .. } => {
                 let addressed = self.log.iter().any(|r| {
                     r.revision == *message
                         && matches!(&r.request.action, Action::Message { to, .. } if to == actor)
                 });
                 require(addressed, "expected a direct message to this member")?;
-                let processed = self.log.iter().any(|r| {
-                    matches!(&r.request.action, Action::Processed { message: id } if id == message)
-                });
+                let processed = self.processed(*message);
                 let answered = self.log.iter().any(|r| {
                     matches!(&r.request.action, Action::Reply { message: id, .. } if id == message)
                 });
-                if let Action::Reply { text, .. } = &request.action {
+                if let Action::AdmitReview { session, .. } = &request.action {
+                    require(
+                        !processed
+                            && session
+                                .parse::<u128>()
+                                .is_ok_and(|id| id.to_string() == *session),
+                        "invalid review admission",
+                    )?;
+                    require(!self.log.iter().any(|r| matches!(&r.request.action,
+                        Action::AdmitReview { message: id, session: prior } if id == message || session == prior
+                    )), "message or reviewer already admitted")?;
+                } else if let Action::Reply { text, .. } = &request.action {
                     require(processed, "process the message before replying")?;
                     content(text)?;
                     require(!answered, "message already answered")?;

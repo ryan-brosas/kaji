@@ -254,8 +254,9 @@ same claim. Use a new fix session if the old proposal was already tested.
   settlement, release and completion retain their own space. Retrying the
   same request returns its original receipt.
 - Each board permits 64 assignments including replacements. Withdrawing
-  an offer remains possible at that limit. The log holds up to 993 actions
-  including one model limit and one reservation per claim.
+  an offer remains possible at that limit. The log holds up to 1,121 actions
+  including one model limit, one reservation per claim and one local
+  reviewer admission per message.
   Existing boards reopen with their original revisions. Keep a compatible
   reader once a board uses assignments or exceeds an earlier history limit.
 - IDs and member names use 1–64 ASCII letters, digits, underscores, dots
@@ -285,6 +286,12 @@ Each action takes a separate request ID and the current board revision.
 The sender sees both receipts in order. Only the original recipient may
 submit them, once each. On a lost acknowledgement, retry the identical
 request. To follow up on a reply, send a fresh direct message.
+
+A local operator can [bind one message to a reviewer](review.md#review-one-inbox-message).
+The internal `admit_review` row in `team show` names the message revision
+and review session. It is absent from peer inboxes. `team send` rejects
+this action. The recipient still owns the processing and reply decisions.
+Keep a current reader for boards using these admissions.
 
 These receipts record the recipient's statements. They never verify an
 external action, start a model turn, approve a plan or complete a task.

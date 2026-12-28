@@ -111,6 +111,10 @@ keeps its staged, unstaged and untracked changes.
 - [Peer inbox tests](../../tests/peer.rs) separate message storage, processing
   and a reply. Each request goes through a fresh helper process. The original
   sender receives both receipts. Other peers cannot claim or answer the message.
+  The [local inbox reviewer](../releases/review.md#review-one-inbox-message)
+  reserves one delivery before dispatch. The [four process cuts](../../crates/kaji-runtime/src/fix/team/tests.rs)
+  preserve one admission and one report. No external actor or automatic
+  message delivery was exercised.
 - [Verification limits](../../tests/fix/team.rs) use two owners and one
   slot. The test fills all 128 message slots, reopens the board and
   processes and replies to an earlier message. Replaying an approval is

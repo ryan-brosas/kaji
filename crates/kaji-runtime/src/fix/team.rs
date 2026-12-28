@@ -27,13 +27,13 @@ const MAX_ASSIGNMENTS: usize = 2 * MAX_ATTEMPTS;
 // A legacy 128-entry log could hold at most 64 plans. Each required
 // a claim or rejection before it. Preserve every such board on replay.
 const MAX_PLANS: usize = 64;
-// Each message allows one processing receipt and one reply. Each claim
+// Each message allows a local review, a processing receipt and a reply. Each claim
 // can end once. Each plan can be approved, settled, sent for review,
 // reviewed and rejected at most once. Reserve room for all of them.
 // Reserve a withdrawal for every assignment, even after the last offer.
 // Allow one model limit and at most one reservation per claim.
 const MAX_LOG: usize =
-    3 * MAX_MESSAGES + 3 * MAX_ATTEMPTS + 6 * MAX_PLANS + 2 * MAX_ASSIGNMENTS + 1;
+    4 * MAX_MESSAGES + 3 * MAX_ATTEMPTS + 6 * MAX_PLANS + 2 * MAX_ASSIGNMENTS + 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +158,11 @@ pub enum Action {
     Message {
         to: String,
         text: String,
+    },
+    /// Internal admission for one operator-selected local inbox reviewer.
+    AdmitReview {
+        message: u64,
+        session: String,
     },
     Processed {
         message: u64,
@@ -401,7 +406,49 @@ pub fn send(dir: &Path, request: Request) -> Result<Receipt> {
         !matches!(request.action, Action::ReserveModels { .. }),
         "only a work plan can reserve model requests",
     )?;
+    require(
+        !matches!(request.action, Action::AdmitReview { .. }),
+        "only a local reviewer can reserve a message",
+    )?;
     submit(dir, request, |_| Ok(()), evidence)
+}
+
+/// Only the review owner can create this receipt. Retry an admitted
+/// session without changing the original expected revision.
+#[cfg(feature = "guest")]
+pub(crate) fn admit_review(
+    dir: &Path,
+    board: &Board,
+    member: &str,
+    message: u64,
+    session: &str,
+) -> Result<()> {
+    let action = Action::AdmitReview {
+        message,
+        session: session.into(),
+    };
+    let mut hash = blake3::Hasher::new_derive_key("kaji/team/1 inbox review");
+    hash.update(session.as_bytes());
+    let id = hash.finalize().to_hex().to_string();
+    let expected = board
+        .log
+        .iter()
+        .find(|r| r.request.id == id)
+        .map_or(board.revision, |r| r.request.expected);
+    let request = Request {
+        id,
+        board: board.board.clone(),
+        expected,
+        actor: member.into(),
+        action,
+    };
+    submit(
+        dir,
+        request,
+        |current| require(!current.processed(message), "message already processed"),
+        evidence,
+    )?;
+    Ok(())
 }
 
 fn submit(

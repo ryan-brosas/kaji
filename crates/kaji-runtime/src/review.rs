@@ -2,6 +2,10 @@
 //! The operator selects the catalog or skill and file grants. A scoped
 //! client may start one assigned review and recover its receipt.
 mod grant;
+#[cfg(feature = "fix")]
+mod inbox;
+#[cfg(feature = "fix")]
+pub use inbox::Message;
 mod skill;
 pub use grant::RunGrant;
 pub use skill::{Preview, Skill, SkillOrigin, skill};
@@ -31,6 +35,9 @@ pub struct Assignment {
     pub files: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<SkillOrigin>,
+    #[cfg(feature = "fix")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<inbox::Delivery>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -113,6 +120,24 @@ pub fn start(
     name: &str,
     files: Vec<String>,
 ) -> Result<Review> {
+    admit(dir, root, catalog, Selection::Catalog(name), files)
+}
+
+/// Prepare a local review with named inputs from one addressed message.
+/// This does not reserve the message or execute the program.
+#[cfg(feature = "fix")]
+pub fn start_message(
+    dir: &Path,
+    root: &Path,
+    catalog: &Path,
+    name: &str,
+    message: Message,
+    files: Vec<String>,
+) -> Result<Review> {
+    admit(dir, root, catalog, Selection::Inbox(name, message), files)
+}
+
+fn catalog_program(catalog: &Path, name: &str) -> Result<(PathBuf, String, String)> {
     if name.is_empty()
         || name.len() > 64
         || !name
@@ -121,7 +146,9 @@ pub fn start(
     {
         return Err(denied("invalid reviewer name"));
     }
-    admit(dir, root, catalog, Selection::Catalog(name), files)
+    let path = catalog.join(format!("{name}.kaji"));
+    let (source, fingerprint) = program::source(&path)?;
+    Ok((path, source, fingerprint))
 }
 
 /// Select the exact external package inspected by the operator.
@@ -137,6 +164,8 @@ pub fn start_skill(
 
 enum Selection<'a> {
     Catalog(&'a str),
+    #[cfg(feature = "fix")]
+    Inbox(&'a str, Message),
     Skill(&'a str),
 }
 
@@ -164,10 +193,17 @@ fn admit(
             "use an external catalog and new private state outside the workspace",
         ));
     }
+    #[cfg(feature = "fix")]
+    let mut delivery = None;
     let (reviewer, path, fingerprint, skill) = match selection {
+        #[cfg(feature = "fix")]
+        Selection::Inbox(name, message) => {
+            let (path, source, fingerprint) = catalog_program(&catalog, name)?;
+            delivery = Some(message.pin(&root, name, &source)?);
+            (name.into(), path, fingerprint, None)
+        }
         Selection::Catalog(name) => {
-            let path = catalog.join(format!("{name}.kaji"));
-            let (source, fingerprint) = program::source(&path)?;
+            let (path, source, fingerprint) = catalog_program(&catalog, name)?;
             program::check(&source).map_err(Error::other)?;
             (name.into(), path, fingerprint, None)
         }
@@ -193,6 +229,8 @@ fn admit(
         files: program::revisions(&root, files).map_err(Error::other)?,
         root,
         skill,
+        #[cfg(feature = "fix")]
+        delivery,
     };
     if assignment.skill.is_some() {
         assignment.current()?;
@@ -214,6 +252,34 @@ pub enum Action {
 }
 
 impl Assignment {
+    /// Inbox grants are local and cannot be presented over SSH or MCP.
+    pub fn is_inbox_review(&self) -> bool {
+        #[cfg(feature = "fix")]
+        {
+            self.delivery.is_some()
+        }
+        #[cfg(not(feature = "fix"))]
+        {
+            false
+        }
+    }
+
+    fn check_files(&self) -> Result<()> {
+        let files = self.files.iter().map(|(path, _)| path.clone()).collect();
+        if program::revisions(&self.root, files).map_err(Error::other)? != self.files {
+            return Err(denied("review inputs changed"));
+        }
+        Ok(())
+    }
+
+    fn execute(&self, _session: &str, source: &str) -> Result<program::Report> {
+        #[cfg(feature = "fix")]
+        if let Some(delivery) = &self.delivery {
+            return delivery.run(_session, self, source);
+        }
+        program::run_pinned(&self.root, &self.files, source).map_err(Error::other)
+    }
+
     fn current(&self) -> Result<String> {
         let (text, fingerprint) = match &self.skill {
             Some(pin) => {
@@ -273,7 +339,7 @@ fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
         }
         Action::Run => {
             let text = a.current()?;
-            let report = program::run_pinned(&a.root, &a.files, &text).map_err(Error::other)?;
+            let report = a.execute(&view.session, &text)?;
             a.current()?;
             view.outcome = Outcome::Reported {
                 request: digest.into(),

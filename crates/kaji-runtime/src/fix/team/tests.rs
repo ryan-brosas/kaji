@@ -390,12 +390,14 @@ fn only_direct_bounded_messages_enter_the_log() {
     assert!(apply(&mut b, "lee", message, "").is_err());
     assert_eq!(b.log.len(), MAX_MESSAGES);
     for message in 2..=b.revision {
+        let admit = json!({"type":"admit_review","message":message,"session":message.to_string()});
+        apply(&mut b, "ada", admit, "").unwrap();
         let processed = json!({"type":"processed","message":message});
         let reply = json!({"type":"reply","message":message,"text":"seen"});
         apply(&mut b, "ada", processed, "").unwrap();
         apply(&mut b, "ada", reply, "").unwrap();
     }
-    assert_eq!(b.log.len(), 3 * MAX_MESSAGES);
+    assert_eq!(b.log.len(), 4 * MAX_MESSAGES);
     apply(&mut b, "ada", claim("build"), "").unwrap();
 }
 
@@ -573,4 +575,117 @@ fn racing_work_claims_cannot_spend_the_same_model_allowance() {
             cost_microusd: 40
         })
     );
+}
+
+#[cfg(feature = "guest")]
+#[test]
+fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
+    use crate::review::{self, Action::Run, Outcome};
+    use std::{env, fs};
+    if let Some(dir) = env::var_os("KAJI_INBOX_CUT") {
+        review::decide(
+            Path::new(&dir),
+            &env::var("KAJI_INBOX_DIGEST").unwrap(),
+            Run,
+        )
+        .unwrap();
+        panic!("did not interrupt delivery");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let repo = tmp.path().join("repo");
+    let state = tmp.path().join("assignment");
+    let second = tmp.path().join("second");
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("index"), "private excerpt").unwrap();
+    fs::write(
+        tmp.path().join("ada.kaji"),
+        r#"{
+        let file=kaji.file(kaji.payload("message")).await?;
+        Ok((kaji.payload("sender"),kaji.read_at(file,1,1).await?))
+    }"#,
+    )
+    .unwrap();
+    let initial = create(&dir, graph()).unwrap();
+    let message = json!({"type":"message","to":"ada","text":"index"});
+    send(&dir, command(&initial, "lee", message.clone())).unwrap();
+    let stage = |path: &Path| {
+        review::start_message(
+            path,
+            &repo,
+            tmp.path(),
+            "ada",
+            review::Message {
+                dir: dir.clone(),
+                board: initial.board.clone(),
+                revision: 2,
+            },
+            vec!["index".into()],
+        )
+    };
+    let first = stage(&state).unwrap();
+    let other = stage(&second).unwrap();
+    let before = show(&dir).unwrap();
+    let forged = json!({"type":"admit_review","message":2,"session":first.view.session});
+    assert!(send(&dir, command(&before, "ada", forged)).is_err());
+    let cut = |at: &str| {
+        let out=std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact","fix::team::tests::inbox_review_recovers_the_same_admission_and_report_after_each_crash"])
+            .env("KAJI_INBOX_CUT",&state)
+            .env("KAJI_INBOX_DIGEST",&first.digest)
+            .env("KAJI_TEST_CUT",at)
+            .output().unwrap();
+        assert_eq!(out.status.code(), Some(71), "{at} {out:?}");
+    };
+    cut("before-3");
+    assert_eq!(show(&dir).unwrap().revision, 2);
+    cut("after-3");
+    assert!(matches!(
+        review::show(&state).unwrap().view.outcome,
+        Outcome::Ready
+    ));
+    let admitted = show(&dir).unwrap();
+    assert_eq!(admitted.revision, 3);
+    assert!(
+        matches!(&admitted.log[1].request.action,Action::AdmitReview{message:2,session} if session==&first.view.session)
+    );
+    assert!(!admitted.processed(2));
+    assert!(review::decide(&second, &other.digest, Run).is_err());
+    assert!(stage(&tmp.path().join("third")).is_err());
+    send(&dir, command(&admitted, "bob", message)).unwrap();
+    cut("before-2");
+    cut("after-2");
+    let board = show(&dir).unwrap();
+    assert_eq!(board.revision, 4);
+    assert!(
+        !serde_json::to_string(&board)
+            .unwrap()
+            .contains("private excerpt")
+    );
+    assert_eq!(
+        board.inbox("ada", &initial.board, 0).unwrap().entries.len(),
+        2
+    );
+    assert!(
+        board
+            .inbox("lee", &initial.board, 0)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    fs::rename(&dir, tmp.path().join("offline")).unwrap();
+    fs::remove_file(repo.join("index")).unwrap();
+    let saved = review::decide(&state, &first.digest, Run).unwrap();
+    assert_eq!(saved.view.revision, 2);
+    let Outcome::Reported {
+        result: Ok(value),
+        calls: 2,
+        ..
+    } = saved.view.outcome
+    else {
+        panic!("missing report")
+    };
+    assert_eq!(value[0], "lee");
+    assert_eq!(value[1]["text"], "private excerpt");
+    assert_eq!(review::history(&state).unwrap().len(), 2);
 }

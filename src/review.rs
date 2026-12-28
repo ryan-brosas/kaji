@@ -22,6 +22,10 @@ Run commits a single read-only report. Show retrieves its recorded contents.";
 pub fn run(args: &[OsString]) -> ExitCode {
     if args.is_empty() || matches!(args,[a] if a=="--help" || a=="-h") {
         println!("{HELP}");
+        #[cfg(feature = "fix")]
+        println!(
+            "       kaji review start-message DIR CATALOG NAME BOARD_DIR BOARD_ID MESSAGE_REVISION --file RELATIVE ..."
+        );
         return ExitCode::SUCCESS;
     }
     match command(args) {
@@ -52,6 +56,24 @@ fn command(args: &[OsString]) -> io::Result<()> {
         return writeln!(out);
     }
     let review = match (op.to_str(), rest) {
+        #[cfg(feature = "fix")]
+        (Some("start-message"), [catalog, name, board, id, revision, files @ ..]) => {
+            review::start_message(
+                dir,
+                &std::env::current_dir()?,
+                Path::new(catalog),
+                name.to_str().ok_or_else(usage)?,
+                review::Message {
+                    dir: board.into(),
+                    board: id.to_str().ok_or_else(usage)?.into(),
+                    revision: revision
+                        .to_str()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(usage)?,
+                },
+                super::program::files(files).ok_or_else(usage)?,
+            )?
+        }
         (Some("start"), [catalog, name, files @ ..]) => review::start(
             dir,
             &std::env::current_dir()?,
