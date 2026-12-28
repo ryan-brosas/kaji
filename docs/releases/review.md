@@ -133,8 +133,12 @@ assurance about its publisher.
 
 On Linux build with `--features inspect,fix` or `--features remote,fix`.
 This is a local operator command. Choose a trusted catalog program whose
-name matches the direct recipient. For example, this `lint.kaji` uses a
-message as a search term and attributes the result to its sender.
+name matches the exact [team member name](team.md#recovery-and-limits).
+For a message to `qa.lint`, pass `qa.lint` to `start-message` and provide
+`qa.lint.kaji` in the catalog. Dots are literal characters. Plain
+`review start` still accepts only ASCII letters, digits, underscores and
+hyphens. This `lint.kaji` uses a message as a search term and attributes
+the result to its sender.
 
 ```rust
 {

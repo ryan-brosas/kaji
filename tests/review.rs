@@ -282,12 +282,16 @@ mod inbox {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn prepare(root: &Path) -> team::Board {
+        prepare_for(root, "lint")
+    }
+
+    fn prepare_for(root: &Path, recipient: &str) -> team::Board {
         setup(root);
         let dir = root.join("board");
         let board = team::create(
             &dir,
             serde_json::from_value(json!({
-                "id":"team","peers":["lint","other"],"lead":"lead","attempts":1,
+                "id":"team","peers":[recipient,"other"],"lead":"lead","attempts":1,
                 "tasks":[{"id":"task","requires":[]}]
             }))
             .unwrap(),
@@ -301,14 +305,14 @@ mod inbox {
                 expected: 1,
                 id: "question".into(),
                 action: team::Action::Message {
-                    to: "lint".into(),
+                    to: recipient.into(),
                     text: "PRIVATE_INPUT".into(),
                 },
             },
         )
         .unwrap();
         let source = r#"{Ok((kaji.payload("sender"),kaji.payload("message")))}"#;
-        for name in ["lint", "other"] {
+        for name in [recipient, "other"] {
             fs::write(root.join(format!("catalog/{name}.kaji")), source).unwrap();
         }
         team::show(&dir).unwrap()
@@ -330,6 +334,37 @@ mod inbox {
             ],
             ok,
         )
+    }
+
+    #[test]
+    fn dotted_recipient_uses_its_exact_catalog_file_for_inbox_reviews() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let board = prepare_for(root, "qa.lint");
+        for invalid in ["lint", "qa/lint", "../qa.lint", "qa\\lint"] {
+            start(root, &board.board, invalid, "2", false);
+        }
+        let info = start(root, &board.board, "qa.lint", "2", true);
+        assert_eq!(info["view"]["assignment"]["reviewer"], "qa.lint");
+        let report = invoke(
+            root,
+            "run",
+            &root.join(".kaji-remote-review"),
+            &[info["digest"].as_str().unwrap()],
+            true,
+        );
+        assert_eq!(
+            report["view"]["outcome"]["result"]["Ok"],
+            json!(["lead", "PRIVATE_INPUT"])
+        );
+        fs::write(root.join("catalog/qa.lint.kaji"), SOURCE).unwrap();
+        invoke(
+            root,
+            "start",
+            &root.join("plain"),
+            &["../catalog", "qa.lint", "--file", "b"],
+            false,
+        );
     }
 
     #[test]
