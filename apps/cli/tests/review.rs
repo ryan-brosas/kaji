@@ -73,6 +73,47 @@ fn steering_and_replayed_delivery_produce_one_attributed_report() {
 }
 
 #[test]
+fn queued_review_requires_the_new_digest_and_cancel_retries_are_idempotent() {
+    use kaji_runtime::review::RunGrant;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ready = setup(root);
+    let original = ready["digest"].as_str().unwrap();
+    let until = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 300;
+    let open = |digest| RunGrant::open(&root.join("state"), digest, until);
+    let grant = open(original).unwrap();
+    let queued = grant.queue().unwrap();
+    let key = &queued.digest;
+    assert!(open(key).is_err());
+    assert!(grant.run().is_err());
+    run(root, "run", &[original], false);
+    run(root, "cancel", &[original], false);
+    run(root, "steer", &[key, "--file", "a"], false);
+
+    // Input drift blocks execution, but a retry can still recover the
+    // admission so the operator knows which request needs cancellation.
+    fs::write(root.join("repo/a"), "changed").unwrap();
+    assert_eq!(open(original).unwrap().queue().unwrap().digest, *key);
+    run(root, "run", &[key], false);
+    let cancelled = run(root, "cancel", &[key], true);
+    assert_eq!(cancelled["view"]["outcome"]["status"], "cancelled");
+    assert_eq!(run(root, "cancel", &[key], true), cancelled);
+    assert!(grant.get().is_err());
+    assert!(grant.queue().is_err());
+    assert!(open(original).is_err());
+    run(root, "run", &[key], false);
+    assert_eq!(
+        run(root, "history", &[], true),
+        serde_json::json!([ready, queued, cancelled])
+    );
+}
+
+#[test]
 fn lost_cancellation_reply_replays_only_for_the_last_ready_assignment() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

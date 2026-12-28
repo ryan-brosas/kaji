@@ -82,8 +82,12 @@ fn helper(req: &Value) -> Option<Value> {
     }
     let digest = match &current.view.outcome {
         Outcome::Ready => &current.digest,
-        Outcome::Reported { request, .. } => request,
-        Outcome::Cancelled => return None,
+        Outcome::Reported {
+            request,
+            queued_by: None,
+            ..
+        } => request,
+        Outcome::Cancelled | Outcome::Queued { .. } | Outcome::Reported { .. } => return None,
     };
     if *req
         != request(
@@ -145,6 +149,7 @@ fn client(
         Outcome::Ready if action == "show" && response["receipt"] == expected => (),
         Outcome::Reported {
             request,
+            queued_by: None,
             calls,
             bytes_read,
             ..

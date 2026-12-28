@@ -38,7 +38,14 @@ Use the latest JSON `digest` in place of DIGEST for each action.
   A reported or cancelled review is final.
 
 A trusted [MCP client](mcp.md#run-one-assigned-review) can start a single
-assignment and recover its receipt. The report stays in this journal.
+assignment and recover its receipt. With [queue mode](mcp.md#queue-a-review-for-the-operator)
+the client records a request and the operator runs or cancels it with the
+queued digest. The report stays in this journal.
+
+Keep a queue-aware reader for these journals. Rust callers matching
+`Outcome` must handle `Queued`. On a queued report, `request` identifies
+the operator's run and `queued_by` identifies the original assignment.
+Synchronous reports omit `queued_by` on disk.
 
 A changed input or removed program prevents fresh execution. A file can
 change between checks. The runner compares revisions before and after a
@@ -47,14 +54,15 @@ Use an immutable checkout when exact snapshot isolation is required.
 
 Use `kaji review show "$dir"` for the latest assignment and outcome.
 For a local audit, `kaji review history "$dir"` returns the original
-assignment, each narrower assignment and any final report or cancellation
+assignment, each narrower assignment, any queue entry and the final outcome
 in order. Rust callers can use `kaji_runtime::review::history`. Both reads
 work after the program is removed.
 
 Keep the journal and its output private. History includes earlier file
 paths and revision identifiers, even for revoked grants. Reading it never
 reopens those files or restores access. The SSH reviewer exposes only the
-current outcome. A crash before commit may require repeating local reads.
+current outcome of eligible assignments and excludes queued reviews.
+A crash before commit may require repeating local reads.
 The journal admits only one committed report. Separate VPS qualification
 remains deferred.
 

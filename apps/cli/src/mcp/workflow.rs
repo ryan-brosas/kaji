@@ -5,10 +5,23 @@ use kaji_runtime::review::Outcome;
 pub(super) use kaji_runtime::review::RunGrant;
 use serde_json::{Value, json};
 
-pub(super) fn tools() -> Vec<Value> {
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Run,
+    Queue,
+}
+
+pub(super) fn tools(mode: Mode) -> Vec<Value> {
     let mut start = descriptor(
         "workflow_start",
-        "Run the operator's assigned local reviewer once. Retrying returns the existing receipt.",
+        match mode {
+            Mode::Run => {
+                "Run the operator's assigned local reviewer once. Retrying returns the existing receipt."
+            }
+            Mode::Queue => {
+                "Queue the assigned review once for the operator to run. Retrying returns the existing receipt."
+            }
+        },
     );
     start["annotations"] = json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
     vec![
@@ -17,11 +30,14 @@ pub(super) fn tools() -> Vec<Value> {
             "workflow_get",
             "Read this assignment's status and usage without the private report.",
         ),
-        descriptor("receipt_get", "Check if this review committed a report."),
+        descriptor(
+            "receipt_get",
+            "Check for a queued request or a committed report.",
+        ),
     ]
 }
 
-pub(super) fn call(binding: &mut Option<RunGrant>, name: &str) -> Result<Value, Fault> {
+pub(super) fn call(mode: Mode, binding: &mut Option<RunGrant>, name: &str) -> Result<Value, Fault> {
     if !matches!(name, "workflow_start" | "workflow_get" | "receipt_get") {
         return Err(PARAMS);
     }
@@ -33,7 +49,11 @@ pub(super) fn call(binding: &mut Option<RunGrant>, name: &str) -> Result<Value, 
     };
     let current = if let Some(grant) = binding.as_ref() {
         if name == "workflow_start" {
-            match grant.run() {
+            let result = match mode {
+                Mode::Run => grant.run(),
+                Mode::Queue => grant.queue(),
+            };
+            match result {
                 Ok(report) => Some(report),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(unknown()),
                 Err(_) => grant.get().ok(),
@@ -64,6 +84,7 @@ pub(super) fn call(binding: &mut Option<RunGrant>, name: &str) -> Result<Value, 
                 "absent"
             })
         }
+        Outcome::Queued { .. } => data["state"] = json!("queued"),
         Outcome::Reported {
             result,
             calls,
