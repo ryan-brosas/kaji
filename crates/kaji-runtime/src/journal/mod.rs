@@ -13,6 +13,7 @@ use std::{
 mod branch;
 mod trace;
 mod turn;
+mod usage;
 pub(crate) use turn::Turn;
 const QUEUE_LIMIT: usize = 32;
 const RECENT_LIMIT: usize = 32;
@@ -226,8 +227,25 @@ impl Journal {
                     let mut counters = CacheSummary::default();
                     counters.record(input, cache);
                     usage = Some(AttemptUsage {
+                        reviewed: false,
                         input,
                         output,
+                        cache: counters,
+                    });
+                }
+                Change::LateUsage(ref report) if report.attempt == self.attempt => {
+                    if usage.is_some()
+                        || report.reserved_cursor != reserved.cursor
+                        || report.turn != turn
+                    {
+                        return Err(Error::Conflict);
+                    }
+                    let mut counters = CacheSummary::default();
+                    counters.record(report.input, report.cache);
+                    usage = Some(AttemptUsage {
+                        reviewed: true,
+                        input: report.input,
+                        output: report.output,
                         cache: counters,
                     });
                 }
@@ -252,60 +270,6 @@ impl Journal {
             usage,
             reconciliation_required,
         }))
-    }
-
-    pub(crate) fn usage(&self) -> Result<crate::session::UsageSummary, Error> {
-        // The full retained feed includes earlier branches and all events
-        // before a checkpoint. Only one reservation can be open at a time.
-        let mut reservations = 0;
-        let mut reports = 0;
-        let mut pending = None;
-        let mut first_missing = None;
-        let mut reconciliation_required = false;
-        let mut cache = crate::session::CacheSummary::default();
-        let (mut input_tokens, mut output_tokens) = (0u128, 0u128);
-        for event in &self.events {
-            match event.change {
-                // Replacement closes scheduling only. It cannot certify billing.
-                Change::ReconciliationRequired => reconciliation_required = true,
-                Change::Reserved(n) => {
-                    reservations += 1;
-                    if reservations != n {
-                        return Err(Error::Conflict);
-                    }
-                    first_missing = first_missing.or(pending);
-                    pending = Some(n);
-                }
-                Change::Usage {
-                    input,
-                    output,
-                    cache: counters,
-                } => {
-                    cache.record(input, counters);
-                    pending.take().ok_or(Error::Conflict)?;
-                    reports += 1;
-                    input_tokens += u128::from(input);
-                    output_tokens += u128::from(output);
-                }
-                _ => (),
-            }
-        }
-        if self.attempt != reservations {
-            return Err(Error::Conflict);
-        }
-        Ok(crate::session::UsageSummary {
-            revision: self.head(),
-            cursor: self.cursor(self.events.len()),
-            reservations,
-            reports,
-            missing_reports: reservations - reports,
-            first_missing: first_missing.or(pending),
-            cache,
-            input_tokens,
-            output_tokens,
-            outstanding: self.reserved.then_some(self.attempt),
-            reconciliation_required,
-        })
     }
 
     pub(crate) fn pending_inputs(&self) -> crate::session::PendingInputs {
@@ -448,6 +412,10 @@ impl Journal {
                 self.status = Status::Running(*turn);
                 Some(*turn)
             }
+            Command::RecordUsage(report) => {
+                self.check_report(report)?;
+                Some(report.turn)
+            }
             Command::ReplaceUncertain {
                 turn,
                 attempt,
@@ -477,6 +445,9 @@ impl Journal {
             }
             Command::Withdraw { command, .. } => {
                 self.append(revision, turn, Change::Withdrawn(*command))
+            }
+            Command::RecordUsage(report) => {
+                self.append(revision, turn, Change::LateUsage(report.clone()))
             }
             Command::Stop { .. } => self.append(revision, turn, Change::StopRequested),
             Command::Resume { turn, .. } | Command::ReplaceUncertain { turn, .. } => {

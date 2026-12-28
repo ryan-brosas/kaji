@@ -926,6 +926,121 @@ mod tests {
     }
 
     #[test]
+    fn late_usage_crosses_a_checkpoint_without_changing_the_execution_receipt() {
+        use crate::session::ReviewedUsage;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let mut journal = prepare(&dir, 121);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let turn = journal.running().unwrap().0;
+        let mut save = |journal: &mut Journal, mutation: Mutation| {
+            let commit = mutation.commit(journal).unwrap();
+            rows.push(serde_json::to_vec(&commit).unwrap());
+        };
+        let prepared = |n| Mutation::Prepared(turn, n, 5, "input".into(), Ledger::default(), None);
+        let mut bare = journal.clone();
+        bare.reserve(turn, 41).unwrap();
+        bare.recover();
+        save(&mut journal, prepared(41));
+        let report = ReviewedUsage {
+            turn,
+            attempt: 41,
+            reserved_cursor: journal.outstanding().unwrap().unwrap().reserved_cursor,
+            report_digest: "b".repeat(64),
+            input: 7,
+            output: 2,
+            cache: None,
+        };
+        assert_eq!(journal.check_report(&report), Err(Error::Conflict));
+        assert_eq!(bare.check_report(&report), Err(Error::Conflict));
+        let mut stopped = journal.clone();
+        stopped.not_sent(turn, 41).unwrap();
+        assert_eq!(stopped.check_report(&report), Err(Error::Conflict));
+        let mut inline = journal.clone();
+        inline
+            .model_failure(turn, "interrupted", TokenUsage(7, 2, None))
+            .unwrap();
+        assert_eq!(inline.check_report(&report), Err(Error::Conflict));
+
+        save(&mut journal, Mutation::Recover);
+        let expected = journal.head();
+        save(
+            &mut journal,
+            Mutation::Submit(
+                CommandId(201),
+                Command::ReplaceUncertain {
+                    turn,
+                    attempt: 41,
+                    expected,
+                },
+            ),
+        );
+        save(&mut journal, prepared(42));
+        save(
+            &mut journal,
+            Mutation::Terminal(
+                turn,
+                Terminal {
+                    text: "done".into(),
+                    calls: vec![],
+                    usage: Some(TokenUsage(10, 3, None)),
+                },
+            ),
+        );
+        let execution = journal.execution_receipt();
+        for invalid in [
+            ReviewedUsage {
+                attempt: 42,
+                ..report.clone()
+            },
+            ReviewedUsage {
+                turn: TurnId(1),
+                ..report.clone()
+            },
+            ReviewedUsage {
+                report_digest: "A".repeat(64),
+                ..report.clone()
+            },
+            ReviewedUsage {
+                reserved_cursor: Journal::persistent(SessionId(99)).cursor(1),
+                ..report.clone()
+            },
+        ] {
+            assert!(journal.check_report(&invalid).is_err());
+        }
+        let command = Command::RecordUsage(report);
+        let request = CommandId(202);
+        save(&mut journal, Mutation::Submit(request, command.clone()));
+        assert_eq!(journal.execution_receipt(), execution);
+        assert!(journal.outstanding().unwrap().is_none());
+        save(
+            &mut journal,
+            Mutation::Submit(
+                CommandId(203),
+                Command::Ask {
+                    text: "next".into(),
+                },
+            ),
+        );
+        let next = journal.running().unwrap().0;
+        save(&mut journal, Mutation::Settle(next, Ok("next".into())));
+
+        let (summary, verified) = verify(id, &rows).unwrap();
+        assert_eq!(summary.checkpoints, 1);
+        let mut restored = restore(id, &rows).unwrap();
+        assert_eq!(
+            restored.submit(request, command).unwrap(),
+            journal.receipt(request).unwrap()
+        );
+        assert_eq!(restored.snapshot(), verified.snapshot());
+        let totals = restored.usage().unwrap();
+        assert_eq!(totals, verified.usage().unwrap());
+        assert_eq!((totals.input_tokens, totals.output_tokens), (17, 5));
+        assert_eq!((totals.reports, totals.reviewed_reports), (2, 1));
+        assert!(totals.reconciliation_required);
+    }
+
+    #[test]
     fn legacy_http_429_preserves_approved_receipts_across_a_checkpoint() {
         use crate::session::Http429;
         use std::time::{Duration, UNIX_EPOCH};

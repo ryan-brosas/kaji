@@ -117,7 +117,9 @@ fn read_post(listener: &TcpListener) -> (TcpStream, String) {
         assert!(infra_only.is_none());
         assert_eq!(input["model"], REVISION);
         assert_eq!(input["thinking"]["type"], "disabled");
-        assert_eq!(input["tools"].as_array().unwrap().len(), 3);
+        let tools = input["tools"].as_array().unwrap();
+        let guest = tools[0]["function"]["name"] == "fabric_exec";
+        assert_eq!(tools.len(), if guest { 1 } else { 3 });
         assert!(input.get("reasoning_effort").is_none());
         assert!(input.get("stream_options").is_none());
     }

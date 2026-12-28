@@ -1,6 +1,7 @@
 use super::*;
 use crate::session::{
-    CacheCounters, Command, CommandId, Committed, Error, Feed, SessionHandle, Snapshot, Status,
+    CacheCounters, Command, CommandId, Committed, Error, Feed, ReviewedUsage, SessionHandle,
+    Snapshot, Status,
 };
 
 fn reply(mut socket: TcpStream, route: Route, attempt: u64, complete: bool, report: bool) {
@@ -261,6 +262,156 @@ async fn replacement_owner_respects_retry_after_without_releasing_the_hold() {
         assert_eq!(handle.snapshot().await.unwrap(), hold);
         assert_eq!(handle.receipt(CommandId(2)).await.unwrap(), None);
         owner.shutdown().await.unwrap();
+        no_more(listener);
+    }
+}
+
+#[tokio::test]
+async fn late_usage_during_replacement_does_not_change_the_new_attempt() {
+    for (route, guest) in [
+        (Route::Native, false),
+        (Route::Native, true),
+        (Route::Zro, false),
+        (Route::Zro, true),
+    ]
+    .into_iter()
+    .filter(|(_, guest)| !guest || cfg!(feature = "guest"))
+    {
+        let (mut model, listener) = local(route);
+        model.options.guest = guest;
+        model.options.max_cost_microusd = 4 * model.options.request_bound_microusd;
+        let first_server = serve(&listener, move |socket, body| {
+            assert_eq!(body.contains("fabric_exec"), guest);
+            reply(socket, route, 1, false, false);
+        });
+        let owner = loopback_owner(model).await;
+        let handle = owner.handle();
+        let mut feed = handle.subscribe(None);
+        let turn = handle
+            .submit(
+                CommandId(1),
+                Command::Ask {
+                    text: "lookup".into(),
+                },
+            )
+            .await
+            .unwrap()
+            .turn
+            .unwrap();
+        wait_for(&mut feed, |change| {
+            *change == Change::ReconciliationRequired
+        })
+        .await;
+        first_server.join().unwrap();
+        let interrupted = handle.snapshot().await.unwrap();
+        assert_eq!(interrupted.status, Status::Uncertain(turn));
+        assert!(reports(&interrupted).is_empty());
+        let first_reserved_event = interrupted
+            .recent
+            .iter()
+            .find(|event| event.change == Change::Reserved(1))
+            .unwrap();
+        let report = ReviewedUsage {
+            turn,
+            attempt: 1,
+            reserved_cursor: first_reserved_event.cursor.clone(),
+            report_digest: "a".repeat(64),
+            input: 150,
+            output: 30,
+            cache: Some(CacheCounters {
+                hits: Some(5),
+                ..Default::default()
+            }),
+        };
+
+        let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let second_server = serve(&listener, move |socket, body| {
+            assert_eq!(body.contains("fabric_exec"), guest);
+            arrived_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            reply(socket, route, 2, true, true);
+        });
+        handle
+            .submit(
+                CommandId(2),
+                Command::ReplaceUncertain {
+                    turn,
+                    attempt: 1,
+                    expected: interrupted.revision,
+                },
+            )
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(5), arrived_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let record = Command::RecordUsage(report.clone());
+        let receipt = timeout(
+            Duration::from_secs(5),
+            handle.submit(CommandId(3), record.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(receipt.turn, Some(turn));
+        assert_eq!(
+            handle.submit(CommandId(3), record.clone()).await,
+            Ok(receipt.clone())
+        );
+        let mut conflicting = report.clone();
+        conflicting.output += 1;
+        assert_eq!(
+            handle
+                .submit(CommandId(3), Command::RecordUsage(conflicting.clone()))
+                .await,
+            Err(Error::Conflict)
+        );
+        assert_eq!(
+            timeout(
+                Duration::from_secs(5),
+                handle.submit(CommandId(4), Command::RecordUsage(conflicting)),
+            )
+            .await
+            .unwrap(),
+            Err(Error::Conflict)
+        );
+        assert_eq!(handle.receipt(CommandId(4)).await.unwrap(), None);
+        let pending = handle.snapshot().await.unwrap();
+        assert_eq!(pending.status, Status::Running(turn));
+        assert!(reports(&pending).is_empty());
+        assert!(changes(&pending).any(|change| *change == Change::LateUsage(report.clone())));
+        assert!(!changes(&pending).any(|change| matches!(change, Change::Answer { .. })));
+
+        release_tx.send(()).unwrap();
+        wait_for(&mut feed, |change| matches!(change, Change::Answer { .. })).await;
+        assert_eq!(
+            handle.submit(CommandId(3), record).await,
+            Ok(receipt.clone())
+        );
+        assert_eq!(handle.receipt(CommandId(3)).await.unwrap(), Some(receipt));
+        let finished = handle.snapshot().await.unwrap();
+        assert_eq!(finished.status, Status::Finished(turn));
+        assert_eq!(
+            changes(&finished)
+                .filter(|change| matches!(change, Change::LateUsage(_)))
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![Change::LateUsage(report)]
+        );
+        assert_eq!(
+            changes(&finished)
+                .filter(|change| matches!(change, Change::Reserved(_)))
+                .count(),
+            2
+        );
+        assert_eq!(reports(&finished), vec![usage(route, 2)]);
+        assert!(changes(&finished).any(|change| matches!(change,
+            Change::Answer { text, .. } if text == "replacement answer")));
+        owner.shutdown().await.unwrap();
+        second_server.join().unwrap();
         no_more(listener);
     }
 }

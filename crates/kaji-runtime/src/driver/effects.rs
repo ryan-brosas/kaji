@@ -220,6 +220,42 @@ impl Session {
         Writer::view(dir, id, None, None, |journal| journal.usage()).await
     }
 
+    /// Attach operator-reviewed counts without recovering or starting an owner.
+    /// The caller must independently verify the report and its attribution.
+    /// This never authorizes a retry or changes the amount reserved.
+    pub async fn record_usage(
+        options: OpenOptions,
+        id: CommandId,
+        report: crate::session::ReviewedUsage,
+    ) -> Result<Receipt, Error> {
+        if !matches!(options.target, Target::Existing(_)) || options.pause_after_tool {
+            return Err(Error::Denied);
+        }
+        let (_, binding, _) = Self::bind(
+            options.root,
+            options.allowed,
+            options.profile,
+            Some(options.state_dir.clone()),
+            options.allow_directories,
+        )
+        .await?;
+        let (writer, mut journal) =
+            Writer::acquire(options.state_dir, binding, Some(options.target)).await?;
+        let command = Command::RecordUsage(report);
+        let result = if let Some(receipt) = journal.lookup(id, &command) {
+            receipt
+        } else if journal.needs_hold() {
+            Err(Error::Busy)
+        } else {
+            writer
+                .append(&mut journal, Mutation::Submit(id, command))
+                .await
+                .and_then(|receipt| receipt.ok_or(Error::Unconfirmed))
+        };
+        writer.close().await?;
+        result
+    }
+
     /// Inspect both queues at one committed revision without opening the
     /// workspace, admitting input, or activating a model.
     pub async fn pending_inputs(

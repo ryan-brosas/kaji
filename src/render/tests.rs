@@ -252,6 +252,7 @@ fn cache_coverage_distinguishes_unknown_from_zero_hits() {
         cursor: head.cursor,
         reservations: 2,
         reports: 0,
+        reviewed_reports: 0,
         missing_reports: 2,
         first_missing: Some(1),
         input_tokens: 0,

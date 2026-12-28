@@ -270,6 +270,12 @@ process. These checks use synthetic data. Earlier sessions keep their
 recorded history, including missing usage. Four unknown charges from the
 earlier Zro trial still require provider reconciliation.
 
+[Late usage](../releases/inspect.md#record-late-usage) now accepts
+operator-reviewed counts after a lost reply. The [replacement tests](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)
+cover native DeepSeek and Zro in both modes on loopback. The
+[CLI test](../../tests/inspect.rs) checks duplicate and conflicting
+reports across processes. These checks leave the four charges open.
+
 ### Zro opt-in profile
 
 The [Zro profile](../releases/inspect.md#zro-setup) pins DeepSeek V4.1 Flash 1214 and has separate host credentials and session bindings. Offline tests exercise direct and guest tool continuation, the exact request digest, streamed usage, interrupted sends and rejection of cross-provider resume. The native DeepSeek route retains its dated revision and terminal-choice usage rules. The operator-approved Zro trial used synthetic data only. It grants no approval for other accounts or runs.

@@ -16,6 +16,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session verify-backup ID --state-dir BACKUP_DIR --json
        kaji session trace ID --state-dir DIR [--after CURSOR] [--through CURSOR] --json
        kaji session usage ID --state-dir DIR [--json]
+       kaji session record-usage ID --state-dir DIR --request COMMAND_ID --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] < reviewed.json
        kaji session outstanding ID --state-dir DIR [--json]
        kaji session review-replacement ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session queue ID --state-dir DIR [--json]
@@ -76,6 +77,7 @@ enum Destination<'a> {
 
 struct Args<'a> {
     review_replacement: bool,
+    record_usage: Option<CommandId>,
     resume_command: Option<CommandId>,
     replace_uncertain: Option<(u64, Revision)>,
     context: Option<Context>,
@@ -103,6 +105,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut summary = None;
     let mut backup = false;
     let mut withdraw = false;
+    let mut record_usage = false;
     let mut review_replacement = false;
     let (mut command_id, mut request) = (None, None);
     let (mut from, mut expected) = (None, None);
@@ -119,6 +122,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 "receipt" => receipt = true,
                 "queue" => summary = Some(Summary::Queue),
                 "usage" => summary = Some(Summary::Usage),
+                "record-usage" => record_usage = true,
                 "outstanding" => summary = Some(Summary::Outstanding),
                 "review-replacement" => review_replacement = true,
                 "verify" => summary = Some(Summary::Verify),
@@ -145,8 +149,12 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "resume" => Some(words.next()??.parse().ok()?),
         _ => return None,
     };
-    let profiled =
-        command != "session" || context.is_some() || branch || withdraw || review_replacement;
+    let profiled = command != "session"
+        || context.is_some()
+        || branch
+        || withdraw
+        || record_usage
+        || review_replacement;
     let (mut state, mut profile, mut case, mut mode, mut question) = (None, None, None, None, None);
     let mut files = Vec::new();
     let (mut json, mut pause) = (false, false);
@@ -172,7 +180,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--command" if (withdraw || receipt || command == "resume") && command_id.is_none() => {
                 command_id = Some(words.next()??.parse().ok()?)
             }
-            "--request" if withdraw && request.is_none() => {
+            "--request" if (withdraw || record_usage) && request.is_none() => {
                 request = Some(words.next()??.parse().ok()?)
             }
             "--replace-uncertain" if command == "resume" && replace.is_none() => {
@@ -218,6 +226,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                     && (command == "resume"
                         || context.is_some()
                         || withdraw
+                        || record_usage
                         || review_replacement) =>
             {
                 case = Some(words.next()??)
@@ -296,6 +305,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     }
     Some(Args {
         review_replacement,
+        record_usage: if record_usage { Some(request?) } else { None },
         replace_uncertain: replace.zip(expected),
         resume_command: if command == "resume" {
             command_id
@@ -369,20 +379,29 @@ fn live_options(variable: &str, guest: bool) -> Result<DeepSeekOptions> {
     Ok(options)
 }
 
-fn read_fold() -> Result<ContextFold> {
+fn read_report(limit: u64, redirect: &'static str) -> Result<Vec<u8>> {
     use std::io::{self, IsTerminal, Read};
-    // Allow for terminal-safe escaping and the JSON envelope around the
-    // 256 KiB projection. Only the opaque link is submitted for validation.
-    const LIMIT: u64 = 1024 * 1024;
     let input = io::stdin();
     if input.is_terminal() {
-        return Err("redirect a context JSON report into --expand".into());
+        return Err(redirect.into());
     }
     let mut bytes = Vec::new();
-    input.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err("oversized context report".into());
+    input.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err("oversized report".into());
     }
+    Ok(bytes)
+}
+
+fn read_usage() -> Result<ReviewedUsage> {
+    let bytes = read_report(4096, "redirect a reviewed usage report into record-usage")?;
+    serde_json::from_slice(&bytes).map_err(|_| "invalid usage report".into())
+}
+
+fn read_fold() -> Result<ContextFold> {
+    // Allow for terminal-safe escaping and the JSON envelope around the
+    // 256 KiB projection. Only the opaque link is submitted for validation.
+    let bytes = read_report(1024 * 1024, "redirect a context JSON report into --expand")?;
     let report: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| "invalid context report")?;
     if report["v"] != 1 || report["kind"] != "context" {
@@ -424,6 +443,7 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     if let Some(id) = args.id
         && args.context.is_none()
         && !args.review_replacement
+        && args.record_usage.is_none()
     {
         if let Some(summary) = args.summary {
             let mut renderer = Renderer::new(output::stdout()?, args.json, id);
@@ -556,6 +576,12 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         return Ok(0);
     }
     let sink = output::stdout()?;
+    if let Some(request) = args.record_usage {
+        let id = args.id.ok_or(Error::Denied)?;
+        let receipt = Session::record_usage(options, request, read_usage()?).await?;
+        Renderer::new(sink, args.json, id).receipt(request, Some(&receipt))?;
+        return Ok(0);
+    }
     let session = Session::open(options).await?;
     let mut output = Renderer::new(sink, args.json, session.id());
     if let Some((command, request, expected)) = args.withdraw {
