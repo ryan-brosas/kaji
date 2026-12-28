@@ -91,6 +91,8 @@ fn help() {
     );
     #[cfg(all(feature = "remote", target_os = "linux"))]
     println!("  remote           Request a preapproved SSH review");
+    #[cfg(feature = "profiles")]
+    println!("  profile          Inventory supplied client settings offline");
     println!("{OPTIONS}");
 }
 
@@ -99,6 +101,8 @@ fn main() -> ExitCode {
     match args.as_slice() {
         [] => help(),
         [arg] if arg == "-h" || arg == "--help" => help(),
+        #[cfg(feature = "profiles")]
+        [cmd, rest @ ..] if cmd == "profile" => return profile::run(rest),
         #[cfg(feature = "inspect")]
         [cmd, ..] if cmd == "ask" || cmd == "session" || cmd == "resume" => {
             return inspect::run(&args);
@@ -174,3 +178,6 @@ mod team;
 
 #[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
 mod work;
+
+#[cfg(feature = "profiles")]
+mod profile;

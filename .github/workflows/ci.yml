@@ -53,6 +53,7 @@ jobs:
           cargo +stable test --locked --offline -p kaji --no-default-features
           cargo +stable test --locked --offline -p kaji-runtime --no-default-features
           echo "::endgroup::"
+          cargo +stable test --locked --offline -p kaji --features profiles --test cli --test profile
           # Exercise the fixed SSH helper over pipes and a fake client transport.
           cargo +stable test --locked --offline -p kaji --features remote
           for profile in local guest deepseek guest,deepseek; do

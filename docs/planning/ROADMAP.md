@@ -41,7 +41,7 @@ from runtime qualification. Example passes do not establish product or live cove
 | Gate | Evidence today | Remaining proof |
 |---|---|---|
 | [Gateway](gateway.md#release-gates) | Local · [stdio server](../../src/mcp.rs), [team observer](../../crates/kaji-runtime/src/fix/team/peer/observer.rs), [message receipts](../../crates/kaji-runtime/src/fix/team/peer/message.rs) and [review receipt recovery](../../tests/mcp/workflow.rs) | Queued workflows, pinned clients, remote continuity and distribution |
-| [Profile sync](profile-sync.md#release-gates) | Experiment · [single-resource updates](examples/profile_sync.rs) | Qualify inventory, isolated profiles, rollback on existing installations and fleet recovery in order |
+| [Profile sync](profile-sync.md#release-gates) | Partial · [offline inventory](../releases/profiles.md) for four snapshot formats. [Updates](examples/profile_sync.rs) remain an experiment | Installed-client discovery, effective policy, managed profiles, rollback and fleet recovery |
 | [Mesh](mesh.md#delivery-gates) | Partial · [team state](../../crates/kaji-runtime/src/fix/team/state.rs), [peer delivery](../../tests/peer.rs), [competing claims](../../tests/fix/team.rs) and [model reservations](../../tests/work.rs) | Native wakeups, adapter reconciliation, cross-host delivery and invoice settlement |
 | [External actors](external-agents.md#qualification-order) | Experiment · [protocols](examples/external_actors.rs) | Qualify Pi, Codex, Claude Code, OpenCode and managed bridges separately before a mixed team |
 | [Persistent terminals](herdr.md#adoption-gates) | Experiment · [Core protocol](examples/herdr/) | Schema, lifetime and observation before takeover or remote operation |

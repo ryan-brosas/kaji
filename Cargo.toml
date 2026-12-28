@@ -26,6 +26,7 @@ kaji-runtime = { path = "crates/kaji-runtime" }
 workspace = true
 
 [features]
+profiles = ["kaji-runtime/profiles"]
 fix = ["kaji-runtime/fix"]
 author = ["fix", "kaji-runtime/deepseek", "dep:tokio"]
 inspect = ["kaji-runtime/guest", "kaji-runtime/deepseek", "dep:tokio", "dep:tempfile"]
