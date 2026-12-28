@@ -170,6 +170,13 @@ keeps its staged, unstaged and untracked changes.
 
 ### Failure accounting in A5 and A7
 
+[Session usage](../releases/inspect.md#check-session-usage) totals validated
+tokens across all branches and reports missing usage independently of
+reconciliation. [Process tests](../../tests/inspect.rs) compare both modes
+after removing the checkout and reopen interruptions with and without
+reported counts. The [checkpoint test](../../crates/kaji-runtime/src/journal/writer.rs)
+counts 50 reservations across 150 commits. This is local evidence only.
+
 When a provider reports token counts before a response fails validation,
 the owner records the verified counts and the failure or reconciliation
 decision in one revision. A length stop or content filter can still have

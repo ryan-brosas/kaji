@@ -458,6 +458,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn usage_totals_include_reservations_before_the_latest_checkpoint() {
+        use crate::session::Session;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let journal = prepare(&dir, 150);
+        let usage = Session::usage(dir.clone(), journal.id()).await.unwrap();
+        assert_eq!(usage.cursor, journal.snapshot().cursor);
+        assert_eq!(
+            (usage.reservations, usage.reports, usage.missing_reports),
+            (50, 0, 50)
+        );
+        assert_eq!(usage.first_missing, Some(1));
+        assert_eq!(usage.outstanding, None);
+        let other = prepare(&root.path().join("other"), 3);
+        assert!(Session::usage(dir, other.id()).await.is_err());
+    }
+
+    #[tokio::test]
     async fn read_only_pages_survive_reopening_across_a_checkpoint() {
         use crate::session::Session;
         let root = tempfile::tempdir().unwrap();

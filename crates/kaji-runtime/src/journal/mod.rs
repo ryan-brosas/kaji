@@ -163,6 +163,50 @@ impl Journal {
         }
     }
 
+    pub(crate) fn usage(&self) -> Result<crate::session::UsageSummary, Error> {
+        // The full retained feed includes earlier branches and all events
+        // before a checkpoint. Only one reservation can be open at a time.
+        let mut reservations = 0;
+        let mut reports = 0;
+        let mut pending = None;
+        let mut first_missing = None;
+        let (mut input_tokens, mut output_tokens) = (0u128, 0u128);
+        for event in &self.events {
+            match event.change {
+                Change::Reserved(n) => {
+                    reservations += 1;
+                    if reservations != n {
+                        return Err(Error::Conflict);
+                    }
+                    first_missing = first_missing.or(pending);
+                    pending = Some(n);
+                }
+                Change::Usage { input, output } => {
+                    pending.take().ok_or(Error::Conflict)?;
+                    reports += 1;
+                    input_tokens += u128::from(input);
+                    output_tokens += u128::from(output);
+                }
+                _ => (),
+            }
+        }
+        if self.attempt != reservations {
+            return Err(Error::Conflict);
+        }
+        Ok(crate::session::UsageSummary {
+            revision: self.head(),
+            cursor: self.cursor(self.events.len()),
+            reservations,
+            reports,
+            missing_reports: reservations - reports,
+            first_missing: first_missing.or(pending),
+            input_tokens,
+            output_tokens,
+            outstanding: self.reserved.then_some(self.attempt),
+            reconciliation_required: matches!(self.status, Status::Uncertain(_)),
+        })
+    }
+
     pub(crate) fn pending_inputs(&self) -> crate::session::PendingInputs {
         crate::session::PendingInputs {
             revision: self.head(),

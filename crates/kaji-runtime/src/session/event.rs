@@ -28,6 +28,25 @@ pub struct PendingInputs {
     pub follow_ups: Vec<CommandId>,
 }
 
+/// Session-wide model accounting at one committed cursor. Totals include
+/// only reported usage. A reservation is neither a send nor an invoice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageSummary {
+    pub revision: Revision,
+    pub cursor: Cursor,
+    pub reservations: u64,
+    pub reports: u64,
+    pub missing_reports: u64,
+    /// Earliest reserved attempt without token counts, including active work.
+    pub first_missing: Option<u64>,
+    pub input_tokens: u128,
+    pub output_tokens: u128,
+    /// The latest reservation if still outstanding. A partial stream can
+    /// report usage before losing the final confirmation.
+    pub outstanding: Option<u64>,
+    pub reconciliation_required: bool,
+}
+
 /// An ordered, exclusive page of committed events from one journal read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryPage {

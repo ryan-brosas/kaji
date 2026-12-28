@@ -372,3 +372,46 @@ fn withdrawal_keeps_fifo_order_and_original_receipts_but_cannot_race_delivery() 
     );
     assert_eq!(journal.pending_inputs().follow_ups, [CommandId(6)]);
 }
+
+#[test]
+fn usage_preserves_large_totals_and_distinguishes_absent_reports_from_zero() {
+    let mut journal = Journal::new(SessionId(1));
+    assert_eq!(journal.usage().unwrap().first_missing, None);
+    let counts = [Some((u64::MAX - 1, 1)), None, Some((0, 0)), Some((8, 4))];
+    for (i, usage) in counts.into_iter().enumerate() {
+        let turn = journal
+            .submit(
+                CommandId(i as u128 + 1),
+                Command::Ask {
+                    text: "inspect".into(),
+                },
+            )
+            .unwrap()
+            .turn
+            .unwrap();
+        let n = i as u64 + 1;
+        journal.reserve(turn, n).unwrap();
+        let active = journal.usage().unwrap();
+        assert_eq!(active.outstanding, Some(n));
+        assert!(!active.reconciliation_required);
+        journal
+            .terminal(
+                turn,
+                crate::model::stream::Terminal {
+                    text: "done".into(),
+                    calls: vec![],
+                    usage,
+                },
+            )
+            .unwrap();
+    }
+    let usage = journal.usage().unwrap();
+    assert_eq!(usage.input_tokens, u128::from(u64::MAX) + 7);
+    assert_eq!(usage.output_tokens, 5);
+    assert_eq!(usage.first_missing, Some(2));
+    assert_eq!(
+        (usage.reservations, usage.reports, usage.missing_reports),
+        (4, 3, 1)
+    );
+    assert_eq!(usage.outstanding, None);
+}

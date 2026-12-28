@@ -172,6 +172,13 @@ These pinned sources inform the design. The example is original Rust. Follow the
 
 ## Release evidence
 
+The local [usage summary](../releases/inspect.md#check-session-usage)
+reduces reservations and reports from the retained event feed at one
+cursor. [Journal tests](../../crates/kaji-runtime/src/journal/tests.rs)
+distinguish missing usage, explicit zero and totals wider than 64 bits.
+This view covers one inspection session. Account-wide invoices, cross-host
+correlation and export remain outside its scope.
+
 1. Replay the same journal from zero and from every checkpoint. Compare projections at each cursor. Test forked branches, expired evidence, schema upgrades, missing history and duplicate notifications.
 2. Feed the [provider fixture](examples/providers/src/lib.rs) through scripted attempts and the [code-mode fixture](examples/code-mode/src/lib.rs) through recorded results. Inject a mismatched call and prove the driver stops before any live adapter can run.
 3. Disconnect after reservation, after target acceptance and before client acknowledgement. Move the actor to a new epoch. Simulate clock skew, duplicate reports, mixed patch inputs and a lost disposable worker. Confirm the inspector distinguishes an unknown effect from a duplicate render.
