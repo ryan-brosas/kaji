@@ -67,11 +67,12 @@ jobs:
           KAJI_REQUIRE_SANDBOX=1 cargo +stable test --locked --offline -p kaji --features remote,fix --test peer --test remote_job
           # Author must work without inspect. Also cover every combined workflow.
           cargo +stable test --locked --offline -p kaji --features author --test cli
-          KAJI_REQUIRE_SANDBOX=1 cargo +stable test --workspace --locked --offline --all-features
+          work=$(mktemp -d)
+          KAJI_REQUIRE_SANDBOX=1 cargo +stable test --workspace --locked --offline --all-features \
+            | tee "$work/workspace.log"
           echo "::endgroup::"
 
           echo "::group::Replay dependency isolation"
-          work=$(mktemp -d)
           host=$(rustc +stable -vV | sed -n 's/^host: //p')
           test "$host" = x86_64-unknown-linux-gnu
           cargo +stable tree --locked --offline -p kaji --target "$host" \
@@ -119,7 +120,7 @@ jobs:
           echo "::group::Verify all scripted answers, citations and charges"
           python3 -B docs/planning/examples/evals/inspect_latency.py --verify "$work/inspect/$host/release/kaji"
           echo "::endgroup::"
-          bash docs/planning/examples/regressions.sh
+          KAJI_WORKSPACE_LOG="$work/workspace.log" bash docs/planning/examples/regressions.sh
           OFFLINE
 
   inspect-latency:
