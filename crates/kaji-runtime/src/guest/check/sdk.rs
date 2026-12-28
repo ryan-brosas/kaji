@@ -3,6 +3,9 @@ use super::*;
 impl Builder<'_> {
     pub(super) fn propagate(&mut self, expr: &Expr) -> Result<Reg> {
         if let Expr::MethodCall(call) = expr {
+            if call.method == "get" || call.method == "copied" || call.method == "nth" {
+                return Err(error("T011", call.method.span().byte_range()));
+            }
             if !self.calls.is_empty() {
                 return Err(self.err("S001"));
             }
@@ -35,6 +38,9 @@ impl Builder<'_> {
                 if b.access != Access::Mutable || self.ty(b.reg) != &Ty::Collector {
                     return Err(self.err("T002"));
                 }
+                if self.loans.contains(&b.reg) {
+                    return Err(error("T005", call.receiver.span().byte_range()));
+                }
                 let item = self.expr(&call.args[0])?;
                 let Some((cap, old)) = &self.collector else {
                     return Err(self.err("T001"));
@@ -43,6 +49,9 @@ impl Builder<'_> {
                     return Err(self.err("T002"));
                 }
                 let ty = old.unify(self.ty(item)).ok_or_else(|| self.err("T002"))?;
+                if ty != *old && self.loops.first().is_some_and(|l| l.consumed_collector) {
+                    return Err(error("T012", call.args[0].span().byte_range()));
+                }
                 self.collector = Some((*cap, ty));
                 self.cost.pushes = self
                     .cost

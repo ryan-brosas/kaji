@@ -211,11 +211,19 @@ The [local inbox reviewer](../releases/review.md#review-one-inbox-message)
 binds an operator-selected direct message to a named guest program.
 [Crash tests](../../crates/kaji-runtime/src/fix/team/tests.rs) stop before
 and after the board reservation and before and after the review report.
+The [operator delivery view](../releases/team.md#read-an-inbox-after-restarting)
+identifies which session reserved each visible direct message. A private
+report does not acknowledge the message. [CLI tests](../../tests/fix/team.rs)
+check processing and replies separately without exposing their text.
 A competing session fails. Restart uses the same reservation even after
 another message arrives. Only the operator can release the private result.
 [CLI tests](../../tests/review.rs) check processing before dispatch,
-changed inputs, replaced boards and refusal over both adapters. This
-covers local read-only submission in gate 1. Automatic wakeups, delivery
+changed inputs, replaced boards, withdrawal, revocation and refusal over
+both adapters. Admission checks both members under the writer lock even
+on a retry. [Actor context](context.md#actor-context-on-a-local-board)
+filters the current board at each read. The operator retains the full
+audit history. These checks cover local read-only submission in gate 1.
+Automatic wakeups, delivery
 to external actors, mixed adapters and live migration remain open.
 
 1. Port the transaction cases to the Rust storage layer. Race claims, exhaust a shared budget and inject a crash between inbox admission and native submission. Verify every admitted item has a recoverable next action.

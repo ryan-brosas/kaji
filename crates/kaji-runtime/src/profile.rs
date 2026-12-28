@@ -1,13 +1,13 @@
-//! Offline inventory of supplied MCP declarations. A snapshot carries no
+//! Offline comparisons of supplied MCP declarations. A snapshot carries no
 //! installation authority. No paths, commands or server names leave this module.
 use crate::json::{Checked, decode_object};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 pub const MAX_INPUT: usize = 256 * 1024;
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Dialect {
     ClaudeCodeV1,
@@ -44,9 +44,35 @@ fn nonempty(value: &Value) -> bool {
     value.as_str().is_some_and(|s| !s.trim().is_empty())
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Declaration {
+    Absent,
+    Declared,
+    Disabled,
+    Override,
+    DisabledOverride,
+}
+
+fn pi_exposure(value: &Value) -> bool {
+    matches!(
+        value.as_str(),
+        Some("codemode" | "codemode-deferred" | "deferred" | "direct" | "hidden")
+    )
+}
+
 // Only validate the declaration shape. Even a valid command is untrusted.
-fn declaration(client: Dialect, entry: &Value, project: bool) -> Option<&'static str> {
+fn declaration(client: Dialect, entry: &Value, project: bool) -> Option<Declaration> {
     let fields = entry.as_object()?;
+    if client == Dialect::PiV1
+        && (fields.get("exposure").is_some_and(|v| !pi_exposure(v))
+            || fields.get("toolExposure").is_some_and(|v| {
+                !v.as_object()
+                    .is_some_and(|tools| tools.values().all(pi_exposure))
+            }))
+    {
+        return None;
+    }
     let disabled = match (client, fields.get("enabled"), fields.get("disabled")) {
         (_, None, None) => false,
         (Dialect::OpencodeV2, None, Some(flag)) => flag.as_bool()?,
@@ -65,9 +91,9 @@ fn declaration(client: Dialect, entry: &Value, project: bool) -> Option<&'static
             .all(|key| matches!(key.as_str(), "enabled" | "exposure" | "toolExposure"))
     {
         return Some(if disabled {
-            "disabled_override"
+            Declaration::DisabledOverride
         } else {
-            "override"
+            Declaration::Override
         });
     }
     match (command, url) {
@@ -108,7 +134,11 @@ fn declaration(client: Dialect, entry: &Value, project: bool) -> Option<&'static
         }
         _ => return None,
     }
-    Some(if disabled { "disabled" } else { "declared" })
+    Some(if disabled {
+        Declaration::Disabled
+    } else {
+        Declaration::Declared
+    })
 }
 
 fn normalize(client: Dialect, name: &str) -> Option<String> {
@@ -130,18 +160,28 @@ fn normalize(client: Dialect, name: &str) -> Option<String> {
     })
 }
 
+#[derive(Serialize)]
+struct Report {
+    entries: usize,
+    disabled: usize,
+    kaji: Declaration,
+}
+
+// Keep native values separate from the report. Never serialize this pair.
+struct Scope {
+    report: Report,
+    entry: Option<Value>,
+}
+
 fn scope(
     client: Dialect,
-    raw: Option<&Value>,
+    raw: &Value,
     project: bool,
     names: &mut BTreeSet<String>,
     conflict: &mut bool,
-) -> Option<Value> {
-    let Some(raw) = raw else {
-        return Some(Value::Null);
-    };
-    let doc = document(client, raw.as_str()?)?;
-    let root = doc.as_object()?;
+) -> Option<Scope> {
+    let mut doc = document(client, raw.as_str()?)?;
+    let root = doc.as_object_mut()?;
     let key = match client {
         Dialect::CodexV1 => "mcp_servers",
         Dialect::OpencodeV2 => "mcp",
@@ -153,40 +193,84 @@ fn scope(
     {
         return None;
     }
-    let mut kaji = "absent";
+    let mut kaji = Declaration::Absent;
+    let mut current = None;
     let mut entries = 0;
     let mut disabled = 0;
-    if let Some(section) = root.get(key) {
+    if let Some(section) = root.get_mut(key) {
         let servers = if client == Dialect::OpencodeV2 {
             if section.get("kaji").is_some() {
                 return None;
             }
-            section.get("servers")?
+            section.get_mut("servers")?
         } else {
             section
         };
-        for (name, entry) in servers.as_object()? {
+        for (name, entry) in servers.as_object_mut()? {
             let normalized = normalize(client, name)?;
             *conflict |= !names.insert(normalized);
             let state = declaration(client, entry, project)?;
             if name == "kaji" {
                 kaji = state;
+                current = Some(entry.take());
             }
             entries += 1;
-            disabled += usize::from(state.starts_with("disabled"));
+            disabled += usize::from(matches!(
+                state,
+                Declaration::Disabled | Declaration::DisabledOverride
+            ));
         }
     }
-    Some(json!({"entries":entries, "disabled":disabled, "kaji":kaji}))
+    Some(Scope {
+        report: Report {
+            entries,
+            disabled,
+            kaji,
+        },
+        entry: current,
+    })
 }
 
-/// Inspect one private JSON envelope. Reject unsupported dialects and
-/// ambiguous input as a whole. The report contains only fixed labels,
-/// counts and a warning for overlapping or colliding names.
-pub fn inventory(bytes: &[u8]) -> Option<Value> {
+struct Snapshots {
+    client: Dialect,
+    user: Option<Scope>,
+    project: Option<Scope>,
+    conflict: bool,
+}
+
+fn envelope(bytes: &[u8]) -> Option<Value> {
     if bytes.len() > MAX_INPUT {
         return None;
     }
-    let envelope = decode_object(bytes)?;
+    decode_object(bytes)
+}
+
+fn snapshots(envelope: &Value) -> Option<Snapshots> {
+    let dialect = envelope.get("dialect")?;
+    dialect.as_str()?;
+    let client = Dialect::deserialize(dialect).ok()?;
+    let mut names = BTreeSet::new();
+    let mut conflict = false;
+    let mut read = |key: &str, project| match envelope.get(key) {
+        Some(raw) => Some(Some(scope(
+            client,
+            raw,
+            project,
+            &mut names,
+            &mut conflict,
+        )?)),
+        None => Some(None),
+    };
+    Some(Snapshots {
+        client,
+        user: read("user", false)?,
+        project: read("project", true)?,
+        conflict,
+    })
+}
+
+fn inventory_input(bytes: &[u8]) -> Option<Snapshots> {
+    let envelope = envelope(bytes)?;
     let fields = envelope.as_object()?;
     if fields.len() < 2
         || fields
@@ -195,18 +279,143 @@ pub fn inventory(bytes: &[u8]) -> Option<Value> {
     {
         return None;
     }
-    let dialect = fields.get("dialect")?;
-    let client = Dialect::deserialize(dialect).ok()?;
-    let dialect = dialect.as_str()?;
-    let mut names = BTreeSet::new();
-    let mut conflict = false;
-    let user = scope(client, fields.get("user"), false, &mut names, &mut conflict)?;
-    let project = scope(
+    snapshots(&envelope)
+}
+
+/// Count declarations without disclosing commands, names or credentials.
+pub fn inventory(bytes: &[u8]) -> Option<Value> {
+    let input = inventory_input(bytes)?;
+    Some(json!({
+        "dialect": input.client,
+        "user": input.user.map(|s| s.report),
+        "project": input.project.map(|s| s.report),
+        "name_conflict": input.conflict,
+    }))
+}
+
+impl Snapshots {
+    fn source(&self) -> (&'static str, Option<Declaration>) {
+        use Declaration::{Absent, Declared, Disabled, DisabledOverride, Override};
+
+        let (Some(user), Some(project)) = (&self.user, &self.project) else {
+            return ("incomplete", None);
+        };
+        match (user.report.kaji, project.report.kaji) {
+            (Absent, Absent) => ("absent", None),
+            (base, Absent) => ("user", Some(base)),
+            (Absent, Override | DisabledOverride) => ("missing_base", None),
+            (Absent, entry) => ("project", Some(entry)),
+            (_, DisabledOverride) => ("user_with_override", Some(Disabled)),
+            (base, Override) => {
+                // Pi inherits the base flag when only tool exposure changes.
+                let explicit = project.entry.as_ref().and_then(|v| v.get("enabled"));
+                (
+                    "user_with_override",
+                    Some(if explicit.is_some() { Declared } else { base }),
+                )
+            }
+            (_, entry) if self.client == Dialect::PiV1 => ("project_replaces_user", Some(entry)),
+            _ => ("ambiguous", None),
+        }
+    }
+}
+
+/// Resolve the exact `kaji` declaration across supplied scopes. This cannot
+/// establish project trust, effective policy or installation authority.
+pub fn resolve(bytes: &[u8]) -> Option<Value> {
+    let input = inventory_input(bytes)?;
+    let (source, declaration) = input.source();
+    Some(json!({
+        "dialect": input.client,
+        "source": source,
+        "declaration": declaration,
+        "name_conflict": input.conflict,
+    }))
+}
+
+fn comparable_entry(client: Dialect, entry: &Value) -> bool {
+    // Pi uses the first matching wildcard. JSON map equality loses that order.
+    if client == Dialect::PiV1
+        && let Some(tools) = entry.get("toolExposure").and_then(Value::as_object)
+        && tools
+            .keys()
+            .filter(|name| name.contains('*'))
+            .nth(1)
+            .is_some()
+    {
+        return false;
+    }
+    comparable(client, entry)
+}
+
+// Compare the entire entry, including unknown fields. Reject values that
+// can collapse during conversion to JSON (rounded numbers and TOML dates).
+fn comparable(client: Dialect, value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            (client != Dialect::CodexV1 || !fields.contains_key("$__toml_private_datetime"))
+                && fields.values().all(|v| comparable(client, v))
+        }
+        Value::Array(items) => items.iter().all(|v| comparable(client, v)),
+        Value::String(_) | Value::Bool(_) => true,
+        Value::Number(n) => n.is_i64(),
+        Value::Null => false,
+    }
+}
+
+/// Preview the project `kaji` entry against a caller-supplied base. Neither
+/// the base nor this report establishes ownership or grants write access.
+pub fn preview(bytes: &[u8]) -> Option<Value> {
+    let envelope = envelope(bytes)?;
+    let fields = envelope.as_object()?;
+    if fields.len() != 5 {
+        return None;
+    }
+    let Snapshots {
         client,
-        fields.get("project"),
-        true,
-        &mut names,
-        &mut conflict,
-    )?;
-    Some(json!({"dialect":dialect, "user":user, "project":project, "name_conflict":conflict}))
+        user,
+        project,
+        conflict,
+    } = snapshots(&envelope)?;
+    let user = user?;
+    let project = project?;
+    let live = project.entry.as_ref();
+    let base = match fields.get("base")? {
+        Value::Null => None,
+        value => Some(value),
+    };
+    let consumers = fields.get("desired")?.as_array()?;
+    for entry in base.into_iter().chain(consumers) {
+        // Consumers and the base must supply full declarations, never
+        // partial Pi overrides that depend on another scope.
+        declaration(client, entry, false)?;
+        if !comparable_entry(client, entry) {
+            return None;
+        }
+    }
+    if live.is_some_and(|entry| !comparable_entry(client, entry)) {
+        return None;
+    }
+    let desired = consumers.first();
+    let action = if consumers.iter().any(|entry| Some(entry) != desired) {
+        "consumer_conflict"
+    } else if conflict
+        || user.entry.is_some()
+        || live.is_some_and(|entry| declaration(client, entry, false).is_none())
+    {
+        "name_conflict"
+    } else if base.is_none() && live.is_some() {
+        "unowned"
+    } else if base != live {
+        "local_change"
+    } else if live == desired {
+        "keep"
+    } else if live.is_none() {
+        "install"
+    } else if desired.is_none() {
+        "remove"
+    } else {
+        "replace"
+    };
+    Some(json!({"dialect":client, "action":action}))
 }

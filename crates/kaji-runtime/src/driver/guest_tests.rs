@@ -105,6 +105,10 @@ fn batch(calls: Vec<(String, String, String)>) -> Response {
 }
 
 async fn open(root: &Path, mixed: bool, guest: Option<&str>) -> Session {
+    try_open(root, mixed, guest).await.unwrap()
+}
+
+async fn try_open(root: &Path, mixed: bool, guest: Option<&str>) -> Result<Session, Error> {
     let mut script = if let Some(source) = guest {
         vec![batch(vec![(
             "block".into(),
@@ -147,14 +151,16 @@ async fn open(root: &Path, mixed: bool, guest: Option<&str>) -> Session {
         paths.push("src/main.rs".to_owned());
     }
     let state = root.join(if guest.is_some() { "guest" } else { "direct" });
-    Session::recorded(root.join("repo"), paths, script, Some(state))
-        .await
-        .unwrap()
+    Session::recorded(root.join("repo"), paths, script, Some(state)).await
 }
 
 async fn terminal(client: &Client) -> Change {
+    terminal_after(client, None).await
+}
+
+async fn terminal_after(client: &Client, after: Option<Cursor>) -> Change {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let mut feed = client.subscribe(None);
+        let mut feed = client.subscribe(after);
         loop {
             let event = feed.next().await.unwrap().unwrap();
             if matches!(
@@ -325,6 +331,15 @@ async fn guest_keeps_intermediate_reads_private_and_returns_the_same_page_as_dir
         assert_eq!(pages.len(), 4);
         assert_eq!(pages[2].text.as_deref(), Some(log.as_str()));
         assert_eq!(pages[3].text.as_deref(), Some(excerpt));
+        {
+            let journal = client.view.borrow();
+            let (turn, _) = journal.context().unwrap();
+            let recall = crate::session::Recall::Search { after: None }
+                .read((session.id(), turn), &journal, MARKER)
+                .unwrap();
+            assert_eq!(recall.hits.len(), usize::from(source.is_none()));
+            assert_eq!(recall.scanned, if source.is_some() { 1 } else { 2 });
+        }
         assert_eq!(sent.len(), if source.is_some() { 2 } else { 3 });
         let input = sent.last().unwrap();
         assert_eq!(
@@ -532,6 +547,53 @@ async fn guest_restart_matrix() {
 }
 
 #[tokio::test]
+async fn only_the_new_local_owner_can_resume_a_partial_join() {
+    for first in [0, 1] {
+        let dir = fixture();
+        let root = dir.path();
+        let status = child(root, true, first)
+            .env("KAJI_TEST_CUT", "after-9")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(71));
+
+        let owner = open(root, true, Some(MIXED)).await;
+        let stale = owner.handle();
+        let held = stale.snapshot().await.unwrap();
+        let Status::Held(turn) = held.status else {
+            panic!("expected a held join")
+        };
+        assert!(matches!(
+            try_open(root, true, Some(MIXED)).await,
+            Err(Error::Busy)
+        ));
+        owner.shutdown().await.unwrap();
+
+        let next = open(root, true, Some(MIXED)).await;
+        let command = Command::Resume {
+            turn,
+            expected: held.revision,
+        };
+        assert_eq!(
+            stale.submit(CommandId(2), command).await,
+            Err(Error::Closed)
+        );
+        let outdated = Command::Resume {
+            turn,
+            expected: Revision(held.revision.0 - 1),
+        };
+        assert_eq!(
+            next.client.submit(CommandId(2), outdated).await,
+            Err(Error::Conflict)
+        );
+        assert_eq!(next.client.receipt(CommandId(2)).await.unwrap(), None);
+        assert_eq!(next.client.snapshot().await.unwrap(), held);
+        resume(next, true, 9, first).await;
+        compare(root, true).await;
+    }
+}
+
+#[tokio::test]
 async fn changed_source_blocks_dependent_read_on_resume() {
     let dir = fixture();
     let root = dir.path();
@@ -585,6 +647,26 @@ async fn a_bad_second_lane_reports_its_argument_before_either_search_runs() {
 }
 
 #[tokio::test]
+async fn loop_carried_read_bounds_are_checked_before_any_search() {
+    let source = r#"{
+        let mut c=kaji.collector(3)?;
+        c.push(1)?;
+        for take in [false,true] {
+            if take {
+                if let Some(n)=c.into_iter().nth(1) {
+                    let h=kaji.grep("x").await?;
+                    let _=kaji.read(h,n).await?;
+                }
+                break;
+            }
+            c.push(65)?;
+        }
+        Ok(true)
+    }"#;
+    rejected_before_find(source, "T012", "65").await;
+}
+
+#[tokio::test]
 async fn discarded_join_is_rejected_before_either_lane_runs() {
     let source = r#"{ let _ = kaji.join2(kaji.grep("x"), kaji.grep("y")).await?; Ok(true) }"#;
     rejected_before_find(source, "T003", "_").await;
@@ -602,6 +684,15 @@ async fn helper_returns_cannot_skip_pending_lanes() {
     rejected_before_find(source, "T003", "return row").await;
     let nested = source.replace("return row;", "for n in [1] { return row; }");
     rejected_before_find(&nested, "T003", "return row").await;
+}
+
+#[tokio::test]
+async fn missing_file_input_rejects_the_program_before_the_first_lookup() {
+    let source = r#"{
+        let files = kaji.find("**/*.rs").await?;
+        Ok(kaji.file(kaji.payload("target")).await?)
+    }"#;
+    rejected_before_find(source, "T010", r#"kaji.payload("target")"#).await;
 }
 
 #[tokio::test]
@@ -701,6 +792,48 @@ async fn resume_after_miss(program: &str, source: &str) {
 }
 
 #[tokio::test]
+async fn a_fresh_ask_resets_the_guest_repeat_limit_and_warning() {
+    let dir = fixture();
+    let source = r#"{ Ok(kaji.grep("fn rejects_extra_arguments").await?) }"#;
+    let args = json!({"source":source}).to_string();
+    let mut script = Vec::new();
+    for id in ["first", "second", "third"] {
+        script.push(batch(vec![(id.into(), "fabric_exec".into(), args.clone())]));
+    }
+    script.push(Response {
+        text: "Found the test.".into(),
+        ..batch(vec![])
+    });
+    let session = Session::recorded(
+        dir.path().join("repo"),
+        vec!["tests/cli.rs".into()],
+        script,
+        Some(dir.path().join("repeats")),
+    )
+    .await
+    .unwrap();
+    let client = &session.client;
+    for id in [CommandId(1), CommandId(2)] {
+        streaming_tests::SENT.set(Some(vec![]));
+        let receipt = client.submit(id, ask(false)).await.unwrap();
+        let answer = terminal_after(client, Some(receipt.cursor)).await;
+        assert!(matches!(answer, Change::Answer { .. }), "{answer:?}");
+        assert_eq!(operations(client), 3);
+        let sent = streaming_tests::SENT.take().unwrap();
+        let warnings: Vec<_> = sent
+            .iter()
+            .map(|input| {
+                str::from_utf8(input)
+                    .unwrap()
+                    .contains("The sixth identical call")
+            })
+            .collect();
+        assert_eq!(warnings, [false, false, false, true]);
+    }
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn repeats_across_exchanges_warn_then_reject_the_whole_sixth_batch() {
     let dir = fixture();
     let source = r#"{ Ok(kaji.grep(kaji.payload("query")).await?) }"#;
@@ -780,6 +913,17 @@ async fn match_list_scope_requires_a_file_before_running_the_first_query() {
     let source =
         r#"{ let hits=kaji.grep_all("value").await?; Ok(kaji.grep_all_in(hits,"second").await?) }"#;
     rejected_before_find(source, "T002", "hits").await;
+}
+
+#[tokio::test]
+async fn borrowed_lookup_cannot_suspend_even_on_the_missing_path() {
+    let src = r#"{ let hits=kaji.grep_all("fn").await?;
+        let line=match hits.get(0) {
+            Some(hit)=>hit.line,
+            None=>{let h=kaji.grep("fallback").await?; 1}
+        };
+        Ok(line) }"#;
+    rejected_before_find(src, "T005", r#"kaji.grep("fallback").await"#).await;
 }
 
 #[tokio::test]

@@ -12,7 +12,9 @@ const USAGE: &str = "Usage: kaji team create DIR REQUEST.json
        kaji team show DIR
        kaji team evidence DIR FIX_DIR BOARD_ID TASK EPOCH PLAN REVIEWER DIGEST
        kaji team integrate DIR BOARD_ID LEFT_TASK RIGHT_TASK NEW_DIR [--resolve PATCH]
+       kaji team context DIR MEMBER BOARD_ID [--search TEXT]
        kaji team inbox DIR MEMBER BOARD_ID AFTER_REVISION
+       kaji team deliveries DIR MEMBER BOARD_ID
 
 Create a local team, submit a revision-bound request or inspect the board.
 Use a private directory outside the project. Output is JSON.";
@@ -97,6 +99,20 @@ fn command(args: &[OsString]) -> io::Result<()> {
             serde_json::to_writer(&mut out, &evidence)?;
         }
         [op, dir] if op == "show" => serde_json::to_writer(&mut out, &team::show(Path::new(dir))?)?,
+        [op, dir, actor, id, flags @ ..] if op == "context" => {
+            let search = match flags {
+                [] => None,
+                [flag, term] if flag == "--search" => Some(term.to_str().ok_or_else(invalid)?),
+                _ => return Err(invalid()),
+            };
+            let context = team::context(
+                Path::new(dir),
+                actor.to_str().ok_or_else(invalid)?,
+                id.to_str().ok_or_else(invalid)?,
+                search,
+            )?;
+            serde_json::to_writer(&mut out, &context)?;
+        }
         [op, dir, actor, id, after] if op == "inbox" => {
             let after = after
                 .to_str()
@@ -111,6 +127,14 @@ fn command(args: &[OsString]) -> io::Result<()> {
                     after,
                 )?,
             )?;
+        }
+        [op, dir, actor, id] if op == "deliveries" => {
+            let board = team::show(Path::new(dir))?;
+            let entries = board.deliveries(
+                actor.to_str().ok_or_else(invalid)?,
+                id.to_str().ok_or_else(invalid)?,
+            )?;
+            serde_json::to_writer(&mut out, &entries)?;
         }
         [op, dir, file] if op == "create" || op == "send" => {
             let json = super::read(Path::new(file), team::MAX_REQUEST)?;

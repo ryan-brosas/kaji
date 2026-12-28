@@ -6,7 +6,7 @@
 
 ## Implemented profile limits
 
-The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
+The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. An [element position](#indexedv1) can also use zero. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
 
 ### Saved program evidence
 
@@ -302,6 +302,20 @@ All production paths below are relative to `crates/kaji-runtime/src/`. Each new 
 
 **Rollback.** Withdraw the guest declaration for new sessions, preserve existing frame versions and make suspended sessions inspectable. Direct mode is an explicit new selection. It cannot silently replace an in-flight guest.
 
+### Frame compatibility
+
+New invocations use [frame version 2](../../crates/kaji-runtime/src/guest/vm.rs).
+The VM clears dead registers on entry to the selected instruction, before
+saving a yield and at completion. The cleanup map is derived from the
+verified image and shared by live snapshots. It never enters the saved
+frame. Program IDs, instruction offsets, fuel and receipt charges stay
+unchanged. Dropping a value cannot refund a reservation.
+
+The [VM regressions](../../crates/kaji-runtime/src/guest/vm/tests.rs) pin
+the version 1 frame digest after one paired read settles. Replay keeps the
+old register rules for that invocation. A version 2 frame with a dead value
+reinserted fails the exact replay check.
+
 ## Evidence and expansion
 
 Run the existing [unified tests](examples/native-guest/tests/bytecode/unified.rs) separately from the [two-operation checker](examples/native-guest/src/lib.rs).
@@ -367,5 +381,56 @@ The second begins at the exact end byte on the same line. A
 [recovery test](../../crates/kaji-runtime/src/guest/execute.rs) restores
 the pending offset from a saved ledger and rejects a changed source before
 another read. [Image checks](../../crates/kaji-runtime/src/guest/ir.rs)
-require compiler and image 12 for `read_next`, including alongside a fold.
+require at least compiler and image 12 for `read_next`, including alongside a fold.
 Earlier programs retain their profile and checksum domain.
+
+## IndexedV1
+
+[Position selection](../releases/program.md#read-one-match-by-position)
+uses compiler and image 13. The [checker](../../crates/kaji-runtime/src/guest/check/control.rs)
+lowers `.into_iter().nth(i)` after any bounded adapters and charges for
+consuming the resulting collection. It rejects an element type that could
+hide an unhandled result. A zero index is valid even though a read count
+must be positive. `.get(i).copied()` reads a boolean or number from a local
+collection without moving it. A number copied
+from a mutable collector cannot establish a positive read bound.
+
+If a loop consumes a collector on one path, a later push on another path
+must preserve all bounds used at the point of consumption. The checker
+reports `T012` on the widening value. The [owner regression](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+tries to append 65 after the exit path has already used the inferred count
+of 1. Admission fails with no searches or reads. The same rule applies to
+nested values and ordinary iteration.
+
+The [CLI test](../../tests/program.rs) compares a selected match with a
+direct read under the same grants. The [VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+restore the selected request before settlement, check the exact handle
+and retain one charge for search and one for read. The
+[image tests](../../crates/kaji-runtime/src/guest/ir.rs) reject a downgrade
+even when the program also continues a read.
+
+## BorrowedV1
+
+[Immediate matching](../releases/program.md#inspect-a-match-before-reading-it)
+uses compiler and image 14. The [checker](../../crates/kaji-runtime/src/guest/check/control.rs)
+holds a shared loan from the start of index evaluation to the end of
+`match` or `if let`. Both paths must be synchronous. The binding can
+forward a shared input to a helper. A bare `get`, storing the reference,
+moving the owner, or pushing to the borrowed collector fails admission.
+Borrowing a number from a mutable collector cannot prove a positive read
+bound. Borrowing records, nested collections and unsettled results remains
+unsupported.
+
+The [VM](../../crates/kaji-runtime/src/guest/vm/values.rs) keeps only
+the scalar, the starting line of a hit or the byte length of a string.
+The lookup takes one instruction regardless of position. A miss yields
+`None`. No second handle or reference enters a saved frame.
+
+The [image checks](../../crates/kaji-runtime/src/guest/ir.rs) pin an
+IndexedV1 image ID and reject mismatched profiles and aliased registers.
+The [driver test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+rejects an await on the missing path before dispatching the initial search.
+The [recovery test](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+restores a search, reads the second line number and consumes the first
+hit for one read. The [CLI test](../../tests/program.rs) checks the
+one-call miss and the two-call success.

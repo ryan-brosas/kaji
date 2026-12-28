@@ -27,11 +27,11 @@ impl Framing {
         if std::mem::replace(&mut self.failed, true) {
             return Err("closed_stream");
         }
-        if bytes.len() > MAX_RESPONSE - self.total {
-            return Err("response_limit");
-        }
-        self.total += bytes.len();
-        for &byte in bytes {
+        // A complete usage record before the limit must survive even if the
+        // transport coalesces it with the first byte past the limit.
+        let accepted = bytes.len().min(MAX_RESPONSE - self.total);
+        self.total += accepted;
+        for &byte in &bytes[..accepted] {
             // CR ends the line immediately so a failure can still expose
             // its usage. Charge an optional LF to that same record even
             // when the CR closed it at the end of the previous chunk.
@@ -61,6 +61,9 @@ impl Framing {
                 b'\n' => self.end_line(named, &mut event)?,
                 _ => self.line.push(byte),
             }
+        }
+        if accepted < bytes.len() {
+            return Err("response_limit");
         }
         self.failed = false;
         Ok(())

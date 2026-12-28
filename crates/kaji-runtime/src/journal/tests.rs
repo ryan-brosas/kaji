@@ -35,6 +35,7 @@ fn replay_uses_the_original_receipt_before_comparing_heads() {
     let receipt = journal.submit(CommandId(2), resume.clone()).unwrap();
     journal.settle(turn, Ok("done".into()));
     let finished = journal.snapshot();
+    assert_eq!(journal.execution_receipt(), Some(receipt.clone()));
     assert_eq!(
         journal.submit(CommandId(2), resume.clone()),
         Ok(receipt.clone())
@@ -51,6 +52,32 @@ fn replay_uses_the_original_receipt_before_comparing_heads() {
     assert_eq!(accepted.revision, resumed.revision);
     assert_eq!(resumed.change, Change::Resumed(CommandId(2)));
     assert_eq!(resumed.cursor, receipt.cursor);
+}
+
+#[test]
+fn execution_lookup_survives_the_recent_event_window() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    for n in 0..RECENT_LIMIT {
+        journal
+            .submit(
+                CommandId(n as u128 + 2),
+                Command::Steer {
+                    turn,
+                    text: "later".into(),
+                },
+            )
+            .unwrap();
+    }
+    journal.hold();
+    assert!(
+        journal
+            .snapshot()
+            .recent
+            .iter()
+            .all(|e| e.change != Change::Accepted(CommandId(1)))
+    );
+    assert_eq!(journal.execution_receipt().unwrap().command, CommandId(1));
 }
 
 #[test]
@@ -76,6 +103,7 @@ fn stopping_suppresses_late_answers_and_holds_the_queue() {
     let held = journal.snapshot();
     assert_eq!(held.status, Status::Held(turn));
     assert_eq!(held.recent.last().unwrap().change, Change::Stopped);
+    assert_eq!(journal.execution_receipt(), journal.receipt(CommandId(1)));
     journal
         .submit(
             CommandId(4),
@@ -89,6 +117,7 @@ fn stopping_suppresses_late_answers_and_holds_the_queue() {
     let (next, text) = journal.running().unwrap();
     assert_ne!(next, turn);
     assert_eq!(text, "later");
+    assert_eq!(journal.execution_receipt(), Some(queued.clone()));
     assert_eq!(journal.receipt(CommandId(2)), Some(queued));
     assert_eq!(journal.submit(CommandId(5), stop), Err(Error::Conflict));
     journal.settle(turn, Ok("duplicate".into()));

@@ -149,7 +149,11 @@ impl Session {
     ))]
     pub(crate) fn returned_reads(&self) -> Result<Vec<crate::session::EvidenceId>, Error> {
         let turn = Arc::clone(&self.client.view.borrow().turn);
-        turn.returned_reads()
+        Ok(turn
+            .returned_reads()?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
     }
 
     /// Completion certifies that the owner joined its model task.

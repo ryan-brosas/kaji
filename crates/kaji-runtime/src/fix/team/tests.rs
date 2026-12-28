@@ -47,7 +47,7 @@ fn invalid_inputs_do_not_create_a_board() {
     for change in [
         json!({"peers":["lee"]}),
         json!({"peers":["bob","bob"]}),
-        json!({"peers": ["a","b","c","d","e","f","g","h","i"]}),
+        json!({"peers": (0..=MAX_PEERS).map(|n| format!("peer{n}")).collect::<Vec<_>>()}),
         json!({"attempts":33}),
         json!({"verifications":{"total":0,"concurrent":1}}),
         json!({"verifications":{"total":2,"concurrent":3}}),
@@ -145,6 +145,15 @@ fn finish(task: &str) -> Value {
     json!({"type":"complete","task":task,"epoch":1,"fix_dir":"/fix","digest":"b".repeat(64)})
 }
 
+// Persist the same proof rows the writer commits after observing a fix.
+fn persist_receipts(path: &Path, rows: &[Receipt]) {
+    let mut store = Store::open(path, PROFILE).unwrap();
+    for receipt in rows {
+        let row = serde_json::to_vec(&(&receipt.request, receipt.proof())).unwrap();
+        store.append(receipt.request.expected, &row).unwrap();
+    }
+}
+
 #[test]
 fn plans_are_revision_bound_and_only_distinct_accepted_fixes_unlock_the_join() {
     let tmp = tempfile::tempdir().unwrap();
@@ -200,13 +209,7 @@ fn plans_are_revision_bound_and_only_distinct_accepted_fixes_unlock_the_join() {
 
     // Recover committed rows with no fix directory available. An old
     // completion request must return its exact receipt before inspecting files.
-    {
-        let mut store = Store::open(&path, PROFILE).unwrap();
-        for receipt in &b.log {
-            let row = serde_json::to_vec(&(&receipt.request, receipt.proof())).unwrap();
-            store.append(receipt.request.expected, &row).unwrap();
-        }
-    }
+    persist_receipts(&path, &b.log);
     let old = &b.log[6];
     assert!(old.completion.is_some());
     assert_eq!(&send(&path, old.request.clone()).unwrap(), old);
@@ -320,6 +323,14 @@ fn review_is_bound_to_the_current_plan_owner_epoch_and_exact_test_evidence() {
     apply(&mut b, "ada", plan("build", 1), "6").unwrap();
     apply(&mut b, "lee", approval(1, 8), "6").unwrap();
     apply(&mut b, "ada", review("request_review", 1, 8), "6").unwrap();
+    let requests = b.inbox("bob", &b.board, 0).unwrap();
+    assert_eq!(requests.entries.len(), 1);
+    assert_eq!(requests.entries[0].revision, 10);
+    let view = b.context("bob", &b.board, None).unwrap();
+    assert_eq!(view["assignments"]["build"]["plan"], 8);
+    assert_eq!(view["assignments"]["build"]["epoch"], 1);
+    assert!(!view.to_string().contains("/fix"));
+    assert!(!view.to_string().contains("fix it"));
     assert!(apply(&mut b, "bob", accept, "").is_err());
     assert!(apply(&mut b, "ada", finish("build"), "6").is_err());
 
@@ -392,6 +403,10 @@ fn only_direct_bounded_messages_enter_the_log() {
     for message in 2..=b.revision {
         let admit = json!({"type":"admit_review","message":message,"session":message.to_string()});
         apply(&mut b, "ada", admit, "").unwrap();
+        if message == 2 {
+            let withdraw = json!({"type":"withdraw_message","message":message});
+            assert!(apply(&mut b, "lee", withdraw, "").is_err());
+        }
         let processed = json!({"type":"processed","message":message});
         let reply = json!({"type":"reply","message":message,"text":"seen"});
         apply(&mut b, "ada", processed, "").unwrap();
@@ -399,6 +414,61 @@ fn only_direct_bounded_messages_enter_the_log() {
     }
     assert_eq!(b.log.len(), 4 * MAX_MESSAGES);
     apply(&mut b, "ada", claim("build"), "").unwrap();
+}
+
+#[test]
+fn a_reply_is_addressed_history_until_its_author_is_revoked() {
+    let mut b = Board::new(graph()).unwrap();
+    apply(
+        &mut b,
+        "bob",
+        json!({"type":"message","to":"ada","text":"ready?"}),
+        "",
+    )
+    .unwrap();
+    apply(&mut b, "ada", json!({"type":"processed","message":2}), "").unwrap();
+    let withdraw = json!({"type":"withdraw_message","message":2});
+    assert!(apply(&mut b, "bob", withdraw, "").is_err());
+    apply(
+        &mut b,
+        "ada",
+        json!({"type":"reply","message":2,"text":"ready"}),
+        "",
+    )
+    .unwrap();
+    let view = b.context("bob", &b.board, Some("ready")).unwrap();
+    assert_eq!(
+        view["messages"],
+        json!([{"revision":4,"from":"ada","reply_to":2,"text":"ready"}])
+    );
+    apply(&mut b, "lee", json!({"type":"revoke","peer":"ada"}), "").unwrap();
+    assert_eq!(
+        b.context("bob", &b.board, Some("ready")).unwrap()["messages"],
+        json!([])
+    );
+}
+
+#[cfg(feature = "guest")]
+#[test]
+fn review_admission_rechecks_withdrawal_and_sender_even_on_retry() {
+    for admitted in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("board");
+        let b = create(&dir, graph()).unwrap();
+        let message = json!({"type":"message","to":"ada","text":"review"});
+        send(&dir, command(&b, "bob", message)).unwrap();
+        let snapshot = show(&dir).unwrap();
+        let (actor, action) = if admitted {
+            admit_review(&dir, &snapshot, "ada", 2, "7").unwrap();
+            ("lee", json!({"type":"revoke","peer":"bob"}))
+        } else {
+            ("bob", json!({"type":"withdraw_message","message":2}))
+        };
+        let before = show(&dir).unwrap();
+        send(&dir, command(&before, actor, action)).unwrap();
+        assert!(admit_review(&dir, &snapshot, "ada", 2, "7").is_err());
+        assert_eq!(show(&dir).unwrap().revision, before.revision + 1);
+    }
 }
 
 #[test]
@@ -637,8 +707,16 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
             .output().unwrap();
         assert_eq!(out.status.code(), Some(71), "{at} {out:?}");
     };
+    let deliveries = |board: &Board| {
+        serde_json::to_value(board.deliveries("ada", &initial.board).unwrap()).unwrap()
+    };
     cut("before-3");
-    assert_eq!(show(&dir).unwrap().revision, 2);
+    let stored = show(&dir).unwrap();
+    assert_eq!(stored.revision, 2);
+    assert_eq!(
+        deliveries(&stored),
+        json!([{"message":2,"status":"stored","revision":2}])
+    );
     cut("after-3");
     assert!(matches!(
         review::show(&state).unwrap().view.outcome,
@@ -646,6 +724,9 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
     ));
     let admitted = show(&dir).unwrap();
     assert_eq!(admitted.revision, 3);
+    let admission =
+        json!({"message":2,"status":"admitted","revision":3,"session":first.view.session});
+    assert_eq!(deliveries(&admitted), json!([admission]));
     assert!(
         matches!(&admitted.log[1].request.action,Action::AdmitReview{message:2,session} if session==&first.view.session)
     );
@@ -653,10 +734,13 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
     assert!(review::decide(&second, &other.digest, Run).is_err());
     assert!(stage(&tmp.path().join("third")).is_err());
     send(&dir, command(&admitted, "bob", message)).unwrap();
+    let both = json!([admission, {"message":4,"status":"stored","revision":4}]);
     cut("before-2");
+    assert_eq!(deliveries(&show(&dir).unwrap()), both);
     cut("after-2");
     let board = show(&dir).unwrap();
     assert_eq!(board.revision, 4);
+    assert_eq!(deliveries(&board), both);
     assert!(
         !serde_json::to_string(&board)
             .unwrap()
@@ -673,6 +757,18 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
             .entries
             .is_empty()
     );
+    send(
+        &dir,
+        command(&board, "ada", json!({"type":"processed","message":2})),
+    )
+    .unwrap();
+    assert_eq!(
+        deliveries(&show(&dir).unwrap()),
+        json!([
+            {"message":2,"status":"processed","revision":5,"session":first.view.session},
+            {"message":4,"status":"stored","revision":4}
+        ])
+    );
     fs::rename(&dir, tmp.path().join("offline")).unwrap();
     fs::remove_file(repo.join("index")).unwrap();
     let saved = review::decide(&state, &first.digest, Run).unwrap();
@@ -688,4 +784,137 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
     assert_eq!(value[0], "lee");
     assert_eq!(value[1]["text"], "private excerpt");
     assert_eq!(review::history(&state).unwrap().len(), 2);
+}
+
+#[test]
+fn actor_context_budgets_whole_escaped_messages_after_search() {
+    let mut b = Board::new(graph()).unwrap();
+    let send = |b: &mut Board, text: String| {
+        apply(
+            b,
+            "lee",
+            json!({"type":"message","to":"ada","text":text}),
+            "",
+        )
+        .unwrap();
+    };
+    for i in 0..10 {
+        send(&mut b, format!("item-{i}"));
+    }
+    let view = b.context("ada", &b.board, None).unwrap();
+    assert_eq!(view["omitted"], 2);
+    assert_eq!(view["messages"][0]["text"], "item-2");
+    let large = format!("x{}", "\n".repeat(2047));
+    send(&mut b, large.clone());
+    send(&mut b, large.clone());
+    let view = b.context("ada", &b.board, None).unwrap();
+    assert!(serde_json::to_vec(&view).unwrap().len() <= 8192);
+    assert_eq!(view["omitted"], 11);
+    assert_eq!(view["messages"][0]["text"], large);
+    let view = b.context("ada", &b.board, Some("item-0")).unwrap();
+    assert_eq!(view["omitted"], 0);
+    assert_eq!(view["messages"][0]["text"], "item-0");
+    assert!(b.context("ada", "wrong", None).is_err());
+    assert!(b.context("ada", &b.board, Some(" ")).is_err());
+}
+
+#[test]
+fn revoking_a_reviewer_preserves_spend_and_fences_the_old_claim() {
+    let mut spec = graph();
+    spec.peers.push("eve".into());
+    spec.tasks[1].reviewer = Some("bob".into());
+    spec.verifications = Some(VerificationLimits {
+        total: 2,
+        concurrent: 1,
+    });
+    let mut b = Board::new(spec).unwrap();
+    let revoke = json!({"type":"revoke","peer":"bob"});
+    let replace = json!({"type":"replace_reviewer","task":"build","peer":"eve"});
+    assert!(apply(&mut b, "lee", replace.clone(), "").is_err());
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+    apply(
+        &mut b,
+        "lee",
+        json!({"type":"approve","task":"build","epoch":1,"plan":3}),
+        "5",
+    )
+    .unwrap();
+    let view = b.context("bob", &b.board, None).unwrap();
+    assert_eq!(view["assignments"]["build"]["plan"], 3);
+    assert!(!view.to_string().contains("/fix"));
+    assert!(apply(&mut b, "ada", revoke.clone(), "").is_err());
+    apply(&mut b, "lee", revoke, "").unwrap();
+    assert!(b.context("bob", &b.board, None).is_err());
+    assert!(apply(&mut b, "ada", claim("build"), "").is_err());
+    assert!(apply(&mut b, "ada", replace.clone(), "").is_err());
+    apply(&mut b, "lee", replace, "").unwrap();
+    assert!(apply(&mut b, "eve", claim("build"), "").is_err());
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    assert!(apply(&mut b, "ada", plan("build", 1), "5").is_err());
+    apply(&mut b, "ada", plan("build", 2), "6").unwrap();
+    let view = b.context("eve", &b.board, None).unwrap();
+    assert_eq!(view["assignments"]["build"]["plan"], b.revision);
+    assert_eq!(view["assignments"]["build"]["epoch"], 2);
+    assert!(view["messages"].as_array().unwrap().is_empty());
+    let limits = b.verifications.as_ref().unwrap();
+    assert_eq!(limits.active, [3]);
+    assert_eq!(limits.remaining, 1);
+    assert_eq!(b.remaining, 2);
+    apply(
+        &mut b,
+        "lee",
+        json!({"type":"settle","plan":3,"digest":"b".repeat(64)}),
+        "5",
+    )
+    .unwrap();
+    assert!(b.verifications.unwrap().active.is_empty());
+}
+
+#[test]
+fn a_replacement_reviewer_only_receives_the_new_request_after_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("board");
+    let mut spec = graph();
+    spec.peers.push("eve".into());
+    spec.tasks[1].reviewer = Some("bob".into());
+    let mut b = create(&path, spec).unwrap();
+    let request = |b: &mut Board, epoch, session: &str| {
+        apply(b, "ada", claim("build"), "").unwrap();
+        apply(b, "ada", plan("build", epoch), session).unwrap();
+        let plan = b.revision;
+        let approve = json!({"type":"approve","task":"build","epoch":epoch,"plan":plan});
+        apply(b, "lee", approve, session).unwrap();
+        let ask = json!({"type":"request_review","task":"build","epoch":epoch,"plan":plan,"digest":"b".repeat(64)});
+        apply(b, "ada", ask, session).unwrap();
+        json!({"type":"review","task":"build","epoch":epoch,"plan":plan,"digest":"b".repeat(64)})
+    };
+    let stale = request(&mut b, 1, "5");
+    persist_receipts(&path, &b.log);
+    let lead = |action| send(&path, command(&show(&path).unwrap(), "lee", action));
+    lead(json!({"type":"revoke","peer":"bob"})).unwrap();
+    lead(json!({"type":"assign","task":"build","peer":"ada"})).unwrap();
+    let replace = |peer: &str| json!({"type":"replace_reviewer","task":"build","peer":peer});
+    assert!(lead(replace("ada")).is_err());
+    lead(replace("eve")).unwrap();
+    let mut b = show(&path).unwrap();
+    assert!(b.inbox("eve", &b.board, 0).unwrap().entries.is_empty());
+    let prior = b.log.len();
+    let current = request(&mut b, 2, "6");
+    persist_receipts(&path, &b.log[prior..]);
+    let b = show(&path).unwrap();
+    let inbox = b.inbox("eve", &b.board, 0).unwrap();
+    assert_eq!(inbox.entries.len(), 1);
+    assert_eq!(inbox.entries[0].revision, b.revision);
+    assert!(send(&path, command(&b, "eve", stale)).is_err());
+    send(&path, command(&b, "eve", current)).unwrap();
+    let mut b = show(&path).unwrap();
+    let mut done = finish("build");
+    done["epoch"] = json!(2);
+    apply(&mut b, "ada", done, "6").unwrap();
+    persist_receipts(&path, &b.log[b.log.len() - 1..]);
+    assert_eq!(
+        show(&path).unwrap().tasks["build"].status,
+        Status::Completed
+    );
 }

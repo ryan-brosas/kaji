@@ -239,25 +239,165 @@ fn incomplete_or_ambiguous_search_never_dispatches_a_read() {
 fn rejected_join_and_failed_lane_keep_distinct_charges() {
     let image = compile(MIXED).unwrap();
     let mut vm = Vm::new(&image, "fixture", 4).unwrap();
-    for ordinal in 0..2 {
+    let hits = [page("branch", None), page("test", None)];
+    for (ordinal, hit) in (0..).zip(&hits) {
         waiting(&mut vm, &image);
-        vm.settle(ordinal, Ok(page("hit", None))).unwrap();
+        vm.settle(ordinal, Ok(hit.clone())).unwrap();
     }
     let mut refused = vm.clone();
     refused.limit = 3;
     assert_eq!(refused.run(&image), Err("child_limit"));
     assert_eq!(refused.charged(), 2);
+
     let calls = waiting(&mut vm, &image);
-    vm.settle(2, Err("revoked".to_owned())).unwrap();
-    assert_eq!(waiting(&mut vm, &image), calls[1..]);
-    vm.settle(3, Ok(page("other", Some("survives")))).unwrap();
-    let mut vm = restore(&vm, &image);
-    assert_eq!(
-        vm.run(&image).unwrap(),
-        Step::Complete(Err("revoked".to_owned()))
-    );
+    assert_eq!(calls.len(), 2);
     assert_eq!(vm.charged(), 4);
-    assert_eq!(vm.pages().count(), 3);
+    for (call, handle) in calls.iter().zip(["branch", "test"]) {
+        assert_eq!(call.name, "read");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&call.arguments).unwrap(),
+            json!({"handle":handle,"count":3})
+        );
+    }
+    let left = page("l", Some("left"));
+    let right = page("r", Some("right"));
+    // Match the host faults and lane assignments in the dispatcher test.
+    let denied = Err("Denied".to_owned());
+    let stale = Err("Stale".to_owned());
+    for (receipts, error, survivor) in [
+        ([denied.clone(), Ok(right.clone())], "Denied", Some(&right)),
+        ([Ok(left.clone()), stale.clone()], "Stale", Some(&left)),
+        ([denied, stale], "Denied", None),
+    ] {
+        for (first, second) in [(0, 1), (1, 0)] {
+            let mut resumed = vm.clone();
+            resumed
+                .settle(calls[first].ordinal, receipts[first].clone())
+                .unwrap();
+            resumed = restore(&resumed, &image);
+            assert_eq!(waiting(&mut resumed, &image), calls[second..=second]);
+            assert_eq!(resumed.charged(), 4);
+            resumed
+                .settle(calls[second].ordinal, receipts[second].clone())
+                .unwrap();
+            resumed = restore(&resumed, &image);
+            assert_eq!(
+                resumed.run(&image).unwrap(),
+                Step::Complete(Err(error.into()))
+            );
+            assert_eq!(resumed.charged(), 4);
+            assert!(resumed.pages().eq(hits.iter().chain(survivor)));
+        }
+    }
+}
+
+#[test]
+fn suspension_drops_a_conditional_owner_on_either_edge() {
+    for flag in [false, true] {
+        let source = format!(
+            r#"{{
+            let unused = "dead";
+            let retained = "live";
+            if {flag} {{ unused; }}
+            let hit = kaji.grep("lookup").await?;
+            Ok((retained, hit))
+        }}"#
+        );
+        let image = compile(&source).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+        let calls = waiting(&mut vm, &image);
+        assert_eq!(calls.len(), 1);
+        let values: Vec<_> = vm.registers.iter().flatten().collect();
+        assert_eq!(values, [&Value::Text("live".into())]);
+        let mut forged = vm.clone();
+        forged.registers[0] = Some(Value::Text("dead".into()));
+        assert_eq!(
+            Vm::restore(&image, "fixture", &forged.save().unwrap(), || false),
+            Err("invalid_frame")
+        );
+        vm = restore(&vm, &image);
+        assert_eq!(waiting(&mut vm, &image), calls);
+        vm.settle(0, Ok(page("hit", None))).unwrap();
+        let mut resumed = restore(&vm, &image);
+        assert!(
+            matches!(resumed.run(&image).unwrap(), Step::Complete(Ok(value))
+            if value[0] == "live" && value[1]["handle"] == "hit")
+        );
+        assert!(resumed.registers.iter().all(Option::is_none));
+        assert_eq!(resumed.charged(), 1);
+    }
+}
+
+#[test]
+fn a_wait_inside_a_branch_keeps_only_the_selected_owner() {
+    for (flag, expected) in [(true, "left"), (false, "right")] {
+        // Each discarded literal takes two instructions. End the third
+        // quantum at Unless and place both owners beyond register 64.
+        let padding = "1;".repeat((3 * QUANTUM - 4) / 2);
+        let source = format!(
+            r#"{{
+            {padding}
+            let left = "left";
+            let right = "right";
+            let selected = if {flag} {{
+                kaji.grep("left lookup").await?;
+                left
+            }} else {{
+                kaji.grep("right lookup").await?;
+                right
+            }};
+            Ok(selected)
+        }}"#
+        );
+        let image = compile(&source).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+        assert!(matches!(image.code[3 * QUANTUM - 1], Op::Unless(..)));
+        for _ in 0..3 {
+            assert_eq!(vm.run(&image).unwrap(), Step::Yield);
+            vm = restore(&vm, &image);
+        }
+        let yielded: Vec<_> = vm.registers.iter().flatten().collect();
+        assert_eq!(yielded, [&Value::Text(expected.into())]);
+        let calls = waiting(&mut vm, &image);
+        assert_eq!(
+            calls[0].arguments,
+            json!({"query":format!("{expected} lookup")}).to_string()
+        );
+        let values: Vec<_> = vm.registers.iter().flatten().collect();
+        assert_eq!(values, [&Value::Text(expected.into())]);
+        vm = restore(&vm, &image);
+        vm.settle(0, Ok(page("hit", None))).unwrap();
+        assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(expected))));
+    }
+}
+
+#[test]
+fn old_frames_keep_their_original_registers_after_one_lane_settles() {
+    let source = MIXED.replacen('{', r#"{ let extra = "old"; if false { extra; }"#, 1);
+    let image = compile(&source).unwrap();
+    let mut vm = Vm::start(&image, "fixture", 4, fingerprint(&image).unwrap(), 1).unwrap();
+    for (ordinal, handle) in [(0, "a"), (1, "b")] {
+        waiting(&mut vm, &image);
+        vm.settle(ordinal, Ok(page(handle, None))).unwrap();
+    }
+    let pair = waiting(&mut vm, &image);
+    let right = page("r", Some("right"));
+    vm.settle(3, Ok(right.clone())).unwrap();
+    let saved = vm.save().unwrap();
+    // Captured at bcf7b95 with the right receipt committed and the left pending.
+    assert_eq!(
+        blake3::hash(&saved).to_hex().as_str(),
+        "f32a0800a2227752d1d95eae044fc364f1dc4e29f6a0a49c984c2d0aef1ee2c0"
+    );
+    let mut resumed = restore(&vm, &image);
+    assert_eq!(waiting(&mut resumed, &image), pair[..1]);
+    let left = page("l", Some("left"));
+    resumed.settle(2, Ok(left.clone())).unwrap();
+    assert_eq!(
+        resumed.run(&image).unwrap(),
+        Step::Complete(Ok(json!([left, right])))
+    );
+    assert_eq!(resumed.registers[0], Some(Value::Text("old".into())));
 }
 
 #[test]
@@ -904,6 +1044,149 @@ fn sequence_lengths_count_utf8_bytes_and_items_without_consuming_them() {
         vm.run(&image).unwrap(),
         Step::Complete(Ok(json!([[5, 2], [true, ["三é", "x"]]])))
     );
+}
+
+#[test]
+fn indexed_scalars_preserve_the_list_and_owned_selection_respects_adapter_order() {
+    for (src, expected) in [
+        (
+            "{ fn first(xs:&[u64])->Option<u64> { xs.get(0).copied() }
+               let xs=[3,4]; Ok((first(&xs),xs.into_iter().nth(1))) }",
+            json!([3, 4]),
+        ),
+        (
+            "{ let x=[2,3]; Ok((x.get(0).copied(),x.get(x.len()).copied())) }",
+            json!([2, null]),
+        ),
+        (
+            "{ let x=[true,false]; let s=\"x\"; Ok((x.get(s.len()).copied(),x.len())) }",
+            json!([false, 2]),
+        ),
+        ("{ Ok([1,2,3].into_iter().rev().skip(1).nth(0)) }", json!(2)),
+        (
+            "{ Ok([1,2].into_iter().filter(|_|false).nth(0)) }",
+            json!(null),
+        ),
+        (
+            r#"{ let mut c=kaji.collector(2)?; c.push(1)?;
+            let first=c.get(0).copied(); c.push(2)?;
+            Ok((first,c.into_iter().nth(1))) }"#,
+            json!([1, 2]),
+        ),
+    ] {
+        let image = compile(src).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+        assert_eq!(
+            vm.run(&image).unwrap(),
+            Step::Complete(Ok(expected)),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn borrowed_lookup_returns_owned_projections_and_releases_the_collection() {
+    for (src, expected) in [
+        (
+            "{ fn number(n:&u64)->u64 { *n }
+               let mut xs=kaji.collector(2)?; xs.push(7)?;
+               let first=match xs.get(0) { Some(n)=>number(n), None=>1 };
+               xs.push(9)?; Ok((first,xs)) }",
+            json!([7, [7, 9]]),
+        ),
+        (
+            "{ let flags=[false,true];
+               let selected=if let Some(v)=flags.get(1) { *v } else { false };
+               Ok((selected,flags)) }",
+            json!([true, [false, true]]),
+        ),
+        (
+            r#"{ let words=["三é",""];
+                let info=match words.get(0) { Some(s)=>(s.len(),s.is_empty()), None=>(1,true) };
+                let miss=if let Some(v)=words.get(words.len()) { v.len() } else { 7 };
+                Ok((info,miss)) }"#,
+            json!([[5, false], 7]),
+        ),
+    ] {
+        let image = compile(src).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+        assert_eq!(
+            vm.run(&image).unwrap(),
+            Step::Complete(Ok(expected)),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn borrowed_lookup_restores_the_line_and_reads_the_original_first_hit_once() {
+    let image = compile(
+        r#"{
+        fn line(h:&Hit)->u64 { h.line }
+        let hits=kaji.grep_all("target").await?;
+        let second=match hits.get(1) { Some(hit)=>line(hit), None=>1 };
+        let Some(first)=hits.into_iter().nth(0) else { return Err("missing"); };
+        Ok((second,kaji.read(first,1).await?))
+    }"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 2).unwrap();
+    assert_eq!(waiting(&mut vm, &image)[0].name, "grep");
+    assert_eq!(vm.charged(), 1);
+    let mut hits = page("first", None);
+    hits.items.extend(page("second", None).items);
+    hits.items[1].line = 44;
+    vm.settle(0, Ok(hits)).unwrap();
+    let mut vm = restore(&vm, &image);
+    let read = waiting(&mut vm, &image);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].name, "read");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&read[0].arguments).unwrap(),
+        json!({"handle":"first","count":1})
+    );
+    let mut vm = restore(&vm, &image);
+    assert_eq!(waiting(&mut vm, &image), read);
+    let result = page("first", Some("body"));
+    vm.settle(1, Ok(result.clone())).unwrap();
+    let mut vm = restore(&vm, &image);
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Ok(json!([44, result])))
+    );
+    assert_eq!(vm.charged(), 2);
+}
+
+#[test]
+fn indexed_hit_resumes_only_the_selected_read() {
+    let image = compile(
+        r#"{
+        let hits=kaji.grep_all("target").await?;
+        if let Some(hit)=hits.into_iter().rev().nth(0) {
+            Ok(Some(kaji.read(hit,1).await?))
+        } else { Ok(None) }
+    }"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 2).unwrap();
+    assert_eq!(waiting(&mut vm, &image)[0].name, "grep");
+    let mut hits = page("first", None);
+    hits.items.extend(page("last", None).items);
+    vm.settle(0, Ok(hits)).unwrap();
+    let mut vm = restore(&vm, &image);
+    let read = waiting(&mut vm, &image);
+    assert_eq!(read.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&read[0].arguments).unwrap(),
+        json!({"handle":"last","count":1})
+    );
+    let mut vm = restore(&vm, &image);
+    assert_eq!(waiting(&mut vm, &image), read);
+    let result = page("line", Some("last line"));
+    vm.settle(1, Ok(result.clone())).unwrap();
+    let mut vm = restore(&vm, &image);
+    assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(result))));
+    assert_eq!(vm.charged(), 2);
 }
 
 #[test]

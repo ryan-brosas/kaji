@@ -9,11 +9,41 @@ const VALUE: u8 = 2;
 const ERROR: u8 = 4;
 const OWNED: u8 = VALUE | ERROR;
 
-struct Slots(Vec<u8>);
+// Record the same operands that the forward verifier checked. A register
+// needed by either successor stays live until the branch selects a path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::guest) struct Mask([u64; super::MAX_REGISTERS.div_ceil(64)]);
 
-impl Slots {
-    fn require(&self, reg: Reg) -> Result<(), &'static str> {
+impl Mask {
+    fn insert(&mut self, r: Reg) {
+        self.0[r / 64] |= 1 << (r % 64);
+    }
+
+    pub(in crate::guest) fn clear<T>(&self, registers: &mut [Option<T>]) {
+        for (i, &word) in self.0.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                registers[64 * i + bits.trailing_zeros() as usize] = None;
+                bits &= bits - 1;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Access {
+    read: Mask,
+    written: Mask,
+}
+
+struct Slots<'a>(Vec<u8>, Option<&'a mut Access>);
+
+impl Slots<'_> {
+    fn require(&mut self, reg: Reg) -> Result<(), &'static str> {
         if self.0.get(reg).is_some_and(|s| s & EMPTY == 0) {
+            if let Some(access) = &mut self.1 {
+                access.read.insert(reg);
+            }
             Ok(())
         } else {
             Err("T004")
@@ -28,6 +58,9 @@ impl Slots {
             return Err("V001");
         }
         self.0[reg] = VALUE;
+        if let Some(access) = &mut self.1 {
+            access.written.insert(reg);
+        }
         Ok(())
     }
     fn step(&mut self, op: &Op) -> Result<(), &'static str> {
@@ -53,6 +86,18 @@ impl Slots {
             Copy(d, r) | Line(d, r) | IsEmpty(d, r) | Measure { dst: d, src: r, .. } => {
                 self.require(r)?;
                 self.put(d)?;
+            }
+            Peek { dst, src, index }
+            | Index {
+                dst, src, index, ..
+            } => {
+                self.take(index)?;
+                if matches!(op, Index { copy: false, .. }) {
+                    self.take(src)?;
+                } else {
+                    self.require(src)?;
+                }
+                self.put(dst)?;
             }
             Drop(r) => *self.0.get_mut(r).ok_or("V001")? = EMPTY,
             Record(d, ref fields) => {
@@ -156,14 +201,75 @@ pub(in crate::guest) fn ownership(
     code: &[Op],
     must_handle: &[bool],
 ) -> Result<(), (usize, &'static str)> {
+    analyze(code, must_handle, &mut [], &mut [])
+}
+
+// Only VM startup needs the reverse graph. A read before the next definition
+// needs the old register value, including reads on subsequent loop iterations.
+pub(super) fn drops(code: &[Op], must_handle: &[bool]) -> Option<Vec<Mask>> {
+    let mut access: Vec<_> = code.iter().map(|_| Access::default()).collect();
+    let mut predecessors = vec![Vec::new(); code.len()];
+    analyze(code, must_handle, &mut access, &mut predecessors).ok()?;
+    let mut live: Vec<_> = access.iter().map(|a| a.read).collect();
+    let mut work: VecDeque<_> = (0..code.len()).rev().collect();
+    let mut queued = vec![true; code.len()];
+    while let Some(pc) = work.pop_front() {
+        queued[pc] = false;
+        let needs = live[pc];
+        for &prev in &predecessors[pc] {
+            let mut changed = false;
+            for ((word, wanted), written) in live[prev]
+                .0
+                .iter_mut()
+                .zip(needs.0)
+                .zip(access[prev].written.0)
+            {
+                let added = wanted & !written & !*word;
+                changed |= added != 0;
+                *word |= added;
+            }
+            if changed && !queued[prev] {
+                queued[prev] = true;
+                work.push_back(prev);
+            }
+        }
+    }
+    // Apply the cleanup at the selected destination. At a merge, clearing
+    // a slot already consumed on a different incoming edge is a no-op.
+    let mut drops = vec![Mask::default(); code.len()];
+    for (pc, parents) in predecessors.iter().enumerate() {
+        for &prev in parents {
+            for (i, word) in drops[pc].0.iter_mut().enumerate() {
+                let available = live[prev].0[i] | access[prev].written.0[i];
+                *word |= available & !live[pc].0[i];
+            }
+        }
+    }
+    Some(drops)
+}
+
+fn analyze(
+    code: &[Op],
+    must_handle: &[bool],
+    access: &mut [Access],
+    predecessors: &mut [Vec<usize>],
+) -> Result<(), (usize, &'static str)> {
     let mut work = VecDeque::from([0]);
     let mut incoming = vec![None; code.len()];
+    let mut visited = vec![false; access.len()];
     *incoming.first_mut().ok_or((0, "V001"))? = Some(vec![EMPTY; must_handle.len()]);
     while let Some(pc) = work.pop_front() {
         let op = &code[pc];
-        let mut slots = Slots(incoming[pc].clone().ok_or((pc, "V001"))?);
+        let first = !access.is_empty() && !std::mem::replace(&mut visited[pc], true);
+        let mut slots = Slots(
+            incoming[pc].clone().ok_or((pc, "V001"))?,
+            access.get_mut(pc),
+        );
         let mut edge = |target: usize, state: &Slots| -> Result<(), (usize, &'static str)> {
             let entry = incoming.get_mut(target).ok_or((pc, "V001"))?;
+            if first {
+                predecessors[target].push(pc);
+            }
             if let Some(old) = entry {
                 let mut changed = false;
                 for (dst, src) in old.iter_mut().zip(&state.0) {
@@ -187,7 +293,12 @@ pub(in crate::guest) fn ownership(
             Op::Unwrap(_, _, _, fail) if *fail >= code.len() => return Err((pc, "V001")),
             _ => {}
         }
-        if let Op::Drop(r) = *op
+        if let Op::Drop(r)
+        | Op::Index {
+            src: r,
+            copy: false,
+            ..
+        } = *op
             && must_handle.get(r) == Some(&true)
             && slots.0[r] & OWNED != 0
         {

@@ -1,6 +1,7 @@
 //! The public CLI projection is versioned independently of the journal.
 use kaji_runtime::session::{
-    Change, Committed, Cursor, HistoryPage, Preview, Revision, SessionId, Snapshot, Status, TurnId,
+    Change, CommandId, Committed, Cursor, HistoryPage, Preview, Receipt, Revision, SessionId,
+    Snapshot, Status, TurnId,
 };
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -35,13 +36,32 @@ impl<W: Write> Renderer<W> {
         }
     }
 
-    pub(crate) fn opened(&mut self) -> io::Result<()> {
+    pub(crate) fn opened(&mut self, command: CommandId) -> io::Result<()> {
         self.write_record(
             "opened",
             None,
             None,
-            json!({}),
-            &format!("Session {}", self.session),
+            json!({"command":command.to_string()}),
+            &format!("Session {}  Command {command}", self.session),
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn receipt(&mut self, id: CommandId, receipt: Option<&Receipt>) -> io::Result<()> {
+        let line = match receipt {
+            Some(r) => format!(
+                "Command {id} admitted at revision {}  cursor {}",
+                r.revision,
+                r.cursor.as_str()
+            ),
+            None => format!("Command {id} has no committed receipt"),
+        };
+        self.write_record(
+            "receipt",
+            receipt.and_then(|r| r.turn),
+            receipt.map(|r| (r.revision, &r.cursor)),
+            json!({"command":id.to_string(),"admitted":receipt.is_some()}),
+            &line,
         )?;
         self.flush()
     }
@@ -233,6 +253,30 @@ impl<W: Write> Renderer<W> {
                 ids(&steering),
                 ids(&follow_ups)
             ),
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn recall(&mut self, page: kaji_runtime::session::RecallPage) -> io::Result<()> {
+        let hits: Vec<_> = page
+            .hits
+            .into_iter()
+            .map(|hit| {
+                json!({
+                    "evidence":hit.evidence.to_string(), "path":hit.path, "revision":hit.revision,
+                    "first":hit.first, "start":hit.start, "end":hit.end, "text":hit.text,
+                    "truncated":hit.truncated, "complete":hit.complete, "link":hit.link,
+                })
+            })
+            .collect();
+        self.write_record(
+            "recall",
+            None,
+            None,
+            json!({
+                "scanned":page.scanned, "hits":hits, "next":page.next
+            }),
+            "",
         )?;
         self.flush()
     }
@@ -562,6 +606,8 @@ fn public_failure(code: &str) -> &str {
         | "invalid_evidence"
         | "evidence_revoked"
         | "guest_evidence_revoked"
+        | "guest_intent_mismatch"
+        | "guest_ledger_mismatch"
         | "guest_budget"
         | "invalid_frame"
         | "stale_frame"

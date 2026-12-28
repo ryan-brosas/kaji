@@ -59,7 +59,9 @@ These are the other exact recordings.
 - `Simulate a lost response.` exercises uncertainty and should exit 3.
 
 With `--json`, parse each stdout line as a version 1 JSON object. The
-`opened` record gives the `session` string. Treat IDs as strings and
+`opened` record gives the `session` string and `payload.command` before
+submission. Keep both IDs if you might lose the reply. The terminal prints
+them as `Session ID  Command ID`. Treat IDs as strings and
 cursors as opaque. Match `payload.cites` on the `answer` record to
 `payload.evidence` on each `source` record. Draft previews can disappear.
 Committed events carry durable cursors. A status record includes the snapshot
@@ -81,7 +83,10 @@ A confirmed, well-formed batch can fail before dispatch when a reference
 was never issued or a guest program fails a compiler check. In this case
 `batch_rejected` means no sibling ran. The model receives an error for
 each tool call ID and can submit a fresh batch. Guest diagnostics include
-a code and byte range. Rejected source stays in private state.
+a code and a zero-based UTF-8 byte range in the decoded source. The end
+is exclusive. For example, an unfinished `let x =` in a bare program
+reports `P001` at `7..7`, the end of the input. Both bytes of each CRLF
+count toward offsets. Rejected source stays in private state.
 
 A turn permits up to two such corrections within the existing attempt,
 call, context and cost ceilings. The next request has a new reservation.
@@ -116,6 +121,11 @@ Resume may repeat that computation from the last saved frame. It
 revalidates the recorded evidence before continuing. A scheduling
 pause does not itself create a checkpoint or reset a tool budget.
 
+New guest invocations save [version 2 frames](../planning/guest-release-a.md#frame-compatibility)
+that omit values the program can no longer read. This build also resumes
+version 1 frames under their original rules. Keep a version 2 reader
+available for suspended work before rolling back to an older binary.
+
 A forced exit can leave a pending request. Enter the session
 number printed after `Session` when prompted below.
 
@@ -137,10 +147,49 @@ same state directory, profile, and mode. For a different recording, set
   Resume recovers interrupted work or reports uncertainty.
 - For `finished`, resume shows the stored outcome without another send.
   Check the history for an answer or failure.
+- In guest mode, `guest_intent_mismatch` means the saved requests, VM
+  charge count, or receipt marker disagree with the frame. A
+  `guest_ledger_mismatch` means the dispatcher's remaining call budget
+  or reserved read disagrees with the frame. Preserve the state
+  directory and investigate the [local recovery checks](../planning/guest-migration.md#local-recovery-today)
+  before starting new work.
 - For `uncertain` or exit 3, preserve the journal. Check provider records
   before any new paid work. Resume cannot replace an unconfirmed request.
 - Exit 2 indicates usage errors. Exit 1 covers configuration, storage,
   output, and execution failures. Inspect existing state before retrying.
+
+### Recover a lost command reply
+
+If output stopped after `opened`, look up that exact session and command
+before deciding whether to continue. This reads the private journal without
+opening a workspace, loading credentials or sending a model request.
+
+```bash
+read -r -p 'Command ID: ' command
+"$bin" session receipt "$id" --state-dir "$state" --command "$command" --json
+```
+
+The `receipt` record echoes the command ID. When `payload.admitted` is true,
+the revision and cursor identify the original commit, even after later work.
+A queued follow-up has a null turn at admission. The cursor covers the whole
+commit and can be later than its `accepted` event. Keep using the last event
+you actually processed to resume reading history.
+
+When `admitted` is false, the command was absent at the time of lookup.
+Check again after a running writer exits. Never infer that a model request
+failed from a lost reply. A fresh `ask` starts a separate session.
+
+To continue only if the command still identifies the latest ask, branch,
+promoted follow-up or resume, supply its ID as a guard.
+
+```bash
+"$bin" resume "$id" --command "$command" --state-dir "$state" --profile scripted --json
+```
+
+Keep the original profile, mode, file grants and recording as above. A stale
+or unrelated command fails with exit 1. An empty session displays `idle`
+and exits 3 without reconstructing the question. A held turn continues
+under a new command ID. A completed or uncertain turn stays read-only.
 
 ## Page through a session
 
@@ -183,6 +232,12 @@ with checkpoints it also compares normal recovery against that replay.
 A successful `verified` record gives the cursor, revision, command count,
 event count and checkpoint count. Later commits require another check.
 Full verification takes more work and memory than opening a recent view.
+
+Each guest request has a number within its invocation. Verification checks
+that the number on each receipt still belongs to a pending request. It
+rejects a repeated number even if the stored event agrees with it. Either
+read in a pair can finish first. Opening a session can skip history before
+a checkpoint. Use `session verify` to check the entire sequence.
 
 A failure yields no verified record. Preserve the journal and investigate
 using a compatible reader. Verification checks internal consistency only.
@@ -438,6 +493,57 @@ The next question stays out of the projection. A foreign cursor or a fold
 from a different turn fails. The command leaves the current head, charges
 and pending operations alone. In Rust use
 `Session::context_at(options(), answer.cursor, 6912, None)`.
+
+## Recall a file read from the active turn
+
+Use `session recall` when a whole fold will not fit or you only need one
+excerpt. The command uses the original checkout, profile, mode and grants,
+just like `session context`. For other scripted questions repeat `--case`.
+Use a non-sensitive search term since command arguments may be visible to
+other processes. Treat results as private, untrusted source text.
+
+```bash
+recall=("$bin" session recall "$id" --state-dir "$state" --profile scripted
+        --mode direct --json --query "Invalid arguments")
+"${recall[@]}"
+# Use the link from the selected hit.
+"${recall[@]}" --follow "$link" --max-bytes 1024
+```
+
+Search takes a nonblank case-sensitive literal of up to 128 UTF-8 bytes.
+The `recall` record reports how many returned reads the search covers in
+`payload.scanned`. Each of up to four `payload.hits` shows the first match
+in a different read, newest first. Pass a non-null `payload.next` to
+`--after` with the same query for older hits. Repeated reads have distinct
+evidence IDs even if the text matches.
+
+Each hit identifies the evidence, path, file revision, first line and
+half-open byte range `[start, end)` of its text. A preview contains up to
+256 UTF-8 bytes. `truncated` tells you if the preview leaves out part of
+the stored read. `complete` tells you if that original read reached the end
+of the file. Follow the hit's `link` to retrieve that entire read.
+The optional follow limit applies to source text before JSON escaping,
+defaults to 8,192 bytes and accepts 1–8,192. If the read would exceed
+that limit the command fails without printing a partial result.
+
+Only pages returned intact in tool results from the active turn can match.
+This includes folded pages and excludes guest intermediates, previous turns
+and sibling branches. An empty result says nothing about unread files.
+Each call checks the session and revalidates the turn's evidence. Changes
+to the head or query invalidate links. A link cannot grant file access.
+Pending tools or steering, changed grants and stale evidence prevent recall.
+These reads never resume the session, change citations or contact a model.
+
+In Rust, supply fresh host-owned options for the same existing session.
+
+```rust
+let page = Session::recall(options(), "Invalid arguments", Recall::Search { after: None }).await?;
+if let Some(hit) = page.hits.first() {
+    let action = Recall::Follow { link: hit.link.clone(), max_bytes: 1024 };
+    let full = Session::recall(options(), "Invalid arguments", action).await?;
+    assert!(!full.hits[0].truncated);
+}
+```
 
 ## Branch from an answer
 

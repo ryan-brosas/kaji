@@ -22,23 +22,13 @@ pub(super) struct Delivery {
 impl Message {
     fn load(&self, name: &str, source: &str) -> Result<(Board, String, program::Invocation)> {
         let board = team::show(&self.dir)?;
-        if board.board != self.board || board.processed(self.revision) {
+        if board.board != self.board {
             return Err(denied("stale inbox message"));
         }
-        let row = board
-            .log
-            .iter()
-            .find(|r| r.revision == self.revision)
-            .ok_or_else(|| denied("missing inbox message"))?;
-        let team::Action::Message { to, text } = &row.request.action else {
-            return Err(denied("expected a direct message"));
-        };
-        if to != name {
-            return Err(denied("different message recipient"));
-        }
-        let sender = row.request.actor.clone();
+        let (sender, text) = board.pending_message(name, self.revision)?;
+        let sender = sender.to_owned();
         let inputs = [
-            ("message".into(), text.clone()),
+            ("message".into(), text.to_owned()),
             ("sender".into(), sender.clone()),
         ]
         .into();

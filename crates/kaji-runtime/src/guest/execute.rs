@@ -26,6 +26,34 @@ pub(crate) enum Advance {
     Finish(String, Vec<Page>),
 }
 
+impl Advance {
+    /// Check each journal transition against the last committed wait. A
+    /// complete frame alone cannot tell which receipt arrived last.
+    pub(crate) fn follows(&self, prior: Option<&Progress>) -> bool {
+        let waiting = prior.map_or(&[][..], |p| p.waiting.as_slice());
+        let charged = prior.map_or(0, |p| p.charged);
+        let Self::Suspend(next) = self else {
+            return waiting.is_empty();
+        };
+        if let Some(ordinal) = next.settled {
+            return next.charged == charged
+                && waiting.len() == next.waiting.len() + 1
+                && waiting
+                    .iter()
+                    .filter(|i| i.ordinal != ordinal)
+                    .eq(&next.waiting);
+        }
+        waiting.is_empty()
+            && (1..=2).contains(&next.waiting.len())
+            && next.charged <= 32
+            && next
+                .waiting
+                .iter()
+                .map(|i| i.ordinal)
+                .eq(charged..next.charged)
+    }
+}
+
 pub(crate) fn advance(
     inspector: &mut Inspector,
     raw: &str,
@@ -47,11 +75,17 @@ pub(crate) fn advance(
         return Err("guest_payload_mismatch");
     }
     let mut vm = match prior {
-        None => Vm::new(image, scope, 32u32.saturating_sub(inspector.calls() as u32))?,
+        None if inspector.has_reservation() => return Err("guest_ledger_mismatch"),
+        None => Vm::new(image, scope, inspector.remaining_calls())?,
         Some(saved) => {
             let vm = saved.frame.resume(image, scope, || inspector.cancelled())?;
             if saved.charged != vm.charged() || !vm.unsettled().eq(&saved.waiting) {
                 return Err("guest_intent_mismatch");
+            }
+            let (remaining, reserved) = vm.dispatch_state(saved.settled)?;
+            let lane = reserved.map(|i| (i.name.as_str(), i.arguments.as_str()));
+            if remaining != inspector.remaining_calls() || !inspector.matches_reservation(lane) {
+                return Err("guest_ledger_mismatch");
             }
             vm
         }
@@ -128,6 +162,79 @@ pub(crate) fn advance(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn partial_join_requires_the_matching_dispatch_ledger() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("demo"), "left\nright").unwrap();
+        let open = || Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let source = r#"{
+            for lane in kaji.join2(kaji.grep("left"), kaji.grep("right")).await? { lane?; }
+            Ok(true)
+        }"#;
+        let raw = json!({"source":source}).to_string();
+        let image = crate::guest::validate(&raw).unwrap();
+        let step = |inspector: &mut Inspector, prior: Option<&Progress>| {
+            advance(inspector, &raw, "scope", prior, Some(&image))
+        };
+        let mut inspector = open();
+        // A call from before this invocation also counts against the turn.
+        assert!(inspector.execute("read", "{}").is_err());
+        let start = step(&mut inspector, None).unwrap();
+        let Advance::Suspend(pair) = &start[0].0 else {
+            panic!("expected two waiting searches")
+        };
+        let replies = step(&mut inspector, Some(pair)).unwrap();
+        let (Advance::Suspend(partial), ledger) = &replies[0] else {
+            panic!("missing first receipt")
+        };
+        let wire = serde_json::to_value((partial, ledger)).unwrap();
+        assert_eq!(wire[1]["calls"], 3);
+        let resume = |data| {
+            let (progress, ledger): (Progress, Ledger) = serde_json::from_value(data).unwrap();
+            let mut restored = open();
+            restored.restore(ledger).unwrap();
+            let result = step(&mut restored, Some(&progress));
+            (restored, result)
+        };
+        for (key, value) in [
+            ("reserved_lane", json!(null)),
+            ("reserved_lane", json!(vec![0; 32])),
+            ("calls", json!(2)),
+            ("calls", json!(4)),
+        ] {
+            let mut broken = wire.clone();
+            broken[1][key] = value;
+            let before: Ledger = serde_json::from_value(broken[1].clone()).unwrap();
+            let (restored, result) = resume(broken);
+            assert_eq!(
+                result.err(),
+                Some("guest_ledger_mismatch"),
+                "{key} left {} calls",
+                restored.calls()
+            );
+            assert_eq!(restored.ledger(), before);
+        }
+
+        for ordinal in [None, Some(partial.waiting[0].ordinal)] {
+            let mut broken = wire.clone();
+            broken[0]["settled"] = json!(ordinal);
+            let (restored, result) = resume(broken);
+            assert_eq!(result.err(), Some("guest_intent_mismatch"));
+            assert_eq!(&restored.ledger(), ledger);
+        }
+
+        let (restored, result) = resume(wire);
+        let replies = result.unwrap();
+        assert_eq!(replies.len(), 1);
+        let Advance::Suspend(done) = &replies[0].0 else {
+            panic!("missing second receipt")
+        };
+        assert_eq!(done.settled, Some(partial.waiting[0].ordinal));
+        assert!(done.waiting.is_empty());
+        assert_eq!(restored.calls(), 3);
+        assert!(!restored.has_reservation());
+    }
 
     #[test]
     fn restored_payload_search_rejects_any_input_drift_before_dispatch() {
