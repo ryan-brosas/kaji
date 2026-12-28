@@ -39,9 +39,39 @@ kaji team show "$board"
 Copy the returned `board` string exactly. A new board starts at revision
 1. The graph and membership are fixed. Each dependency names a task on
 this board. Completion pins one accepted fix per task. Dependencies
-enforce ordering. To combine two completed changes, the operator can
-[integrate their accepted patches](fix.md#integrate-two-accepted-patches)
-in a third local session. The board leaves this decision to the operator.
+enforce ordering. The operator chooses whether to combine completed changes.
+
+## Integrate completed tasks
+
+For two independent changes on the same base with the same test command,
+choose the tasks in order and a new directory outside the board, checkout
+and parent fixes. Only run this local command against a trusted board.
+It reads the fix directories recorded in the two approved plans.
+
+```sh
+combined="$parent/combined"
+kaji team integrate "$board" BOARD_ID parser docs "$combined"
+```
+
+The Rust API is `fix::team::integrate`. It reopens both accepted fixes and
+compares each session, proposal and final digest with its completion.
+The [ordinary integration checks](fix.md#integrate-two-accepted-patches)
+also verify the source and both candidate trees. The new proposal records
+the two parents in the requested order. Neither parent approval authorizes
+the combined result.
+
+A merge conflict leaves both parents available. Review the conflict and
+supply a complete replacement patch against the common base if appropriate.
+
+```sh
+kaji team integrate "$board" BOARD_ID parser docs "$combined" --resolve resolved.patch
+```
+
+Inspect the new proposal and use the usual fix verification and acceptance
+steps. After a lost response, check `kaji fix show "$combined"` for the
+ordered receipts before retrying. The board and checkout stay unchanged.
+This command does not claim or complete `followup` or route conflicts to
+another peer.
 
 ## Submit requests
 

@@ -9,6 +9,10 @@ const CHECK: &str =
 fn accepted(f: &Fixture, dir: &Path, patch: &str, test: &str) -> Option<Review> {
     let argv = ["/usr/bin/python3", "-c", test].map(String::from).into();
     let plan = fix::propose(&f.root, dir, patch.into(), argv).unwrap();
+    verify_and_accept(dir, &plan)
+}
+
+fn verify_and_accept(dir: &Path, plan: &Review) -> Option<Review> {
     let Ok(tested) = fix::decide(dir, &plan.digest, Decision::Verify) else {
         let failed = Review::show(dir).unwrap();
         assert!(matches!(
@@ -19,6 +23,120 @@ fn accepted(f: &Fixture, dir: &Path, patch: &str, test: &str) -> Option<Review> 
         return None;
     };
     Some(fix::decide(dir, &tested.digest, Decision::Accept).unwrap())
+}
+
+#[test]
+fn team_integration_requires_two_completions_and_fresh_verification() {
+    use kaji_runtime::fix::team;
+    use serde_json::{Value, json};
+    use std::process::Command;
+
+    for right in [OTHER, &PATCH.replace("+right", "+different")] {
+        let f = Fixture::new();
+        let board = f.root.with_file_name("team");
+        let child = Path::new(&f.state);
+        let init = json!({"id":"init","lead":"lee","peers":["ada","bob"],"attempts":2,
+            "tasks":[{"id":"z","requires":[]},{"id":"a","requires":[]}]});
+        let id = team::create(&board, serde_json::from_value(init).unwrap())
+            .unwrap()
+            .board;
+        let send = |actor: &str, action: Value| {
+            let rev = team::show(&board).unwrap().revision;
+            let req = json!({"id":format!("req-{rev}"),"board":id,
+                "actor":actor,"expected":rev,"action":action});
+            team::send(&board, serde_json::from_value(req).unwrap())
+                .unwrap()
+                .revision
+        };
+        let integrate = |board_id: &str, dest: &Path| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
+            cmd.env_clear()
+                .args(["team", "integrate"])
+                .arg(&board)
+                .args([board_id, "z", "a"])
+                .arg(dest);
+            cmd
+        };
+        let denied = |board_id: &str, dest: &Path| {
+            let out = integrate(board_id, dest).output().unwrap();
+            assert!(!out.status.success() && out.stdout.is_empty() && !dest.exists());
+        };
+
+        for (task, actor, patch) in [("z", "ada", PATCH), ("a", "bob", right)] {
+            send(actor, json!({"type":"claim","task":task}));
+            let dir = f.root.with_file_name(task);
+            let argv = ["/usr/bin/python3", "-c", CHECK].map(String::from).into();
+            let pending = fix::propose(&f.root, &dir, patch.into(), argv).unwrap();
+            let plan = send(
+                actor,
+                json!({"type":"plan","task":task,"epoch":1,
+                "text":"Apply and verify","fix_dir":dir,"digest":pending.digest}),
+            );
+            send(
+                "lee",
+                json!({"type":"approve","task":task,"epoch":1,"plan":plan}),
+            );
+            let Some(parent) = verify_and_accept(&dir, &pending) else {
+                return;
+            };
+            if task == "a" {
+                denied(&id, child); // An accepted patch alone does not complete its task.
+            }
+            send(
+                actor,
+                json!({"type":"complete","task":task,"epoch":1,
+                "fix_dir":dir,"digest":parent.digest}),
+            );
+        }
+
+        let before = team::show(&board).unwrap();
+        denied("0", child);
+        denied(&id, &board.join("nested"));
+        // A real accepted sibling at the recorded path must not stand in
+        // for a completed parent, even with an identical base and command.
+        let left = f.root.with_file_name("z");
+        let other = f.root.with_file_name("a");
+        let saved = f.root.with_file_name("saved");
+        fs::rename(&left, &saved).unwrap();
+        fs::rename(&other, &left).unwrap();
+        fs::rename(&saved, &other).unwrap();
+        let swapped = integrate(&id, child).output().unwrap();
+        assert!(!swapped.status.success() && swapped.stdout.is_empty() && !child.exists());
+        assert!(String::from_utf8_lossy(&swapped.stderr).contains("completed fix changed"));
+        fs::rename(&other, &saved).unwrap();
+        fs::rename(&left, &other).unwrap();
+        fs::rename(&saved, &left).unwrap();
+        let mut cmd = integrate(&id, child);
+        if right != OTHER {
+            denied(&id, child);
+            fs::write(&f.patch, PATCH.replace("+right", "+resolved")).unwrap();
+            cmd.args(["--resolve", &f.patch]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let origin = &result["steps"][0]["proposal"]["integration"];
+        assert_eq!(origin["resolved"], right != OTHER);
+        let pending = Review::show(child).unwrap();
+        assert_eq!(result["digest"], pending.digest);
+        assert!(fix::decide(child, &pending.digest, Decision::Accept).is_err());
+        let done = verify_and_accept(child, &pending).unwrap();
+        let patch = done.accepted_patch().unwrap();
+        if right == OTHER {
+            assert!(patch.contains("+right") && patch.contains("+new"));
+        } else {
+            assert!(patch.contains("+resolved"));
+        }
+        for (i, task) in ["z", "a"].iter().copied().enumerate() {
+            let receipt = before.tasks[task].completion.as_ref().unwrap();
+            let parent = Review::show(&f.root.with_file_name(task)).unwrap();
+            assert_eq!(parent.digest, receipt.digest);
+            assert_eq!(origin["parents"][i]["digest"], receipt.digest);
+            assert_eq!(origin["parents"][i]["session"], receipt.session);
+        }
+        assert_eq!(team::show(&board).unwrap().log, before.log);
+        f.original();
+    }
 }
 
 #[test]
