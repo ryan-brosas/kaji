@@ -5,7 +5,7 @@ use std::{cell::RefCell, fs, time::Duration};
 
 const QUESTION: &str = "Does rejects_extra_arguments check stderr or only the exit code?";
 const MARKER: &str = "PRIVATE_UNRELATED_LINE";
-const CLI: &str = include_str!("../../../../tests/cli.rs");
+const CLI: &str = include_str!("../../../../apps/cli/tests/cli.rs");
 const QUERY: &str = r#"{"query":"fn rejects_extra_arguments"}"#;
 
 // Tokio's current-thread test runtime sends on the same thread as the test.

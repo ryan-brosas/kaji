@@ -86,7 +86,7 @@ mod linux {
         let main = include_str!("../../../../tests/fixtures/inspect/repo/src/main.rs");
         let test = format!(
             "{}\n// {marker}\n",
-            include_str!("../../../../tests/cli.rs")
+            include_str!("../../../../apps/cli/tests/cli.rs")
         );
         for (folder, name, text) in [
             ("beta", "branch.rs", main),

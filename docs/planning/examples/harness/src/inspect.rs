@@ -244,7 +244,7 @@ impl Fixture {
             owns_dir: false,
             snapshot: format!(
                 "{}\n// {SENTINEL}\n",
-                include_str!("../../../../../tests/cli.rs")
+                include_str!("../../../../../apps/cli/tests/cli.rs")
             ),
             allowed: true,
             calls: vec![],

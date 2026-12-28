@@ -8,19 +8,19 @@ use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
 const QUESTION: &str = "Where does this CLI reject extra arguments, and which test covers it?";
-const MARKER: &str = include_str!("fixtures/inspect/repo/notes/unrelated.txt");
+const MARKER: &str = include_str!("../../../tests/fixtures/inspect/repo/notes/unrelated.txt");
 const FILES: [(&str, &str); 4] = [
     (
         "src/main.rs",
-        include_str!("fixtures/inspect/repo/src/main.rs"),
+        include_str!("../../../tests/fixtures/inspect/repo/src/main.rs"),
     ),
     (
         "tests/cli.rs",
-        include_str!("fixtures/inspect/repo/tests/cli.rs"),
+        include_str!("../../../tests/fixtures/inspect/repo/tests/cli.rs"),
     ),
     (
         "notes/cli.rs.md",
-        include_str!("fixtures/inspect/repo/notes/cli.rs.md"),
+        include_str!("../../../tests/fixtures/inspect/repo/notes/cli.rs.md"),
     ),
     ("notes/unrelated.txt", MARKER),
 ];

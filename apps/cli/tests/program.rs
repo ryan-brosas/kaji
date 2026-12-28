@@ -347,7 +347,7 @@ fn sequence_lengths_count_only_confirmed_matches() {
 fn planned_collection_program_reports_and_runs_its_reviewed_image() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let source = include_str!("../docs/planning/examples/native-guest/collection-guest.rs");
+    let source = include_str!("../../../docs/planning/examples/native-guest/collection-guest.rs");
     let fixture = include_str!("cli.rs");
     fs::write(root.join("collection.kaji"), source).unwrap();
     let checked = report(root, &["check", "collection.kaji"], 0);
@@ -409,7 +409,7 @@ fn async_planning_program_matches_the_granted_test_while_prototype_apis_fail_clo
     let program = root.join("case.kaji");
     fs::write(
         &program,
-        include_str!("../docs/planning/examples/native-guest/async-guest.rs"),
+        include_str!("../../../docs/planning/examples/native-guest/async-guest.rs"),
     )
     .unwrap();
     let args = ["run", "case.kaji", "--file", "cli.rs"];
@@ -428,11 +428,11 @@ fn async_planning_program_matches_the_granted_test_while_prototype_apis_fail_clo
     }
     for (src, code) in [
         (
-            include_str!("../docs/planning/examples/native-guest/guest.rs"),
+            include_str!("../../../docs/planning/examples/native-guest/guest.rs"),
             "A001",
         ),
         (
-            include_str!("../docs/planning/examples/native-guest/bytecode-guest.rs"),
+            include_str!("../../../docs/planning/examples/native-guest/bytecode-guest.rs"),
             "S001",
         ),
     ] {

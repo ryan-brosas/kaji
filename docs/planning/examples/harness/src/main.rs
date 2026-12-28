@@ -108,12 +108,12 @@ fn search(call: Read, allowed: bool) -> Result<String, &'static str> {
     let (path, source, needle) = match call {
         Read::Exit => (
             "src/main.rs",
-            include_str!("../../../../../src/main.rs"),
+            include_str!("../../../../../apps/cli/src/main.rs"),
             "return ExitCode::from(2)",
         ),
         Read::Test => (
             "tests/cli.rs",
-            include_str!("../../../../../tests/cli.rs"),
+            include_str!("../../../../../apps/cli/tests/cli.rs"),
             "fn rejects_extra_arguments",
         ),
     };

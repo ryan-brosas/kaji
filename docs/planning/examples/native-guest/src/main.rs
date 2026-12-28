@@ -2,7 +2,7 @@
 use kaji_native_guest::compile;
 
 const SOURCE: &str = include_str!("../guest.rs");
-const FILE: &str = include_str!("../../../../../tests/cli.rs");
+const FILE: &str = include_str!("../../../../../apps/cli/tests/cli.rs");
 const QUERY: &str = "fn rejects_extra_arguments";
 type Result<T> = std::result::Result<T, &'static str>;
 
