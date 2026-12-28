@@ -4,6 +4,16 @@
 
 Start with a conversation. Bring up the team when work splits, inspect the workflow when progress stalls and return to the same unfinished sentence. **Looking at another actor must never redirect the next message.** This is a proposed interaction contract. The preview exercises a small part of it.
 
+## Inspect a saved delivery list
+
+The Linux [Inspector panel](../releases/inspect.md#inspect-repeated-events-in-the-terminal)
+uses one verified report. The [host](../../src/inspect/terminal.rs) owns
+input, restores the terminal, and checks the grant on expansion. The
+[panel](../../src/inspect/terminal/panel.rs) formats only the selected
+report or event. The [pseudo-terminal test](../../tests/inspect/terminal.py)
+covers keyboard navigation, resize, paste, and exit. The conversation
+editor, team walkthrough, and remote decisions below remain open.
+
 ## Try the terminal preview
 
 Run from the repository root on stable Rust. Cargo needs the dependencies on first build. After that the exercise runs offline in memory. Use a terminal at least 48 columns by 14 rows with function keys enabled.

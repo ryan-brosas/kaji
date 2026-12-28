@@ -1,0 +1,91 @@
+use super::{Recording, run, unchanged};
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+
+#[test]
+fn inspector_drives_a_controlling_terminal_and_restores_it_on_exit() {
+    let session = Recording::new("direct");
+    let [a, b, _] = &session.cursors;
+    let root = session.dir.path();
+    let id = session.id.as_str();
+    let show = ["session", "show", id, "--state-dir", "state", "--json"];
+    let before = run(root, &show);
+    let cursors = root.join("cursors.json");
+    fs::write(&cursors, json!([a, a, b, b]).to_string()).unwrap();
+
+    let output = Command::new("python3")
+        .current_dir(root)
+        .env_clear()
+        .env("TERM", "xterm-256color")
+        .arg("-c")
+        .arg(include_str!("terminal.py"))
+        .arg(env!("CARGO_BIN_EXE_kaji"))
+        .arg(&session.id)
+        .arg(&cursors)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "PTY regression failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(run(root, &show), before);
+}
+
+#[test]
+fn inspector_reopens_one_redacted_report_in_json_and_plain_text() {
+    for mode in ["direct", "guest"] {
+        let session = Recording::new(mode);
+        let [a, b, c] = &session.cursors;
+        let root = session.dir.path();
+        let id = session.id.as_str();
+        let show = ["session", "show", id, "--state-dir", "state", "--json"];
+        let before = run(root, &show);
+        let input = json!([c, a, b, a, b]).to_string();
+
+        let out = session.read("inspector", &["--json"], &input);
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{mode} {out:?}"
+        );
+        let view: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let trace = view["report"]["trace"].as_str().unwrap();
+        assert_eq!(trace.len(), 64);
+        assert!(trace.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(
+            view,
+            json!({"v":1,"kind":"inspector","report":{
+                "trace":trace, "repeated":[2,3], "total":2, "truncated":false
+            }})
+        );
+
+        let text = session.read("inspector", &[], &input);
+        assert!(
+            text.status.success() && text.stderr.is_empty(),
+            "{mode} {text:?}"
+        );
+        assert_eq!(
+            text.stdout,
+            format!("Repeated IDs (2)  [2, 3]\nTrace {trace}\n").as_bytes()
+        );
+        assert_eq!(run(root, &show), before);
+        unchanged(&root.join("repo"));
+    }
+}
+
+#[test]
+fn inspector_rejects_invalid_observations_before_display() {
+    let session = Recording::new("direct");
+    let a = &session.cursors[0];
+    for input in [
+        json!([a, a, "invalid"]).to_string(),
+        json!(vec![a; 257]).to_string(),
+        format!("{:<32769}", json!([a, a]).to_string()),
+    ] {
+        let out = session.read("inspector", &[], &input);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(a));
+    }
+}

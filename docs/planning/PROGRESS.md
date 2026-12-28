@@ -20,7 +20,7 @@ simulated provider or transport.
 | C · Delegate | [Work tasks](../releases/work.md) delegate candidate review with a [neutral prompt](../releases/work.md#check-what-the-reviewer-receives). [Named reviewers](../releases/review.md) support narrowing, local assignment history, cancellation and one durable report. [MCP review](../releases/mcp.md#run-one-assigned-review) recovers the assigned report receipt after adapter death. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
 | D · Collaborate | [Team board](../releases/team.md), [future assignments](../releases/team.md#assign-future-work), [shared request and cost limits](../releases/team.md#share-a-model-budget) and [board approval before testing](../releases/work.md#require-board-approval-before-testing), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch, plus [integration of two completed tasks](../releases/team.md#integrate-completed-tasks) | The host controls bindings and delivers the [review snapshot](../releases/team.md#export-review-evidence) privately. Raw test logs stay on the host. [Shared approval limits](../releases/team.md#limit-team-verifications) cover board-authorized test pairs. Host-wide resource limits, automatic conflict routing and reconciliation of actual model charges remain open. Cross-host deployment remains unqualified. |
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [lease recovery](../releases/leases.md) across unsettled jobs, with separate reporting for missing exports, unconfirmed cleanup and pending invoices | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
-| F · Extend | [Built-in Inspector](../releases/inspect.md#grant-one-report-to-a-rust-session), [saved programs](../releases/program.md), [read-only team MCP](../releases/mcp.md#observe-one-team-peer), [one-message grants and receipts](../releases/mcp.md#authorize-one-local-message), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [bound MCP inputs](../releases/import.md#use-a-lookup-as-program-input) and [recoverable conditional lookups](../releases/import.md#recover-a-conditional-lookup), [offline Responses and Messages replay](../releases/recordings.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers local Inspector grants and saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
+| F · Extend | [Built-in Inspector](../releases/inspect.md#grant-one-report-to-a-rust-session), [terminal panel](../releases/inspect.md#inspect-repeated-events-in-the-terminal), [saved programs](../releases/program.md), [read-only team MCP](../releases/mcp.md#observe-one-team-peer), [one-message grants and receipts](../releases/mcp.md#authorize-one-local-message), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [bound MCP inputs](../releases/import.md#use-a-lookup-as-program-input) and [recoverable conditional lookups](../releases/import.md#recover-a-conditional-lookup), [offline Responses and Messages replay](../releases/recordings.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers local Inspector grants and saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
 
 ## Offline release checks
 
@@ -215,7 +215,11 @@ qualification for this tool remains open.
 A Rust host can [expand repeated observations](../releases/inspect.md#expand-a-repeated-event-in-a-rust-host)
 without submitting another task. The [JSON tests](../../crates/kaji-runtime/tests/inspector_view.rs)
 check that the host returns only the report reference, observation
-numbers, and event kind. Multiple clients remain a [separate gate](plugins.md#delivery-gates).
+numbers, and event kind. The opt-in Linux `terminal` build can reopen a
+report in [plain text or JSON](../../tests/inspect/terminal.rs) and
+[expand an event with the keyboard](../../tests/inspect/terminal.py).
+The [multi-client gate](plugins.md#delivery-gates) still needs a Hub
+view, live replacement, and revocation across clients.
 
 ### Content skills in F
 
@@ -224,7 +228,7 @@ roots and pins each selection by qualified name and digest. The
 [MCP server](../../src/mcp/skills.rs) checks access on discovery and
 retrieval. [Plugin gate 1](plugins.md#delivery-gates) covers the Linux
 content format. Gate 2 covers the built-in Inspector. External code,
-multiple renderers, and distribution remain open.
+Hub integration, and distribution remain open.
 
 ### Client snapshots in F
 

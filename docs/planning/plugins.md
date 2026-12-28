@@ -33,7 +33,7 @@ Read the [manifest](examples/plugins/plugin.json), [skill](examples/plugins/skil
 
 Try changing the panel source to `missing`. Activation fails before publishing any tool. Restore the file before rerunning the tests. They cover failed replacements, operator-only invocation, argument and target overrides, and revocation between calls.
 
-The executable embeds one package at build time. It accepts one fixed frontmatter layout, uses an in-memory task, simulates an actor call and renders one text line. The operator flag is fixture input. A live host must derive identity from the authenticated command. The [local Inspector](#delivery-gates) runs through the session driver. Package discovery, isolation of third-party code, and the terminal event loop remain open.
+The executable embeds one package at build time. It accepts one fixed frontmatter layout, uses an in-memory task, simulates an actor call and renders one text line. The operator flag is fixture input. A live host must derive identity from the authenticated command. The [local Inspector](#delivery-gates) runs through the session driver. Package discovery and isolation of third-party code remain open.
 
 ## From author files to a running package
 
@@ -189,8 +189,12 @@ For gate 3, a Rust host can [show and expand one report](../releases/inspect.md#
 The [client tests](../../crates/kaji-runtime/tests/inspector_view.rs)
 cover JSON, reconnect, and access checks. The
 [grant tests](../../crates/kaji-runtime/src/inspector/tests.rs)
-cover replacement and revocation during expansion. TUI and Hub views,
-focus recovery on unload, and fallback without a renderer remain open.
+cover replacement and revocation during expansion. The local
+[terminal command](../releases/inspect.md#inspect-repeated-events-in-the-terminal)
+shows the same report in a panel, plain text, or JSON. The
+[keyboard test](../../tests/inspect/terminal.py) checks selection recovery
+and closing a focused panel. The Hub, replacement inside a running
+client, and revocation across clients remain open.
 Gate 4 still needs distribution under a live lease.
 
 1. **Content only.** Discover explicitly enabled skills, inspect provenance and expand by digest. Test duplicate aliases, path escapes, excessive size, unsupported kernels and invocation through a child. Measure prompt cost with 100 user-only skills installed.

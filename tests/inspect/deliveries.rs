@@ -5,6 +5,10 @@ use std::{
     process::{Command, Output},
 };
 
+#[cfg(feature = "terminal")]
+#[path = "terminal.rs"]
+mod terminal;
+
 struct Recording {
     dir: tempfile::TempDir,
     id: String,
@@ -25,13 +29,17 @@ impl Recording {
     }
 
     fn deliveries(&self, flags: &[&str], input: &str) -> Output {
+        self.read("deliveries", flags, input)
+    }
+
+    fn read(&self, command: &str, flags: &[&str], input: &str) -> Output {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(input.as_bytes()).unwrap();
         file.rewind().unwrap();
         Command::new(env!("CARGO_BIN_EXE_kaji"))
             .current_dir(self.dir.path())
             .env_clear()
-            .args(["session", "deliveries", &self.id, "--state-dir", "state"])
+            .args(["session", command, &self.id, "--state-dir", "state"])
             .args(flags)
             .stdin(file)
             .output()

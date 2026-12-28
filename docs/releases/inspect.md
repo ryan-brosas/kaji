@@ -466,8 +466,38 @@ before returning. If the source is unavailable, the report remains
 readable and expansion fails. On revocation, discard any displayed
 details. The host cannot retract copies it already sent.
 
-These reads submit no commands. The CLI, terminal panel, and Hub have
-no built-in control for this operation yet.
+These reads submit no commands. The Hub still needs an authorized viewer.
+
+### Inspect repeated events in the terminal
+
+On Linux, use `--features terminal` in the [build step](#install-a-private-copy).
+This includes `inspect`. Use the same private JSON array of cursors as
+[the delivery check](#check-repeated-event-deliveries). Keep the list in
+observation order. The limits are 256 cursors and 32 KiB.
+
+```sh
+"$bin" session inspector "$id" --state-dir "$state" < cursors.json
+```
+
+Kaji verifies the list against the source journal. It opens a local
+report without starting a model or sending a command to the session.
+Each number is the first position of a repeated event in your list.
+If you see `2` and `3` in the example above, select `2` and press Enter.
+Kaji verifies the journal again and shows the event kind, trace handle,
+and positions `2, 4`. The handle identifies the report. Keep it private
+because it can link separate views of the same observations.
+
+- Use Up and Down to select an event or scroll its details.
+- Press Esc to return to the selected row. Press Esc again to exit.
+- Press F2 for plain text or Ctrl-C to leave the panel. Both restore
+  the terminal and print the summary.
+
+The panel reads keys from the controlling terminal. Below 48 columns
+or 14 rows, resize or press Esc to exit. Redirect stdout or set
+`TERM=dumb` for plain text. Add `--json` to skip the panel and read one
+object with `v` set to `1`, `kind` set to `inspector`, and the full
+[report](#grant-one-report-to-a-rust-session) in `report`. Reopen the
+same session with the same list to compare the trace and positions.
 
 ## Export a structural trace
 

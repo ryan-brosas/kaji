@@ -1,6 +1,8 @@
 //! The CLI owns process resources. Only the session owner may advance a turn.
 mod output;
 mod scripted;
+#[cfg(all(feature = "terminal", target_os = "linux"))]
+mod terminal;
 
 use crate::render::Renderer;
 use kaji_runtime::session::*;
@@ -70,6 +72,8 @@ enum Summary {
     Queue,
     Verify,
     Deliveries,
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    Inspector,
     Receipt(CommandId),
 }
 
@@ -130,6 +134,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 "review-replacement" => review_replacement = true,
                 "verify" => summary = Some(Summary::Verify),
                 "deliveries" => summary = Some(Summary::Deliveries),
+                #[cfg(all(feature = "terminal", target_os = "linux"))]
+                "inspector" => summary = Some(Summary::Inspector),
                 "backup" => backup = true,
                 "verify-backup" => summary = Some(Summary::VerifyBackup),
                 "withdraw" => withdraw = true,
@@ -359,6 +365,12 @@ pub fn run(words: &[OsString]) -> ExitCode {
     };
     if words.len() == 2 && words[1] == "--help" {
         println!("{usage}");
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        if words[0] == "session" {
+            println!(
+                "\nRead-only panel\n  kaji session inspector ID --state-dir DIR [--json] < cursors.json"
+            );
+        }
         return ExitCode::SUCCESS;
     }
     let Some(args) = parse(words) else {
@@ -405,6 +417,11 @@ fn read_report(limit: u64, redirect: &'static str) -> Result<Vec<u8>> {
         return Err("oversized report".into());
     }
     Ok(bytes)
+}
+
+fn observations() -> Result<Vec<Cursor>> {
+    let bytes = read_report(32 * 1024, "redirect an array of event cursors into stdin")?;
+    serde_json::from_slice(&bytes).map_err(|_| "invalid cursor list".into())
 }
 
 fn read_usage() -> Result<ReviewedUsage> {
@@ -473,13 +490,19 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 Summary::Queue => renderer.queue(&Session::pending_inputs(state, id).await?)?,
                 Summary::Verify => renderer.verified(&Session::verify(state, id).await?)?,
                 Summary::Deliveries => {
-                    let bytes = read_report(
-                        32 * 1024,
-                        "redirect an array of event cursors into deliveries",
-                    )?;
-                    let observed =
-                        serde_json::from_slice(&bytes).map_err(|_| "invalid cursor list")?;
-                    renderer.deliveries(&Session::deliveries(state, id, observed).await?)?;
+                    renderer.deliveries(&Session::deliveries(state, id, observations()?).await?)?;
+                }
+                #[cfg(all(feature = "terminal", target_os = "linux"))]
+                Summary::Inspector => {
+                    let mut package = InspectorPackage::default();
+                    package
+                        .install(state, id, observations()?, |_| Ok(()))
+                        .await?;
+                    let grant = package.grant()?;
+                    if !args.json {
+                        terminal::show(&grant).await?;
+                    }
+                    renderer.inspector(grant.report()?)?;
                 }
                 Summary::Receipt(command) => {
                     let receipt = Session::receipt(state, id, command).await?;
