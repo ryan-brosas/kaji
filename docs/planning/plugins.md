@@ -159,7 +159,7 @@ Start upstream collaboration with shared behavioral fixtures for skill visibilit
 
 ## Delivery gates
 
-Gate 1 works for the [documented content format](../releases/skills.md#supported-files).
+Gate 1 works for the [documented content format](../releases/skill-format.md).
 The [catalog](../../crates/kaji-runtime/src/skills.rs) pins local content.
 [Process tests](../../tests/profile/skills.rs) cover qualified collisions,
 edits, limits, links, and unsupported kernels. The

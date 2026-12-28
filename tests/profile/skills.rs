@@ -5,8 +5,6 @@ use std::{
     process::{Command, Output},
 };
 
-use serde_json::Value;
-
 const SECRET: &str = "SECRET_MARKER";
 const BODY: &str = "Keep these SECRET_MARKER instructions.\n";
 
@@ -36,23 +34,10 @@ fn run(dir: &Path, args: &[&str], roots: &[(&str, &Path)]) -> Output {
         .unwrap()
 }
 
-fn list(dir: &Path, roots: &[(&str, &Path)]) -> Value {
-    let output = run(dir, &["list"], roots);
-    assert!(
-        output.status.success() && output.stderr.is_empty(),
-        "{output:?}"
-    );
-    assert!(!String::from_utf8_lossy(&output.stdout).contains(SECRET));
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
-fn rejected(output: Output) {
-    assert!(
-        matches!(output.status.code(), Some(code) if code != 0),
-        "{output:?}"
-    );
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(!String::from_utf8_lossy(&output.stderr).contains(SECRET));
+fn rejected(output: Output) -> bool {
+    matches!(output.status.code(), Some(code) if code != 0)
+        && output.stdout.is_empty()
+        && !String::from_utf8_lossy(&output.stderr).contains(SECRET)
 }
 
 #[test]
@@ -63,7 +48,8 @@ fn list_qualifies_collisions_sorts_metadata_and_expand_preserves_body() {
     let a_pkg = package(&a, "check-replay", "", BODY);
     let z_pkg = package(&z, "check-replay", "", BODY);
     let roots = [("zeta", z.as_path()), ("alpha", a.as_path())];
-    let catalog = list(tmp.path(), &roots);
+    let catalog = super::success(run(tmp.path(), &["list"], &roots));
+    assert!(!catalog.to_string().contains(SECRET));
     let rows = catalog["skills"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     for (row, id, dir) in [
@@ -88,7 +74,7 @@ fn list_qualifies_collisions_sorts_metadata_and_expand_preserves_body() {
         assert_eq!(expanded["digest"], digest);
         assert_eq!(expanded["instructions"], BODY);
     }
-    rejected(run(
+    assert!(rejected(run(
         tmp.path(),
         &[
             "expand",
@@ -96,7 +82,7 @@ fn list_qualifies_collisions_sorts_metadata_and_expand_preserves_body() {
             rows[0]["digest"].as_str().unwrap(),
         ],
         &roots,
-    ));
+    )));
 }
 
 #[test]
@@ -106,7 +92,8 @@ fn user_only_selection_keeps_arguments_and_resources_out_of_discovery() {
     let skill = package(&root, "guide", "", BODY);
     fs::write(skill.join("notes"), SECRET).unwrap();
     let roots = [("here", root.as_path())];
-    let info = list(dir.path(), &roots);
+    let info = super::success(run(dir.path(), &["list"], &roots));
+    assert!(!info.to_string().contains(SECRET));
     let digest = info["skills"][0]["digest"].as_str().unwrap();
     let call = |args: &[&str]| run(dir.path(), args, &roots);
     let empty = call(&["prompt", "--budget", "0"]);
@@ -118,11 +105,11 @@ fn user_only_selection_keeps_arguments_and_resources_out_of_discovery() {
     assert_eq!(super::success(expanded)["argument"], "--root");
     let short = call(&[args.as_slice(), &["--budget", &(bytes - 1).to_string()]].concat());
     assert!(String::from_utf8_lossy(&short.stderr).contains(&format!("{bytes} bytes")));
-    rejected(short);
+    assert!(rejected(short));
     let note = super::success(call(&["resource", id, digest, "notes"]));
     assert_eq!(note["text"], SECRET);
-    rejected(call(&["resource", id, digest, "../notes"]));
-    rejected(call(&["list", "--invoker", "operator"]));
+    assert!(rejected(call(&["resource", id, digest, "../notes"])));
+    assert!(rejected(call(&["list", "--invoker", "operator"])));
 }
 
 #[test]
@@ -132,15 +119,23 @@ fn duplicate_labels_and_roots_are_rejected() {
     let b = tmp.path().join("b");
     package(&a, "one", "", BODY);
     package(&b, "two", "", BODY);
-    rejected(run(tmp.path(), &["list"], &[("same", &a), ("same", &b)]));
-    rejected(run(tmp.path(), &["list"], &[("first", &a), ("second", &a)]));
+    assert!(rejected(run(
+        tmp.path(),
+        &["list"],
+        &[("same", &a), ("same", &b)]
+    )));
+    assert!(rejected(run(
+        tmp.path(),
+        &["list"],
+        &[("first", &a), ("second", &a)]
+    )));
     let alias = tmp.path().join("alias");
     symlink(&a, &alias).unwrap();
-    rejected(run(
+    assert!(rejected(run(
         tmp.path(),
         &["list"],
         &[("first", &a), ("second", &alias)],
-    ));
+    )));
 }
 
 #[test]
@@ -153,30 +148,30 @@ fn digest_pins_inert_scripts_and_instruction_content() {
     fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let roots = [("local", root.as_path())];
-    let original = list(tmp.path(), &roots)["skills"][0]["digest"]
+    let original = super::success(run(tmp.path(), &["list"], &roots))["skills"][0]["digest"]
         .as_str()
         .unwrap()
         .to_owned();
-    rejected(run(
+    assert!(rejected(run(
         tmp.path(),
         &["expand", "local/check-replay", &"0".repeat(64)],
         &roots,
-    ));
+    )));
     fs::write(
         &script,
         format!("#!/bin/sh\ntouch {}\n# changed\n", marker.display()),
     )
     .unwrap();
-    let updated = list(tmp.path(), &roots)["skills"][0]["digest"]
+    let updated = super::success(run(tmp.path(), &["list"], &roots))["skills"][0]["digest"]
         .as_str()
         .unwrap()
         .to_owned();
     assert_ne!(original, updated);
-    rejected(run(
+    assert!(rejected(run(
         tmp.path(),
         &["expand", "local/check-replay", &original],
         &roots,
-    ));
+    )));
     let expanded = super::success(run(
         tmp.path(),
         &["expand", "local/check-replay", &updated],
@@ -189,11 +184,11 @@ fn digest_pins_inert_scripts_and_instruction_content() {
         "",
         "Changed SECRET_MARKER instructions.\n",
     );
-    rejected(run(
+    assert!(rejected(run(
         tmp.path(),
         &["expand", "local/check-replay", &updated],
         &roots,
-    ));
+    )));
     assert!(!marker.exists());
 }
 
@@ -203,11 +198,11 @@ fn unsupported_kernel_is_listed_but_cannot_expand() {
     let root = tmp.path().join("root");
     package(&root, "python-guide", "kernel: python\n", BODY);
     let roots = [("local", root.as_path())];
-    let catalog = list(tmp.path(), &roots);
+    let catalog = super::success(run(tmp.path(), &["list"], &roots));
     let row = &catalog["skills"][0];
     assert_eq!(row["id"], "local/python-guide");
     assert_eq!(row["supported"], false);
-    rejected(run(
+    assert!(rejected(run(
         tmp.path(),
         &[
             "expand",
@@ -215,7 +210,7 @@ fn unsupported_kernel_is_listed_but_cannot_expand() {
             row["digest"].as_str().unwrap(),
         ],
         &roots,
-    ));
+    )));
 }
 
 #[test]
@@ -229,34 +224,42 @@ fn invalid_paths_links_and_oversized_content_fail_closed() {
         "local/../SECRET_MARKER",
         "local//SECRET_MARKER",
     ] {
-        rejected(run(tmp.path(), &["expand", id, &"0".repeat(64)], &roots));
+        assert!(rejected(run(
+            tmp.path(),
+            &["expand", id, &"0".repeat(64)],
+            &roots
+        )));
     }
-    rejected(run(tmp.path(), &["list"], &[("local", Path::new("root"))]));
+    assert!(rejected(run(
+        tmp.path(),
+        &["list"],
+        &[("local", Path::new("root"))]
+    )));
 
     let outside = tmp.path().join("outside");
     fs::write(&outside, SECRET).unwrap();
     fs::write(dir.join(".hidden"), SECRET).unwrap();
-    rejected(run(tmp.path(), &["list"], &roots));
+    assert!(rejected(run(tmp.path(), &["list"], &roots)));
     fs::remove_file(dir.join(".hidden")).unwrap();
     symlink(&outside, dir.join("resource-link")).unwrap();
-    rejected(run(tmp.path(), &["list"], &roots));
+    assert!(rejected(run(tmp.path(), &["list"], &roots)));
     fs::remove_file(dir.join("resource-link")).unwrap();
     fs::hard_link(&outside, dir.join("resource-hard-link")).unwrap();
-    rejected(run(tmp.path(), &["list"], &roots));
+    assert!(rejected(run(tmp.path(), &["list"], &roots)));
     fs::remove_file(dir.join("resource-hard-link")).unwrap();
     fs::remove_file(dir.join("SKILL.md")).unwrap();
     symlink(&outside, dir.join("SKILL.md")).unwrap();
-    rejected(run(tmp.path(), &["list"], &roots));
+    assert!(rejected(run(tmp.path(), &["list"], &roots)));
     fs::remove_file(dir.join("SKILL.md")).unwrap();
     fs::remove_dir(&dir).unwrap();
     let outside_pkg = package(&tmp.path().join("elsewhere"), "check-replay", "", BODY);
     symlink(&outside_pkg, &dir).unwrap();
-    rejected(run(tmp.path(), &["list"], &roots));
+    assert!(rejected(run(tmp.path(), &["list"], &roots)));
     fs::remove_file(&dir).unwrap();
 
     let dir = package(&root, "check-replay", "", &"x".repeat(8193));
-    rejected(run(tmp.path(), &["list"], &roots));
+    assert!(rejected(run(tmp.path(), &["list"], &roots)));
     package(&root, "check-replay", "", BODY);
     fs::write(dir.join("oversized-resource"), vec![b'x'; 64 * 1024 + 1]).unwrap();
-    rejected(run(tmp.path(), &["list"], &roots));
+    assert!(rejected(run(tmp.path(), &["list"], &roots)));
 }
