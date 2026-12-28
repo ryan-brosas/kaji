@@ -186,11 +186,12 @@ function renderTrace(trace) {
     body.append(meta);
     if (event.links.length) {
       const links = node('div', 'event-links');
-      for (const position of event.links) {
+      for (const [index, position] of event.links.entries()) {
         if (position === null) {
           links.append(node('span', 'event-link-unavailable', 'Related event outside this trace'));
         } else {
           const link = node('button', 'event-link', `Related event ${position}`);
+          link.id = `event-${event.seq}-link-${index}`;
           link.type = 'button';
           link.addEventListener('click', () => {
             const target = $(`event-${position}`);
@@ -207,7 +208,9 @@ function renderTrace(trace) {
     row.append(body);
     rows.append(row);
   }
+  const focused = ui.timeline.contains(document.activeElement) && document.activeElement.id;
   ui.timeline.replaceChildren(rows);
+  if (focused) ($(focused) || $('timeline-heading')).focus({ preventScroll: true });
 }
 
 function renderReport(report) {
