@@ -4,8 +4,13 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::{collections::HashSet, fmt};
 
 pub(crate) fn unique(raw: &str) -> bool {
+    bounded(raw, usize::MAX, usize::MAX)
+}
+
+/// Check container sizes before allocating the decoded object tree.
+pub(crate) fn bounded(raw: &str, depth: usize, width: usize) -> bool {
     let mut decoder = serde_json::Deserializer::from_str(raw);
-    decoder.deserialize_map(Check(usize::MAX)).is_ok() && decoder.end().is_ok()
+    decoder.deserialize_map(Check { depth, width }).is_ok() && decoder.end().is_ok()
 }
 
 /// Decode a JSON object only when every key at every level is unambiguous.
@@ -19,7 +24,11 @@ pub fn decode_object(bytes: &[u8]) -> Option<serde_json::Value> {
     serde_json::from_str(raw).ok()
 }
 
-struct Check(usize);
+#[derive(Clone, Copy)]
+struct Check {
+    depth: usize,
+    width: usize,
+}
 
 // JSONC has its own decoder. Check the same key rule before it can merge
 // duplicate entries, with a separate depth limit for client snapshots.
@@ -28,7 +37,10 @@ pub(crate) struct Checked;
 #[cfg(feature = "profiles")]
 impl<'de> serde::Deserialize<'de> for Checked {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_map(Check(48))?;
+        d.deserialize_map(Check {
+            depth: 48,
+            width: usize::MAX,
+        })?;
         Ok(Self)
     }
 }
@@ -36,10 +48,13 @@ impl<'de> serde::Deserialize<'de> for Checked {
 impl<'de> DeserializeSeed<'de> for Check {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        if self.0 == 0 {
+        if self.depth == 0 {
             return Err(serde::de::Error::custom("nesting limit"));
         }
-        d.deserialize_any(Check(self.0 - 1))
+        d.deserialize_any(Check {
+            depth: self.depth - 1,
+            ..self
+        })
     }
 }
 
@@ -53,16 +68,25 @@ impl<'de> Visitor<'de> for Check {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
         let mut seen = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
+            if seen.len() == self.width {
+                return Err(serde::de::Error::custom("object limit"));
+            }
             if !seen.insert(key) {
                 return Err(serde::de::Error::custom("duplicate key"));
             }
-            map.next_value_seed(Check(self.0))?;
+            map.next_value_seed(self)?;
         }
         Ok(())
     }
 
     fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
-        while seq.next_element_seed(Check(self.0))?.is_some() {}
+        let mut len = 0;
+        while seq.next_element_seed(self)?.is_some() {
+            len += 1;
+            if len > self.width {
+                return Err(serde::de::Error::custom("array limit"));
+            }
+        }
         Ok(())
     }
 

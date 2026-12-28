@@ -1,0 +1,10 @@
+{"id":"h","body":{"op":"hello","major":1,"minor":4,"features":["verify","progress"],"required":["receipt"]}}
+{"id":"h","ok":{"major":1,"minor":0,"features":["receipt","verify"],"max_bytes":65536,"instance":"0123456789abcdef"}}
+{"id":"v","body":{"op":"verify"}}
+{"id":"v","ok":{"revision":"0","commands":"0","events":"0","checkpoints":"0"}}
+{"id":"問","body":{"op":"receipt","command":"340282366920938463463374607431768211455"}}
+{"id":"問","ok":{"command":"340282366920938463463374607431768211455","admitted":false,"revision":null,"turn":null}}
+{"id":"retry","body":{"op":"receipt","command":"340282366920938463463374607431768211455"}}
+{"id":"retry","ok":{"command":"340282366920938463463374607431768211455","admitted":true,"revision":"1","turn":"1"}}
+{"id":"bad","body":{"op":"verify","project":"another"}}
+{"id":"bad","error":"invalid_record"}
