@@ -206,6 +206,7 @@ impl Session {
                 route: model.label(),
                 guest: model.guest(),
                 remaining_attempts,
+                http_429: attempt.http_429,
                 request_bound_microusd: bound,
                 remaining_microusd: remaining,
             })

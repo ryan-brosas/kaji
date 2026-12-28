@@ -1,4 +1,5 @@
 use super::{CommandId, EvidenceId, Revision, TurnId};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Exclusive feed position. The reader must verify scope before replaying.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -71,6 +72,8 @@ pub struct ReplacementReview {
     pub route: &'static str,
     pub guest: bool,
     pub remaining_attempts: usize,
+    /// A numeric provider delay applies independently of the budget.
+    pub http_429: Option<Http429>,
     /// The request ceiling and unreserved budget are both zero for recordings.
     pub request_bound_microusd: u64,
     pub remaining_microusd: u64,
@@ -246,6 +249,38 @@ pub enum Change {
 pub struct Http429 {
     /// A single numeric Retry-After value, including an explicit zero.
     pub retry_after_seconds: Option<u64>,
+    /// Earliest replacement time for a positive delay. Older journals
+    /// lack this field and cannot prove that the delay has elapsed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before_unix_sec: Option<u64>,
+}
+
+impl Http429 {
+    #[cfg(any(test, feature = "deepseek"))]
+    pub(crate) fn observed(retry_after_seconds: Option<u64>, now: SystemTime) -> Self {
+        let not_before_unix_sec = retry_after_seconds.filter(|&n| n > 0).and_then(|delay| {
+            let elapsed = now.duration_since(UNIX_EPOCH).ok()?;
+            // Round up so the stored deadline never shortens Retry-After.
+            elapsed
+                .as_secs()
+                .checked_add(delay)?
+                .checked_add(u64::from(elapsed.subsec_nanos() != 0))
+        });
+        Self {
+            retry_after_seconds,
+            not_before_unix_sec,
+        }
+    }
+
+    pub(crate) fn delay_elapsed(self, now: SystemTime) -> bool {
+        match self.retry_after_seconds {
+            None | Some(0) => true,
+            Some(_) => self.not_before_unix_sec.is_some_and(|deadline| {
+                now.duration_since(UNIX_EPOCH)
+                    .is_ok_and(|t| t.as_secs() >= deadline)
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

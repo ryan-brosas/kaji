@@ -225,3 +225,42 @@ async fn replacement_owner_requires_budget_and_sends_only_one_fresh_request() {
         }
     }
 }
+
+#[tokio::test]
+async fn replacement_owner_respects_retry_after_without_releasing_the_hold() {
+    for route in [Route::Native, Route::Zro] {
+        let (model, listener) = local(route);
+        assert_eq!(model.budget_after(2), Some((40, 20)));
+        let server = serve(&listener, |mut socket, _| {
+            write!(socket, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let owner = loopback_owner(model).await;
+        let handle = owner.handle();
+        let mut feed = handle.subscribe(None);
+        let ask = handle
+            .submit(
+                CommandId(1),
+                Command::Ask {
+                    text: "lookup".into(),
+                },
+            )
+            .await
+            .unwrap();
+        wait_for(&mut feed, |c| *c == Change::ReconciliationRequired).await;
+        server.join().unwrap();
+        let hold = handle.snapshot().await.unwrap();
+        let replace = Command::ReplaceUncertain {
+            turn: ask.turn.unwrap(),
+            attempt: 1,
+            expected: hold.revision,
+        };
+        assert_eq!(
+            handle.submit(CommandId(2), replace).await,
+            Err(Error::Denied)
+        );
+        assert_eq!(handle.snapshot().await.unwrap(), hold);
+        assert_eq!(handle.receipt(CommandId(2)).await.unwrap(), None);
+        owner.shutdown().await.unwrap();
+        no_more(listener);
+    }
+}

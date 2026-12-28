@@ -323,14 +323,22 @@ impl Owner {
         result
     }
 
+    // Check live policy before accepting a replacement. Replaying an
+    // existing receipt must never depend on the current clock.
+    fn replacement_allowed(&self, attempt: u64) -> bool {
+        attempt
+            .checked_add(1)
+            .and_then(|n| self.services.model.budget_after(n))
+            .is_some()
+            && self.journal.borrow().outstanding().is_ok_and(|held| {
+                held.and_then(|a| a.http_429)
+                    .is_none_or(|rate| rate.delay_elapsed(std::time::SystemTime::now()))
+            })
+    }
+
     async fn admit(&mut self, request: Admission) -> Result<(), Error> {
-        // Keep the old hold intact when even the next reservation cannot
-        // fit. Preparation checks the same ceiling again before dispatch.
         let result = if let Command::ReplaceUncertain { attempt, .. } = &request.command
-            && attempt
-                .checked_add(1)
-                .and_then(|n| self.services.model.budget_after(n))
-                .is_none()
+            && !self.replacement_allowed(*attempt)
         {
             Err(Error::Denied)
         } else {

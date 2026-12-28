@@ -407,9 +407,10 @@ impl DeepSeek {
             }
             StatusCode::TOO_MANY_REQUESTS => {
                 return Err(Failure {
-                    http_429: Some(Http429 {
-                        retry_after_seconds: retry_after(response.headers()),
-                    }),
+                    http_429: Some(Http429::observed(
+                        retry_after(response.headers()),
+                        std::time::SystemTime::now(),
+                    )),
                     ..Failure::from(UNCERTAIN)
                 });
             }

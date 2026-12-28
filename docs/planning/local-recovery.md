@@ -85,7 +85,8 @@ reservation unresolved, as in revisions 2 and 6 above.
 Plain resume leaves an uncertain attempt on hold. The operator can
 [review and approve a replacement](../releases/inspect.md#review-a-replacement)
 on the original binding. The [owner](../../crates/kaji-runtime/src/driver/mod.rs)
-checks the next reservation against the session limit. The
+checks the next reservation against the session limit and enforces a
+[recorded provider delay](providers.md#retry-and-fallback-policy). The
 [journal](../../crates/kaji-runtime/src/journal/mod.rs) requires the
 uncertain turn, attempt and current revision. The original reservation
 continues to count against the budget. The usage report still flags it

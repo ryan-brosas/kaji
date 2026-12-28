@@ -261,6 +261,7 @@ async fn owner_records_only_http_429_without_retrying_the_request() {
     for route in [Route::Native, Route::Zro] {
         for (status, headers, seconds) in [
             (429, "Retry-After: 17\r\n", Some(17)),
+            (429, "Retry-After: 18446744073709551615\r\n", Some(u64::MAX)),
             (429, "Retry-After: 0\r\n", Some(0)),
             (429, "", None),
             (429, "Retry-After: +3\r\n", None),
@@ -289,6 +290,11 @@ async fn owner_records_only_http_429_without_retrying_the_request() {
             match (status, observed) {
                 (429, [Change::Http429(rate)]) => {
                     assert_eq!(rate.retry_after_seconds, seconds, "{headers:?}");
+                    assert_eq!(rate.not_before_unix_sec.is_some(), seconds == Some(17));
+                    assert_eq!(
+                        rate.delay_elapsed(std::time::UNIX_EPOCH),
+                        matches!(seconds, None | Some(0))
+                    );
                 }
                 (503, []) => {}
                 _ => panic!("unexpected observations for {status}: {observed:?}"),

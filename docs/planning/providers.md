@@ -172,10 +172,15 @@ records HTTP 429 and a single numeric delay in the
 [outstanding request](../releases/inspect.md#check-an-outstanding-request).
 [Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
 check one POST per native and Zro case. A 503 with the same header leaves
-the request uncertain without a 429 observation. The
-[journal test](../../crates/kaji-runtime/src/journal/writer.rs) reopens
-the hold without inventing a usage report. Provider rejection evidence,
-account scope, durable wake times and approved fallback remain open.
+the request uncertain without a 429 observation. A positive numeric
+delay sets the earliest time for explicit replacement of that attempt.
+The [owner test](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)
+checks that early approval leaves the hold intact and sends no second
+request. The [journal tests](../../crates/kaji-runtime/src/journal/writer.rs)
+check the time boundary after reopen and preserve older approvals across
+a checkpoint. Kaji relies on the host clock. No timer sends a request.
+Provider rejection evidence, shared account limits, automatic wakeups
+and approved fallback remain open.
 
 Retry means another attempt on the same binding. Account failover changes the authorized account. Model fallback changes the model or endpoint. Each step requires a separately eligible candidate. The adapter reports typed facts such as response status, request acceptance, output observed, retry delay and usage certainty. The driver owns the decision, so SDK retries must be disabled or explicitly accounted for.
 
