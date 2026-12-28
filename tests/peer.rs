@@ -403,11 +403,23 @@ fn plans_are_scoped_to_one_root_and_completion_requires_operator_verification() 
         )
     };
     t.deny("ada", complete(&proposal.digest));
+    let owner_context = || {
+        team::peer::Observer::open(&t.path("ada"))
+            .unwrap()
+            .context(None)
+            .unwrap()
+    };
+    assert_eq!(owner_context()["assignments"]["patch"]["plan"], 5);
     // A narrower binding cannot reveal past decisions or recover an old plan.
     let fresh = t.home.path().join("fresh");
     fs::create_dir(&fresh).unwrap();
     fs::set_permissions(&fresh, fs::Permissions::from_mode(0o700)).unwrap();
     t.bind("ada", &fresh);
+    assert!(
+        owner_context()["assignments"]["patch"]
+            .get("plan")
+            .is_none()
+    );
     t.deny("ada", submit);
     assert_eq!(t.ok("ada", inbox)["entries"], json!([]));
     assert!(
@@ -527,6 +539,11 @@ fn only_the_assigned_peer_can_review_a_tested_fix_and_unblock_the_join() {
     t.deny("ada", command("done", 8, done.clone()));
 
     let incoming = t.ok("bob", inbox.clone());
+    let reviewer = team::peer::Observer::open(&t.path("bob")).unwrap();
+    assert_eq!(
+        reviewer.context(None).unwrap()["assignments"]["patch"]["plan"],
+        6
+    );
     assert_eq!(
         incoming["entries"],
         json!([{"revision":8,"from":"ada","action":ask["action"]}])

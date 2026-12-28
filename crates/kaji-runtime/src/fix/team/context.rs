@@ -28,6 +28,16 @@ impl Board {
     }
 
     pub(super) fn context(&self, member: &str, board: &str, search: Option<&str>) -> Result<Value> {
+        self.scoped_context(member, board, search, |_| true)
+    }
+
+    pub(super) fn scoped_context(
+        &self,
+        member: &str,
+        board: &str,
+        search: Option<&str>,
+        owner_scope: impl Fn(&Path) -> bool,
+    ) -> Result<Value> {
         if let Some(term) = search {
             state::content(term)
                 .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid search term"))?;
@@ -37,7 +47,9 @@ impl Board {
         for (name, work) in &self.tasks {
             if let Some(task) = assignments.get_mut(name) {
                 task["epoch"] = json!(work.epoch);
-                if let Some(plan) = &work.plan {
+                if let Some(plan) = &work.plan
+                    && (work.reviewer.as_deref() == Some(member) || owner_scope(&plan.fix_dir))
+                {
                     task["plan"] = json!(plan.revision);
                 }
             }

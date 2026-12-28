@@ -45,7 +45,9 @@ impl Observer {
     /// member or reuse the previous projection after a board change.
     pub fn context(&self, search: Option<&str>) -> Result<Value> {
         let (binding, board) = self.snapshot()?;
-        board.context(&binding.member, &binding.board, search)
+        board.scoped_context(&binding.member, &binding.board, search, |dir| {
+            binding.scoped(dir)
+        })
     }
 
     fn cursor(&self, revision: u64) -> String {

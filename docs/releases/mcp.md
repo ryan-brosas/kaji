@@ -207,6 +207,8 @@ untrusted input.
   [member's context](team.md#render-a-members-context). The 8 KiB limit
   applies to the compact object before MCP framing and text duplication.
   The search term is a case-sensitive literal. The binding fixes the member.
+  Owners see plan revisions only under the bound fix root. Designated
+  reviewers can see the plan revision across roots for their assigned task.
   A fresh read checks withdrawals and revocations even on an open connection.
 
 A cursor from another binding is invalid. Changing the binding or losing

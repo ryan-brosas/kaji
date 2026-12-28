@@ -145,6 +145,15 @@ fn finish(task: &str) -> Value {
     json!({"type":"complete","task":task,"epoch":1,"fix_dir":"/fix","digest":"b".repeat(64)})
 }
 
+// Persist the same proof rows the writer commits after observing a fix.
+fn persist_receipts(path: &Path, rows: &[Receipt]) {
+    let mut store = Store::open(path, PROFILE).unwrap();
+    for receipt in rows {
+        let row = serde_json::to_vec(&(&receipt.request, receipt.proof())).unwrap();
+        store.append(receipt.request.expected, &row).unwrap();
+    }
+}
+
 #[test]
 fn plans_are_revision_bound_and_only_distinct_accepted_fixes_unlock_the_join() {
     let tmp = tempfile::tempdir().unwrap();
@@ -200,13 +209,7 @@ fn plans_are_revision_bound_and_only_distinct_accepted_fixes_unlock_the_join() {
 
     // Recover committed rows with no fix directory available. An old
     // completion request must return its exact receipt before inspecting files.
-    {
-        let mut store = Store::open(&path, PROFILE).unwrap();
-        for receipt in &b.log {
-            let row = serde_json::to_vec(&(&receipt.request, receipt.proof())).unwrap();
-            store.append(receipt.request.expected, &row).unwrap();
-        }
-    }
+    persist_receipts(&path, &b.log);
     let old = &b.log[6];
     assert!(old.completion.is_some());
     assert_eq!(&send(&path, old.request.clone()).unwrap(), old);
@@ -840,4 +843,52 @@ fn revoking_a_reviewer_preserves_spend_and_fences_the_old_claim() {
     )
     .unwrap();
     assert!(b.verifications.unwrap().active.is_empty());
+}
+
+#[test]
+fn a_replacement_reviewer_only_receives_the_new_request_after_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("board");
+    let mut spec = graph();
+    spec.peers.push("eve".into());
+    spec.tasks[1].reviewer = Some("bob".into());
+    let mut b = create(&path, spec).unwrap();
+    let request = |b: &mut Board, epoch, session: &str| {
+        apply(b, "ada", claim("build"), "").unwrap();
+        apply(b, "ada", plan("build", epoch), session).unwrap();
+        let plan = b.revision;
+        let approve = json!({"type":"approve","task":"build","epoch":epoch,"plan":plan});
+        apply(b, "lee", approve, session).unwrap();
+        let ask = json!({"type":"request_review","task":"build","epoch":epoch,"plan":plan,"digest":"b".repeat(64)});
+        apply(b, "ada", ask, session).unwrap();
+        json!({"type":"review","task":"build","epoch":epoch,"plan":plan,"digest":"b".repeat(64)})
+    };
+    let stale = request(&mut b, 1, "5");
+    persist_receipts(&path, &b.log);
+    let lead = |action| send(&path, command(&show(&path).unwrap(), "lee", action));
+    lead(json!({"type":"revoke","peer":"bob"})).unwrap();
+    lead(json!({"type":"assign","task":"build","peer":"ada"})).unwrap();
+    let replace = |peer: &str| json!({"type":"replace_reviewer","task":"build","peer":peer});
+    assert!(lead(replace("ada")).is_err());
+    lead(replace("eve")).unwrap();
+    let mut b = show(&path).unwrap();
+    assert!(b.inbox("eve", &b.board, 0).unwrap().entries.is_empty());
+    let prior = b.log.len();
+    let current = request(&mut b, 2, "6");
+    persist_receipts(&path, &b.log[prior..]);
+    let b = show(&path).unwrap();
+    let inbox = b.inbox("eve", &b.board, 0).unwrap();
+    assert_eq!(inbox.entries.len(), 1);
+    assert_eq!(inbox.entries[0].revision, b.revision);
+    assert!(send(&path, command(&b, "eve", stale)).is_err());
+    send(&path, command(&b, "eve", current)).unwrap();
+    let mut b = show(&path).unwrap();
+    let mut done = finish("build");
+    done["epoch"] = json!(2);
+    apply(&mut b, "ada", done, "6").unwrap();
+    persist_receipts(&path, &b.log[b.log.len() - 1..]);
+    assert_eq!(
+        show(&path).unwrap().tasks["build"].status,
+        Status::Completed
+    );
 }
