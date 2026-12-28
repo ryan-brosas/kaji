@@ -310,6 +310,21 @@ impl Writer {
         .map_err(|_| Error::Closed)?
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn backup(
+        dir: PathBuf,
+        id: SessionId,
+        destination: Option<PathBuf>,
+    ) -> Result<crate::session::Backup, Error> {
+        tokio::task::spawn_blocking(move || {
+            Store::diagnostic(&dir, id, destination.as_deref(), |rows| {
+                verify(id.0, rows).map(|(summary, _)| summary)
+            })
+        })
+        .await
+        .map_err(|_| Error::Closed)?
+    }
+
     pub(crate) async fn view<T: Send + 'static>(
         dir: PathBuf,
         expected: SessionId,
@@ -632,6 +647,114 @@ mod tests {
         record.checkpoint.as_mut().unwrap().view.revision = crate::session::Revision(0);
         rows[127] = serde_json::to_vec(&record).unwrap();
         assert!(matches!(restore(id, &rows), Err(Error::Conflict)));
+    }
+
+    #[tokio::test]
+    async fn diagnostic_backup_pins_the_committed_wal_without_transferring_ownership() {
+        use crate::session::{Session, Target};
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("live");
+        let backup = tmp.path().join("copy");
+        let mut journal = prepare(&dir, 150);
+        let id = journal.id();
+        let mut db = Store::open(&dir, "benchmark").unwrap();
+        let submit = Mutation::Submit(
+            CommandId(900),
+            Command::Ask {
+                text: "later".into(),
+            },
+        );
+        let cmd = submit.commit(&mut journal).unwrap();
+        db.append(150, &serde_json::to_vec(&cmd).unwrap()).unwrap();
+        assert!(fs::metadata(dir.join("state.sqlite3-wal")).unwrap().len() > 32);
+        let expected = Session::verify(dir.clone(), id).await.unwrap();
+        assert_eq!(expected.checkpoints, 1);
+        assert_eq!(expected.revision.0, 151);
+        assert!(
+            Session::backup(dir.clone(), SessionId(id.0 ^ 1), backup.clone())
+                .await
+                .is_err()
+        );
+        assert!(!backup.exists());
+        assert!(
+            Session::backup(dir.clone(), id, dir.join("nested"))
+                .await
+                .is_err()
+        );
+        assert!(!dir.join("nested").exists());
+        let report = Session::backup(dir.clone(), id, backup.clone())
+            .await
+            .unwrap();
+        assert_eq!(report.verified, expected);
+        let turn = journal.running().unwrap().0;
+        let reserve = Mutation::Reserve(turn, 51).commit(&mut journal).unwrap();
+        db.append(151, &serde_json::to_vec(&reserve).unwrap())
+            .unwrap();
+        assert_eq!(
+            Session::verify(dir.clone(), id).await.unwrap().revision.0,
+            152
+        );
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            Session::verify_backup(backup.clone(), id).await.unwrap(),
+            report
+        );
+        let file = backup.join("diagnostic.sqlite3");
+        assert_eq!(
+            blake3::hash(&fs::read(&file).unwrap()).to_hex().as_str(),
+            report.digest
+        );
+        assert!(Store::acquire(&backup, "benchmark", Some(Target::New)).is_err());
+        fs::rename(file, backup.join("state.sqlite3")).unwrap();
+        assert!(Store::acquire(&backup, "benchmark", Some(Target::Existing(id))).is_err());
+        assert!(Session::verify(backup, id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn diagnostic_backup_is_visible_only_after_publication() {
+        use crate::session::Session;
+        use std::{env, process::Command as Process};
+        if let Some(root) = env::var_os("KAJI_BACKUP_FIXTURE") {
+            let root = PathBuf::from(root);
+            let id = env::var("KAJI_BACKUP_SESSION").unwrap().parse().unwrap();
+            Session::backup(root.join("state"), id, root.join("copy"))
+                .await
+                .unwrap();
+            panic!("expected exit during backup");
+        }
+        for (phase, published) in [("verified", false), ("published", true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("state");
+            let copy = tmp.path().join("copy");
+            let id = prepare(&dir, 6).id();
+            let original = Session::verify(dir.clone(), id).await.unwrap();
+            let out = Process::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "journal::writer::tests::diagnostic_backup_is_visible_only_after_publication",
+                ])
+                .env("KAJI_BACKUP_FIXTURE", tmp.path())
+                .env("KAJI_BACKUP_SESSION", id.to_string())
+                .env("KAJI_TEST_CUT", format!("backup-{phase}-0"))
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(71), "{out:?}");
+            assert_eq!(copy.join("diagnostic.sqlite3").exists(), published);
+            assert_eq!(copy.join("diagnostic.pending").exists(), !published);
+            assert_eq!(
+                Session::backup(dir.clone(), id, copy.clone()).await,
+                Err(Error::Conflict)
+            );
+            let saved = Session::verify_backup(copy, id).await;
+            if published {
+                assert_eq!(saved.unwrap().verified, original);
+            } else {
+                assert!(saved.is_err());
+            }
+            assert_eq!(Session::verify(dir, id).await.unwrap(), original);
+        }
     }
 
     #[tokio::test]

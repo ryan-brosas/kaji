@@ -47,6 +47,20 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn backup(&mut self, backup: &kaji_runtime::session::Backup) -> io::Result<()> {
+        let summary = &backup.verified;
+        self.write_record(
+            "backup",
+            None,
+            Some((summary.revision, &summary.cursor)),
+            json!({"commands":summary.commands, "events":summary.events,
+                "checkpoints":summary.checkpoints, "started_unix_sec":backup.started_unix_sec,
+                "digest":backup.digest}),
+            "",
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn verified(
         &mut self,
         summary: &kaji_runtime::session::Verification,

@@ -11,6 +11,8 @@ const OPENING: &str = "Where does this CLI reject extra arguments, and which tes
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
        kaji session verify ID --state-dir DIR [--json]
+       kaji session backup ID --state-dir DIR --to NEW_PRIVATE_DIR --json
+       kaji session verify-backup ID --state-dir BACKUP_DIR --json
        kaji session trace ID --state-dir DIR [--after CURSOR] [--through CURSOR] --json
        kaji session usage ID --state-dir DIR [--json]
        kaji session queue ID --state-dir DIR [--json]
@@ -42,6 +44,8 @@ struct Context {
 }
 
 enum Summary {
+    Backup(PathBuf),
+    VerifyBackup,
     Usage,
     Queue,
     Verify,
@@ -69,6 +73,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let command = words.next()??;
     let mut branch = false;
     let mut summary = None;
+    let mut backup = false;
     let mut withdraw = false;
     let (mut queued, mut request) = (None, None);
     let (mut from, mut expected) = (None, None);
@@ -82,6 +87,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 "queue" => summary = Some(Summary::Queue),
                 "usage" => summary = Some(Summary::Usage),
                 "verify" => summary = Some(Summary::Verify),
+                "backup" => backup = true,
+                "verify-backup" => summary = Some(Summary::VerifyBackup),
                 "withdraw" => withdraw = true,
                 "trace" => {
                     history = Some(History {
@@ -106,6 +113,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     while let Some(word) = words.next() {
         match word? {
             "--state-dir" if state.is_none() => state = Some(PathBuf::from(words.next()??)),
+            "--to" if backup && summary.is_none() => {
+                summary = Some(Summary::Backup(std::path::absolute(words.next()??).ok()?))
+            }
             "--file" if profiled && files.len() < 32 => files.push(words.next()??.to_owned()),
             "--json" if !json => json = true,
             "--from" if branch && from.is_none() => from = Some(words.next()??.parse().ok()?),
@@ -175,6 +185,11 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "guest" => true,
         _ => return None,
     };
+    if (backup && summary.is_none())
+        || (!json && (backup || matches!(summary, Some(Summary::VerifyBackup))))
+    {
+        return None;
+    }
     let state = std::path::absolute(state?).ok()?;
     if files.is_empty() {
         files = vec!["src/main.rs".into(), "tests/cli.rs".into()];
@@ -276,6 +291,12 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         if let Some(summary) = args.summary {
             let mut renderer = Renderer::new(output::stdout()?, args.json, id);
             match summary {
+                Summary::Backup(to) => {
+                    renderer.backup(&Session::backup(args.state, id, to).await?)?
+                }
+                Summary::VerifyBackup => {
+                    renderer.backup(&Session::verify_backup(args.state, id).await?)?
+                }
                 Summary::Usage => renderer.usage(&Session::usage(args.state, id).await?)?,
                 Summary::Queue => {
                     renderer.queue(&Session::pending_inputs(args.state, id).await?)?

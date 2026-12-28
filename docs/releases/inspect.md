@@ -189,6 +189,48 @@ using a compatible reader. Verification checks internal consistency only.
 It does not authenticate a backup, inspect current source files, resolve
 an uncertain request or authorize a retry.
 
+## Make a diagnostic backup
+
+On Linux, choose a **new** directory under a trusted, private parent
+outside the session and the checkout. Use operator-managed encrypted
+storage. The copy contains private journal data, including prompts and
+tool results. Kaji writes a plaintext SQLite file. It does not upload it
+or manage encryption keys.
+
+```sh
+kaji session backup "$id" --state-dir "$state" --to "$copy" --json
+kaji session verify-backup "$id" --state-dir "$copy" --json
+```
+
+The first command pins one read transaction, including committed writes
+in the write-ahead log. The original writer can stay open. Kaji uses
+SQLite's online backup API, replaces the copy's writer binding with a
+diagnostic marker and checks the database, rows, full replay and checkpoint
+recovery before publishing `diagnostic.sqlite3`. Allow room for the
+database and temporary files. A long copy can delay log reclamation.
+
+Both commands return a `backup` record. Keep a protected copy of the
+original record separately. Compare its session, revision, cursor,
+checkpoint and event counts and `payload.digest` (BLAKE3 of the entire
+file) with the result after moving or restoring the backup. Use the start
+time in `payload.started_unix_sec` and the last known live cursor to assess
+the gap. Later commits and external effects may be missing. Verification
+checks consistency. It cannot authenticate an unknown copy.
+
+Each generation uses its own directory, mode 0700, and a single file,
+mode 0600. Keep both private and unchanged while verifying. If the reply
+is lost, use `verify-backup` on that directory. A pending file alone is
+incomplete. Leave it isolated and choose a new destination for another
+attempt. Reusing an existing directory fails without replacing any file.
+
+Rust callers can use `Session::backup(state, id, copy).await` and
+`Session::verify_backup(copy, id).await`. Neither needs the original
+workspace or a model. Only the first needs the live journal.
+The copy cannot start a writer, resume work, authorize an effect or
+replace a project backup. It contains no separate workspace, external
+artifacts or fencing authority. Preserve the original and reconcile
+unconfirmed effects before any operational recovery.
+
 ## Export a structural trace
 
 Use a trace to check which tool settlements an answer cited or whether a
