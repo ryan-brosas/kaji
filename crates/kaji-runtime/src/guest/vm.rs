@@ -16,6 +16,16 @@ type Check<T> = Result<T, &'static str>;
 type Receipt = Result<Page, String>;
 type Output = Result<serde_json::Value, String>;
 
+pub(crate) fn validate_import_query(query: &str) -> Check<()> {
+    if query.len() > 128
+        || query.trim().is_empty()
+        || !crate::actions::valid("grep", &serde_json::json!({"query":query}).to_string())
+    {
+        return Err("invalid_import_query");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Intent {
@@ -364,12 +374,7 @@ impl Vm {
         let Some(Op::ImportQuery(dst)) = image.code.get(self.pc) else {
             return Err("unexpected_import");
         };
-        if query.len() > 128
-            || query.trim().is_empty()
-            || !crate::actions::valid("grep", &serde_json::json!({"query":query}).to_string())
-        {
-            return Err("invalid_import_query");
-        }
+        validate_import_query(&query)?;
         self.put(*dst, Value::wrap(Tag::Ok, Value::Text(query)))?;
         self.pc += 1;
         Ok(())

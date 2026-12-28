@@ -160,6 +160,17 @@ for line in sys.stdin:
         raise AssertionError(method)
 "#;
 
+const CONDITIONAL_GUEST: &str = r#"{
+    let guards = kaji.grep_all("LOCAL_ONLY_GATE").await?;
+    if guards.is_empty() {
+        Ok(None)
+    } else {
+        let q = kaji.import_query("docs.lookup").await?;
+        let hit = kaji.grep(q).await?;
+        Ok(Some(kaji.read(hit, 1).await?))
+    }
+}"#;
+
 struct Fixture(tempfile::TempDir);
 
 impl Fixture {
@@ -208,21 +219,27 @@ impl Fixture {
         output
     }
     fn run_guest(&self, root: &Path, pin: &str, digest: &str, answer: &str) -> Output {
-        self.run_in(
-            root,
-            "run",
-            &[
-                pin,
-                "docs.lookup",
-                digest,
-                "--text",
-                answer,
-                "--guest",
-                "ci.kaji",
-                "--file",
-                "cli.rs",
-            ],
-        )
+        self.run_guest_with(root, pin, digest, answer, &["--file", "cli.rs"])
+    }
+    fn run_guest_with(
+        &self,
+        root: &Path,
+        pin: &str,
+        digest: &str,
+        answer: &str,
+        tail: &[&str],
+    ) -> Output {
+        let mut args = vec![
+            pin,
+            "docs.lookup",
+            digest,
+            "--text",
+            answer,
+            "--guest",
+            "ci.kaji",
+        ];
+        args.extend_from_slice(tail);
+        self.run_in(root, "run", &args)
     }
     fn ok(&self, op: &str, args: &[&str]) -> Value {
         let out = self.run(op, args);
@@ -544,20 +561,7 @@ fn guest_import_is_lazy_and_counts_only_local_inspection_calls() {
     let digest = list["tools"][1]["digest"].as_str().unwrap();
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();
-    fs::write(
-        root.join("ci.kaji"),
-        r#"{
-        let guards = kaji.grep_all("LOCAL_ONLY_GATE").await?;
-        if guards.is_empty() {
-            Ok(None)
-        } else {
-            let q = kaji.import_query("docs.lookup").await?;
-            let hit = kaji.grep(q).await?;
-            Ok(Some(kaji.read(hit, 1).await?))
-        }
-    }"#,
-    )
-    .unwrap();
+    fs::write(root.join("ci.kaji"), CONDITIONAL_GUEST).unwrap();
     let run = |answer: &str| f.run_guest(root, &pin, digest, answer);
     let excerpt = "fn rejects_extra_arguments() {}\n";
     fs::write(
@@ -612,6 +616,166 @@ fn guest_import_is_lazy_and_counts_only_local_inspection_calls() {
     assert_eq!(skipped["import"]["calls"], 0);
     assert_eq!(skipped["import"]["receipt"], Value::Null);
     assert_eq!(skipped["calls"], 0);
+}
+
+fn without_handles(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(without_handles),
+        Value::Object(fields) => {
+            fields.remove("handle");
+            fields.values_mut().for_each(without_handles);
+        }
+        _ => {}
+    }
+}
+
+fn guest_ok(out: Output) -> Value {
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn guest_denied(out: Output) {
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+}
+
+#[test]
+fn durable_guest_import_replays_and_refuses_changes() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    let other_digest = list["tools"][0]["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let excerpt = "fn rejects_extra_arguments() {}\n";
+    let contents = format!("// LOCAL_ONLY_GATE\n{excerpt}");
+    fs::write(root.join("ci.kaji"), CONDITIONAL_GUEST).unwrap();
+    fs::write(root.join("cli.rs"), &contents).unwrap();
+    fs::write(root.join("extra.rs"), "unrelated\n").unwrap();
+    let state = f.0.path().join("complete");
+    let state = state.to_str().unwrap();
+    let query = "rejects_extra_arguments";
+    let run = |flag: &str, digest: &str, answer: &str, extra: &[&str]| {
+        let mut tail = vec![flag, state, "--file", "cli.rs"];
+        tail.extend_from_slice(extra);
+        f.run_guest_with(root, &pin, digest, answer, &tail)
+    };
+    let mut normal = guest_ok(f.run_guest(root, &pin, digest, query));
+    let mut recorded = guest_ok(run("--record", digest, query, &[]));
+    assert_eq!(recorded["result"]["Ok"]["text"], excerpt);
+    assert_eq!(recorded["result"]["Ok"], recorded["evidence"][2]);
+    assert_eq!(recorded["import"]["calls"], 1);
+    assert_eq!(recorded["import"]["replayed"], false);
+    assert!(
+        recorded["import"]["receipt"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64)
+    );
+
+    let mut resumed = guest_ok(run("--resume", digest, query, &[]));
+    assert_eq!(resumed["result"]["Ok"], resumed["evidence"][2]);
+    assert_eq!(resumed["import"]["calls"], 0);
+    assert_eq!(resumed["import"]["replayed"], true);
+    // Evidence handles are fresh capabilities in each invocation.
+    normal["import"]["replayed"] = json!(false);
+    without_handles(&mut normal);
+    without_handles(&mut recorded);
+    assert_eq!(recorded, normal);
+    recorded["import"]["calls"] = json!(0);
+    recorded["import"]["replayed"] = json!(true);
+    without_handles(&mut resumed);
+    assert_eq!(resumed, recorded);
+
+    guest_denied(run("--record", digest, query, &[]));
+    let again = guest_ok(run("--resume", digest, query, &[]));
+    assert_eq!(again["import"]["receipt"], recorded["import"]["receipt"]);
+    for out in [
+        run("--resume", digest, "extra_arguments", &[]),
+        run("--resume", other_digest, query, &[]),
+        run("--resume", digest, query, &["--file", "extra.rs"]),
+    ] {
+        guest_denied(out);
+    }
+    fs::write(root.join("cli.rs"), format!("// changed\n{contents}")).unwrap();
+    guest_denied(run("--resume", digest, query, &[]));
+    fs::write(root.join("cli.rs"), contents).unwrap();
+    let fresh = f.0.path().join("source");
+    let fresh = fresh.to_str().unwrap();
+    guest_ok(f.run_guest_with(
+        root,
+        &pin,
+        digest,
+        query,
+        &["--record", fresh, "--file", "cli.rs"],
+    ));
+    fs::write(
+        root.join("ci.kaji"),
+        format!("{CONDITIONAL_GUEST}\n// changed"),
+    )
+    .unwrap();
+    guest_denied(f.run_guest_with(
+        root,
+        &pin,
+        digest,
+        query,
+        &["--resume", fresh, "--file", "cli.rs"],
+    ));
+}
+
+#[test]
+fn durable_guest_import_skips_and_holds_uncertain_work() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("ci.kaji"), CONDITIONAL_GUEST).unwrap();
+    fs::write(root.join("cli.rs"), "no gate\n").unwrap();
+    let run = |flag: &str, name: &str| {
+        let state = f.0.path().join(name);
+        f.run_guest_with(
+            root,
+            &pin,
+            digest,
+            "disconnect",
+            &[flag, state.to_str().unwrap(), "--file", "cli.rs"],
+        )
+    };
+    let mut expected = None;
+    for (flag, replayed) in [("--record", false), ("--resume", true)] {
+        let mut skipped = guest_ok(run(flag, "skipped"));
+        assert_eq!(skipped["result"], json!({"Ok":null}));
+        assert_eq!(skipped["import"]["calls"], 0);
+        assert_eq!(skipped["import"]["receipt"], Value::Null);
+        assert_eq!(skipped["import"]["replayed"], replayed);
+        skipped["import"]["replayed"] = json!(false);
+        without_handles(&mut skipped);
+        if let Some(expected) = &expected {
+            assert_eq!(&skipped, expected);
+        } else {
+            expected = Some(skipped);
+        }
+    }
+    fs::write(root.join("cli.rs"), "LOCAL_ONLY_GATE\n").unwrap();
+    for (flag, reason) in [
+        ("--record", "disconnected"),
+        ("--resume", "import_uncertain"),
+    ] {
+        let out = run(flag, "pending");
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
 }
 
 #[test]
