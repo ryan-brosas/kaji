@@ -66,9 +66,13 @@ impl Slots<'_> {
     fn step(&mut self, op: &Op) -> Result<(), &'static str> {
         use Op::*;
         match *op {
-            Text(d, _) | Payload(d, _) | Int(d, _) | Bool(d, _) | Unit(d) | Collector(d, _) => {
-                self.put(d)?
-            }
+            Text(d, _)
+            | Payload(d, _)
+            | ImportQuery(d)
+            | Int(d, _)
+            | Bool(d, _)
+            | Unit(d)
+            | Collector(d, _) => self.put(d)?,
             Move(d, r) => {
                 let state = self.take(r)?;
                 self.put(d)?;

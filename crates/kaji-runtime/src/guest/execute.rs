@@ -61,6 +61,21 @@ pub(crate) fn advance(
     prior: Option<&Progress>,
     image: Option<&Image>,
 ) -> Result<Vec<(Advance, Ledger)>, &'static str> {
+    advance_with_query(inspector, raw, scope, prior, image, &mut None)
+}
+
+// Only the saved-program runner supplies this one-use capability. It never
+// enters the image, a journal frame or a file dispatch.
+pub(crate) type Query<'a> = Option<Box<dyn FnOnce() -> Result<String, &'static str> + 'a>>;
+
+pub(crate) fn advance_with_query(
+    inspector: &mut Inspector,
+    raw: &str,
+    scope: &str,
+    prior: Option<&Progress>,
+    image: Option<&Image>,
+    query: &mut Query<'_>,
+) -> Result<Vec<(Advance, Ledger)>, &'static str> {
     if inspector.cancelled() {
         return Err("guest_cancelled");
     }
@@ -113,6 +128,10 @@ pub(crate) fn advance(
             Step::Yield => {
                 #[cfg(all(test, target_os = "linux"))]
                 crate::driver::guest_tests::pause_at_yield(inspector);
+            }
+            Step::ImportQuery => {
+                let lookup = query.take().ok_or("import_unavailable")?;
+                vm.accept_query(image, lookup()?)?;
             }
             Step::Waiting(intents) => break intents,
             Step::Complete(result) => {

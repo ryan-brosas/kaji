@@ -38,6 +38,31 @@ fn page(handle: &str, body: Option<&str>) -> Page {
     }
 }
 
+#[test]
+fn saved_query_can_continue_in_memory_but_cannot_replay_from_bytes() {
+    let source = r#"{ let q=kaji.import_query("docs.lookup").await?;
+        let hit=kaji.grep(q).await?; Ok(kaji.read(hit,1).await?) }"#;
+    let (image, _) =
+        crate::guest::check::compile_bound(source, Default::default(), Some("docs.lookup"))
+            .unwrap();
+    let mut vm = Vm::new(&image, "scope", 3).unwrap();
+    assert_eq!(vm.run(&image).unwrap(), Step::ImportQuery);
+    vm.accept_query(&image, "needle".to_owned()).unwrap();
+    assert!(vm.accept_query(&image, "again".to_owned()).is_err());
+    let search = waiting(&mut vm, &image);
+    assert_eq!(search[0].name, "grep");
+    let frame = vm.snapshot().unwrap();
+    assert_eq!(
+        Vm::restore(&image, "scope", &vm.save().unwrap(), || false).unwrap_err(),
+        "import_not_replayable"
+    );
+    let mut live = frame.resume(&image, "scope", || false).unwrap();
+    live.settle(search[0].ordinal, Ok(page("match", None)))
+        .unwrap();
+    assert_eq!(waiting(&mut live, &image)[0].name, "read");
+    assert_eq!(live.pages().count(), 1);
+}
+
 fn waiting(vm: &mut Vm, image: &Image) -> Vec<Intent> {
     loop {
         match vm.run(image).unwrap() {
@@ -579,7 +604,7 @@ fn optional_bindings_and_owned_transforms_preserve_order_across_yields() {
                     assert_eq!(result.unwrap(), expected);
                     break;
                 }
-                Step::Waiting(_) => panic!("unexpected tool dispatch"),
+                Step::Waiting(_) | Step::ImportQuery => panic!("unexpected tool dispatch"),
             }
         }
     }
@@ -641,7 +666,7 @@ fn full_capacity_reverse_keeps_order_and_fuel_across_checkpoints() {
                 assert_eq!(result.unwrap(), json!((1..=32).rev().collect::<Vec<_>>()));
                 break;
             }
-            Step::Waiting(_) => panic!("unexpected tool dispatch"),
+            Step::Waiting(_) | Step::ImportQuery => panic!("unexpected tool dispatch"),
         }
     }
     assert!(yields > 0);
@@ -677,7 +702,7 @@ fn named_helpers_preserve_values_and_return_to_the_caller() {
                 assert_eq!(result.unwrap(), json!([[{"revision":7, "value":3}], true]));
                 break;
             }
-            Step::Waiting(_) => panic!("unexpected tool dispatch"),
+            Step::Waiting(_) | Step::ImportQuery => panic!("unexpected tool dispatch"),
         }
     }
 }
@@ -989,7 +1014,7 @@ fn helpers_fill_unknown_arguments_and_nested_moves_preserve_siblings() {
                     assert_eq!(value.unwrap(), expected);
                     break;
                 }
-                Step::Waiting(_) => panic!("unexpected tool dispatch"),
+                Step::Waiting(_) | Step::ImportQuery => panic!("unexpected tool dispatch"),
             }
         }
     }
