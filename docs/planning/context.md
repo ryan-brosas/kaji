@@ -217,6 +217,12 @@ change description and a separate private question. Only the question
 crossed the boundary on legacy plans. A fresh reviewer session alone
 did not prevent this.
 
+A local Linux upgrade check used the two-file threshold fixture. The
+`129c9d9` test process stopped after the reviewer finished, just before
+the parent committed the report. The `30bf730` CLI resumed that plan twice.
+Both runs reported the original reviewer session and identical usage.
+Reservations stayed at seven in direct mode and five in guest mode.
+
 The [recorded C comparison](../../crates/kaji-runtime/tests/context.rs)
 uses one threshold bug, the same grant, a 6,912-byte request limit and
 three attempts per measured turn. A fixture checks the exact excerpt
@@ -227,7 +233,7 @@ all features returned the same totals.
 | Input selected by the host | Prepared bytes in the turn | Prior setup bytes | Correct line citations | Expansions |
 | --- | ---: | ---: | ---: | ---: |
 | Task only | 6,356 | 0 | 1/1 | 0 |
-| Task plus an excerpt and its revision | 6,665 | 0 | 1/1 | 0 |
+| Task plus an excerpt and the file content digest | 6,665 | 0 | 1/1 | 0 |
 | Branch from a requirement | 6,467 | 12,709 | 1/1 | 0 |
 
 The prior setup is a root turn and a sibling with a withheld marker.
