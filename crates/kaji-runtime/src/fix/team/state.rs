@@ -32,6 +32,12 @@ fn valid_digest(s: &str) -> bool {
 }
 
 impl Work {
+    fn release(&mut self) {
+        self.owner = None;
+        self.status = Status::Ready;
+        self.plan = None;
+    }
+
     fn active(&self, epoch: u32) -> Result<()> {
         require(
             self.epoch == epoch
@@ -114,13 +120,13 @@ impl Board {
         require(
             name(&id)
                 && name(&lead)
-                && (1..=8).contains(&peers.len())
+                && (1..=MAX_PEERS).contains(&peers.len())
                 && distinct(&peers)
                 && !peers.contains(&lead),
             "invalid team or duplicate member",
         )?;
         require(
-            (1..=16).contains(&tasks.len())
+            (1..=MAX_TASKS).contains(&tasks.len())
                 && (tasks.len()..=MAX_ATTEMPTS).contains(&(attempts as usize)),
             "invalid task count or attempt budget",
         )?;
@@ -138,7 +144,10 @@ impl Board {
         } in tasks
         {
             require(
-                name(&id) && !graph.contains_key(&id) && requires.len() < 16 && distinct(&requires),
+                name(&id)
+                    && !graph.contains_key(&id)
+                    && requires.len() < MAX_TASKS
+                    && distinct(&requires),
                 "invalid or duplicate task or dependency",
             )?;
             require(
@@ -208,6 +217,40 @@ impl Board {
         self.lead == actor || self.peers.iter().any(|peer| peer == actor)
     }
 
+    fn withdrawn(&self, message: u64) -> bool {
+        self.log.iter().any(|r| {
+            matches!(r.request.action,
+            Action::WithdrawMessage { message: id } if id == message)
+        })
+    }
+
+    fn direct(&self, message: u64) -> Result<(&str, &str, &str)> {
+        let row = self
+            .log
+            .iter()
+            .find(|r| r.revision == message)
+            .ok_or_else(|| denied("missing message"))?;
+        let Action::Message { to, text } = &row.request.action else {
+            return Err(denied("expected direct message"));
+        };
+        let sender = row.request.actor.as_str();
+        require(
+            self.member(sender) && self.member(to) && !self.withdrawn(message),
+            "unavailable message",
+        )?;
+        Ok((sender, to, text))
+    }
+
+    #[cfg(feature = "guest")]
+    pub(crate) fn pending_message(&self, member: &str, message: u64) -> Result<(&str, &str)> {
+        let (sender, to, text) = self.direct(message)?;
+        require(
+            to == member && !self.processed(message),
+            "unavailable inbox message",
+        )?;
+        Ok((sender, text))
+    }
+
     /// Route plan decisions to the submitting peer, even after a release.
     /// A restarted lead receives one receipt per committed completion.
     pub fn inbox(&self, actor: &str, board: &str, after: u64) -> Result<Inbox<'_>> {
@@ -225,6 +268,7 @@ impl Board {
             .iter()
             .filter(|r| {
                 r.revision > after
+                    && self.member(&r.request.actor)
                     && match &r.request.action {
                         Action::Assign { task, peer } => {
                             peer == actor
@@ -234,12 +278,15 @@ impl Board {
                                     .and_then(|work| work.assignment.as_ref())
                                     .is_some_and(|a| a.revision == r.revision)
                         }
-                        Action::Message { to, .. } => to == actor,
+                        Action::Message { to, .. } => to == actor && !self.withdrawn(r.revision),
                         Action::Plan { .. } | Action::Complete { .. } => self.lead == actor,
-                        Action::RequestReview { task, .. } => self
-                            .tasks
-                            .get(task)
-                            .is_some_and(|work| work.reviewer.as_deref() == Some(actor)),
+                        Action::RequestReview {
+                            task, epoch, plan, ..
+                        } => self.tasks.get(task).is_some_and(|work| {
+                            work.reviewer.as_deref() == Some(actor)
+                                && work.epoch == *epoch
+                                && work.plan.as_ref().is_some_and(|p| p.revision == *plan)
+                        }),
                         Action::Processed { message } | Action::Reply { message, .. } => {
                             sent(*message)
                         }
@@ -308,6 +355,61 @@ impl Board {
         let mut settled = None;
         let mut finished = None;
         match &request.action {
+            Action::Revoke { peer } => {
+                require(
+                    lead && self.peers.contains(peer),
+                    "lead and active peer required",
+                )?;
+                self.peers.retain(|p| p != peer);
+                for work in self
+                    .tasks
+                    .values_mut()
+                    .filter(|w| w.status != Status::Completed)
+                {
+                    if work.assignment.as_ref().is_some_and(|a| a.peer == *peer) {
+                        work.assignment = None;
+                    }
+                    // Leave spent budgets and unsettled verification slots intact.
+                    if work.owner.is_some()
+                        && (work.owner.as_ref() == Some(peer)
+                            || work.reviewer.as_ref() == Some(peer))
+                    {
+                        work.release();
+                    }
+                }
+            }
+            Action::ReplaceReviewer { task, peer } => {
+                require(
+                    lead && self.peers.contains(peer),
+                    "lead and active reviewer required",
+                )?;
+                let work = self
+                    .tasks
+                    .get_mut(task)
+                    .ok_or_else(|| denied("unknown task"))?;
+                require(
+                    matches!(work.status, Status::Ready | Status::Blocked)
+                        && work
+                            .reviewer
+                            .as_ref()
+                            .is_some_and(|prior| !self.peers.contains(prior))
+                        && !work.assignment.as_ref().is_some_and(|a| a.peer == *peer),
+                    "expected a revoked reviewer and an independent replacement",
+                )?;
+                work.reviewer = Some(peer.clone());
+            }
+            Action::WithdrawMessage { message } => {
+                let (from, _, _) = self.direct(*message)?;
+                require(
+                    from == actor
+                        && !self.processed(*message)
+                        && !self.log.iter().any(|r| {
+                            matches!(r.request.action,
+                        Action::AdmitReview {message: id, ..} if id == *message)
+                        }),
+                    "only the sender can withdraw an unprocessed, unadmitted message",
+                )?;
+            }
             Action::Message { to, text } => {
                 require(self.message_capacity(), "team message limit reached")?;
                 require(to != actor && self.member(to), "invalid message recipient")?;
@@ -316,11 +418,8 @@ impl Board {
             Action::AdmitReview { message, .. }
             | Action::Processed { message }
             | Action::Reply { message, .. } => {
-                let addressed = self.log.iter().any(|r| {
-                    r.revision == *message
-                        && matches!(&r.request.action, Action::Message { to, .. } if to == actor)
-                });
-                require(addressed, "expected a direct message to this member")?;
+                let (_, to, _) = self.direct(*message)?;
+                require(to == actor, "expected a direct message to this member")?;
                 let processed = self.processed(*message);
                 let answered = self.log.iter().any(|r| {
                     matches!(&r.request.action, Action::Reply { message: id, .. } if id == message)
@@ -429,8 +528,17 @@ impl Board {
                         .any(|w| w.owner.as_ref() == Some(actor) && w.status != Status::Completed),
                     "peer already has a claim",
                 )?;
-                let work = self.task(task)?;
+                let work = self
+                    .tasks
+                    .get_mut(task)
+                    .ok_or_else(|| denied("unknown task"))?;
                 require(work.status == Status::Ready, "task is not ready")?;
+                require(
+                    work.reviewer
+                        .as_ref()
+                        .is_none_or(|peer| self.peers.contains(peer)),
+                    "replace the revoked reviewer before claiming",
+                )?;
                 require(
                     work.reviewer.as_ref() != Some(actor),
                     "reviewer cannot own task",
@@ -452,9 +560,7 @@ impl Board {
                     lead || work.owner.as_ref() == Some(actor),
                     "release requires owner or lead",
                 )?;
-                work.owner = None;
-                work.status = Status::Ready;
-                work.plan = None;
+                work.release();
             }
             Action::Plan {
                 task,

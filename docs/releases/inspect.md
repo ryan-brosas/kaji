@@ -59,7 +59,9 @@ These are the other exact recordings.
 - `Simulate a lost response.` exercises uncertainty and should exit 3.
 
 With `--json`, parse each stdout line as a version 1 JSON object. The
-`opened` record gives the `session` string. Treat IDs as strings and
+`opened` record gives the `session` string and `payload.command` before
+submission. Keep both IDs if you might lose the reply. The terminal prints
+them as `Session ID  Command ID`. Treat IDs as strings and
 cursors as opaque. Match `payload.cites` on the `answer` record to
 `payload.evidence` on each `source` record. Draft previews can disappear.
 Committed events carry durable cursors. A status record includes the snapshot
@@ -142,6 +144,39 @@ same state directory, profile, and mode. For a different recording, set
 - Exit 2 indicates usage errors. Exit 1 covers configuration, storage,
   output, and execution failures. Inspect existing state before retrying.
 
+### Recover a lost command reply
+
+If output stopped after `opened`, look up that exact session and command
+before deciding whether to continue. This reads the private journal without
+opening a workspace, loading credentials or sending a model request.
+
+```bash
+read -r -p 'Command ID: ' command
+"$bin" session receipt "$id" --state-dir "$state" --command "$command" --json
+```
+
+The `receipt` record echoes the command ID. When `payload.admitted` is true,
+the revision and cursor identify the original commit, even after later work.
+A queued follow-up has a null turn at admission. The cursor covers the whole
+commit and can be later than its `accepted` event. Keep using the last event
+you actually processed to resume reading history.
+
+When `admitted` is false, the command was absent at the time of lookup.
+Check again after a running writer exits. Never infer that a model request
+failed from a lost reply. A fresh `ask` starts a separate session.
+
+To continue only if the command still identifies the latest ask, branch,
+promoted follow-up or resume, supply its ID as a guard.
+
+```bash
+"$bin" resume "$id" --command "$command" --state-dir "$state" --profile scripted --json
+```
+
+Keep the original profile, mode, file grants and recording as above. A stale
+or unrelated command fails with exit 1. An empty session displays `idle`
+and exits 3 without reconstructing the question. A held turn continues
+under a new command ID. A completed or uncertain turn stays read-only.
+
 ## Page through a session
 
 `session show` includes the latest 32 events. Start at the beginning with
@@ -188,6 +223,89 @@ A failure yields no verified record. Preserve the journal and investigate
 using a compatible reader. Verification checks internal consistency only.
 It does not authenticate a backup, inspect current source files, resolve
 an uncertain request or authorize a retry.
+
+## Make a diagnostic backup
+
+On Linux, choose a **new** directory under a trusted, private parent
+outside the session and the checkout. Use operator-managed encrypted
+storage. The copy contains private journal data, including prompts and
+tool results. Kaji writes a plaintext SQLite file. It does not upload it
+or manage encryption keys.
+
+```sh
+kaji session backup "$id" --state-dir "$state" --to "$copy" --json
+kaji session verify-backup "$id" --state-dir "$copy" --json
+```
+
+The first command pins one read transaction, including committed writes
+in the write-ahead log. The original writer can stay open. Kaji uses
+SQLite's online backup API, replaces the copy's writer binding with a
+diagnostic marker and checks the database, rows, full replay and checkpoint
+recovery before publishing `diagnostic.sqlite3`. Allow room for the
+database and temporary files. A long copy can delay log reclamation.
+
+Both commands return a `backup` record. Keep a protected copy of the
+original record separately. Compare its session, revision, cursor,
+checkpoint and event counts and `payload.digest` (BLAKE3 of the entire
+file) with the result after moving or restoring the backup. Use the start
+time in `payload.started_unix_sec` and the last known live cursor to assess
+the gap. Later commits and external effects may be missing. Verification
+checks consistency. It cannot authenticate an unknown copy.
+
+Each generation uses its own directory, mode 0700, and a single file,
+mode 0600. Keep both private and unchanged while verifying. If the reply
+is lost, use `verify-backup` on that directory. A pending file alone is
+incomplete. Leave it isolated and choose a new destination for another
+attempt. Reusing an existing directory fails without replacing any file.
+
+Rust callers can use `Session::backup(state, id, copy).await` and
+`Session::verify_backup(copy, id).await`. Neither needs the original
+workspace or a model. Only the first needs the live journal.
+The copy cannot start a writer, resume work, authorize an effect or
+replace a project backup. It contains no separate workspace, external
+artifacts or fencing authority. Preserve the original and reconcile
+unconfirmed effects before any operational recovery.
+
+## Export a structural trace
+
+Use a trace to check which tool settlements an answer cited or whether a
+queued command started a turn. Run this locally with access to the whole
+private session. Get the cursors from [history](#page-through-a-session).
+
+```sh
+kaji session trace "$id" --state-dir "$state" --json
+kaji session trace "$id" --state-dir "$state" --after "$start" --through "$end" --json
+```
+
+The command [verifies the entire snapshot](#verify-a-session-journal)
+before exporting events after the first cursor through and including the
+second. Omit either bound for the beginning or current end. A foreign or
+reversed range fails. Narrow the range if it exceeds 256 events or 64 KiB.
+There is no partial success. In Rust use
+`Session::trace_json(state_dir, id, after, through).await`.
+
+The single v1 JSON object has kind `trace`. Check `from_origin` and
+`through_head` to see which boundaries were included. Within `events`,
+`seq` numbers rows from one. Equal `commit` values group a single journal
+change. Turn aliases start at one in order of appearance. A null turn
+means the event has no associated turn. Links point to earlier sequence
+numbers in this export.
+
+| Event | Each entry in `links` refers to |
+| --- | --- |
+| `answer`, `source` | The corresponding `tool_settled` row |
+| `branched` | The selected answer |
+| `promoted`, `steered`, `withdrawn`, `resumed` | The original `accepted` command |
+
+A null link means the parent falls outside the range. `blake3` is the
+lowercase digest of the exact compact JSON array bytes, brackets included.
+It checks the rows only and cannot prove origin or authenticate the export.
+
+Unlike the private history format, this view excludes session IDs, cursors,
+paths, source text, prompts, answers, errors and raw usage. Activity patterns
+and branch relationships can still be sensitive. Review before sharing.
+This is a local diagnostic with no execution or import path. A range does
+not restrict access to a particular actor.
 
 ## Check session usage
 
@@ -315,6 +433,57 @@ The next question stays out of the projection. A foreign cursor or a fold
 from a different turn fails. The command leaves the current head, charges
 and pending operations alone. In Rust use
 `Session::context_at(options(), answer.cursor, 6912, None)`.
+
+## Recall a file read from the active turn
+
+Use `session recall` when a whole fold will not fit or you only need one
+excerpt. The command uses the original checkout, profile, mode and grants,
+just like `session context`. For other scripted questions repeat `--case`.
+Use a non-sensitive search term since command arguments may be visible to
+other processes. Treat results as private, untrusted source text.
+
+```bash
+recall=("$bin" session recall "$id" --state-dir "$state" --profile scripted
+        --mode direct --json --query "Invalid arguments")
+"${recall[@]}"
+# Use the link from the selected hit.
+"${recall[@]}" --follow "$link" --max-bytes 1024
+```
+
+Search takes a nonblank case-sensitive literal of up to 128 UTF-8 bytes.
+The `recall` record reports how many returned reads the search covers in
+`payload.scanned`. Each of up to four `payload.hits` shows the first match
+in a different read, newest first. Pass a non-null `payload.next` to
+`--after` with the same query for older hits. Repeated reads have distinct
+evidence IDs even if the text matches.
+
+Each hit identifies the evidence, path, file revision, first line and
+half-open byte range `[start, end)` of its text. A preview contains up to
+256 UTF-8 bytes. `truncated` tells you if the preview leaves out part of
+the stored read. `complete` tells you if that original read reached the end
+of the file. Follow the hit's `link` to retrieve that entire read.
+The optional follow limit applies to source text before JSON escaping,
+defaults to 8,192 bytes and accepts 1–8,192. If the read would exceed
+that limit the command fails without printing a partial result.
+
+Only pages returned intact in tool results from the active turn can match.
+This includes folded pages and excludes guest intermediates, previous turns
+and sibling branches. An empty result says nothing about unread files.
+Each call checks the session and revalidates the turn's evidence. Changes
+to the head or query invalidate links. A link cannot grant file access.
+Pending tools or steering, changed grants and stale evidence prevent recall.
+These reads never resume the session, change citations or contact a model.
+
+In Rust, supply fresh host-owned options for the same existing session.
+
+```rust
+let page = Session::recall(options(), "Invalid arguments", Recall::Search { after: None }).await?;
+if let Some(hit) = page.hits.first() {
+    let action = Recall::Follow { link: hit.link.clone(), max_bytes: 1024 };
+    let full = Session::recall(options(), "Invalid arguments", action).await?;
+    assert!(!full.hits[0].truncated);
+}
+```
 
 ## Branch from an answer
 

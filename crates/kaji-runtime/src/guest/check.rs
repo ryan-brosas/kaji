@@ -78,6 +78,14 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
             "named string payload",
             "Use kaji.payload with one literal name present in payloads.",
         ),
+        "T011" => (
+            "optional element",
+            "Match the Option from .get(i).copied() for scalars or .into_iter().nth(i) for owned items.",
+        ),
+        "T012" => (
+            "stable collector bounds",
+            "Finish pushing items before consuming the collector or preserve its element bounds across iterations.",
+        ),
         "V001" => (
             "valid instruction",
             "The emitted program could not be verified.",
@@ -299,6 +307,7 @@ struct Loop {
     header: usize,
     first: Reg,
     pending_results: bool,
+    consumed_collector: bool,
     breaks: Vec<usize>,
 }
 
@@ -371,7 +380,9 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(Op::continues_read) {
+    if b.code.iter().any(|op| matches!(op, Op::Index { .. })) {
+        b.profile = ir::Profile::IndexedV1;
+    } else if b.code.iter().any(Op::continues_read) {
         b.profile = ir::Profile::ContinuationsV1;
     } else if b.code.iter().any(|op| matches!(op, Op::FoldNext { .. })) {
         b.profile = ir::Profile::FoldsV1;
@@ -839,6 +850,19 @@ impl Builder<'_> {
                 Ok(dst)
             }
             Expr::MethodCall(c) if c.method == "fold" => self.fold(c),
+            Expr::MethodCall(c) if c.method == "nth" => self.index(c, false),
+            Expr::MethodCall(c)
+                if c.method == "copied"
+                    && c.args.is_empty()
+                    && c.turbofish.is_none()
+                    && let Expr::MethodCall(get) = &*c.receiver
+                    && get.method == "get" =>
+            {
+                self.index(get, true)
+            }
+            Expr::MethodCall(c) if c.method == "get" || c.method == "copied" => {
+                Err(error("T011", c.method.span().byte_range()))
+            }
             Expr::MethodCall(_) => Err(self.err("A001")),
             Expr::If(i) => self.conditional(i),
             Expr::ForLoop(f) if f.label.is_none() => self.iterate(f),

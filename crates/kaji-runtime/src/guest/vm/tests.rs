@@ -907,6 +907,76 @@ fn sequence_lengths_count_utf8_bytes_and_items_without_consuming_them() {
 }
 
 #[test]
+fn indexed_scalars_preserve_the_list_and_owned_selection_respects_adapter_order() {
+    for (src, expected) in [
+        (
+            "{ fn first(xs:&[u64])->Option<u64> { xs.get(0).copied() }
+               let xs=[3,4]; Ok((first(&xs),xs.into_iter().nth(1))) }",
+            json!([3, 4]),
+        ),
+        (
+            "{ let x=[2,3]; Ok((x.get(0).copied(),x.get(x.len()).copied())) }",
+            json!([2, null]),
+        ),
+        (
+            "{ let x=[true,false]; let s=\"x\"; Ok((x.get(s.len()).copied(),x.len())) }",
+            json!([false, 2]),
+        ),
+        ("{ Ok([1,2,3].into_iter().rev().skip(1).nth(0)) }", json!(2)),
+        (
+            "{ Ok([1,2].into_iter().filter(|_|false).nth(0)) }",
+            json!(null),
+        ),
+        (
+            r#"{ let mut c=kaji.collector(2)?; c.push(1)?;
+            let first=c.get(0).copied(); c.push(2)?;
+            Ok((first,c.into_iter().nth(1))) }"#,
+            json!([1, 2]),
+        ),
+    ] {
+        let image = compile(src).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+        assert_eq!(
+            vm.run(&image).unwrap(),
+            Step::Complete(Ok(expected)),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn indexed_hit_resumes_only_the_selected_read() {
+    let image = compile(
+        r#"{
+        let hits=kaji.grep_all("target").await?;
+        if let Some(hit)=hits.into_iter().rev().nth(0) {
+            Ok(Some(kaji.read(hit,1).await?))
+        } else { Ok(None) }
+    }"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 2).unwrap();
+    assert_eq!(waiting(&mut vm, &image)[0].name, "grep");
+    let mut hits = page("first", None);
+    hits.items.extend(page("last", None).items);
+    vm.settle(0, Ok(hits)).unwrap();
+    let mut vm = restore(&vm, &image);
+    let read = waiting(&mut vm, &image);
+    assert_eq!(read.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&read[0].arguments).unwrap(),
+        json!({"handle":"last","count":1})
+    );
+    let mut vm = restore(&vm, &image);
+    assert_eq!(waiting(&mut vm, &image), read);
+    let result = page("line", Some("last line"));
+    vm.settle(1, Ok(result.clone())).unwrap();
+    let mut vm = restore(&vm, &image);
+    assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(result))));
+    assert_eq!(vm.charged(), 2);
+}
+
+#[test]
 fn match_lists_resume_in_order_without_repeating_the_search() {
     let image = compile(
         r#"{

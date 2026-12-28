@@ -61,6 +61,75 @@ fn live_plan_must_fund_both_investigations_and_the_edit() {
 }
 
 #[tokio::test]
+async fn reviewer_receives_the_goal_and_changed_range_without_lead_guidance() {
+    check_reviewer_prompt(false).await;
+    check_reviewer_prompt(true).await;
+}
+
+async fn check_reviewer_prompt(legacy: bool) {
+    use crate::session::{OpenOptions, Session};
+    let (tmp, repo) = workflow::tests::fixture();
+    let dir = tmp.path().join("work");
+    let mut task = recorded();
+    let Models::Recorded { lead, .. } = &mut task.models else {
+        unreachable!()
+    };
+    let rationale = "PRIVATE_LEAD_RATIONALE";
+    let question = "PRIVATE_LEAD_QUESTION";
+    lead[1].text = json!({"file":"file","change":rationale,"review":question}).to_string();
+    let work = plan(&repo, &dir, task).unwrap();
+    assert!(work.plan.neutral_review);
+    let (work, dir) = if legacy {
+        // Simulate a separate journal created before the prompt change.
+        let dir = tmp.path().join("legacy");
+        let mut store = Store::acquire(&dir, PROFILE, Some(Target::New)).unwrap();
+        let mut old = serde_json::to_value(&work.plan).unwrap();
+        old.as_object_mut().unwrap().remove("neutral_review");
+        old["session"] = json!(store.incarnation().to_string());
+        store.append(0, &serde_json::to_vec(&old).unwrap()).unwrap();
+        drop(store);
+        (show(&dir).unwrap(), dir)
+    } else {
+        (work, dir)
+    };
+    let reviewed = run(&dir, &work.authorization).await.unwrap();
+    let [
+        ..,
+        Event::Reviewing { session },
+        Event::Reviewed { reviewer, .. },
+    ] = reviewed.events.as_slice()
+    else {
+        panic!("missing pinned reviewer");
+    };
+    assert_eq!(session, &reviewer.session);
+    let task = reviewed.plan.task;
+    let options = OpenOptions {
+        root: dir.join("draft/fix/tree"),
+        state_dir: dir.join("reviewer"),
+        target: Target::Existing(session.parse().unwrap()),
+        allowed: task.files,
+        allow_directories: false,
+        profile: task.models.inspector(true),
+        pause_after_tool: false,
+    };
+    let context = Session::context(options, 256 * 1024, None).await.unwrap();
+    let input: serde_json::Value = serde_json::from_slice(&context.input).unwrap();
+    let user = input["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    let prompt = user["content"].as_str().unwrap();
+    assert!(prompt.contains(&task.goal));
+    assert!(prompt.contains(r#""file""#) && prompt.contains("[1,1]"));
+    let wire = std::str::from_utf8(&context.input).unwrap();
+    assert!(!wire.contains(rationale));
+    assert_eq!(wire.contains(question), legacy);
+    assert_eq!(wire.contains("without introducing a regression"), !legacy);
+}
+
+#[tokio::test]
 async fn interrupted_discard_resumes_only_the_original_decision() {
     if let Some(path) = env::var_os("KAJI_WORK_DIR") {
         discard(Path::new(&path), &env::var("KAJI_WORK_DISCARD").unwrap()).unwrap();

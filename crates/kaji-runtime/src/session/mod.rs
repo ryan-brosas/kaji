@@ -58,9 +58,11 @@ pub trait SessionHandle: Clone + Send + Sync + 'static {
     fn subscribe(&self, after: Option<Cursor>) -> Self::Events;
     fn previews(&self) -> Self::Previews;
 }
+pub use crate::context::recall::{Recall, RecallHit, RecallPage};
 pub use crate::driver::Session;
 #[cfg(feature = "deepseek")]
 pub use crate::model::deepseek::DeepSeekOptions;
+pub use crate::model::messages::MessagesStream;
 pub use crate::model::recorded::Response;
 pub use crate::model::responses::ResponsesStream;
 

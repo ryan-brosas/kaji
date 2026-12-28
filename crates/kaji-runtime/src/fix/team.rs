@@ -2,8 +2,10 @@
 //! The local operator chooses roles. Remote peers use a separate pinned binding.
 #[cfg(all(feature = "guest", feature = "deepseek"))]
 pub(super) mod budget;
+mod context;
 pub mod peer;
 mod state;
+pub use context::context;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +24,8 @@ use std::{
 const PROFILE: &str = "kaji/team/1";
 pub const MAX_REQUEST: usize = 16 * 1024;
 const MAX_MESSAGES: usize = 128;
+const MAX_PEERS: usize = 20;
+const MAX_TASKS: usize = 16;
 const MAX_ATTEMPTS: usize = 32;
 const MAX_ASSIGNMENTS: usize = 2 * MAX_ATTEMPTS;
 // A legacy 128-entry log could hold at most 64 plans. Each required
@@ -32,8 +36,14 @@ const MAX_PLANS: usize = 64;
 // reviewed and rejected at most once. Reserve room for all of them.
 // Reserve a withdrawal for every assignment, even after the last offer.
 // Allow one model limit and at most one reservation per claim.
-const MAX_LOG: usize =
-    4 * MAX_MESSAGES + 3 * MAX_ATTEMPTS + 6 * MAX_PLANS + 2 * MAX_ASSIGNMENTS + 1;
+// Withdrawal replaces processing. Each peer can be revoked once, which
+// can require one replacement reviewer on each unfinished task.
+const MAX_LOG: usize = 4 * MAX_MESSAGES
+    + 3 * MAX_ATTEMPTS
+    + 6 * MAX_PLANS
+    + 2 * MAX_ASSIGNMENTS
+    + MAX_PEERS * (1 + MAX_TASKS)
+    + 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,6 +102,16 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Revoke {
+        peer: String,
+    },
+    ReplaceReviewer {
+        task: String,
+        peer: String,
+    },
+    WithdrawMessage {
+        message: u64,
+    },
     LimitModels {
         budget: ModelBudget,
     },
@@ -457,7 +477,7 @@ pub(crate) fn admit_review(
     submit(
         dir,
         request,
-        |current| require(!current.processed(message), "message already processed"),
+        |current| current.pending_message(member, message).map(|_| ()),
         evidence,
     )?;
     Ok(())

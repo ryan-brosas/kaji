@@ -6,7 +6,8 @@ use crate::{
     context::for_turn,
     model::{Failure, recorded::Recorded, stream::Terminal},
     session::{
-        Change, ContextFold, ContextProjection, ModelProfile, OpenOptions, Response, Target, TurnId,
+        Change, ContextFold, ContextProjection, ModelProfile, OpenOptions, Recall, RecallPage,
+        Response, Target, TurnId,
     },
 };
 use std::path::PathBuf;
@@ -72,13 +73,87 @@ impl Session {
         Writer::view(dir, id, None, None, |journal| Ok(journal.snapshot())).await
     }
 
+    /// Look up an admission without opening a workspace, model or writer.
+    /// Absence applies only to the committed prefix read by this call.
+    pub async fn receipt(
+        dir: PathBuf,
+        id: SessionId,
+        command: CommandId,
+    ) -> Result<Option<Receipt>, Error> {
+        Writer::view(dir, id, None, None, move |journal| {
+            Ok(journal.receipt(command))
+        })
+        .await
+    }
+
+    /// Read the snapshot and the admission that most recently started or
+    /// resumed execution together. A promoted follow-up retains its original
+    /// turnless receipt. Only an idle session has no execution receipt.
+    pub async fn reconnect(
+        dir: PathBuf,
+        id: SessionId,
+    ) -> Result<(Snapshot, Option<Receipt>), Error> {
+        Writer::view(dir, id, None, None, |journal| {
+            Ok((journal.snapshot(), journal.execution_receipt()))
+        })
+        .await
+    }
+
     /// Replay the retained session from its origin and compare with checkpoint
     /// recovery. Never starts an owner, reopens files or resends a request.
     pub async fn verify(
         dir: PathBuf,
         id: SessionId,
     ) -> Result<crate::session::Verification, Error> {
-        Writer::verify(dir, id).await
+        Writer::verified(dir, id, |summary, _| Ok(summary)).await
+    }
+
+    /// Export structural JSON for at most 256 events after an exclusive
+    /// cursor through an inclusive cursor. Both default to the full range.
+    /// Verifies one complete snapshot before projecting. The output omits
+    /// payloads and identifiers but still reveals activity and ordering.
+    pub async fn trace_json(
+        dir: PathBuf,
+        id: SessionId,
+        after: Option<Cursor>,
+        through: Option<Cursor>,
+    ) -> Result<Vec<u8>, Error> {
+        Writer::verified(dir, id, move |_, journal| {
+            journal.trace_json(after.as_ref(), through.as_ref())
+        })
+        .await
+    }
+
+    /// Capture and verify a private SQLite snapshot, including committed WAL
+    /// entries. The destination must be new and on operator-protected storage.
+    /// A successful copy is for diagnosis only and cannot start an owner.
+    pub async fn backup(
+        dir: PathBuf,
+        id: SessionId,
+        destination: PathBuf,
+    ) -> Result<crate::session::Backup, Error> {
+        #[cfg(target_os = "linux")]
+        return Writer::backup(dir, id, Some(destination)).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (dir, id, destination);
+            Err(Error::Denied)
+        }
+    }
+
+    /// Audit a diagnostic copy without access to the original session.
+    /// Compare the returned digest and cursor against an independent record.
+    pub async fn verify_backup(
+        dir: PathBuf,
+        id: SessionId,
+    ) -> Result<crate::session::Backup, Error> {
+        #[cfg(target_os = "linux")]
+        return Writer::backup(dir, id, None).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (dir, id);
+            Err(Error::Denied)
+        }
     }
 
     /// Sum recorded token counts across all turns and branches in a single
@@ -143,12 +218,50 @@ impl Session {
         max_bytes: usize,
         expand: Option<ContextFold>,
     ) -> Result<ContextProjection, Error> {
-        let Target::Existing(id) = options.target else {
-            return Err(Error::Denied);
-        };
         if !(1..=256 * 1024).contains(&max_bytes) {
             return Err(Error::Denied);
         }
+        Self::read_context(options, answer, move |journal, owner, prompt, guest| {
+            for_turn(
+                owner,
+                &journal.input_turn(),
+                prompt,
+                guest,
+                max_bytes,
+                expand.as_ref(),
+            )
+            .map_err(|_| Error::Conflict)
+        })
+        .await
+    }
+
+    /// Search returned file reads from the active turn, even those omitted
+    /// from the model request. Match a nonblank literal up to 128 UTF-8 bytes.
+    /// Each page or follow reopens the original binding and validates the
+    /// entire turn. An old link fails after the head or query changes.
+    pub async fn recall(
+        options: OpenOptions,
+        query: &str,
+        action: Recall,
+    ) -> Result<RecallPage, Error> {
+        action.validate(query)?;
+        let query = query.to_owned();
+        Self::read_context(options, None, move |journal, owner, _, _| {
+            action.read(owner, journal, &query)
+        })
+        .await
+    }
+
+    async fn read_context<T: Send + 'static>(
+        options: OpenOptions,
+        answer: Option<Cursor>,
+        read: impl FnOnce(&Journal, (SessionId, TurnId), &str, bool) -> Result<T, Error>
+        + Send
+        + 'static,
+    ) -> Result<T, Error> {
+        let Target::Existing(id) = options.target else {
+            return Err(Error::Denied);
+        };
         let (mut inspector, binding, model) = Self::bind(
             options.root,
             options.allowed,
@@ -171,15 +284,7 @@ impl Session {
                 inspector
                     .revalidate(journal.turn.pages())
                     .map_err(|_| Error::Denied)?;
-                for_turn(
-                    (id, turn),
-                    &journal.input_turn(),
-                    prompt,
-                    guest,
-                    max_bytes,
-                    expand.as_ref(),
-                )
-                .map_err(|_| Error::Conflict)
+                read(journal, (id, turn), prompt, guest)
             },
         )
         .await

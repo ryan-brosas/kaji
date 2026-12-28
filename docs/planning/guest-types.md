@@ -145,8 +145,9 @@ For enums, assign variant tags in declaration order within the versioned image. 
 
 The runtime supports bounded [map and filter](guest-release-a.md#closuresv1)
 and [fold](guest-release-a.md#foldsv1) over owned iterators. The callback
-is inlined and synchronous. General `FnMut`, borrowed `get` and generic
-specialization remain design targets.
+is inlined and synchronous. [IndexedV1](guest-release-a.md#indexedv1) supports
+owned `nth` and `get(i).copied()` on scalars. Matching a borrowed element,
+general `FnMut` and generic specialization remain design targets.
 
 Use a side table of proven upper bounds for length, encoded bytes, live heap bytes and iterations. Track peak live bytes separately from total allocation work. All formulas use checked arithmetic. Overflow or missing catalog limits fail admission before the first call.
 

@@ -35,6 +35,7 @@ fn replay_uses_the_original_receipt_before_comparing_heads() {
     let receipt = journal.submit(CommandId(2), resume.clone()).unwrap();
     journal.settle(turn, Ok("done".into()));
     let finished = journal.snapshot();
+    assert_eq!(journal.execution_receipt(), Some(receipt.clone()));
     assert_eq!(
         journal.submit(CommandId(2), resume.clone()),
         Ok(receipt.clone())
@@ -51,6 +52,32 @@ fn replay_uses_the_original_receipt_before_comparing_heads() {
     assert_eq!(accepted.revision, resumed.revision);
     assert_eq!(resumed.change, Change::Resumed(CommandId(2)));
     assert_eq!(resumed.cursor, receipt.cursor);
+}
+
+#[test]
+fn execution_lookup_survives_the_recent_event_window() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    for n in 0..RECENT_LIMIT {
+        journal
+            .submit(
+                CommandId(n as u128 + 2),
+                Command::Steer {
+                    turn,
+                    text: "later".into(),
+                },
+            )
+            .unwrap();
+    }
+    journal.hold();
+    assert!(
+        journal
+            .snapshot()
+            .recent
+            .iter()
+            .all(|e| e.change != Change::Accepted(CommandId(1)))
+    );
+    assert_eq!(journal.execution_receipt().unwrap().command, CommandId(1));
 }
 
 #[test]
@@ -76,6 +103,7 @@ fn stopping_suppresses_late_answers_and_holds_the_queue() {
     let held = journal.snapshot();
     assert_eq!(held.status, Status::Held(turn));
     assert_eq!(held.recent.last().unwrap().change, Change::Stopped);
+    assert_eq!(journal.execution_receipt(), journal.receipt(CommandId(1)));
     journal
         .submit(
             CommandId(4),
@@ -89,6 +117,7 @@ fn stopping_suppresses_late_answers_and_holds_the_queue() {
     let (next, text) = journal.running().unwrap();
     assert_ne!(next, turn);
     assert_eq!(text, "later");
+    assert_eq!(journal.execution_receipt(), Some(queued.clone()));
     assert_eq!(journal.receipt(CommandId(2)), Some(queued));
     assert_eq!(journal.submit(CommandId(5), stop), Err(Error::Conflict));
     journal.settle(turn, Ok("duplicate".into()));
@@ -414,4 +443,50 @@ fn usage_preserves_large_totals_and_distinguishes_absent_reports_from_zero() {
         (4, 3, 1)
     );
     assert_eq!(usage.outstanding, None);
+}
+
+#[test]
+fn trace_links_branch_and_queue_parents_without_exporting_command_data() {
+    use serde_json::{Value, json};
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    journal
+        .submit(
+            CommandId(u128::MAX),
+            Command::FollowUp {
+                text: "PRIVATE".into(),
+            },
+        )
+        .unwrap();
+    journal.settle(turn, Ok("PRIVATE".into()));
+    let parent = journal.events[2].cursor.clone();
+    let next = journal.running().unwrap().0;
+    journal.settle(next, Ok("PRIVATE".into()));
+    journal
+        .submit(
+            CommandId(5),
+            Command::Branch {
+                from: parent.clone(),
+                expected: journal.head(),
+                text: "PRIVATE".into(),
+            },
+        )
+        .unwrap();
+    let full = journal.trace_json(None, None).unwrap();
+    let output = std::str::from_utf8(&full).unwrap();
+    assert!(!output.contains("PRIVATE"));
+    assert!(!output.contains(parent.as_str()));
+    assert!(!output.contains(&u128::MAX.to_string()));
+    let trace: Value = serde_json::from_slice(&full).unwrap();
+    let rows = &trace["events"];
+    assert_eq!(rows[3]["kind"], "promoted");
+    assert_eq!(rows[3]["links"], json!([2]));
+    assert_eq!(rows[2]["commit"], rows[3]["commit"]);
+    assert_ne!(rows[2]["turn"], rows[3]["turn"]);
+    assert_eq!(rows[6]["kind"], "branched");
+    assert_eq!(rows[6]["links"], json!([3]));
+    let partial: Value =
+        serde_json::from_slice(&journal.trace_json(Some(&parent), None).unwrap()).unwrap();
+    assert_eq!(partial["events"][0]["links"], json!([null]));
+    assert_eq!(partial["events"][3]["links"], json!([null]));
 }

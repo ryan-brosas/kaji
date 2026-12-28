@@ -386,6 +386,42 @@ mod inbox {
     }
 
     #[test]
+    fn message_withdrawal_or_recipient_revocation_blocks_staged_review() {
+        for action in [
+            team::Action::WithdrawMessage { message: 2 },
+            team::Action::Revoke {
+                peer: "lint".into(),
+            },
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let board = prepare(root);
+            let info = start(root, &board.board, "lint", "2", true);
+            let dir = root.join("board");
+            team::send(
+                &dir,
+                team::Request {
+                    board: board.board,
+                    actor: "lead".into(),
+                    expected: 2,
+                    id: "stop".into(),
+                    action,
+                },
+            )
+            .unwrap();
+            let state = root.join(".kaji-remote-review");
+            invoke(
+                root,
+                "run",
+                &state,
+                &[info["digest"].as_str().unwrap()],
+                false,
+            );
+            assert_eq!(team::show(&dir).unwrap().revision, 3);
+        }
+    }
+
+    #[test]
     fn stale_inputs_and_processing_before_admission_block_the_review() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

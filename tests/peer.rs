@@ -403,11 +403,23 @@ fn plans_are_scoped_to_one_root_and_completion_requires_operator_verification() 
         )
     };
     t.deny("ada", complete(&proposal.digest));
+    let owner_context = || {
+        team::peer::Observer::open(&t.path("ada"))
+            .unwrap()
+            .context(None)
+            .unwrap()
+    };
+    assert_eq!(owner_context()["assignments"]["patch"]["plan"], 5);
     // A narrower binding cannot reveal past decisions or recover an old plan.
     let fresh = t.home.path().join("fresh");
     fs::create_dir(&fresh).unwrap();
     fs::set_permissions(&fresh, fs::Permissions::from_mode(0o700)).unwrap();
     t.bind("ada", &fresh);
+    assert!(
+        owner_context()["assignments"]["patch"]
+            .get("plan")
+            .is_none()
+    );
     t.deny("ada", submit);
     assert_eq!(t.ok("ada", inbox)["entries"], json!([]));
     assert!(
@@ -527,6 +539,11 @@ fn only_the_assigned_peer_can_review_a_tested_fix_and_unblock_the_join() {
     t.deny("ada", command("done", 8, done.clone()));
 
     let incoming = t.ok("bob", inbox.clone());
+    let reviewer = team::peer::Observer::open(&t.path("bob")).unwrap();
+    assert_eq!(
+        reviewer.context(None).unwrap()["assignments"]["patch"]["plan"],
+        6
+    );
     assert_eq!(
         incoming["entries"],
         json!([{"revision":8,"from":"ada","action":ask["action"]}])
@@ -650,4 +667,45 @@ fn only_the_current_assignment_reaches_a_peer_and_claims_still_require_readiness
     assert_eq!(claimed["remaining"], 3);
     assert_eq!(claimed["tasks"]["patch"]["mine"], true);
     assert!(claimed["tasks"]["patch"].get("assigned_to_me").is_none());
+}
+
+#[test]
+fn withdrawn_messages_and_revoked_bindings_stay_unavailable_after_reopen() {
+    let t = Team::new();
+    t.ok("ada", claim());
+    let msg = command(
+        "note",
+        2,
+        json!({"type":"message","to":"bob","text":"private"}),
+    );
+    t.ok("ada", msg.clone());
+    let withdraw = command("undo", 3, json!({"type":"withdraw_message","message":3}));
+    t.deny("bob", withdraw.clone());
+    t.ok("ada", withdraw.clone());
+    t.ok("ada", withdraw);
+    t.ok("ada", msg.clone());
+    assert_eq!(
+        t.ok("bob", json!({"op":"inbox","after":0}))["entries"],
+        json!([])
+    );
+    t.deny(
+        "bob",
+        command("process", 4, json!({"type":"processed","message":3})),
+    );
+    t.lead(4, json!({"type":"assign","task":"next","peer":"ada"}));
+    t.lead(5, json!({"type":"revoke","peer":"ada"}));
+    t.deny("ada", msg);
+    t.deny("ada", json!({"op":"view"}));
+    let current = t.ok("bob", json!({"op":"view"}));
+    assert_eq!(current["remaining"], 3);
+    assert_eq!(current["tasks"]["patch"]["status"], "ready");
+    assert!(current["tasks"]["next"].get("assigned_to_me").is_none());
+    t.ok(
+        "bob",
+        command("take", 6, json!({"type":"claim","task":"patch"})),
+    );
+    assert_eq!(
+        t.ok("bob", json!({"op":"view"}))["tasks"]["patch"]["epoch"],
+        2
+    );
 }

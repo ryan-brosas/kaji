@@ -80,6 +80,26 @@ fn rows(output: &str) -> Vec<Value> {
         .collect()
 }
 
+fn receipt(root: &Path, state: &str, session: &str, command: &str) -> Value {
+    let args = [
+        "session",
+        "receipt",
+        session,
+        "--command",
+        command,
+        "--state-dir",
+        state,
+        "--json",
+    ];
+    let mut records = rows(&run(root, &args));
+    assert_eq!(records.len(), 1);
+    let row = records.pop().unwrap();
+    assert_eq!(row["kind"], "receipt");
+    assert_eq!(row["session"], session);
+    assert_eq!(row["payload"]["command"], command);
+    row
+}
+
 fn history(events: &[Value]) -> Vec<&Value> {
     events
         .iter()
@@ -128,22 +148,23 @@ fn scripted_sessions_replay_the_same_two_sources_without_resending() {
     for mode in ["direct", "guest"] {
         let state = dir.path().join(mode);
         let state = state.to_str().unwrap();
-        let ask = rows(&run(
-            &root,
-            &[
-                "ask",
-                "--profile",
-                "scripted",
-                "--mode",
-                mode,
-                "--state-dir",
-                state,
-                "--json",
-                QUESTION,
-            ],
-        ));
+        let flags = [
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+            "--state-dir",
+            state,
+            "--json",
+        ];
+        let ask = rows(&run(&root, &[&["ask", QUESTION][..], &flags].concat()));
         assert_eq!(ask[0]["kind"], "opened");
         let id = ask[0]["session"].as_str().unwrap();
+        let command = ask[0]["payload"]["command"]
+            .as_str()
+            .expect("opened command");
+        let accepted = ask.iter().find(|r| r["kind"] == "accepted").unwrap();
+        assert_eq!(accepted["payload"]["command"], command);
         assert!(!id.is_empty());
         assert!(ask.iter().all(|r| r["session"] == id));
         let spans = sources(&ask);
@@ -166,22 +187,35 @@ fn scripted_sessions_replay_the_same_two_sources_without_resending() {
         }
         let answer = ask.iter().find(|r| r["kind"] == "answer").unwrap();
         assert!(terminal.contains(answer["payload"]["text"].as_str().unwrap()));
-        let replay = rows(&run(
-            &root,
-            &[
-                "resume",
-                id,
-                "--state-dir",
-                state,
-                "--profile",
-                "scripted",
-                "--mode",
-                mode,
-                "--json",
-            ],
-        ));
-        assert_eq!(history(&replay), history(&before));
-        assert!(replay.iter().all(|r| r["kind"] != "preview"));
+        // A disconnected client only retained the opening line.
+        let missing = "999";
+        for (cmd, admitted) in [(command, true), (missing, false)] {
+            let row = receipt(dir.path(), state, id, cmd);
+            assert_eq!(row["payload"]["admitted"], admitted);
+            if admitted {
+                for key in ["turn", "revision", "cursor"] {
+                    assert_eq!(row[key], accepted[key], "{key}");
+                }
+            } else {
+                assert_eq!(row.get("turn"), Some(&Value::Null));
+                assert!(row.get("revision").is_none());
+                assert!(row.get("cursor").is_none());
+            }
+        }
+        let resume = [&["resume", id][..], &flags].concat();
+        for guard in [&[][..], &["--command", command]] {
+            let replay = rows(&run(&root, &[&resume[..], guard].concat()));
+            assert_eq!(history(&replay), history(&before));
+            assert!(replay.iter().all(|r| r["kind"] != "preview"));
+        }
+        let rejected = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(&resume)
+            .args(["--command", missing])
+            .output()
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
         assert_eq!(rows(&run(&root, &show)), before);
         unchanged(&root);
     }
@@ -239,6 +273,156 @@ fn check_pages(root: &Path, state: &str, id: &str, snapshot: &[Value]) {
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
     }
+}
+
+#[test]
+fn diagnostic_backup_verifies_offline_without_becoming_a_live_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let root = home.join("repo");
+    checkout(&root);
+    let state = home.join("state");
+    let state = state.to_str().unwrap();
+    let copy = home.join("backup");
+    let db = copy.join("diagnostic.sqlite3");
+    let to = copy.to_str().unwrap();
+    let flags = ["--profile", "scripted", "--state-dir", state, "--json"];
+    let ask = rows(&run(&root, &[&["ask", QUESTION][..], &flags].concat()));
+    let id = ask[0]["session"].as_str().unwrap();
+    let verify = ["session", "verify", id, "--state-dir", state, "--json"];
+    let original = rows(&run(home, &verify));
+    let base = ["session", "backup", id, "--state-dir", state];
+    let backup = [&base[..], &["--to", to, "--json"]].concat();
+    let report = run(home, &backup);
+    let private = [
+        QUESTION,
+        FILES[0].0,
+        FILES[1].0,
+        "Invalid arguments",
+        "rejects_extra_arguments",
+    ];
+    assert!(private.iter().all(|text| !report.contains(text)));
+    let records = rows(&report);
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(record["kind"], "backup");
+    for key in ["session", "cursor", "revision"] {
+        assert_eq!(record[key], original[0][key]);
+    }
+    for key in ["commands", "events", "checkpoints"] {
+        assert_eq!(record["payload"][key], original[0]["payload"][key]);
+    }
+    let digest = record["payload"]["digest"].as_str().unwrap();
+    assert!(digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let denied = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .current_dir(home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{args:?} {out:?}"
+        );
+    };
+    let bytes = fs::read(&db).unwrap();
+    denied(&backup);
+    assert!(fs::read(&db).unwrap() == bytes);
+    denied(&[&base[..], &["--json"]].concat());
+    assert_eq!(rows(&run(home, &verify)), original);
+
+    fs::remove_dir_all(root).unwrap();
+    fs::rename(state, home.join("moved")).unwrap();
+    let verify_backup = |id| ["session", "verify-backup", id, "--state-dir", to, "--json"];
+    let check = verify_backup(id);
+    assert_eq!(run(home, &check), report);
+    denied(&["session", "verify", id, "--state-dir", to, "--json"]);
+    denied(&verify_backup(if id == "1" { "2" } else { "1" }));
+    denied(&[&check[..], &["--to", state]].concat());
+    fs::write(db, "corrupted backup").unwrap();
+    denied(&check);
+}
+
+#[test]
+fn session_trace_is_deterministic_redacted_and_cursor_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    let state = dir.path().join("state");
+    let state = state.to_str().unwrap();
+    let flags = ["--profile", "scripted", "--state-dir", state, "--json"];
+    let ask = rows(&run(&root, &[&["ask", QUESTION][..], &flags].concat()));
+    let id = ask[0]["session"].as_str().unwrap();
+    let events = history(&ask);
+    let answer = events.last().unwrap()["payload"]["text"].as_str().unwrap();
+    let base = ["session", "trace", id, "--state-dir", state];
+    let trace = |flags: &[&str]| {
+        let args = [&base[..], flags, &["--json"]].concat();
+        let output = run(&root, &args);
+        if flags.is_empty() {
+            assert_eq!(output, run(&root, &args));
+        }
+        let paths = ["src/main.rs", "tests/cli.rs", "rejects_extra_arguments"];
+        for private in [id, state, QUESTION, answer].into_iter().chain(paths) {
+            assert!(!output.contains(private), "{output}");
+        }
+        for event in &events {
+            assert!(!output.contains(event["cursor"].as_str().unwrap()));
+        }
+        let view: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(view["v"], 1);
+        assert_eq!(view["kind"], "trace");
+        let hash = view["blake3"].as_str().unwrap();
+        assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        for (i, event) in view["events"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(event["seq"], i + 1);
+            assert!(event["kind"].is_string());
+        }
+        view
+    };
+    let full = trace(&[]);
+    let all = full["events"].as_array().unwrap();
+    assert_eq!(all.len(), events.len());
+    assert_eq!(all[0]["kind"], "accepted");
+    let answered = all.last().unwrap();
+    assert_eq!(answered["kind"], "answer");
+    let sources: Vec<_> = all
+        .iter()
+        .filter(|row| row["kind"] == "source")
+        .map(|row| row["links"][0].clone())
+        .collect();
+    assert!(!sources.is_empty());
+    assert_eq!(answered["links"].as_array().unwrap(), &sources);
+    for link in sources {
+        assert_eq!(
+            all[link.as_u64().unwrap() as usize - 1]["kind"],
+            "tool_settled"
+        );
+    }
+    let last = trace(&[
+        "--after",
+        events[events.len() - 2]["cursor"].as_str().unwrap(),
+    ]);
+    let links = last["events"][0]["links"].as_array().unwrap();
+    assert!(!links.is_empty() && links.iter().all(Value::is_null));
+
+    let after = events[0]["cursor"].as_str().unwrap();
+    let through = events[1]["cursor"].as_str().unwrap();
+    let window = trace(&["--after", after, "--through", through]);
+    assert_eq!(window["events"].as_array().unwrap().len(), 1);
+    assert_eq!(window["events"][0]["kind"], all[1]["kind"]);
+    assert_ne!(window["blake3"], full["blake3"]);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(&root)
+        .env_clear()
+        .args(base)
+        .args(["--after", through, "--through", after, "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
 }
 
 fn usage(root: &Path, id: &str, state: &str) -> Value {
@@ -465,7 +649,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
     for mode in ["direct", "guest"] {
         let state = temp.path().join(mode);
         let state = state.to_str().unwrap();
-        let attempt = |cmd, arg: &str| {
+        let attempt = |cmd, arg: &str, extra: &[&str]| {
             let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
                 .current_dir(&root)
                 .env_clear()
@@ -480,6 +664,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
                     state,
                     "--json",
                 ])
+                .args(extra)
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(3), "{output:?}");
@@ -495,7 +680,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
             )));
             records
         };
-        let ask = attempt("ask", "Simulate a lost response.");
+        let ask = attempt("ask", "Simulate a lost response.", &[]);
         let id = ask[0]["session"].as_str().unwrap();
         let before = run(
             &root,
@@ -510,7 +695,8 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
                 "input_tokens":"0","output_tokens":"0","outstanding":"1","reconciliation_required":true,
             })
         );
-        let resume = attempt("resume", id);
+        let command = ask[0]["payload"]["command"].as_str().unwrap();
+        let resume = attempt("resume", id, &["--command", command]);
         assert_eq!(resume, rows(&before));
         assert_eq!(
             run(
@@ -960,6 +1146,75 @@ fn zro_guest_accepts_non_rust_and_larger_grant_sets_before_credential_access() {
 }
 
 #[test]
+fn recall_follows_only_the_original_query_and_source_revision() {
+    let needle = "Invalid arguments";
+    for mode in ["direct", "guest"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        checkout(&root);
+        let state = dir.path().join("state");
+        let state = state.to_str().unwrap();
+        let profile = [
+            "--state-dir",
+            state,
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+        ];
+        let args = [&["ask", QUESTION, "--json"][..], &profile].concat();
+        let ask = rows(&run(&root, &args));
+        let id = ask[0]["session"].as_str().unwrap();
+        let show = ["session", "show", id, "--state-dir", state, "--json"];
+        let before = run(&root, &show);
+        let base = [&["session", "recall", id][..], &profile].concat();
+        let query = ["--json", "--query", needle];
+        let recall = |extra: &[&str]| {
+            let args = [&base[..], &query, extra].concat();
+            let report: Value = serde_json::from_str(&run(&root, &args)).unwrap();
+            assert_eq!(report["v"], 1);
+            assert_eq!(report["kind"], "recall");
+            let hits = report["payload"]["hits"].as_array().unwrap();
+            assert_eq!(hits.len(), 1);
+            hits[0].clone()
+        };
+        let span = sources(&ask).remove(0);
+        let (path, source) = FILES[0];
+        let start = span["start"].as_u64().unwrap() as usize;
+        let end = span["end"].as_u64().unwrap() as usize;
+        let hit = recall(&[]);
+        assert_eq!(hit["path"], path);
+        assert_eq!(hit["revision"], span["revision"]);
+        let first = hit["start"].as_u64().unwrap() as usize;
+        let last = hit["end"].as_u64().unwrap() as usize;
+        assert!(start <= first && last <= end && source[first..last].contains(needle));
+        assert!(hit["text"].as_str().unwrap().contains(needle));
+        let link = hit["link"].as_str().unwrap();
+        assert!(link.len() == 64 && link.bytes().all(|b| b.is_ascii_hexdigit()));
+        let follow = ["--follow", link];
+        assert_eq!(recall(&follow)["text"], &source[start..end]);
+
+        let denied = |flags: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(&root)
+                .env_clear()
+                .args(&base)
+                .args(flags)
+                .output()
+                .unwrap();
+            assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        };
+        denied(&["--json", "--query", "arguments", "--follow", link]);
+        denied(&["--query", needle]);
+        denied(&[&query[..], &follow, &["--max-bytes", "1"]].concat());
+        fs::write(root.join(path), format!("{source}// changed\n")).unwrap();
+        denied(&query);
+        denied(&[&query[..], &follow].concat());
+        assert_eq!(run(&root, &show), before);
+    }
+}
+
+#[test]
 fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
     use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
@@ -1085,7 +1340,35 @@ fn branching_rechecks_the_head_and_rereads_evidence_after_restart() {
             &args,
         ]
         .concat();
+        // A rejected branch exposes its ID but never advances the head.
+        let mut invalid = branch.clone();
+        let admission = original.iter().find(|e| e["kind"] == "accepted").unwrap();
+        invalid[4] = admission["cursor"].as_str().unwrap();
+        let denied = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(invalid)
+            .output()
+            .unwrap();
+        assert_eq!(denied.status.code(), Some(1));
+        let opening: Value = serde_json::from_slice(&denied.stdout).unwrap();
+        let unused = opening["payload"]["command"].as_str().unwrap();
         let child = rows(&run(&root, &branch));
+        assert_ne!(child[0]["payload"]["command"], unused);
+        assert_eq!(
+            receipt(&root, state, id, unused)["payload"]["admitted"],
+            false
+        );
+        let guard = original[0]["payload"]["command"].as_str().unwrap();
+        let stale = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(["resume", id, "--command", guard])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(stale.status.code(), Some(1));
+        assert!(stale.stdout.is_empty());
         let link = child.iter().find(|e| e["kind"] == "branched").unwrap();
         assert_eq!(link["payload"]["from"], from);
         let answer = child.iter().find(|e| e["kind"] == "answer").unwrap();
@@ -1143,9 +1426,31 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
     let id = owner.id();
     let client = owner.handle();
     let mut feed = client.subscribe(None);
+    let original = u128::MAX.to_string();
+    // No question reached this session. Even a guarded resume may only show it.
+    let idle = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(&root)
+        .env_clear()
+        .args([
+            "resume",
+            &id.to_string(),
+            "--command",
+            &original,
+            "--state-dir",
+        ])
+        .arg(&state)
+        .args(["--profile", "scripted", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(idle.status.code(), Some(3));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&idle.stdout).unwrap()["payload"]["status"],
+        "idle"
+    );
+    assert_eq!(client.receipt(CommandId(u128::MAX)).await.unwrap(), None);
     let turn = client
         .submit(
-            CommandId(1),
+            CommandId(u128::MAX),
             Input::Ask {
                 text: QUESTION.into(),
             },
@@ -1205,7 +1510,7 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
         current["payload"],
         serde_json::json!({"steering":["2"],"follow_ups":["3"]})
     );
-    // Occupy both IDs a revision-based resume would otherwise use.
+    // Host requests can use arbitrary IDs.
     let next = current["revision"].as_u64().unwrap() + 3;
     let resume_id = next.to_string();
     let stop_id = (next + 1).to_string();
@@ -1247,18 +1552,46 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
             .count(),
         2
     );
-    let resumed = rows(&run(
-        &root,
-        &[
-            "resume",
-            &session,
-            "--state-dir",
-            path,
-            "--profile",
-            "scripted",
-            "--json",
-        ],
-    ));
+    let resume = [
+        "resume",
+        &session,
+        "--state-dir",
+        path,
+        "--profile",
+        "scripted",
+        "--json",
+        "--command",
+    ];
+    // A steering or stop receipt can name this turn but cannot stand in for its ask.
+    for other in ["2", "3", "4", &resume_id] {
+        let rejected = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(resume)
+            .arg(other)
+            .output()
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty());
+    }
+    assert_eq!(Session::inspect(state.clone(), id).await.unwrap(), head);
+    let resumed = rows(&run(&root, &[&resume[..], &[&original]].concat()));
+    let command = resumed[0]["payload"]["command"].as_str().unwrap();
+    let admitted = resumed.iter().find(|e| e["kind"] == "resumed").unwrap();
+    assert_eq!(admitted["payload"]["command"], command);
+    let row = receipt(&root, path, &session, command);
+    assert_eq!(row["cursor"], admitted["cursor"]);
+    assert_eq!(row["revision"], admitted["revision"]);
+    assert_eq!(
+        Session::reconnect(state, id)
+            .await
+            .unwrap()
+            .1
+            .unwrap()
+            .command
+            .to_string(),
+        command
+    );
     assert_eq!(resumed.iter().filter(|r| r["kind"] == "answer").count(), 1);
     assert!(
         !resumed

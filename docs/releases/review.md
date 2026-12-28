@@ -168,8 +168,11 @@ The first authorized run reserves the message for this session before
 program execution. Competing sessions cannot use the reservation. A crash
 before the report commits can repeat local reads. Repeat the run in the
 same directory with the same digest. A committed report reopens even if
-the board is offline. A processed message, a replaced board or stale
-inputs block fresh execution.
+the board is offline. A processed or withdrawn message, revocation of
+either member, a replaced board or stale inputs block fresh execution.
+Kaji checks availability again under the board lock even when recovering
+an admission. [Revocation](team.md#withdraw-a-message-or-revoke-a-peer)
+cannot stop a program already running.
 
 After inspecting the report, the recipient can separately acknowledge
 processing or send a reply through the board. If recovery is impossible,

@@ -23,6 +23,14 @@ The streaming parser must handle a UTF-8 character split across reads, multiple 
 
 ## Tool-mode continuation
 
+The [Zro loopback test](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+uses the adapter's correction policy in both inspect modes. After a successful
+lookup, an unissued handle or a correctable guest compilation error rejects
+the entire batch. The next request pairs each original call with feedback.
+Malformed JSON ends the turn with `invalid_call` after recording validated
+usage. Neither batch dispatches a sibling. This synthetic exchange leaves
+native DeepSeek qualification and reviewed capture replay open.
+
 The [DeepSeek thinking guide](https://api-docs.deepseek.com/guides/thinking_mode) distinguishes requests that include `tools` from those that omit it. Under the documented thinking contract, a request carrying tools must return the full `reasoning_content` from earlier reasoned turns in that conversation, including turns that did not call a tool. Without tools the guide says the field can be omitted. This distinction affects context budgeting and whether an existing conversation can continue.
 
 Treat required provider-native continuation fields as private adapter data. Keep visible assistant text, tool calls and results in the canonical journal. When the protocol requires private passback, scope it to the originating binding and the exact conversation lineage. Restrict retention to the approved mechanism and lifetime. Exclude it from shared memory, summaries, logs, guest values, phone views and cross-provider exports. The context planner needs a size estimate and an availability flag, never the underlying text.

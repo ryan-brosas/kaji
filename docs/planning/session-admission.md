@@ -69,6 +69,27 @@ A reader returning with `c11` sees `resumed`. Filtering by `revision > 8` drops 
 
 Map unsupported input to usage 2, admission denial to failure 1, unresolved work or incomplete shutdown to 3, confirmed interruption to 130 and a completed answer to 0. For `session show`, success means the view was returned even if the turn is uncertain. Use structured reason codes. A broken output pipe drops the renderer. The foreground process must perform explicit shutdown if it exits.
 
+### Recovering an opening record
+
+The [inspect CLI](../releases/inspect.md#recover-a-lost-command-reply)
+flushes both IDs before submitting an ask, branch or resume. The
+[broken pipe test](../../src/inspect.rs) drops the opening or acceptance
+flush and checks the durable receipt after the owner shuts down.
+The [process tests](../../tests/inspect.rs) recover an admission in both
+modes. They reject a superseded ask after branching and refuse unrelated
+IDs without advancing a held turn. Each invocation chooses a fresh ID
+even when a previous rejection left the revision unchanged.
+
+`Session::receipt` reads one command. `Session::reconnect` returns the
+snapshot and latest execution receipt from the same committed prefix.
+The [journal](../../crates/kaji-runtime/src/journal/mod.rs) checks the
+retained events, including promoted follow-ups, beyond the snapshot's
+32-event window. The CLI rechecks the receipt after acquiring ownership.
+It accepts an unchanged position or one recovery transition for the same
+turn. A held turn needs a new resume command with the current revision.
+The CLI does not replay a lost prompt. Saving a viewer's processed cursor
+still belongs to the consumer.
+
 ## Rollback boundaries
 
 | Unit | First isolating check | Rollback |
@@ -79,6 +100,16 @@ Map unsupported input to usage 2, admission denial to failure 1, unresolved work
 | A8 | Compare the two renderers after disconnect and replay | Disable the CLI feature. Preserve the session directory and provide the matching read-only inspector for existing users |
 
 ## Offline evidence
+
+The Linux [owner test](../../crates/kaji-runtime/src/driver/hosting_tests.rs)
+`backup_with_a_blocked_writer_preserves_only_confirmed_receipts` holds a
+second SQLite write transaction while a model attempt is reserved. It fills
+ordinary admissions, submits the same stop twice and waits for the owner to
+take it. Both callers get `Unconfirmed`. No queued command gets a receipt.
+The published snapshot, diagnostic backup and live journal agree on the last
+confirmed cursor. Reopening returns the original ask receipt and keeps the
+attempt uncertain. This exercises lock contention. Disk exhaustion and
+power loss need separate checks.
 
 Run `python3 -B docs/planning/examples/session_receipts_test.py -v`. The [SQLite fixture](examples/session_receipts_test.py) uses one synthetic project and a single branch per session. In the smaller trace, a resume at revision 3 appends events 4 and 5 at revision 4. Querying after **cursor 4** must return the second row. An identical retry returns receipt `(4, 5)` even after reopening the file. A changed payload conflicts. Two concurrent distinct resumes produce one winner, whereas two concurrent identical requests share one receipt.
 

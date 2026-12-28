@@ -48,6 +48,10 @@ struct Plan {
     edit_mode: EditScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     team: Option<Claim>,
+    // The plan pins the exact child prompts across upgrades. Older plans
+    // delegated the lead's question verbatim.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    neutral_review: bool,
     task: Task,
 }
 
@@ -340,6 +344,7 @@ fn prepare_plan(
         expires: workflow::now()? + 900,
         edit_mode,
         team,
+        neutral_review: true,
         task,
     };
     store
@@ -516,13 +521,24 @@ pub async fn run_with_revocation(
         let event = match events.last() {
             None | Some(Event::Investigating { .. }) => {
                 let data = serde_json::json!({"goal":task.goal,"files":task.files,"editable":task.editable});
+                let (instruction, recipient) = if plan.neutral_review {
+                    (
+                        "Suggest a private review question for the operator.",
+                        "operator",
+                    )
+                } else {
+                    (
+                        "Delegate a specific question to an independent reviewer.",
+                        "reviewer",
+                    )
+                };
                 let question = if plan.edit_mode == EditScope::Files {
                     format!(
-                        "Investigate by reading EVERY editable file with tools. Guest programs must return the read pages. Delegate a specific question to an independent reviewer. Task data: {data}\nYour entire final answer must be ONE JSON object with files (copy the editable array exactly in order), change (specific fix as a string), review (question as a string). No commentary or markdown."
+                        "Investigate by reading EVERY editable file with tools. Guest programs must return the read pages. {instruction} Task data: {data}\nYour entire final answer must be ONE JSON object with files (copy the editable array exactly in order), change (specific fix as a string), review (question as a string). No commentary or markdown."
                     )
                 } else {
                     format!(
-                        "Investigate by reading the relevant granted source with tools. Select one editable file you read. Delegate a specific question to an independent reviewer. Task data: {data}\nOnce you locate the defect, stop reading. Your entire final answer must be ONE JSON object with string fields file (exact path), change (specific fix), review (question for reviewer). No commentary or markdown."
+                        "Investigate by reading the relevant granted source with tools. Select one editable file you read. {instruction} Task data: {data}\nOnce you locate the defect, stop reading. Your entire final answer must be ONE JSON object with string fields file (exact path), change (specific fix), review (question for {recipient}). No commentary or markdown."
                     )
                 };
                 let expected = child_id(&events)?;
@@ -647,7 +663,14 @@ pub async fn run_with_revocation(
                         _ => None,
                     })
                     .ok_or_else(|| Error::other("missing assignment"))?;
-                let (files, _, review) = assignment.parts();
+                let (files, _, lead_question) = assignment.parts();
+                // Even a question can contain the lead's proposed solution or
+                // verdict. The operator can still inspect it in Assigned.
+                let review = if plan.neutral_review {
+                    "Does this candidate meet the stated goal without introducing a regression?"
+                } else {
+                    lead_question
+                };
                 let ranges = events
                     .iter()
                     .find_map(|e| match e {

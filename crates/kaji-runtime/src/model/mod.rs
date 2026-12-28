@@ -80,6 +80,7 @@ impl Model for Scripted {
 }
 #[cfg(feature = "deepseek")]
 pub(crate) mod deepseek;
+pub(crate) mod messages;
 pub(crate) mod recorded;
 pub(crate) mod responses;
 pub(crate) mod stream;

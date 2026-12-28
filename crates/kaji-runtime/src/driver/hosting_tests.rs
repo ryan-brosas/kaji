@@ -102,24 +102,29 @@ async fn slow_subscriber_and_full_previews_never_block_stop() {
     .unwrap();
 }
 
-#[tokio::test]
-async fn stop_uses_reserved_capacity() {
-    let session = Session::scripted("answer".into()).await.unwrap();
-    let client = session.client.clone();
-    // On a current-thread runtime the owner cannot poll until we yield.
+// On a current-thread runtime the owner cannot poll until we yield.
+fn fill_admissions(client: &Client) -> Vec<watch::Receiver<Decision>> {
     let mut replies = Vec::new();
     for i in 0..ADMISSIONS {
         let (reply, rx) = watch::channel(None);
         client
             .commands
             .try_send(Admission {
-                id: CommandId(i as u128),
+                id: CommandId(10 + i as u128),
                 command: ask(),
                 reply,
             })
             .unwrap();
         replies.push(rx);
     }
+    replies
+}
+
+#[tokio::test]
+async fn stop_uses_reserved_capacity() {
+    let session = Session::scripted("answer".into()).await.unwrap();
+    let client = session.client.clone();
+    let mut replies = fill_admissions(&client);
     assert_eq!(client.submit(CommandId(90), ask()).await, Err(Error::Busy));
     let stop = Command::Stop {
         turn: crate::session::TurnId(1),
@@ -327,27 +332,84 @@ async fn scripted_crash_boundaries() {
 }
 
 #[cfg(target_os = "linux")]
+async fn reserved_session(dir: std::path::PathBuf) -> (Session, Receipt) {
+    let (writer, journal) = Writer::open(dir, Session::binding("test")).await.unwrap();
+    let started = Arc::new(Notify::new());
+    let profile = Profile::new(Arc::new(Memory), Arc::new(Waiting(started.clone())));
+    let session = Session::launch(profile, journal.clone(), Some((writer, journal)))
+        .await
+        .unwrap();
+    let client = session.handle();
+    let _preview = client.previews();
+    let receipt = client.submit(CommandId(1), ask()).await.unwrap();
+    started.notified().await;
+    (session, receipt)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn backup_with_a_blocked_writer_preserves_only_confirmed_receipts() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("state");
+    let copy = root.path().join("backup");
+    let (session, receipt) = reserved_session(dir.clone()).await;
+    let id = session.id();
+    let client = session.client.clone();
+    let before = client.snapshot().await.unwrap();
+    let lock = rusqlite::Connection::open(dir.join("state.sqlite3")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let queued = fill_admissions(&client);
+    assert_eq!(client.submit(CommandId(90), ask()).await, Err(Error::Busy));
+    let turn = receipt.turn.unwrap();
+    let stop = || client.submit(CommandId(2), Command::Stop { turn });
+    let (first, retry, backup) = tokio::join!(
+        biased;
+        stop(),
+        stop(),
+        async {
+            // Wait for the owner to take the stop, with the write lock held.
+            drop(client.stop.reserve_many(client.stop.max_capacity()).await.unwrap());
+            assert_eq!(client.commands.capacity(), 0);
+            assert_eq!(client.snapshot().await.unwrap(), before);
+            Session::backup(dir.clone(), id, copy.clone()).await.unwrap()
+        }
+    );
+    assert_eq!(first, Err(Error::Unconfirmed));
+    assert_eq!(retry, first);
+    assert_eq!(session.shutdown().await, Err(Error::Unconfirmed));
+    assert!(queued.iter().all(|rx| rx.borrow().is_none()));
+    assert_eq!(client.receipt(CommandId(2)).await.unwrap(), None);
+    assert_eq!(client.snapshot().await.unwrap(), before);
+    lock.execute_batch("ROLLBACK").unwrap();
+    drop(lock);
+    assert_eq!(backup.verified.cursor, before.cursor);
+    assert_eq!(backup.verified.commands, 1);
+    assert_eq!(Session::verify_backup(copy, id).await.unwrap(), backup);
+    assert_eq!(
+        Session::verify(dir.clone(), id).await.unwrap(),
+        backup.verified
+    );
+
+    let again = Session::scripted_at(dir, "test".into()).await.unwrap();
+    let reopened = again.handle();
+    assert_eq!(reopened.submit(CommandId(1), ask()).await.unwrap(), receipt);
+    assert_eq!(reopened.receipt(CommandId(2)).await.unwrap(), None);
+    assert_eq!(
+        reopened.snapshot().await.unwrap().status,
+        Status::Uncertain(turn)
+    );
+    again.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn cancelling_reserved_work_never_authorizes_resend() {
     for explicit in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("state");
-        let binding = Session::binding("test");
-        let (writer, journal) = Writer::open(dir.clone(), binding).await.unwrap();
-        let started = Arc::new(Notify::new());
-        let profile = Profile::new(Arc::new(Memory), Arc::new(Waiting(started.clone())));
-        let session = Session::launch(profile, journal.clone(), Some((writer, journal)))
-            .await
-            .unwrap();
+        let (session, receipt) = reserved_session(dir.clone()).await;
         let client = session.handle();
-        let _preview = client.previews();
-        let turn = client
-            .submit(CommandId(1), ask())
-            .await
-            .unwrap()
-            .turn
-            .unwrap();
-        started.notified().await;
+        let turn = receipt.turn.unwrap();
         if explicit {
             client
                 .submit(CommandId(2), Command::Stop { turn })
