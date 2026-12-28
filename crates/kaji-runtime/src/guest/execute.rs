@@ -93,6 +93,12 @@ pub(crate) fn advance(
     inspector
         .revalidate(vm.pages())
         .map_err(|_| "guest_evidence_revoked")?;
+    #[cfg(all(test, target_os = "linux"))]
+    if prior.is_some_and(|saved| saved.settled.is_some() && saved.waiting.len() == 1)
+        && inspector.has_reservation()
+    {
+        crate::driver::guest_tests::pause_partial_join(inspector);
+    }
     let intents = loop {
         // Only the previously committed frame can be resumed. Discard pure
         // work on stop, before publishing a new waiting set or result.
