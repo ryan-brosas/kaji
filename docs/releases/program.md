@@ -294,3 +294,23 @@ Pass `"."` or an exact relative directory of up to 125 UTF-8 bytes,
 without globs, traversal or a trailing slash. A named string payload also
 works in a model request. Results are strings. Use `kaji.find` or
 `kaji.file` when the next operation requires a file handle.
+
+## Choose one match with a fold
+
+Use `fold` when a bounded list should produce one value. This program
+reads only the last candidate, falling back to one unique marker when
+the candidate list is empty.
+
+```rust
+{
+    let hits = kaji.grep_all("candidate").await?;
+    let first = kaji.grep("fallback").await?;
+    let selected = hits.into_iter().fold(first, |_, hit| hit);
+    Ok(kaji.read(selected, 1).await?)
+}
+```
+
+Both searches always run. The callback receives the previous selection
+and the next hit in list order. Here it discards the previous selection.
+An empty list returns the seed unchanged. An incomplete search still
+fails. Use a current [FoldsV1 reader](../planning/guest-release-a.md#foldsv1).

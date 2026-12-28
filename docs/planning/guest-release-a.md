@@ -329,3 +329,24 @@ replays the receipt and rejects partial or off-prefix pages.
 Only a program using `ls` requires this reader. [Image validation](../../crates/kaji-runtime/src/guest/ir.rs)
 checks the literal and profile before restoring a frame. Keep a compatible
 binary until those sessions finish.
+
+## FoldsV1
+
+A [bounded fold](../releases/program.md#choose-one-match-with-a-fold) consumes
+an iterator and a seed. Each step moves the previous value and one item into
+an inline synchronous callback. The callback returns the next value. The
+[checker](../../crates/kaji-runtime/src/guest/check/control.rs) requires a
+concrete accumulator type whose bounds hold after every step. Integer and
+string seeds lose literal-specific argument guarantees. A computed count
+cannot become a bounded read count by starting with a small literal.
+Callbacks cannot capture an outer owner by move, start another fold, await
+tools, return early or hide an unhandled result. Handle all lanes first.
+
+The VM takes the accumulator only if the cursor yields an item. On
+exhaustion the accumulator remains available as the result, including
+when the list was empty. The [VM test](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+restores a string accumulator across several yields and checks exact fuel
+for 32 steps, a skipped list and a reversed, mapped prefix. The
+[image checks](../../crates/kaji-runtime/src/guest/ir.rs) reject aliased
+destinations and profile downgrades. A fold needs a FoldsV1 reader.
+Earlier blocks keep their original profiles.

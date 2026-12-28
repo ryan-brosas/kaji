@@ -770,3 +770,36 @@ fn sequence_lengths_preserve_ownership_and_positive_read_bounds() {
         assert_eq!(compile(source).unwrap_err().code, code, "{source}");
     }
 }
+
+#[test]
+fn folds_require_repeatable_owned_values_and_invariant_bounds() {
+    for (fold, code) in [
+        ("fold(true, |_,n| n)", "T002"),
+        ("fold(1, |x,x| x)", "N002"),
+        ("fold(1, |x| x)", "T006"),
+        ("fold(1, move |a,_| a)", "T006"),
+        ("fold(1, |a,_| { return Err(\"stop\"); a })", "T006"),
+        (
+            "fold(1, |a,_| { let f=kaji.file(\"x\").await?; a })",
+            "T006",
+        ),
+        ("fold(1, |_,n| [1].into_iter().fold(n, |a,_| a))", "T006"),
+        ("fold(\"\", |_,_| outside)", "T007"),
+        ("fold(\"\", |a,_| {let x=a; a})", "T004"),
+        ("fold(1, |_,n| Ok(n))", "T003"),
+        ("fold([1], |_,_| [1,2])", "T002"),
+    ] {
+        let src = format!("{{ let outside=\"secret\"; Ok([1,2].into_iter().{fold}) }}");
+        assert_eq!(compile(&src).unwrap_err().code, code, "{src}");
+    }
+    for src in [
+        r#"{ let lanes=kaji.join2(kaji.grep("a"),kaji.grep("b")).await?;
+            Ok(lanes.into_iter().fold(false,|a,_|a)) }"#,
+        r#"{ Ok([1].into_iter().fold(Some(Ok(1)),|a,_|a)) }"#,
+    ] {
+        assert_eq!(compile(src).unwrap_err().code, "T003");
+    }
+    let bad = r#"{ let h=kaji.grep("x").await?;
+        let n=[1,65].into_iter().fold(1,|_,x|x); Ok(kaji.read(h,n).await?) }"#;
+    assert!(compile(bad).is_err());
+}

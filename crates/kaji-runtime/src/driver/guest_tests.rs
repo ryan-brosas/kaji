@@ -291,6 +291,65 @@ async fn uninterrupted_guest_matches_direct_pages() {
     }
 }
 
+#[tokio::test]
+async fn guest_keeps_intermediate_reads_private_and_returns_the_same_page_as_direct() {
+    use serde_json::Value;
+    use streaming_tests::SENT;
+
+    const PROGRAM: &str = r#"{
+        let log = kaji.grep("fn replay(").await?;
+        let test = kaji.grep("fn runs_example(").await?;
+        let _ = kaji.read(log, 3).await?;
+        Ok(kaji.read(test, 3).await?)
+    }"#;
+    const MARKER: &str = "PRIVATE_INTERMEDIATE_LOG_486";
+    let dir = fixture();
+    let log = format!("fn replay() {{\n// {MARKER}\n}}\n");
+    let excerpt = "fn runs_example() {\n    check_result();\n}\n";
+    fs::write(dir.path().join("repo/src/main.rs"), &log).unwrap();
+    fs::write(dir.path().join("repo/tests/cli.rs"), excerpt).unwrap();
+    let mut settled = Vec::new();
+    for source in [None, Some(PROGRAM)] {
+        let session = open(dir.path(), true, source).await;
+        let client = &session.client;
+        let text = "Inspect replay and runs_example, then return only the test excerpt.";
+        SENT.set(Some(vec![]));
+        client
+            .submit(CommandId(1), Command::Ask { text: text.into() })
+            .await
+            .unwrap();
+        let answer = terminal(client).await;
+        let sent = SENT.take().unwrap();
+        assert!(matches!(answer, Change::Answer { .. }), "{answer:?}");
+        let pages = evidence(client);
+        assert_eq!(pages.len(), 4);
+        assert_eq!(pages[2].text.as_deref(), Some(log.as_str()));
+        assert_eq!(pages[3].text.as_deref(), Some(excerpt));
+        assert_eq!(sent.len(), if source.is_some() { 2 } else { 3 });
+        let input = sent.last().unwrap();
+        assert_eq!(
+            str::from_utf8(input).unwrap().contains(MARKER),
+            source.is_none()
+        );
+        let request: Value = serde_json::from_slice(input).unwrap();
+        let last = request["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["role"], "tool");
+        let result: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+        let selected = if source.is_some() {
+            &result["Ok"]
+        } else {
+            &result
+        };
+        assert_eq!(
+            selected,
+            &json!(client.view.borrow().turn.pages().last().unwrap())
+        );
+        settled.push(pages);
+        session.shutdown().await.unwrap();
+    }
+    assert_eq!(settled[0], settled[1]);
+}
+
 fn history(snapshot: &Snapshot) -> (Vec<u32>, Vec<u32>) {
     let mut charged = Vec::new();
     let mut settled = Vec::new();
@@ -721,4 +780,11 @@ async fn match_list_scope_requires_a_file_before_running_the_first_query() {
     let source =
         r#"{ let hits=kaji.grep_all("value").await?; Ok(kaji.grep_all_in(hits,"second").await?) }"#;
     rejected_before_find(source, "T002", "hits").await;
+}
+
+#[tokio::test]
+async fn an_invalid_fold_blocks_the_initial_search() {
+    let src = r#"{ let hits=kaji.grep_all("fn").await?;
+        Ok(hits.into_iter().fold(false, |_, hit| hit.line)) }"#;
+    rejected_before_find(src, "T002", "hit.line").await;
 }

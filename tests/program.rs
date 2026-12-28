@@ -578,3 +578,34 @@ fn saved_payloads_reject_ambiguous_input_and_treat_code_as_text() {
     assert_eq!(result["result"]["Ok"], text);
     assert_eq!(result["calls"], 0);
 }
+
+#[test]
+fn bounded_fold_passes_only_the_last_hit_or_the_fallback_to_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("fold.kaji"),
+        r#"{
+        let hits = kaji.grep_all("candidate").await?;
+        let first = kaji.grep("fallback").await?;
+        let selected = hits.into_iter().fold(first, |_, hit| hit);
+        Ok(kaji.read(selected, 1).await?)
+    }"#,
+    )
+    .unwrap();
+    let check = report(root, &["check", "fold.kaji"], 0);
+    assert_eq!(check["profile"], "FoldsV1");
+    assert_eq!(check["bounds"]["calls"], 3);
+    for (body, expected) in [
+        ("fallback\n", "fallback\n"),
+        (
+            "candidate first\nfallback\ncandidate last\n",
+            "candidate last\n",
+        ),
+    ] {
+        fs::write(root.join("input"), body).unwrap();
+        let run = report(root, &["run", "fold.kaji", "--file", "input"], 0);
+        assert_eq!(run["calls"], 3);
+        assert_eq!(run["result"]["Ok"]["text"], expected);
+    }
+}

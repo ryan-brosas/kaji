@@ -426,7 +426,13 @@ impl Vm {
                     value.transform(transform, &mut self.fuel)?;
                     (dst, value)
                 }
-                Next(dst, src, exit) => {
+                Next(dst, src, exit)
+                | FoldNext {
+                    item: dst,
+                    list: src,
+                    exit,
+                    ..
+                } => {
                     let value = self
                         .registers
                         .get_mut(src)
@@ -436,6 +442,15 @@ impl Vm {
                         self.pc = exit;
                         continue;
                     };
+                    if let FoldNext {
+                        accumulator,
+                        current,
+                        ..
+                    } = *op
+                    {
+                        let value = self.take(accumulator)?;
+                        self.put(current, value)?;
+                    }
                     (dst, item)
                 }
                 Try(dst, src) => match self.take(src)? {
