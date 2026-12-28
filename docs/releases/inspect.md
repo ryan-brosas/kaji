@@ -296,6 +296,7 @@ revision and cursor. If no reservation is open, `turn` and
 | `attempt` | Session attempt number as a decimal string. |
 | `reserved_at`, `reserved_cursor` | Revision and cursor of the original reservation. Later events can advance the snapshot. |
 | `prepared_bytes` | Request size in bytes, or null for a reservation without a preparation record. |
+| `http_429` | Present only if Kaji recorded HTTP 429. Its `retry_after_seconds` field is a decimal string or null if the delay is unknown. |
 | `usage` | Reported token counts and [cache breakdown](#check-session-usage) for this attempt alone. Null means no report. |
 | `reconciliation_required` | True when the owner recorded an uncertain outcome. False means the journal still shows a running turn. |
 
@@ -303,6 +304,13 @@ A crash before dispatch and a lost reply can leave the same reservation.
 Even a complete usage report cannot prove that the provider finished or
 billed the request. Check the original provider records. Do not resend.
 The report omits request content, digests and provider identifiers.
+
+For native DeepSeek and Zro, the `http_429` event and
+`reconciliation_required` share one revision. Kaji accepts one numeric
+`Retry-After` header in seconds. A value of `"0"` is distinct from an
+absent, repeated, malformed, date-based or overflowing value. Even a
+zero delay leaves the reservation open. Kaji never schedules a retry or
+switches providers on this evidence. Older sessions can lack this event.
 
 ## Check session usage
 

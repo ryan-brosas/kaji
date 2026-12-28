@@ -193,6 +193,17 @@ impl Journal {
         Ok(())
     }
 
+    pub(super) fn http_429(
+        &mut self,
+        turn: TurnId,
+        observation: crate::session::Http429,
+    ) -> Result<(), Error> {
+        let revision = self.record_usage(turn, None)?;
+        self.append(revision, Some(turn), Change::Http429(observation));
+        self.reconcile(turn, revision);
+        Ok(())
+    }
+
     // Token counts can arrive before stream completion. Commit them
     // alongside the decision so replay never sees half of the outcome.
     pub(super) fn model_failure(

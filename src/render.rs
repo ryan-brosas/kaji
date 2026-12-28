@@ -8,6 +8,16 @@ use std::io::{self, Write};
 #[cfg(test)]
 mod tests;
 
+fn http_429(observation: &kaji_runtime::session::Http429) -> (Value, String) {
+    let seconds = observation.retry_after_seconds.map(|n| n.to_string());
+    let mut line = String::from("Provider returned HTTP 429.");
+    if let Some(delay) = &seconds {
+        line.push_str(&format!(" Retry-After {delay} seconds."));
+    }
+    line.push_str(" No retry scheduled.");
+    (json!({"retry_after_seconds":seconds}), line)
+}
+
 pub(crate) struct Renderer<W: Write> {
     writer: W,
     json: bool,
@@ -109,7 +119,7 @@ impl<W: Write> Renderer<W> {
                 Value::Null
             };
             line.push_str("\nDo not resend. Check the original attempt with the provider.");
-            let detail = json!({
+            let mut detail = json!({
                 "attempt": a.attempt.to_string(),
                 "reserved_at": a.reserved_at,
                 "reserved_cursor": a.reserved_cursor.as_str(),
@@ -117,6 +127,12 @@ impl<W: Write> Renderer<W> {
                 "usage": usage,
                 "reconciliation_required": a.reconciliation_required
             });
+            if let Some(observation) = &a.http_429 {
+                let (payload, message) = http_429(observation);
+                detail["http_429"] = payload;
+                line.push('\n');
+                line.push_str(&message);
+            }
             (detail, line)
         } else {
             (
@@ -461,6 +477,10 @@ impl<W: Write> Renderer<W> {
                 json!({}),
                 format!("Stopped  Resume with kaji resume {}", self.session),
             ),
+            Change::Http429(observation) => {
+                let (payload, line) = http_429(observation);
+                ("http_429", payload, line)
+            }
             Change::ReconciliationRequired => (
                 "reconciliation_required",
                 json!({}),

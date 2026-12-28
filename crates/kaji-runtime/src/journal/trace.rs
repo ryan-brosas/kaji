@@ -102,6 +102,7 @@ impl Journal {
                 Change::Failed { .. } => "failed",
                 Change::Stopped => "stopped",
                 Change::ReconciliationRequired => "reconciliation_required",
+                Change::Http429(_) => "http_429",
             };
             events.push(Row {
                 seq,

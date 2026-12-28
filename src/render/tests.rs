@@ -23,6 +23,25 @@ fn records(text: &str) -> Vec<Value> {
 }
 
 #[test]
+fn http_429_distinguishes_unknown_delay_from_zero_without_promising_a_retry() {
+    for seconds in [None, Some(0), Some(u64::MAX)] {
+        let change = Change::Http429(kaji_runtime::session::Http429 {
+            retry_after_seconds: seconds,
+        });
+        let write = |r: &mut Renderer<Vec<u8>>| r.event(&event("c11", change.clone())).unwrap();
+        let rows = records(&render(true, write));
+        assert_eq!(rows[0]["kind"], "http_429");
+        assert_eq!(
+            rows[0]["payload"],
+            json!({"retry_after_seconds":seconds.map(|n| n.to_string())})
+        );
+        let plain = render(false, write);
+        assert!(plain.contains("HTTP 429") && plain.contains("No retry scheduled"));
+        assert_eq!(plain.contains("Retry-After"), seconds.is_some());
+    }
+}
+
+#[test]
 fn committed_positions_are_distinct_and_drafts_have_no_cursor() {
     let text = render(true, |r| {
         r.opened().unwrap();

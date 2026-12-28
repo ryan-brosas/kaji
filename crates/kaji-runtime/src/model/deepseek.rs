@@ -8,7 +8,7 @@ mod zro;
 use super::{Failure, Model, Request, Running, stream::Terminal};
 use crate::{
     actions,
-    session::{Error, Preview},
+    session::{Error, Http429, Preview},
 };
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
@@ -141,6 +141,17 @@ fn pinned(revision: &str) -> bool {
         _ => return false,
     };
     year >= 2023 && (1..=days).contains(&(n % 100))
+}
+
+fn retry_after(headers: &header::HeaderMap) -> Option<u64> {
+    let mut values = headers.get_all(header::RETRY_AFTER).iter();
+    let delay = values.next()?.to_str().ok()?.trim_matches([' ', '\t']);
+    // A date requires a trusted clock. Never shorten a malformed or
+    // ambiguous delay to zero, or keep an arbitrary header string.
+    if values.next().is_some() || !delay.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    delay.parse().ok()
 }
 
 fn client() -> reqwest::ClientBuilder {
@@ -371,15 +382,15 @@ impl DeepSeek {
         decoder.require_model(&self.options.revision, self.route);
         let received = tokio::select! {
             biased;
-            _ = cancel.cancelled() => Err(UNCERTAIN),
+            _ = cancel.cancelled() => Err(UNCERTAIN.into()),
             result = timeout(DEADLINE, self.send(post, request, &mut decoder)) => {
-                result.unwrap_or(Err(UNCERTAIN))
+                result.unwrap_or(Err(UNCERTAIN.into()))
             },
         };
         let usage = decoder.usage();
         received
-            .and_then(|()| self.finish(decoder, tools))
-            .map_err(|code| Failure { code, usage })
+            .and_then(|()| self.finish(decoder, tools).map_err(Failure::from))
+            .map_err(|failure| Failure { usage, ..failure })
     }
 
     async fn send(
@@ -387,7 +398,7 @@ impl DeepSeek {
         post: reqwest::Request,
         request: Request,
         decoder: &mut sse::Decoder,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Failure> {
         let mut deadline = Instant::now() + IDLE;
         let response = timeout_at(deadline, self.client.execute(post))
             .await
@@ -395,9 +406,19 @@ impl DeepSeek {
             .map_err(|_| UNCERTAIN)?;
         match response.status() {
             StatusCode::OK => {}
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err("credential_rejected"),
-            code if code.is_redirection() => return Err("redirect_rejected"),
-            _ => return Err(UNCERTAIN),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Err("credential_rejected".into());
+            }
+            StatusCode::TOO_MANY_REQUESTS => {
+                return Err(Failure {
+                    http_429: Some(Http429 {
+                        retry_after_seconds: retry_after(response.headers()),
+                    }),
+                    ..Failure::from(UNCERTAIN)
+                });
+            }
+            code if code.is_redirection() => return Err("redirect_rejected".into()),
+            _ => return Err(UNCERTAIN.into()),
         }
         let content = response
             .headers()
@@ -405,7 +426,7 @@ impl DeepSeek {
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.split(';').next());
         if !content.is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream")) {
-            return Err(UNCERTAIN);
+            return Err(UNCERTAIN.into());
         }
         let mut stream = response.bytes_stream();
         while let Some(result) = timeout_at(deadline, stream.next())
@@ -413,7 +434,7 @@ impl DeepSeek {
             .map_err(|_| UNCERTAIN)?
         {
             if Instant::now() >= deadline || self.options.revocation.is_cancelled() {
-                return Err(UNCERTAIN);
+                return Err(UNCERTAIN.into());
             }
             let bytes = result.map_err(|_| UNCERTAIN)?;
             let before = decoder.progress();

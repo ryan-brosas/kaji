@@ -33,6 +33,7 @@ pub(crate) enum Mutation {
     Terminal(TurnId, Terminal),
     Feedback(TurnId, Terminal, Option<crate::session::Diagnostic>),
     ModelFailure(TurnId, String, TokenUsage),
+    Http429(TurnId, crate::session::Http429),
     RejectBatch(
         TurnId,
         Option<TokenUsage>,
@@ -113,6 +114,7 @@ impl Mutation {
                 *omitted,
             )?,
             Self::ModelFailure(turn, code, usage) => j.model_failure(*turn, code, *usage)?,
+            Self::Http429(turn, observation) => j.http_429(*turn, *observation)?,
             Self::RejectBatch(turn, usage, diagnostic) => {
                 j.reject_batch(*turn, *usage, diagnostic.clone())?
             }
@@ -833,6 +835,55 @@ mod tests {
             Session::verify(dir, journal.id()).await.unwrap().events,
             300
         );
+    }
+
+    #[tokio::test]
+    async fn http_429_survives_reopen_without_releasing_the_reservation() {
+        use crate::session::{Change, Http429, Session, Status};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let id = prepare(&dir, 1).id();
+        let (writer, mut journal) = Writer::open(dir.clone(), "benchmark".into()).await.unwrap();
+        let turn = journal.running().unwrap().0;
+        let rate = Http429 {
+            retry_after_seconds: Some(17),
+        };
+        let observation = Mutation::Http429(turn, rate);
+        assert_eq!(observation.apply(&mut journal), Err(Error::Conflict));
+        let prepared = Mutation::Prepared(turn, 1, 5, "input".into(), Ledger::default(), None);
+        writer.append(&mut journal, prepared).await.unwrap();
+        writer
+            .append(&mut journal, observation.clone())
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        let snapshot = journal.snapshot();
+        assert_eq!(snapshot.status, Status::Uncertain(turn));
+        let events = &snapshot.recent;
+        let [.., observed, held] = events.as_slice() else {
+            panic!()
+        };
+        assert_eq!(observed.change, Change::Http429(rate));
+        assert_eq!(held.change, Change::ReconciliationRequired);
+        assert_eq!(observed.revision, held.revision);
+        let view = Session::outstanding(dir.clone(), id).await.unwrap();
+        let attempt = view.outstanding.unwrap();
+        assert_eq!(attempt.http_429, Some(rate));
+        assert!(attempt.reconciliation_required && attempt.usage.is_none());
+        let usage = Session::usage(dir.clone(), id).await.unwrap();
+        assert_eq!(
+            (usage.reservations, usage.reports, usage.outstanding),
+            (1, 0, Some(1))
+        );
+        let (writer, mut restored) = Writer::open(dir, "benchmark".into()).await.unwrap();
+        assert_eq!(observation.apply(&mut restored), Err(Error::Conflict));
+        let resume = Command::Resume {
+            turn,
+            expected: snapshot.revision,
+        };
+        assert_eq!(restored.submit(CommandId(2), resume), Err(Error::Conflict));
+        assert_eq!(restored.snapshot(), snapshot);
+        writer.close().await.unwrap();
     }
 
     #[tokio::test]

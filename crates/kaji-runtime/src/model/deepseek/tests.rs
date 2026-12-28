@@ -254,6 +254,48 @@ async fn auth_and_redirect_never_expose_the_body_or_issue_a_second_post() {
 }
 
 #[tokio::test]
+async fn owner_records_only_http_429_without_retrying_the_request() {
+    use Change::{Accepted, Prepared, ReconciliationRequired, Reserved};
+    for route in [Route::Native, Route::Zro] {
+        for (status, headers, seconds) in [
+            (429, "Retry-After: 17\r\n", Some(17)),
+            (429, "Retry-After: 0\r\n", Some(0)),
+            (429, "", None),
+            (429, "Retry-After: +3\r\n", None),
+            (429, "Retry-After: 2\r\nRetry-After: 3\r\n", None),
+            (429, "Retry-After: 18446744073709551616\r\n", None),
+            (429, "Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n", None),
+            (503, "Retry-After: 17\r\n", None),
+        ] {
+            let (model, listener) = local(route);
+            let server = serve(&listener, move |mut socket, _| {
+                write!(socket, "HTTP/1.1 {status} Unavailable\r\n{headers}X-Private: {MARKER}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{MARKER}", MARKER.len()).unwrap();
+            });
+            let changes = run_owner(model).await;
+            server.join().unwrap();
+            no_more(listener);
+            let [
+                Accepted(_),
+                Reserved(1),
+                Prepared { .. },
+                observed @ ..,
+                ReconciliationRequired,
+            ] = changes.as_slice()
+            else {
+                panic!("unexpected events: {changes:?}");
+            };
+            match (status, observed) {
+                (429, [Change::Http429(rate)]) => {
+                    assert_eq!(rate.retry_after_seconds, seconds, "{headers:?}");
+                }
+                (503, []) => {}
+                _ => panic!("unexpected observations for {status}: {observed:?}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn one_post_streams_a_preview_and_returns_verified_usage() {
     let (model, listener) = local(Route::Native);
     let server = serve(&listener, |mut socket, _| {

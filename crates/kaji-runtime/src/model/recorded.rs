@@ -172,7 +172,10 @@ impl Model for Recorded {
             }
             tokio::task::yield_now().await;
             let usage = stream.usage();
-            let failure = |code| Failure { code, usage };
+            let failure = |code| Failure {
+                usage,
+                ..Failure::from(code)
+            };
             let end = if response.interrupted {
                 Frame::Interrupted
             } else {

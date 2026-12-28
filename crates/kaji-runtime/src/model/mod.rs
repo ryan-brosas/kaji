@@ -12,16 +12,21 @@ pub(crate) struct Request {
     pub previews: broadcast::Sender<Preview>,
 }
 
-/// Only a fixed reason and validated counters may escape a failed attempt.
+/// Keep response text and credentials out of the failure record.
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) code: &'static str,
     pub(crate) usage: Option<stream::TokenUsage>,
+    pub(crate) http_429: Option<crate::session::Http429>,
 }
 
 impl From<&'static str> for Failure {
     fn from(code: &'static str) -> Self {
-        Self { code, usage: None }
+        Self {
+            code,
+            usage: None,
+            http_429: None,
+        }
     }
 }
 

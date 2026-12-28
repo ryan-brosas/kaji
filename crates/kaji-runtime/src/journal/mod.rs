@@ -187,6 +187,7 @@ impl Journal {
             return Err(Error::Conflict);
         }
         let mut prepared_bytes = None;
+        let mut http_429 = None;
         let mut usage = None;
         for row in &self.events[index + 1..] {
             match row.change {
@@ -210,7 +211,14 @@ impl Journal {
                         cache: counters,
                     });
                 }
-                Change::Prepared { .. } | Change::Usage { .. } => return Err(Error::Conflict),
+                Change::Http429(observation)
+                    if row.turn == Some(turn) && reconciliation_required && http_429.is_none() =>
+                {
+                    http_429 = Some(observation);
+                }
+                Change::Prepared { .. } | Change::Usage { .. } | Change::Http429(_) => {
+                    return Err(Error::Conflict);
+                }
                 _ => {}
             }
         }
@@ -220,6 +228,7 @@ impl Journal {
             reserved_at: reserved.revision,
             reserved_cursor: reserved.cursor.clone(),
             prepared_bytes,
+            http_429,
             usage,
             reconciliation_required,
         }))
