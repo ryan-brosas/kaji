@@ -33,20 +33,20 @@ cannot satisfy these checks.
 
 | Gate | Required offline test | Evidence boundary |
 | --- | --- | --- |
-| A1 | [`replay_preserves_identity_and_distinguishes_positions`](../../crates/kaji-runtime/tests/session_contract.rs) | Separate command identity, revisions and cursors on replay. |
-| A2 | [`composition::tests::cancellation_unwinds_pending_setup_and_its_dependency`](../../crates/kaji-runtime/src/composition.rs) | Unwind the fixed factory pair. General plugin graphs remain an experiment. |
-| A3 | [`journal::restart_tests::second_process_can_inspect_but_cannot_write`](../../crates/kaji-runtime/src/journal/restart_tests.rs) | Allow an observer while fencing a second writer. |
-| A4 | [`actions::workspace_tests::linux::shuffled_git_tree_scopes_hits_and_rejects_drift`](../../crates/kaji-runtime/src/actions/workspace_tests.rs) | Check grants and source drift in a real local Git tree. |
-| A5 | [`driver::streaming_tests::rejected_turns_never_dispatch_even_a_valid_sibling`](../../crates/kaji-runtime/src/driver/streaming_tests.rs) | Reject the entire scripted response before dispatch. |
-| A6 | [`driver::guest_tests::owner_stop_retries_only_interrupted_reads_on_explicit_resume`](../../crates/kaji-runtime/src/driver/guest_tests.rs) | Keep completed reads and charges across two stops. Compare [local read recovery](fabric-compatibility.md#owner-stop-during-paired-reads) separately from host billing. |
-| A7 | [`model::deepseek::sse::tests::tool_usage_every_split_and_strict_prefix`](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs) | Synthetic SSE only. Captured frame replay and usage reconciliation remain open. |
-| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../tests/inspect.rs) | Recover the original admission from the opening IDs and reopen completed direct and guest sessions without resending. See [lost replies](session-admission.md#recovering-an-opening-record). Full qualification depends on A7. |
-| A9 | [`paired_recordings_preserve_evidence_and_charges`](../../tests/inspect.rs) | Check recorded answers and charges. Keep inspect opt-in pending operator acceptance and candidate qualification. |
-| B | [`one_task_investigates_edits_tests_and_delegates_before_acceptance`](../../tests/work.rs) | Connect investigation, proposal, isolated test and delegated review with recorded replies. |
-| C | [`steering_and_replayed_delivery_produce_one_attributed_report`](../../tests/review.rs) | Narrow one local review and recover the report. VPS qualification is deferred. |
-| D | [`fix::team::tests::durable_claim_retries_fence_stale_owners_and_preserve_the_global_budget`](../../crates/kaji-runtime/src/fix/team/tests.rs) | Fence stale local owners. Cross-host scheduling remains open. |
-| E | [`fix::lease::tests::expiry_fences_late_workers_and_replacement_needs_a_new_epoch`](../../crates/kaji-runtime/src/fix/lease/tests.rs) | Simulate expiry and replacement. Live teardown and billing remain unqualified. |
-| F | [`replacement_publishes_prompts_and_tools_as_one_generation`](../../tests/mcp.rs) | Replace the local catalog as one generation. External client and fleet qualification remain open. |
+| A1 | [`replay_preserves_identity_and_distinguishes_positions`](../../packages/kaji-runtime/tests/session_contract.rs) | Separate command identity, revisions and cursors on replay. |
+| A2 | [`composition::tests::cancellation_unwinds_pending_setup_and_its_dependency`](../../packages/kaji-runtime/src/composition.rs) | Unwind the fixed factory pair. General plugin graphs remain an experiment. |
+| A3 | [`journal::restart_tests::second_process_can_inspect_but_cannot_write`](../../packages/kaji-runtime/src/journal/restart_tests.rs) | Allow an observer while fencing a second writer. |
+| A4 | [`actions::workspace_tests::linux::shuffled_git_tree_scopes_hits_and_rejects_drift`](../../packages/kaji-runtime/src/actions/workspace_tests.rs) | Check grants and source drift in a real local Git tree. |
+| A5 | [`driver::streaming_tests::rejected_turns_never_dispatch_even_a_valid_sibling`](../../packages/kaji-runtime/src/driver/streaming_tests.rs) | Reject the entire scripted response before dispatch. |
+| A6 | [`driver::guest_tests::owner_stop_retries_only_interrupted_reads_on_explicit_resume`](../../packages/kaji-runtime/src/driver/guest_tests.rs) | Keep completed reads and charges across two stops. Compare [local read recovery](fabric-compatibility.md#owner-stop-during-paired-reads) separately from host billing. |
+| A7 | [`model::deepseek::sse::tests::tool_usage_every_split_and_strict_prefix`](../../packages/kaji-runtime/src/model/deepseek/sse/tests.rs) | Synthetic SSE only. Captured frame replay and usage reconciliation remain open. |
+| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../apps/cli/tests/inspect.rs) | Recover the original admission from the opening IDs and reopen completed direct and guest sessions without resending. See [lost replies](session-admission.md#recovering-an-opening-record). Full qualification depends on A7. |
+| A9 | [`paired_recordings_preserve_evidence_and_charges`](../../apps/cli/tests/inspect.rs) | Check recorded answers and charges. Keep inspect opt-in pending operator acceptance and candidate qualification. |
+| B | [`one_task_investigates_edits_tests_and_delegates_before_acceptance`](../../apps/cli/tests/work.rs) | Connect investigation, proposal, isolated test and delegated review with recorded replies. |
+| C | [`steering_and_replayed_delivery_produce_one_attributed_report`](../../apps/cli/tests/review.rs) | Narrow one local review and recover the report. VPS qualification is deferred. |
+| D | [`fix::team::tests::durable_claim_retries_fence_stale_owners_and_preserve_the_global_budget`](../../packages/kaji-runtime/src/fix/team/tests.rs) | Fence stale local owners. Cross-host scheduling remains open. |
+| E | [`fix::lease::tests::expiry_fences_late_workers_and_replacement_needs_a_new_epoch`](../../packages/kaji-runtime/src/fix/lease/tests.rs) | Simulate expiry and replacement. Live teardown and billing remain unqualified. |
+| F | [`replacement_publishes_prompts_and_tools_as_one_generation`](../../apps/cli/tests/mcp.rs) | Replace the local catalog as one generation. External client and fleet qualification remain open. |
 
 All 14 tests passed in [the hosted run for PR 67](https://github.com/ryan-brosas/kaji/actions/runs/52191128998/job/161390868964).
 That run passed 484 all-features tests, the six scripted question and mode
@@ -59,10 +59,10 @@ revisions only. Neither result transfers to a later candidate.
 
 [Local work sessions](../releases/work.md) connect a model investigation,
 one or more approved targets, a fixed test command and a delegated review.
-The [recorded CLI suite](../../tests/work.rs) checks both inspection modes,
+The [recorded CLI suite](../../apps/cli/tests/work.rs) checks both inspection modes,
 missing evidence for a second file, reordered disclosures, an unchanged checkout,
 a reviewer veto, stale evidence, repeatable export and discard after either
-verdict. The [restart tests](../../crates/kaji-runtime/src/fix/work/tests.rs)
+verdict. The [restart tests](../../packages/kaji-runtime/src/fix/work/tests.rs)
 interrupt acceptance and the preceding workflow at eight points for
 single edits, batches and multi-file proposals. They also
 interrupt discard after intent, child discard and cleanup. The broader [Fabric comparison](fabric-compatibility.md)
@@ -70,7 +70,7 @@ tracks the differences that remain.
 
 Run the combined workflow on a [supported Linux host](../releases/job.md)
 with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --all-features`.
-The [team scenario](../../tests/fix/team.rs) starts with a recorded model
+The [team scenario](../../apps/cli/tests/fix/team.rs) starts with a recorded model
 edit. Two peers race for one task, revise a rejected plan and obtain lead
 approval. A detached job reproduces the failure and verifies the patch.
 A named reviewer checks the candidate. The operator accepts the result and
@@ -80,60 +80,60 @@ approves the digest. Only then can the owner complete the
 task. A restarted lead observes one completion and the original checkout
 keeps its staged, unstaged and untracked changes.
 
-- [CLI context inspection](../../tests/inspect.rs) rebuilds both scripted
+- [CLI context inspection](../../apps/cli/tests/inspect.rs) rebuilds both scripted
   modes after restart. The direct case forces a fold and expands the saved
   report in a different process. A changed file or narrower grant blocks
   expansion. The session snapshot stays unchanged.
 - [Queue inspection and withdrawal](../releases/inspect.md#inspect-and-withdraw-queued-input)
-  keep the held turn intact. [Process tests](../../tests/inspect.rs)
+  keep the held turn intact. [Process tests](../../apps/cli/tests/inspect.rs)
   replay both withdrawals and reserve caller-selected command IDs that
   would otherwise conflict with the next resume and stop.
 - [Answer navigation](../releases/inspect.md#revisit-a-completed-answer)
   rebuilds an earlier turn even after the same commit promotes a follow-up.
-  [Projection tests](../../crates/kaji-runtime/tests/context.rs) exclude
+  [Projection tests](../../packages/kaji-runtime/tests/context.rs) exclude
   the next question and reject a fold from a different turn. [Journal
-  tests](../../crates/kaji-runtime/src/journal/writer.rs) cross checkpoint
+  tests](../../packages/kaji-runtime/src/journal/writer.rs) cross checkpoint
   128 with an uncertain head.
-- [Question branches](../../crates/kaji-runtime/src/journal/branch.rs)
-  retain user input and applied steering. [Restart tests](../../crates/kaji-runtime/tests/context.rs)
+- [Question branches](../../packages/kaji-runtime/src/journal/branch.rs)
+  retain user input and applied steering. [Restart tests](../../packages/kaji-runtime/tests/context.rs)
   compare the final request digest with a projection that excludes the
-  sibling question and its source evidence. Both [CLI modes](../../tests/inspect.rs)
+  sibling question and its source evidence. Both [CLI modes](../../apps/cli/tests/inspect.rs)
   obtain fresh citations and refuse a stale session head.
-- [Author tests](../../tests/fix/author.rs) disclose two files to a
+- [Author tests](../../apps/cli/tests/fix/author.rs) disclose two files to a
   recorded editor, test both edits in one isolated candidate and export
   one accepted patch. Invalid groups and changed inputs block the whole
-  proposal. [Recovery](../../crates/kaji-runtime/src/fix/author.rs)
+  proposal. [Recovery](../../packages/kaji-runtime/src/fix/author.rs)
   reuses the recorded reply after checking every target again.
-- [Pending plans](../../tests/work.rs) and [drafts](../../tests/fix/author.rs)
+- [Pending plans](../../apps/cli/tests/work.rs) and [drafts](../../apps/cli/tests/fix/author.rs)
   reject late approvals after withdrawal. Batch proposals require an explicit
-  plan or draft mode. The [restart check](../../crates/kaji-runtime/src/fix/author.rs)
+  plan or draft mode. The [restart check](../../packages/kaji-runtime/src/fix/author.rs)
   reopens legacy single edits and rejects mode changes in either direction.
   Both work modes run the eight process exits. The batch CLI check withholds
   a patch when the reviewer reads only the second change.
-- [Peer inbox tests](../../tests/peer.rs) separate message storage, processing
+- [Peer inbox tests](../../apps/cli/tests/peer.rs) separate message storage, processing
   and a reply. Each request goes through a fresh helper process. The original
   sender receives both receipts. Other peers cannot claim or answer the message.
   The [local inbox reviewer](../releases/review.md#review-one-inbox-message)
-  reserves one delivery before dispatch. The [four process cuts](../../crates/kaji-runtime/src/fix/team/tests.rs)
+  reserves one delivery before dispatch. The [four process cuts](../../packages/kaji-runtime/src/fix/team/tests.rs)
   preserve one admission and one report. No external actor or automatic
   message delivery was exercised.
-- [Team-funded work](../../tests/work.rs) now carries the same recorded
+- [Team-funded work](../../apps/cli/tests/work.rs) now carries the same recorded
   multi-file proposal through lead approval, one verification slot, model
   review, operator acceptance, peer endorsement and task completion. The
   dependent stays blocked until completion. A second proposal and a later
-  claim epoch cannot resume the first work plan. [Process exits](../../crates/kaji-runtime/src/fix/work/tests.rs)
+  claim epoch cannot resume the first work plan. [Process exits](../../packages/kaji-runtime/src/fix/work/tests.rs)
   exercise the approval record and both sides of child acceptance. Recovery
   preserves the original reservation and one test pair.
-- [Verification limits](../../tests/fix/team.rs) use two owners and one
+- [Verification limits](../../apps/cli/tests/fix/team.rs) use two owners and one
   slot. The test fills all 128 message slots, reopens the board and
   processes and replies to an earlier message. Replaying an approval is
   free. Releasing the first claim still blocks the second approval until
-  a terminal receipt settles the slot. [Board tests](../../crates/kaji-runtime/src/fix/team/tests.rs)
+  a terminal receipt settles the slot. [Board tests](../../packages/kaji-runtime/src/fix/team/tests.rs)
   exercise the last plan decision after 63 rejections.
-- [Reviewer history](../../tests/review.rs) reopens a steered review
+- [Reviewer history](../../apps/cli/tests/review.rs) reopens a steered review
   after catalog removal. Earlier grants remain visible to the local
   operator. The current report and the SSH response keep their prior scope.
-- [Patch integration](../../tests/fix/integration.rs) exercises clean and
+- [Patch integration](../../apps/cli/tests/fix/integration.rs) exercises clean and
   conflicting pairs on a dirty checkout. An additional clean merge fails
   its own test despite two passing parents. For a separate
   [regression test](../releases/fix.md#check-an-independent-regression-test),
@@ -141,23 +141,23 @@ keeps its staged, unstaged and untracked changes.
   changes can pass. Both paths use one base and command. The operator
   resolves conflicts. Publication and remote workspace qualification
   remain open.
-- [Local job tests](../../tests/job.rs) stop a reserved job before launch,
+- [Local job tests](../../apps/cli/tests/job.rs) stop a reserved job before launch,
   then exercise both test phases. A detached process holds a lock on the
   staged file. The lock must be free when the worker reports `stopped`.
   A separate Linux test loses the start reply to `/dev/full`, retries the
   same approval and counts detached children with a subreaper. Exactly one
   worker exits successfully before acceptance and repeated export. Remote
   process counts and live VPS qualification remain open.
-- [Authoring recovery](../../crates/kaji-runtime/src/fix/workflow.rs)
+- [Authoring recovery](../../packages/kaji-runtime/src/fix/workflow.rs)
   interrupts the process after reserving a send, recording a reply and
-  starting a preview. [Remote job tests](../../tests/remote_job.rs)
+  starting a preview. [Remote job tests](../../apps/cli/tests/remote_job.rs)
   recover both supplied and generated proposals after lost replies.
 - A local OpenSSH exercise used temporary identities and synthetic data
   on isolated loopback. A client recovered the original job and peer claim
   after losing output. The host withheld the patch until acceptance.
   Wrong host pins and a mismatched peer were rejected. CI exercises the
   helper processes and a simulated client transport.
-- [Lease tests](../../crates/kaji-runtime/src/fix/lease/tests.rs) use
+- [Lease tests](../../packages/kaji-runtime/src/fix/lease/tests.rs) use
   SQLite and a simulated provider. A reappearing worker blocks later
   claims, artifact admission and replacement across restarts. Another test
   disconnects one inventory lookup while a second worker reaches its export
@@ -172,12 +172,12 @@ keeps its staged, unstaged and untracked changes.
   [changed named string](../releases/program.md#bind-named-inputs-to-a-saved-program)
   even when the program never reads that key.
 - An independent Python MCP client exercised prompt and tool removal and
-  republication over stdio. [Import tests](../../tests/import.rs) replay
+  republication over stdio. [Import tests](../../apps/cli/tests/import.rs) replay
   the Kaji wire format and reject a changed descriptor or conflicting
   structured result. An operator-approved synthetic CI lookup feeds one
   string into a granted guest search and read. Empty or multiple blocks,
   an error, a stale descriptor and a timeout all withhold program output.
-  The [MCP pipe tests](../../tests/mcp.rs) distinguish
+  The [MCP pipe tests](../../apps/cli/tests/mcp.rs) distinguish
   oversized guest output from revocation in both single-program and
   catalog mode and count the failed attempt across a catalog update.
 - Locally assembled Node 24 bundles of the [pinned sources](upstream.md#first-imports-to-evaluate)
@@ -194,32 +194,32 @@ keeps its staged, unstaged and untracked changes.
 
 The [read-only verifier](../releases/inspect.md#verify-a-session-journal)
 compares 300 commits, 100 commands and two checkpoints in the
-[storage regression](../../crates/kaji-runtime/src/journal/writer.rs).
-The [CLI and owner cases](../../tests/inspect.rs) check deterministic
+[storage regression](../../packages/kaji-runtime/src/journal/writer.rs).
+The [CLI and owner cases](../../apps/cli/tests/inspect.rs) check deterministic
 reports on both branch modes and unchanged held and uncertain heads.
 Recovery from another authority remains open.
 
 The [delivery report](../releases/inspect.md#check-repeated-event-deliveries)
 checks a reader's list of event cursors against one verified snapshot.
-The [subscription test](../../crates/kaji-runtime/tests/deliveries.rs)
+The [subscription test](../../packages/kaji-runtime/tests/deliveries.rs)
 distinguishes two events at one revision after reconnect. The
-[CLI tests](../../tests/inspect/deliveries.rs) cover scripted direct and
-guest histories. The [Inspector package](../../crates/kaji-runtime/src/inspector.rs)
+[CLI tests](../../apps/cli/tests/inspect/deliveries.rs) cover scripted direct and
+guest histories. The [Inspector package](../../packages/kaji-runtime/src/inspector.rs)
 lets a Rust host grant the model one report. The
-[session tests](../../crates/kaji-runtime/tests/inspector.rs) cover
+[session tests](../../packages/kaji-runtime/tests/inspector.rs) cover
 direct and guest calls, whole-batch denial, and recovery after settlement.
-The [Zro test](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+The [Zro test](../../packages/kaji-runtime/src/model/deepseek/tests.rs)
 checks the follow-up request against a local server. Live provider
 qualification for this tool remains open.
 
 A Rust host can [expand repeated observations](../releases/inspect.md#expand-a-repeated-event-in-a-rust-host)
-without submitting another task. The [JSON tests](../../crates/kaji-runtime/tests/inspector_view.rs)
+without submitting another task. The [JSON tests](../../packages/kaji-runtime/tests/inspector_view.rs)
 check that the host returns only the report reference, observation
 numbers, and event kind. The opt-in Linux `terminal` build can reopen a
-report in [plain text or JSON](../../tests/inspect/terminal.rs) and
-[expand an event with the keyboard](../../tests/inspect/terminal.py).
+report in [plain text or JSON](../../apps/cli/tests/inspect/terminal.rs) and
+[expand an event with the keyboard](../../apps/cli/tests/inspect/terminal.py).
 The opt-in Linux [Hub](../releases/hub.md) serves one verified timeline
-and an optional report. The [socket tests](../../tests/inspect/hub.rs)
+and an optional report. The [socket tests](../../apps/cli/tests/inspect/hub.rs)
 compare direct and guest traces with the CLI, deny unauthorized requests,
 and revoke the report while the timeline stays available. The gateway
 must authenticate each request. See [Hub gate 1](hub.md#release-gates)
@@ -230,19 +230,19 @@ still needs live replacement and revocation across independent clients.
 
 The [operator catalog](../releases/skills.md) reads explicitly enabled
 roots and pins each selection by qualified name and digest. The
-[MCP server](../../src/mcp/skills.rs) checks access on discovery and
+[MCP server](../../apps/cli/src/mcp/skills.rs) checks access on discovery and
 retrieval. [Plugin gate 1](plugins.md#delivery-gates) covers the Linux
 content format. Gate 2 covers the built-in Inspector. External code,
 Hub integration, and distribution remain open.
 
 ### Client snapshots in F
 
-The [offline parser](../../crates/kaji-runtime/src/profile.rs) inventories
-supplied MCP declarations. The [four-format tests](../../tests/profile.rs)
+The [offline parser](../../packages/kaji-runtime/src/profile.rs) inventories
+supplied MCP declarations. The [four-format tests](../../apps/cli/tests/profile.rs)
 run both with the isolated `profiles` feature and in the combined suite.
 The [Linux sandbox](../releases/profiles.md#stage-an-isolated-project)
 uses BLAKE3 to check generated settings and their history. The
-[sandbox tests](../../tests/profile/sandbox.rs) cover recovery and rollback.
+[sandbox tests](../../apps/cli/tests/profile/sandbox.rs) cover recovery and rollback.
 The [profile gates](profile-sync.md#release-gates) still require activation
 checks with installed clients. Run `cargo tree --locked -p kaji --features profiles
 -e normal,build --prefix none --format '{p}' | awk '{print $1,$2}' | sort -u`
@@ -250,8 +250,8 @@ to list the 31 Linux packages for this build. Replay still uses 13.
 
 ### Citations after a context fold
 
-The [driver](../../crates/kaji-runtime/src/driver/effects.rs) records the
-number of omitted exchanges when preparing a request. [Journal replay](../../crates/kaji-runtime/src/journal/turn.rs)
+The [driver](../../packages/kaji-runtime/src/driver/effects.rs) records the
+number of omitted exchanges when preparing a request. [Journal replay](../../packages/kaji-runtime/src/journal/turn.rs)
 uses that boundary for citations. The [context checks](context.md#evidence-and-release-gates)
 cover branch isolation and a correction after a guest lookup. After a
 restart, three rebuilds preserve all five folded pairs of joined reads
@@ -263,7 +263,7 @@ their original behavior. New folded requests need the current reader.
 The [manual replay](deepseek-provider.md#replay-a-reviewed-sse-response-offline)
 accepted synthetic Zro direct and guest responses and a synthetic native
 response on stdin. A mismatched expectation failed with `text_mismatch`
-without echoing the injected marker. The [automated test](../../crates/kaji-runtime/src/model/deepseek/tests/replay.rs)
+without echoing the injected marker. The [automated test](../../packages/kaji-runtime/src/model/deepseek/tests/replay.rs)
 also checks tool availability and rejects unexpected termination, wrong
 call identity, mode, usage and oversized input. Synthetic Zro failures in
 both modes preserve disputed cache counters. The same usage record yields
@@ -279,15 +279,15 @@ live traces retain digests and cannot reconstruct one. A7 remains open.
 tokens across all branches and reports missing usage independently of
 reconciliation. The [prompt cache tests](prompt-cache.md#measure-without-double-counting)
 separate classified input from absent or disputed splits, including on
-a failed or interrupted stream. [Process tests](../../tests/inspect.rs) compare both modes
+a failed or interrupted stream. [Process tests](../../apps/cli/tests/inspect.rs) compare both modes
 after removing the checkout and reopen interruptions with and without
-reported counts. The [checkpoint test](../../crates/kaji-runtime/src/journal/writer.rs)
+reported counts. The [checkpoint test](../../packages/kaji-runtime/src/journal/writer.rs)
 counts 50 reservations across 150 commits. This is local evidence only.
 
 For a [delegated task](../releases/work.md#check-work-usage), the
-[CLI cases](../../tests/work.rs) cover both inspection modes, absent
+[CLI cases](../../apps/cli/tests/work.rs) cover both inspection modes, absent
 reports, interruption, rejected edits and replaced journals. The
-[recovery matrix](../../crates/kaji-runtime/src/fix/work/tests.rs) counts
+[recovery matrix](../../packages/kaji-runtime/src/fix/work/tests.rs) counts
 reservations at eight cuts for each of three edit scopes. Reported tokens
 and reserved bounds still need provider reconciliation.
 
@@ -297,31 +297,31 @@ decision in one revision. A length stop or content filter can still have
 a Zro usage trailer. An absent completion marker leaves the reservation
 unresolved, including when the reported cost exceeds its bound.
 
-[Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+[Loopback tests](../../packages/kaji-runtime/src/model/deepseek/tests.rs)
 exercise both wire formats with malformed siblings, empty answers, length
 stops and refusals. In both Zro modes,
 `zro_followups_correct_denied_batches_but_stop_on_malformed_arguments`
 checks three request digests, response IDs and usage receipts across a successful
 lookup, a rejected pair and a malformed pair. Only the lookup settles.
-The [CLI regression](../../tests/inspect.rs) reopens
+The [CLI regression](../../apps/cli/tests/inspect.rs) reopens
 a recorded session and checks the saved counts and status in a separate
 process. These checks use synthetic data. Earlier sessions keep their
 recorded history, including missing usage. Four unknown charges from the
 earlier Zro trial still require provider reconciliation.
 
 Inspect saves a [response ID digest](../releases/inspect.md#match-a-provider-response-to-an-attempt)
-when a provider identifies the stream. The [driver crash test](../../crates/kaji-runtime/src/driver/restart_tests.rs)
+when a provider identifies the stream. The [driver crash test](../../packages/kaji-runtime/src/driver/restart_tests.rs)
 exits immediately before and after the SQLite commit. Only the second
 journal has a digest. Both recover as uncertain without resending.
-[Decoder tests](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs)
-check ID changes across frames and [CLI tests](../../src/render/tests.rs)
+[Decoder tests](../../packages/kaji-runtime/src/model/deepseek/sse/tests.rs)
+check ID changes across frames and [CLI tests](../../apps/cli/src/render/tests.rs)
 check disclosure only in explicitly requested history. This evidence is
 offline. Existing sessions gain no new IDs.
 
 [Late usage](../releases/inspect.md#record-late-usage) now accepts
-operator-reviewed counts after a lost reply. The [replacement tests](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)
+operator-reviewed counts after a lost reply. The [replacement tests](../../packages/kaji-runtime/src/model/deepseek/tests/replacement.rs)
 cover native DeepSeek and Zro in both modes on loopback. The
-[CLI test](../../tests/inspect.rs) checks duplicate and conflicting
+[CLI test](../../apps/cli/tests/inspect.rs) checks duplicate and conflicting
 reports across processes. These checks leave the four charges open.
 
 ### Zro opt-in profile
@@ -352,8 +352,8 @@ in one program. Both leads read the contract, billing code and rate table.
 The direct task used eight requests including the editor and the guest
 task used five. A direct reviewer first supplied a path as a handle.
 The entire batch was rejected, then the reviewer obtained valid handles.
-[Offline CI](../../tests/work.rs) exercises the three-file pattern on a
-different package. The [eight process exits](../../crates/kaji-runtime/src/fix/work/tests.rs)
+[Offline CI](../../apps/cli/tests/work.rs) exercises the three-file pattern on a
+different package. The [eight process exits](../../packages/kaji-runtime/src/fix/work/tests.rs)
 use recorded responses.
 
 The final run reserved at most $2.12 across 53 requests. The 49 usage
@@ -401,7 +401,7 @@ each row.
 | Ambiguous | Direct | 3.743 | 3.521 | −5.9% |
 | Ambiguous | Guest | 9.094 | 6.334 | −30.3% |
 
-The separate [1,000-event check](../../crates/kaji-runtime/src/journal/writer.rs)
+The separate [1,000-event check](../../packages/kaji-runtime/src/journal/writer.rs)
 ran on Cloud overlayfs, CPU 3, with a native release build of the same
 revision. The CLI SHA-256 was
 `5f54c3ad1d0804d77ad066cfeb32f789486cc33aba850cac4cbbcb31f9ac737f`.
@@ -471,9 +471,9 @@ Control `da30424` and candidates use locked release builds, explicit x86-64 Linu
 
 ### A9 unit evidence for the opt-in candidate
 
-Production code remains at `de91a11`. [Clean hosted builds and checks](https://github.com/ryan-brosas/kaji/actions/runs/52070896327) passed for that revision and [the trial evidence](https://github.com/ryan-brosas/kaji/actions/runs/52071181837). This follow-up changes tests and documentation only. The earlier 17 guest exits tested selected post-commit states. The [expanded guest matrix](../../crates/kaji-runtime/src/driver/guest_tests.rs) kills a child before and after each of 10 dependent and 13 mixed commits, then repeats the two join commits with reversed lane order. That gives 50 exits in addition to [14 direct exits](../../crates/kaji-runtime/src/driver/restart_tests.rs).
+Production code remains at `de91a11`. [Clean hosted builds and checks](https://github.com/ryan-brosas/kaji/actions/runs/52070896327) passed for that revision and [the trial evidence](https://github.com/ryan-brosas/kaji/actions/runs/52071181837). This follow-up changes tests and documentation only. The earlier 17 guest exits tested selected post-commit states. The [expanded guest matrix](../../packages/kaji-runtime/src/driver/guest_tests.rs) kills a child before and after each of 10 dependent and 13 mixed commits, then repeats the two join commits with reversed lane order. That gives 50 exits in addition to [14 direct exits](../../packages/kaji-runtime/src/driver/restart_tests.rs).
 
-Each guest case reopens in another process. The test compares send traces outside the transaction, duplicate admission, attempt counts, committed charges, lane order and partial reservations. Interrupted requests remain uncertain with no replacement send. Completed runs compare citations and source pages with the direct route. The focused guest test passed with the isolated guest feature. The [candidate matrix](release-a.md#candidate-checks) also passed locally including replay dependency comparison, the [failed migration and fresh-directory restore](../../crates/kaji-runtime/src/journal/sqlite/tests.rs) and planning regressions. A restored copy has no authority to send. This closes the unit checklist only. The live, performance and operator gates below remain open.
+Each guest case reopens in another process. The test compares send traces outside the transaction, duplicate admission, attempt counts, committed charges, lane order and partial reservations. Interrupted requests remain uncertain with no replacement send. Completed runs compare citations and source pages with the direct route. The focused guest test passed with the isolated guest feature. The [candidate matrix](release-a.md#candidate-checks) also passed locally including replay dependency comparison, the [failed migration and fresh-directory restore](../../packages/kaji-runtime/src/journal/sqlite/tests.rs) and planning regressions. A restored copy has no authority to send. This closes the unit checklist only. The live, performance and operator gates below remain open.
 
 ### Clean private trial at de91a11
 

@@ -44,16 +44,16 @@ A branch can reuse authorized immutable parts of its ancestry. A fork does not g
 
 ## Measure without double counting
 
-The [DeepSeek adapter](../../crates/kaji-runtime/src/model/deepseek/sse/wire.rs)
+The [DeepSeek adapter](../../packages/kaji-runtime/src/model/deepseek/sse/wire.rs)
 preserves cache claims on validated usage, including failed attempts.
-The [shared reducer](../../crates/kaji-runtime/src/session/cache.rs) derives
+The [shared reducer](../../packages/kaji-runtime/src/session/cache.rs) derives
 a missing component only when all supplied counters agree. [Session
 usage](../releases/inspect.md#check-session-usage) and [work usage](../releases/work.md#check-work-usage)
-partition reported input. The [checkpoint test](../../crates/kaji-runtime/src/journal/writer.rs)
+partition reported input. The [checkpoint test](../../packages/kaji-runtime/src/journal/writer.rs)
 mixes 50 reports with zeros, omissions, partial splits, duplicates and
 disputes. The 5,000 input tokens split into 1,400 cached, 1,600 uncached
 and 2,000 unclassified. Thirty reports were classified. Ten disagreed.
-The [loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+The [loopback tests](../../packages/kaji-runtime/src/model/deepseek/tests.rs)
 also preserve contradictory counters across truncation and cost rejection.
 This provides offline accounting evidence. Segment manifests, live hit
 rates and invoice comparisons remain open.

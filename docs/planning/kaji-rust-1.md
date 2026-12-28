@@ -8,7 +8,7 @@
 
 For release A use the [minimum guest contract](guest-release-a.md) and its mixed acceptance program. This guide covers additional language features and a standalone fixture. Each enabled feature must appear in the session's pinned profile.
 
-The [tested guest block](examples/native-guest/collection-guest.rs) searches one immutable copy of [the CLI tests](../../tests/cli.rs). The fixture's `lookup` returns the first matching line or a confirmed miss. In a real workspace use a scoped hit containing a path, revision and line, with evidence retrieved through the host.
+The [tested guest block](examples/native-guest/collection-guest.rs) searches one immutable copy of [the CLI tests](../../apps/cli/tests/cli.rs). The fixture's `lookup` returns the first matching line or a confirmed miss. In a real workspace use a scoped hit containing a path, revision and line, with evidence retrieved through the host.
 
 ```rust
 {

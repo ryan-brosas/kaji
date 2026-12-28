@@ -4,7 +4,7 @@
 
 **Kaji should run a complete local session without an account.** Evaluate embedded [Turso Database](https://docs.turso.tech/introduction) as the preferred Rust engine for that session. Use one optional Turso Cloud database for the alpha's users, projects and selected summaries. A project keeps one supervisor with authority to commit work.
 
-This is a design proposal. The [current agent loop](../../crates/kaji-runtime/src/agent.rs) keeps messages in memory. The [SQLite crash fixture](examples/storage_test.py) models part of the storage contract. Neither exercises Turso today.
+This is a design proposal. The [current agent loop](../../packages/kaji-runtime/src/agent.rs) keeps messages in memory. The [SQLite crash fixture](examples/storage_test.py) models part of the storage contract. Neither exercises Turso today.
 
 ## Where state lives
 

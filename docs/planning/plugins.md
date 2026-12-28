@@ -160,12 +160,12 @@ Start upstream collaboration with shared behavioral fixtures for skill visibilit
 ## Delivery gates
 
 Gate 1 works for the [documented content format](../releases/skill-format.md).
-The [catalog](../../crates/kaji-runtime/src/skills.rs) pins local content.
-[Process tests](../../tests/profile/skills.rs) cover qualified collisions,
+The [catalog](../../packages/kaji-runtime/src/skills.rs) pins local content.
+[Process tests](../../apps/cli/tests/profile/skills.rs) cover qualified collisions,
 edits, limits, links, and unsupported kernels. The
-[MCP client test](../../tests/mcp/skills.rs) tries a valid private digest
+[MCP client test](../../apps/cli/tests/mcp/skills.rs) tries a valid private digest
 and a false operator claim. Neither reveals the body. The
-[recorded request test](../../crates/kaji-runtime/src/driver/streaming_tests.rs)
+[recorded request test](../../packages/kaji-runtime/src/driver/streaming_tests.rs)
 adds the model projection to a question. With 100 user-only skills the
 request bytes match the empty catalog. One public skill increases the size.
 This measures the local request, without provider billing or automatic
@@ -173,28 +173,28 @@ prompt insertion.
 
 Gate 2 works for the [built-in Inspector](../releases/inspect.md#grant-one-report-to-a-rust-session)
 in local Rust sessions. A host grants one verified list of observations.
-The [session tests](../../crates/kaji-runtime/tests/inspector.rs) compare
+The [session tests](../../packages/kaji-runtime/tests/inspector.rs) compare
 direct and guest results, denied batches, correction after an invalid call,
-and recovery. Both modes use the [same handler](../../crates/kaji-runtime/src/actions/dispatch.rs).
+and recovery. Both modes use the [same handler](../../packages/kaji-runtime/src/actions/dispatch.rs).
 Each repeated event has a local ID equal to its first observation number.
 The private tool result includes no raw cursor or file citation.
 
-The [installation tests](../../crates/kaji-runtime/src/inspector/tests.rs)
+The [installation tests](../../packages/kaji-runtime/src/inspector/tests.rs)
 reject replacement after each contribution and call the previous handler.
 Existing sessions keep their grant across replacement. The host can
 revoke that grant separately. The [example](examples/plugins/src/main.rs)
 still simulates the actor, command, and panel.
 
 For gate 3, a Rust host can [show and expand one report](../releases/inspect.md#expand-a-repeated-event-in-a-rust-host).
-The [client tests](../../crates/kaji-runtime/tests/inspector_view.rs)
+The [client tests](../../packages/kaji-runtime/tests/inspector_view.rs)
 cover JSON, reconnect, and access checks. The
-[grant tests](../../crates/kaji-runtime/src/inspector/tests.rs)
+[grant tests](../../packages/kaji-runtime/src/inspector/tests.rs)
 cover replacement and revocation during expansion. The local
 [terminal command](../releases/inspect.md#inspect-repeated-events-in-the-terminal)
 shows the same report in a panel, plain text, or JSON. The
-[keyboard test](../../tests/inspect/terminal.py) checks selection recovery
+[keyboard test](../../apps/cli/tests/inspect/terminal.py) checks selection recovery
 and closing a focused panel. The [Hub](../releases/hub.md) opens an
-optional Inspector report for one viewer. The [socket tests](../../tests/inspect/hub.rs)
+optional Inspector report for one viewer. The [socket tests](../../apps/cli/tests/inspect/hub.rs)
 check the report handle and revoke the grant with SIGHUP. Connected
 browsers drop the panel details on refresh. Replacing a report requires
 a restart. Live replacement and coordinated revocation across independent

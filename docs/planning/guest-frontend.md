@@ -93,13 +93,13 @@ At a merge, intersect definitely owned registers and union possibly owned regist
 
 The fixture clears iteration-local Boolean scratch slots at the continue target, including slots skipped by a branch. It requires owned temporaries to be consumed on repeated paths.
 
-The production [verifier](../../crates/kaji-runtime/src/guest/ir/verify.rs)
+The production [verifier](../../packages/kaji-runtime/src/guest/ir/verify.rs)
 records reads, definitions and reachable predecessors during the ownership
 check. It propagates live inputs backwards through loops until stable. Each
 destination clears registers that could arrive from a predecessor and have
 no further use before redefinition. Clearing a vacant register is harmless,
 so both incoming paths can share the cleanup without rewriting jumps.
-The [frame tests](../../crates/kaji-runtime/src/guest/vm/tests.rs) check
+The [frame tests](../../packages/kaji-runtime/src/guest/vm/tests.rs) check
 both sides of a branch, a wait after the merge and historical replay.
 General parallel move scheduling with typed scratch slots remains planned.
 

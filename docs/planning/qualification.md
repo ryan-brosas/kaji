@@ -6,14 +6,14 @@ A successful A9 run delivers one privately testable Linux x86-64 CLI and an embe
 
 ## Establish the replay control
 
-The following check works on the current checkout. It uses committed inputs, a new build directory and the existing dependency cache. It ignores uncommitted edits. Run it with Bash from a clean repository root on Linux. The explicit host and target directory keep user Cargo defaults from redirecting the artifact. Substitute the intended release revision for `HEAD` when reproducing a past run.
+The following check works on the current checkout. It uses committed inputs, a new build directory and the existing dependency cache. It ignores uncommitted edits. Run it with Bash from a clean repository root on Linux. The explicit host and target directory keep user Cargo defaults from redirecting the artifact. For a revision that predates the workspace move, use the procedure in that revision.
 
 ```bash
 set -euo pipefail
 revision=$(git rev-parse HEAD)
 mkdir -p target
 out=$(mktemp -d "$PWD/target/replay-qualification-XXXXXX")
-git archive "$revision" Cargo.toml Cargo.lock src crates tests examples | tar -x -C "$out"
+git archive "$revision" Cargo.toml Cargo.lock apps packages tests examples | tar -x -C "$out"
 (
   cd "$out"
   rustc +stable -vV
@@ -27,7 +27,7 @@ git archive "$revision" Cargo.toml Cargo.lock src crates tests examples | tar -x
   bin="$out/target/$host/release/kaji"
   "$bin" --version
   "$bin" run examples/members.json Cargo.toml >actual
-  printf 'members = ["crates/kaji-runtime"]\n' | cmp - actual
+  printf 'members = ["apps/cli", "packages/kaji-runtime"]\n' | cmp - actual
   code=0
   "$bin" --help extra >stdout 2>stderr || code=$?
   test "$code" = 2
@@ -46,7 +46,7 @@ At the planning baseline the optimized replay control built on `x86_64-unknown-l
 | File or boundary | Change required for A9 | Release evidence |
 |---|---|---|
 | `.github/workflows/ci.yml` | Keep workspace format, lint and locked tests, isolated [feature checks](release-a.md#candidate-checks) and clean Linux release builds | Commands, exact compiler and target, native tools, lock digest, [selected package inventory](upstream.md#selected-linux-builds), shared libraries and outcome by profile |
-| `tests/fixtures/inspect/` and `tests/inspect.rs` | Reuse A1's corpus. Drive the installed binary as a child with scripted input and a private state directory | Exit status, stdout schema, stderr, evidence ranges, tool counts and final workspace digest |
+| `tests/fixtures/inspect/` and `apps/cli/tests/inspect.rs` | Reuse A1's corpus. Drive the installed binary as a child with scripted input and a private state directory | Exit status, stdout schema, stderr, evidence ranges, tool counts and final workspace digest |
 | `Cargo.toml` and `Cargo.lock` | Review resolved features and licenses. Switch the default to `inspect` only after the opt-in candidate qualifies | Candidate builds with and without the feature. Replay tree diff excludes the async runtime, SQLite, guest dependency and TLS |
 | `README.md` and `docs/releases/inspect.md` | Document install, supported Linux environment, explicit profile, credential source, disclosure, signal behavior, inspect, resume, limitations and downgrade | Follow the instructions from a fresh home. Record every external prerequisite |
 | Release artifact | Assemble a versioned directory containing `bin/kaji`, instructions, applicable notices, version manifest and checksums | Extract into an empty location. Run with a clean environment and no source tree on PATH. Verify checksums and required shared libraries |

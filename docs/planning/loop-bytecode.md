@@ -8,7 +8,7 @@ The [Rust experiment](examples/native-guest/tests/collections/loop_vm.rs) lowers
 
 ## From source to typed blocks
 
-The guest searches two pairs of strings. For each pair it awaits two independent lookups, then matches each result in source order. A hit enters the collector, a miss skips one result and an error exits. The [source program](examples/native-guest/collection-guest.rs) makes four calls and returns three matching lines from [tests/cli.rs](../../tests/cli.rs).
+The guest searches two pairs of strings. For each pair it awaits two independent lookups, then matches each result in source order. A hit enters the collector, a miss skips one result and an error exits. The [source program](examples/native-guest/collection-guest.rs) makes four calls and returns three matching lines from [tests/cli.rs](../../apps/cli/tests/cli.rs).
 
 Lower an owned `for` input once, before the loop header. Give the header explicit arguments for every value that must survive the back edge. The following production IR sketch uses `!` for a fallible operation with a terminal failure edge.
 

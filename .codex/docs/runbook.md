@@ -16,7 +16,7 @@ Expect Poteto Mode and [codebase-design](../skills/engineering/codebase-design/S
 
 In another fresh session, check that a simple task stays direct.
 
-> Find the line in `src/main.rs` that sets the program-file size limit. Report the value in bytes. Do not edit files or contact external services.
+> Find the line in `apps/cli/src/main.rs` that sets the program-file size limit. Report the value in bytes. Do not edit files or contact external services.
 
 Expect a direct answer with the source location and value, without routing or delegation.
 
@@ -48,7 +48,7 @@ A successful check demonstrates live dispatch. To check automatic delegation, st
 
 The main session reads the [role definitions](../agents/) and assigns each worker its scope. Resolve the checkout with `git rev-parse --show-toplevel` in the target repository. Start each worker assignment with “Work in <absolute checkout root>. Read and follow that checkout's AGENTS.md first.” Include the role instructions, limits and acceptance check. This is a worker handoff only. Keep the first-run prompts above free of setup hints.
 
-Wait for a free worker slot before dispatching the next role. Check each returned result against `src/main.rs`, `crates/kaji-runtime/src/fabric.rs` and `tests/cli.rs`. Verify the builder artifact and run `git status --short`. A role's instructions describe its responsibilities. Cloud determines its actual permissions.
+Wait for a free worker slot before dispatching the next role. Check each returned result against `apps/cli/src/main.rs`, `packages/kaji-runtime/src/fabric.rs` and `apps/cli/tests/cli.rs`. Verify the builder artifact and run `git status --short`. A role's instructions describe its responsibilities. Cloud determines its actual permissions.
 
 ## Check routing
 

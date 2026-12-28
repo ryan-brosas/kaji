@@ -191,17 +191,17 @@ It uses synthetic identities, a fixed contact matrix, two slots and one project.
 
 The [local team board](../releases/team.md#read-an-inbox-after-restarting)
 reserves room for control records even at the message limit. The
-[recorded verification test](../../tests/fix/team.rs) reopens the board
+[recorded verification test](../../apps/cli/tests/fix/team.rs) reopens the board
 between sends and settles a reserved slot after a confirmed stop.
 [Outstanding assignments](../releases/team.md#assign-future-work) restrict
-claims before dependencies resolve. The [peer test](../../tests/peer.rs)
+claims before dependencies resolve. The [peer test](../../apps/cli/tests/peer.rs)
 checks stale offers, reassignment and filtering across helper processes.
 [Team work](../releases/team.md#share-a-model-budget) reserves worst-case
-model spend under a shared ceiling. [Competing claims](../../crates/kaji-runtime/src/fix/team/tests.rs)
-race for the remaining allowance. [Restart tests](../../crates/kaji-runtime/src/fix/work/tests.rs)
+model spend under a shared ceiling. [Competing claims](../../packages/kaji-runtime/src/fix/team/tests.rs)
+race for the remaining allowance. [Restart tests](../../packages/kaji-runtime/src/fix/work/tests.rs)
 reuse a committed reservation after interruption before the lead is pinned.
 The [approval pause](../releases/work.md#require-board-approval-before-testing)
-pins a plan revision before verifying the patch. A [recorded task](../../tests/work.rs)
+pins a plan revision before verifying the patch. A [recorded task](../../apps/cli/tests/work.rs)
 reuses that proposal through board completion. The operator still transfers
 the accepted evidence to the assigned peer. Other commands on the host
 are outside this admission check.
@@ -214,15 +214,15 @@ at a specific board revision. Competing assignments can select the same
 message. Only one can reserve it at run time. The other keeps its original
 selection. An admitted message need not wait for acknowledgment before
 the operator selects the next one.
-[Crash tests](../../crates/kaji-runtime/src/fix/team/tests.rs) stop before
+[Crash tests](../../packages/kaji-runtime/src/fix/team/tests.rs) stop before
 and after the board reservation and before and after the review report.
 The [operator delivery view](../releases/team.md#read-an-inbox-after-restarting)
 identifies which session reserved each visible direct message. A private
-report does not acknowledge the message. [CLI tests](../../tests/fix/team.rs)
+report does not acknowledge the message. [CLI tests](../../apps/cli/tests/fix/team.rs)
 check processing and replies separately without exposing their text.
 A competing session fails. Restart uses the same reservation even after
 another message arrives. Only the operator can release the private result.
-[CLI tests](../../tests/review.rs) check processing before dispatch,
+[CLI tests](../../apps/cli/tests/review.rs) check processing before dispatch,
 changed inputs, replaced boards, withdrawal, revocation and refusal over
 both adapters. Admission checks both members under the writer lock even
 on a retry. [Actor context](context.md#actor-context-on-a-local-board)

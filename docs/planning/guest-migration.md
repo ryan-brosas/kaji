@@ -8,13 +8,13 @@ This is a proposed production protocol. The [Rust experiment](examples/native-gu
 
 ## Local recovery today
 
-The [local owner test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+The [local owner test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 stops a process after either read in a pair records its receipt. One
 session holds the journal. A competing opener gets `Busy`. After shutdown,
 the old handle cannot submit a new command. The next owner rejects a stale
 revision and resumes the missing read on an explicit command.
 
-The [guest loader](../../crates/kaji-runtime/src/guest/execute.rs) compares
+The [guest loader](../../packages/kaji-runtime/src/guest/execute.rs) compares
 the pending requests, receipt ordinal, and remaining call budget with the
 restored frame and dispatcher. At the initial wait, the VM has charged
 both reads and the dispatcher has charged neither in the saved journal.
@@ -22,7 +22,7 @@ If the owner stops both active reads before either finishes, the dispatcher
 has charged both and reserved the pair in input order. After one receipt,
 the dispatcher has charged both and reserved the other request.
 A missing or mismatched reservation stops the guest before it
-rechecks saved evidence or dispatches a read. The [dispatcher](../../crates/kaji-runtime/src/actions/dispatch.rs)
+rechecks saved evidence or dispatches a read. The [dispatcher](../../packages/kaji-runtime/src/actions/dispatch.rs)
 still counts physical bytes read during a valid resume.
 
 This covers one state directory. The [integration gates](#integration-gates)

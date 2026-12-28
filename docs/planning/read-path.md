@@ -6,7 +6,7 @@ The owner must be able to explain **which bytes were authorized and which reques
 
 ## A4 · Bind an operation to a real source
 
-In `crates/kaji-runtime/src/actions/`, keep descriptor version 1 and the closed enum in `mod.rs`. Resolve named actions, validate arguments and debit calls in `dispatch.rs`. Keep all path resolution, scanning and evidence capture in `workspace.rs`. Use the same dispatcher for direct requests and VM children.
+In `packages/kaji-runtime/src/actions/`, keep descriptor version 1 and the closed enum in `mod.rs`. Resolve named actions, validate arguments and debit calls in `dispatch.rs`. Keep all path resolution, scanning and evidence capture in `workspace.rs`. Use the same dispatcher for direct requests and VM children.
 
 | Operation | Input from the caller | Bounded result and follow-up |
 |---|---|---|

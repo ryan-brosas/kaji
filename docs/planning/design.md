@@ -30,7 +30,7 @@ This is an acceptance scenario, not a mandatory sequence. A one-line explanation
 
 ## What belongs in the kernel
 
-The kernel knows **how to assemble, constrain and stop components**. It has no concept of a particular model, terminal, Git command, JavaScript engine, team role or cloud vendor. Keep the current root binary and `kaji-runtime` crate until an actual external dependency or second consumer warrants a split.
+The kernel knows **how to assemble, constrain and stop components**. It has no concept of a particular model, terminal, Git command, JavaScript engine, team role or cloud vendor. Keep the CLI and `kaji-runtime` as the two Cargo packages until an actual external dependency or second consumer warrants a split.
 
 ```mermaid
 flowchart TB

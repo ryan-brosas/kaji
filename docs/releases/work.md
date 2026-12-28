@@ -266,10 +266,10 @@ checkout untouched and makes no commit or network publication.
 
 ## Offline and Rust use
 
-[The CLI tests](../../tests/work.rs) demonstrate a recorded model with
+[The CLI tests](../../apps/cli/tests/work.rs) demonstrate a recorded model with
 two response lists and one JSON edit string in each supported format. Run them without credentials
 with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --features inspect,author --test work`.
-[Crash tests](../../crates/kaji-runtime/src/fix/work/tests.rs) interrupt
+[Crash tests](../../packages/kaji-runtime/src/fix/work/tests.rs) interrupt
 the process between child and parent commits.
 
 Rust callers can use `kaji_runtime::fix::work` with `fix,guest,deepseek`.

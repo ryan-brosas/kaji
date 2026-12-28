@@ -123,7 +123,7 @@ Compare the original handoff working tree W0, returned tree W1 and current lapto
 
 ## Evidence and implementation order
 
-The [local inspection tests](../../tests/inspect.rs) reconnect through
+The [local inspection tests](../../apps/cli/tests/inspect.rs) reconnect through
 fresh CLI processes in direct and guest modes. A reader can
 [recover one excerpt](../releases/inspect.md#recall-a-file-read-from-the-active-turn)
 under a smaller byte budget without resuming the owner. Changing the

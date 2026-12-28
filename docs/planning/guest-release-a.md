@@ -12,7 +12,7 @@ The `guest` feature uses one checked register image for the dependent, collectio
 
 [Program checks](../releases/program.md#require-a-reviewed-program) report
 the verified image profile, operations, identity and static bounds.
-[CLI tests](../../tests/program.rs) run the [async block](examples/native-guest/async-guest.rs)
+[CLI tests](../../apps/cli/tests/program.rs) run the [async block](examples/native-guest/async-guest.rs)
 and [collection block](examples/native-guest/collection-guest.rs) unchanged
 against a copy of the CLI tests. Both use `ReleaseA`. The second checks a
 complete miss and three ordered hits against the original byte ranges.
@@ -20,7 +20,7 @@ The [synchronous block](examples/native-guest/guest.rs) and
 [single-line bytecode fixture](examples/native-guest/bytecode-guest.rs)
 use prototype APIs. The CLI rejects them with `A001` and `S001` respectively.
 
-The [named string cases](../../tests/program.rs) use the same checked
+The [named string cases](../../apps/cli/tests/program.rs) use the same checked
 image in the saved-program CLI and the guest interpreter. They reject
 duplicate keys, oversized inputs and a changed unused key. Passing Rust
 source as a string makes zero tool calls. The input fixture can select a
@@ -29,7 +29,7 @@ path but cannot grant it.
 ## CollectionsV1
 
 Guest programs can select a bounded subset of files and skip a complete
-lookup miss. This [restart test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+lookup miss. This [restart test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 reads up to two files in reverse Find order. It stops the process after
 the first miss and checks that recovery never repeats the search.
 
@@ -54,11 +54,11 @@ the first miss and checks that recovery never repeats the search.
   integer literals from 1 through 32. Handle join results explicitly.
   The checker rejects slicing a collection of pending results.
 - The outer `?` on `join2` handles admission. Handle each settled lane
-  inside the loop with `?` or an exhaustive match. The [checker](../../crates/kaji-runtime/src/guest/check/tests.rs)
+  inside the loop with `?` or an exhaustive match. The [checker](../../packages/kaji-runtime/src/guest/check/tests.rs)
   follows pending results through pairs, options, lists and collectors.
   Discarding them, returning them inside a success value or using `break`
   to skip pending lanes gives `T003`. A propagated error can still exit
-  the loop. The [session test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+  the loop. The [session test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
   checks that a discarded join starts zero operations.
 - The checker bounds each step by its input length and the loop by its
   remaining length. The example reserves at most five operations and two
@@ -108,7 +108,7 @@ the hit and read length together until the read.
   the 1,024-register, 4,096-instruction and 100,000-fuel limits.
 
 The compiler inlines helper calls into the existing register image. A
-[restart test](../../crates/kaji-runtime/src/driver/guest_tests.rs) keeps
+[restart test](../../packages/kaji-runtime/src/driver/guest_tests.rs) keeps
 record data across an awaited lookup and checks the exact operation history
 after a process exit. Programs with declarations require a NamedV1 reader.
 The Release A and CollectionsV1 image formats are unchanged.
@@ -191,7 +191,7 @@ selected hit once.
   Actual receipts also consume that budget during execution.
 
 The compiler inlines each callback into a bounded loop. The VM can
-[resume a partially filled queue](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+[resume a partially filled queue](../../packages/kaji-runtime/src/guest/vm/tests.rs)
 using only owned values, the program counter and remaining credits.
 Closure code and references never enter a frame. Programs with callbacks
 require a ClosuresV1 reader. Earlier image formats and fingerprints are
@@ -202,7 +202,7 @@ unchanged.
 Use `.len()` or `.is_empty()` on a local string, list, array or collector.
 The receiver stays available. A string length counts UTF-8 bytes. A
 collection length counts items currently present, including after a
-[resume](../../crates/kaji-runtime/src/guest/vm/tests.rs). A direct record
+[resume](../../packages/kaji-runtime/src/guest/vm/tests.rs). A direct record
 field and a shared helper input support the same reads.
 
 A length is a copyable `u64` and can be zero. Use `.is_empty()` for the
@@ -224,12 +224,12 @@ only the current grants. A ninth result fails the operation. Incomplete
 coverage always fails, even if no hits appeared on the current page.
 Existing unique searches still reject ambiguity.
 
-The [CLI comparison](../../tests/program.rs) checks the paths, revisions,
+The [CLI comparison](../../apps/cli/tests/program.rs) checks the paths, revisions,
 line numbers, byte ranges and returned text against direct dispatch. The
-[VM test](../../crates/kaji-runtime/src/guest/vm/tests.rs) restores each
+[VM test](../../packages/kaji-runtime/src/guest/vm/tests.rs) restores each
 read from a saved list without repeating the search. The checker budgets
 the loop for eight hits even when a particular query returns fewer. The
-[image verifier](../../crates/kaji-runtime/src/guest/ir.rs) requires
+[image verifier](../../packages/kaji-runtime/src/guest/ir.rs) requires
 MatchesV1 for either new operation. Programs using only earlier operations
 keep their existing profiles.
 
@@ -283,7 +283,7 @@ The static bound is four child operations, two simultaneous reads, two pushes an
 
 ## Implementation order and ownership
 
-All production paths below are relative to `crates/kaji-runtime/src/`. Each new guest path stays behind `guest`. Add `syn` and span-enabled `proc-macro2` when step 1 first consumes them.
+All production paths below are relative to `packages/kaji-runtime/src/`. Each new guest path stays behind `guest`. Add `syn` and span-enabled `proc-macro2` when step 1 first consumes them.
 
 1. **Parse and check** in `guest/check.rs`. Apply source byte, token and nesting caps before recursive traversal. Initially test 8 KiB source, 1,024 tokens and depth 32. Map spans to original UTF-8 offsets. Resolve names only in the active catalog. Check every branch, including constant-false branches. Require explicit error propagation and unified result shapes. Return stable diagnostic code, range, expected type and a bounded hint. [Repair](guest-diagnostics.md) creates a fresh source identity. A rejected program starts zero operations.
 2. **Lower and verify** in `guest/ir.rs`. Use recursive typed lowering with explicit successor arguments. At joins intersect definitely available owners and union possibly live ones. Consume moved values once, end synchronous loans before await and verify loop back edges to a fixed point. Reject unknown cost bounds and overflow. Sequential costs add, exclusive branches take a per-resource maximum, loops multiply by the input bound, and a join adds both lanes. Recheck allocated bytecode, constants and jump targets on load.
@@ -304,14 +304,14 @@ All production paths below are relative to `crates/kaji-runtime/src/`. Each new 
 
 ### Frame compatibility
 
-New invocations use [frame version 2](../../crates/kaji-runtime/src/guest/vm.rs).
+New invocations use [frame version 2](../../packages/kaji-runtime/src/guest/vm.rs).
 The VM clears dead registers on entry to the selected instruction, before
 saving a yield and at completion. The cleanup map is derived from the
 verified image and shared by live snapshots. It never enters the saved
 frame. Program IDs, instruction offsets, fuel and receipt charges stay
 unchanged. Dropping a value cannot refund a reservation.
 
-The [VM regressions](../../crates/kaji-runtime/src/guest/vm/tests.rs) pin
+The [VM regressions](../../packages/kaji-runtime/src/guest/vm/tests.rs) pin
 the version 1 frame digest after one paired read settles. Replay keeps the
 old register rules for that invocation. A version 2 frame with a dead value
 reinserted fails the exact replay check.
@@ -336,12 +336,12 @@ complete `find` receipt to a sorted list of at most 32 names. The bound
 matches the maximum grants and one dispatcher page. Immediate directories
 are deduplicated. A subdirectory search uses a fixed literal prefix plus
 `/**`. It cannot request a new filesystem traversal or turn a returned name
-into a handle. [CLI tests](../../tests/program.rs) cover sibling prefixes,
+into a handle. [CLI tests](../../apps/cli/tests/program.rs) cover sibling prefixes,
 multiple descendants, ungranted names, an empty result and the full grant
-limit. [VM recovery](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+limit. [VM recovery](../../packages/kaji-runtime/src/guest/vm/tests.rs)
 replays the receipt and rejects partial or off-prefix pages.
 
-Only a program using `ls` requires this reader. [Image validation](../../crates/kaji-runtime/src/guest/ir.rs)
+Only a program using `ls` requires this reader. [Image validation](../../packages/kaji-runtime/src/guest/ir.rs)
 checks the literal and profile before restoring a frame. Keep a compatible
 binary until those sessions finish.
 
@@ -350,7 +350,7 @@ binary until those sessions finish.
 A [bounded fold](../releases/program.md#choose-one-match-with-a-fold) consumes
 an iterator and a seed. Each step moves the previous value and one item into
 an inline synchronous callback. The callback returns the next value. The
-[checker](../../crates/kaji-runtime/src/guest/check/control.rs) requires a
+[checker](../../packages/kaji-runtime/src/guest/check/control.rs) requires a
 concrete accumulator type whose bounds hold after every step. Integer and
 string seeds lose literal-specific argument guarantees. A computed count
 cannot become a bounded read count by starting with a small literal.
@@ -359,10 +359,10 @@ tools, return early or hide an unhandled result. Handle all lanes first.
 
 The VM takes the accumulator only if the cursor yields an item. On
 exhaustion the accumulator remains available as the result, including
-when the list was empty. The [VM test](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+when the list was empty. The [VM test](../../packages/kaji-runtime/src/guest/vm/tests.rs)
 restores a string accumulator across several yields and checks exact fuel
 for 32 steps, a skipped list and a reversed, mapped prefix. The
-[image checks](../../crates/kaji-runtime/src/guest/ir.rs) reject aliased
+[image checks](../../packages/kaji-runtime/src/guest/ir.rs) reject aliased
 destinations and profile downgrades. A fold needs a FoldsV1 reader.
 Earlier blocks keep their original profiles.
 
@@ -375,19 +375,19 @@ charges the normal read bounds. The VM consumes both operands before
 checking for an offset. An absent offset fails the group before creating
 intents, including a valid sibling in a join.
 
-[CLI tests](../../tests/program.rs) compare both modes at an 8 KiB boundary
+[CLI tests](../../apps/cli/tests/program.rs) compare both modes at an 8 KiB boundary
 inside a multibyte character. The first page ends before the character.
 The second begins at the exact end byte on the same line. A
-[recovery test](../../crates/kaji-runtime/src/guest/execute.rs) restores
+[recovery test](../../packages/kaji-runtime/src/guest/execute.rs) restores
 the pending offset from a saved ledger and rejects a changed source before
-another read. [Image checks](../../crates/kaji-runtime/src/guest/ir.rs)
+another read. [Image checks](../../packages/kaji-runtime/src/guest/ir.rs)
 require at least compiler and image 12 for `read_next`, including alongside a fold.
 Earlier programs retain their profile and checksum domain.
 
 ## IndexedV1
 
 [Position selection](../releases/program.md#read-one-match-by-position)
-uses compiler and image 13. The [checker](../../crates/kaji-runtime/src/guest/check/control.rs)
+uses compiler and image 13. The [checker](../../packages/kaji-runtime/src/guest/check/control.rs)
 lowers `.into_iter().nth(i)` after any bounded adapters and charges for
 consuming the resulting collection. It rejects an element type that could
 hide an unhandled result. A zero index is valid even though a read count
@@ -397,22 +397,22 @@ from a mutable collector cannot establish a positive read bound.
 
 If a loop consumes a collector on one path, a later push on another path
 must preserve all bounds used at the point of consumption. The checker
-reports `T012` on the widening value. The [owner regression](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+reports `T012` on the widening value. The [owner regression](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 tries to append 65 after the exit path has already used the inferred count
 of 1. Admission fails with no searches or reads. The same rule applies to
 nested values and ordinary iteration.
 
-The [CLI test](../../tests/program.rs) compares a selected match with a
-direct read under the same grants. The [VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+The [CLI test](../../apps/cli/tests/program.rs) compares a selected match with a
+direct read under the same grants. The [VM tests](../../packages/kaji-runtime/src/guest/vm/tests.rs)
 restore the selected request before settlement, check the exact handle
 and retain one charge for search and one for read. The
-[image tests](../../crates/kaji-runtime/src/guest/ir.rs) reject a downgrade
+[image tests](../../packages/kaji-runtime/src/guest/ir.rs) reject a downgrade
 even when the program also continues a read.
 
 ## BorrowedV1
 
 [Immediate matching](../releases/program.md#inspect-a-match-before-reading-it)
-uses compiler and image 14. The [checker](../../crates/kaji-runtime/src/guest/check/control.rs)
+uses compiler and image 14. The [checker](../../packages/kaji-runtime/src/guest/check/control.rs)
 holds a shared loan from the start of index evaluation to the end of
 `match` or `if let`. Both paths must be synchronous. The binding can
 forward a shared input to a helper. A bare `get`, storing the reference,
@@ -421,46 +421,46 @@ Borrowing a number from a mutable collector cannot prove a positive read
 bound. Borrowing records, nested collections and unsettled results remains
 unsupported.
 
-The [VM](../../crates/kaji-runtime/src/guest/vm/values.rs) keeps only
+The [VM](../../packages/kaji-runtime/src/guest/vm/values.rs) keeps only
 the scalar, the starting line of a hit or the byte length of a string.
 The lookup takes one instruction regardless of position. A miss yields
 `None`. No second handle or reference enters a saved frame.
 
-The [image checks](../../crates/kaji-runtime/src/guest/ir.rs) pin an
+The [image checks](../../packages/kaji-runtime/src/guest/ir.rs) pin an
 IndexedV1 image ID and reject mismatched profiles and aliased registers.
-The [driver test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+The [driver test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 rejects an await on the missing path before dispatching the initial search.
-The [recovery test](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+The [recovery test](../../packages/kaji-runtime/src/guest/vm/tests.rs)
 restores a search, reads the second line number and consumes the first
-hit for one read. The [CLI test](../../tests/program.rs) checks the
+hit for one read. The [CLI test](../../apps/cli/tests/program.rs) checks the
 one-call miss and the two-call success.
 
 ## OrderedV1
 
 [Integer comparisons](../releases/program.md#filter-hits-by-line-number)
-use compiler and image 15. The [checker](../../crates/kaji-runtime/src/guest/check.rs)
+use compiler and image 15. The [checker](../../packages/kaji-runtime/src/guest/check.rs)
 accepts four ordering operators on integers and lengths. A zero operand
 in a comparison cannot supply a read count. Existing programs without
 ordering keep their previous profiles.
 
-The [image tests](../../crates/kaji-runtime/src/guest/ir.rs) reject
+The [image tests](../../packages/kaji-runtime/src/guest/ir.rs) reject
 mismatched profiles and invalid operand registers. The
-[VM test](../../crates/kaji-runtime/src/guest/vm/tests.rs) restores a
+[VM test](../../packages/kaji-runtime/src/guest/vm/tests.rs) restores a
 search and compares the borrowed and owned line numbers. The
-[CLI tests](../../tests/program.rs) check the call bound, which hits
+[CLI tests](../../apps/cli/tests/program.rs) check the call bound, which hits
 incur reads and which expressions fail before a grant opens.
 
 ## ImportQueryV1
 
 Compiler and image 16 apply only to a [saved query program](../releases/import.md#request-a-search-term-during-execution).
-The [runtime](../../crates/kaji-runtime/src/program/import.rs) accepts
+The [runtime](../../packages/kaji-runtime/src/program/import.rs) accepts
 one operator-bound callback. The normal model and saved-program compilers
 reject the operation. Older programs keep their image versions.
 
-The [image checks](../../crates/kaji-runtime/src/guest/ir.rs) require
+The [image checks](../../packages/kaji-runtime/src/guest/ir.rs) require
 one import instruction outside loops. The compiler counts the call
 toward the 32-child limit and reserves 128 bytes for its result.
-The [VM](../../crates/kaji-runtime/src/guest/vm.rs) checks the returned
+The [VM](../../packages/kaji-runtime/src/guest/vm.rs) checks the returned
 search term before execution continues. File receipts stay separate.
 Only an in-memory continuation can use the imported value. Restoring
 this image's frame from disk fails before replay.
@@ -474,7 +474,7 @@ and checks it against the installed generation. Calls can share a program
 with file reads. Each Inspector call runs alone. Its opaque result cannot
 supply a file handle.
 
-The [VM](../../crates/kaji-runtime/src/guest/vm.rs) records a separate
+The [VM](../../packages/kaji-runtime/src/guest/vm.rs) records a separate
 receipt for each call. Recovery validates the result against its pending
 intent before the program continues. File receipts retain their original
 encoding. Saved programs and imports have no Inspector grant.

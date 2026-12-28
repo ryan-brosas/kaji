@@ -4,7 +4,7 @@
 
 A developer asks **“Where does Kaji reject extra arguments and which test covers it?”** The agent finds the exit code, gets interrupted, resumes the missing search and answers with both locations. This is the first integration target. It exercises the same decisions needed for an edit and test cycle without giving the model write access.
 
-Build the loop inside [kaji-runtime](../../crates/kaji-runtime/src/lib.rs). Keep the [CLI](../../src/main.rs) responsible for input, rendering and exit status. Today `kaji run` supplies one program and input to the [in-memory replay loop](../../crates/kaji-runtime/src/agent.rs). The [standalone Rust experiment](examples/harness/src/main.rs) demonstrates the proposed control flow separately.
+Build the loop inside [kaji-runtime](../../packages/kaji-runtime/src/lib.rs). Keep the [CLI](../../apps/cli/src/main.rs) responsible for input, rendering and exit status. Today `kaji run` supplies one program and input to the [in-memory replay loop](../../packages/kaji-runtime/src/agent.rs). The [standalone Rust experiment](examples/harness/src/main.rs) demonstrates the proposed control flow separately.
 
 ## Four responsibilities
 

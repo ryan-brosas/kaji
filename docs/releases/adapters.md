@@ -78,7 +78,7 @@ retain their 256 MiB address-space limit. Interrupted staging directories
 remain private under the session's `test-copy-` prefix.
 
 Rust hosts can call `kaji_runtime::fix::adapter::{pin, inspect}`. Both
-functions perform blocking local I/O. The [offline tests](../../tests/adapter.rs)
+functions perform blocking local I/O. The [offline tests](../../apps/cli/tests/adapter.rs)
 exercise the command contracts with local fixtures. To include real Node
 execution of small local JavaScript bundles, run
 

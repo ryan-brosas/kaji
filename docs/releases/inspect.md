@@ -407,7 +407,7 @@ In Rust, collect `Committed::cursor` values from the feed. Pass them to
 
 Use the local Rust interface only when the model may see the repeated
 positions and their count. Keep the source cursors private. The
-[session tests](../../crates/kaji-runtime/tests/inspector.rs) show how
+[session tests](../../packages/kaji-runtime/tests/inspector.rs) show how
 to run both modes with recorded replies.
 
 1. Create an `InspectorPackage` with `Default::default()`.
@@ -458,7 +458,7 @@ A link from another report fails.
 
 In the five observations above, expanding position 2 returns event B's
 kind and `"observations":[2,4]`. Position 4 cannot select the event.
-The [host tests](../../crates/kaji-runtime/tests/inspector_view.rs)
+The [host tests](../../packages/kaji-runtime/tests/inspector_view.rs)
 show the full JSON for two events in a different order.
 
 Each expansion verifies the source journal and checks the grant again

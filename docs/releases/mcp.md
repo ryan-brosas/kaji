@@ -82,7 +82,7 @@ entire result and returns `response_too_large`. If the file grants and
 program or catalog still match, other tools remain available. A revoked
 binding stays revoked even if the missing file returns.
 
-Run the [pipe tests](../../tests/mcp.rs) from the repository root with
+Run the [pipe tests](../../apps/cli/tests/mcp.rs) from the repository root with
 `cargo +stable test --locked --offline -p kaji --features inspect --test mcp`.
 They exercise concurrent bindings, rejected handle reuse, revocation and
 limits. The wider [gateway plan](../planning/gateway.md) covers remote
@@ -222,7 +222,7 @@ Deduplicate already processed entries by board, peer and revision. A reader
 with access to the local account may have other permissions outside MCP.
 
 The Rust entry point is `kaji_runtime::fix::team::peer::Observer`. The
-[stdio tests](../../tests/mcp.rs) use synthetic boards, concurrent clients,
+[stdio tests](../../apps/cli/tests/mcp.rs) use synthetic boards, concurrent clients,
 reassignment, replacement and restart. External client installations and
 network transports have separate qualification gates.
 

@@ -178,7 +178,7 @@ To try a trusted local client manually, replace the proposed executable with the
 
 The [local observer](../releases/mcp.md#observe-one-team-peer) provides
 `assignment_get` and `inbox_read` for one operator-bound peer. The
-[stdio suite](../../tests/mcp.rs) checks peer isolation and cursor replay
+[stdio suite](../../apps/cli/tests/mcp.rs) checks peer isolation and cursor replay
 across processes. Inbox reads are non-consuming.
 
 The separate [message grant](../releases/mcp.md#authorize-one-local-message)
@@ -190,15 +190,15 @@ an unrelated sender, a stale revision and binding replacement. This is a
 local board append.
 
 The [assigned review](../releases/mcp.md#run-one-assigned-review) uses
-the existing review journal. [Workflow tests](../../tests/mcp/workflow.rs)
-and [message tests](../../tests/mcp/team_reader.rs) block stdout after
+the existing review journal. [Workflow tests](../../apps/cli/tests/mcp/workflow.rs)
+and [message tests](../../apps/cli/tests/mcp/team_reader.rs) block stdout after
 negotiation, observe the committed row, kill the adapter and confirm no
 reply escaped. Each reconnect recovers one receipt. Racing starts share
 one report. Cancellation and narrowing remain operator actions.
 
-The [review CLI test](../../tests/review.rs) loses the cancellation
+The [review CLI test](../../apps/cli/tests/review.rs) loses the cancellation
 reply after narrowing the file grants. Only the last pending assignment
-digest recovers the receipt. The [runtime test](../../crates/kaji-runtime/src/review.rs)
+digest recovers the receipt. The [runtime test](../../packages/kaji-runtime/src/review.rs)
 discards a local result after inbox admission. Cancelling twice preserves
 the reservation and the board log. The workflow covers one local program.
 External delivery, queued templates,

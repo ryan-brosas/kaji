@@ -35,7 +35,7 @@ Feasibility evidence from this planning pass: `cargo +stable check -p jev-fabric
 
 ## Release A reuse ledger
 
-The links in the preceding tables pin the inspected sources. This ledger assigns a disposition and a comparison to each family. No upstream patch set or vendored application source is introduced by this plan. The [production manifests](../../Cargo.toml) and [runtime manifest](../../crates/kaji-runtime/Cargo.toml) govern what is actually included. Check the exact selected revision again before any import.
+The links in the preceding tables pin the inspected sources. This ledger assigns a disposition and a comparison to each family. No upstream patch set or vendored application source is introduced by this plan. The [production manifests](../../Cargo.toml) and [runtime manifest](../../packages/kaji-runtime/Cargo.toml) govern what is actually included. Check the exact selected revision again before any import.
 
 | Method and evidence | Local owner and transfer | Constraint and comparison |
 |---|---|---|

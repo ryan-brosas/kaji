@@ -7,9 +7,9 @@ Comparisons use source and test assertions unless a run is explicitly listed.
 contract. **Unsupported** means a guest cannot request the operation.
 **Unverified** means the implementation still needs the indicated evidence.
 
-Kaji defaults to [offline text replay](../../crates/kaji-runtime/src/fabric.rs).
+Kaji defaults to [offline text replay](../../packages/kaji-runtime/src/fabric.rs).
 With `inspect` enabled, a model can investigate a checkout using direct
-tools or a checked Rust program. The [team scenario](../../tests/fix/team.rs)
+tools or a checked Rust program. The [team scenario](../../apps/cli/tests/fix/team.rs)
 joins a recorded proposal, peer claims, verification and review through
 separate CLI commands. The [work session](../releases/work.md) lets
 a model choose a target, direct the editor and request an independent
@@ -19,19 +19,19 @@ review. The host fixes the test command and the allowed files.
 
 | Fabric behavior | Kaji evidence | Next comparison |
 | --- | --- | --- |
-| [Program inputs][args] and [repeat guard][repeat] | **Match** for string payloads and consecutive repeats within one turn. [Six map encodings](../../crates/kaji-runtime/src/guest/tests.rs) and [eleven repeat decisions](../../crates/kaji-runtime/src/journal/turn/repeat.rs) matched Node 24 runs at the pin. Warnings begin at three. Kaji rejects the entire batch containing the sixth call. | The [saved-program CLI](../releases/program.md#bind-named-inputs-to-a-saved-program) accepts a plain map and pins unused keys too. See [repeat counter lifetime](#repeat-counter-lifetime) for the scope difference. Kaji rejects duplicate keys or both field names and applies its own [input limits](../releases/program.md#named-strings-in-a-guest-request). |
-| [TypeScript][ts] and [Python][py] programs | **Unsupported.** [Saved programs](../../tests/program.rs) use the bounded [Rust language](guest-release-a.md). Both compatibility kernels are deferred. | The [typed path example][typed-path] uses a named input for one Pi read. The [Rust translation of the file lookup](../../crates/kaji-runtime/src/guest/execute.rs) checks the returned text and records two operations, an exact find and a read. [A missing key](../../crates/kaji-runtime/src/driver/guest_tests.rs) blocks even an earlier valid lookup. The driver records zero nested file actions and no evidence. The upstream expectations come from source. |
-| [Type checking][type] before effects | **Match** for rejecting invalid source before dispatch. [Driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) reject recursion and invalid loop bounds before the first read. | A wrong read count in the second `join2` lane highlights that argument. The driver checks zero nested file actions and no evidence, including the earlier searches in the block. Compare the upstream diagnostic separately. |
-| [Model-authored tool calls][tools] | **Match** for independent composition. The [Zro runs](PROGRESS.md#model-authored-zro-evaluation) checked submitted source against the compiled image and compared the changed line across both modes. [Corrections](../../crates/kaji-runtime/src/driver/streaming_tests.rs) require a new model response. | Compare return values on larger repositories with multiple independent defects. |
-| [File tools][pi] | **Different.** [Three actions](../../crates/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) compare pages. Guest [`ls`](guest-release-a.md#listingv1) derives names from complete Find receipts under exact file grants. Directory traversal outside those grants, image reads and hashline anchors remain unsupported. | See the [directory comparison](#directory-comparison), [line comparison](#line-comparison) and [duplicate comment test](../../tests/program.rs). [Bounded match lists](guest-release-a.md#matchesv1) agree with direct Kaji dispatch for three hits and refuse incomplete pages. [Continued reads](guest-release-a.md#continuationsv1) match direct Kaji offsets on a split UTF-8 line. Compare pagination against the pinned upstream separately. |
+| [Program inputs][args] and [repeat guard][repeat] | **Match** for string payloads and consecutive repeats within one turn. [Six map encodings](../../packages/kaji-runtime/src/guest/tests.rs) and [eleven repeat decisions](../../packages/kaji-runtime/src/journal/turn/repeat.rs) matched Node 24 runs at the pin. Warnings begin at three. Kaji rejects the entire batch containing the sixth call. | The [saved-program CLI](../releases/program.md#bind-named-inputs-to-a-saved-program) accepts a plain map and pins unused keys too. See [repeat counter lifetime](#repeat-counter-lifetime) for the scope difference. Kaji rejects duplicate keys or both field names and applies its own [input limits](../releases/program.md#named-strings-in-a-guest-request). |
+| [TypeScript][ts] and [Python][py] programs | **Unsupported.** [Saved programs](../../apps/cli/tests/program.rs) use the bounded [Rust language](guest-release-a.md). Both compatibility kernels are deferred. | The [typed path example][typed-path] uses a named input for one Pi read. The [Rust translation of the file lookup](../../packages/kaji-runtime/src/guest/execute.rs) checks the returned text and records two operations, an exact find and a read. [A missing key](../../packages/kaji-runtime/src/driver/guest_tests.rs) blocks even an earlier valid lookup. The driver records zero nested file actions and no evidence. The upstream expectations come from source. |
+| [Type checking][type] before effects | **Match** for rejecting invalid source before dispatch. [Driver tests](../../packages/kaji-runtime/src/driver/guest_tests.rs) reject recursion and invalid loop bounds before the first read. | A wrong read count in the second `join2` lane highlights that argument. The driver checks zero nested file actions and no evidence, including the earlier searches in the block. Compare the upstream diagnostic separately. |
+| [Model-authored tool calls][tools] | **Match** for independent composition. The [Zro runs](PROGRESS.md#model-authored-zro-evaluation) checked submitted source against the compiled image and compared the changed line across both modes. [Corrections](../../packages/kaji-runtime/src/driver/streaming_tests.rs) require a new model response. | Compare return values on larger repositories with multiple independent defects. |
+| [File tools][pi] | **Different.** [Three actions](../../packages/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../packages/kaji-runtime/src/driver/guest_tests.rs) compare pages. Guest [`ls`](guest-release-a.md#listingv1) derives names from complete Find receipts under exact file grants. Directory traversal outside those grants, image reads and hashline anchors remain unsupported. | See the [directory comparison](#directory-comparison), [line comparison](#line-comparison) and [duplicate comment test](../../apps/cli/tests/program.rs). [Bounded match lists](guest-release-a.md#matchesv1) agree with direct Kaji dispatch for three hits and refuse incomplete pages. [Continued reads](guest-release-a.md#continuationsv1) match direct Kaji offsets on a split UTF-8 line. Compare pagination against the pinned upstream separately. |
 | [Parallel calls][pair] and [fan-out][fan] | **Match** for results in input order. Each Kaji `join2` accepts two read-only requests. The [recovery comparison](#recovery-comparison) covers both receipt orders. | **Different** for [paired failures](#paired-failures) under `Promise.all`. Compare host billing separately. |
-| [Durable execution][journal] | **Different.** Fabric replays QuickJS calls. [Kaji](../../crates/kaji-runtime/src/guest/execute.rs) restores checked frames and revalidates evidence. [Uncertain model requests](../../tests/inspect.rs) cannot resend. | [Ten recovery decisions](#recovery-comparison) matched. Compare long-running handles separately. |
-| [Output limits][budget] and [compaction][fold] | **Different.** [Projection](../../crates/kaji-runtime/src/context/project.rs) omits whole earlier exchanges. [Expansion](../../crates/kaji-runtime/tests/context.rs) rechecks grants. No guest memory or compaction provider. | [Projection tests](../../crates/kaji-runtime/src/context/project.rs) require a warning when a fold hides a rejected batch or guest error. Error text stays out of the warning. The expansion test withholds revoked excerpts. Tracking whether a later action resolves each error is still open. |
+| [Durable execution][journal] | **Different.** Fabric replays QuickJS calls. [Kaji](../../packages/kaji-runtime/src/guest/execute.rs) restores checked frames and revalidates evidence. [Uncertain model requests](../../apps/cli/tests/inspect.rs) cannot resend. | [Ten recovery decisions](#recovery-comparison) matched. Compare long-running handles separately. |
+| [Output limits][budget] and [compaction][fold] | **Different.** [Projection](../../packages/kaji-runtime/src/context/project.rs) omits whole earlier exchanges. [Expansion](../../packages/kaji-runtime/tests/context.rs) rechecks grants. No guest memory or compaction provider. | [Projection tests](../../packages/kaji-runtime/src/context/project.rs) require a warning when a fold hides a rejected batch or guest error. Error text stays out of the warning. The expansion test withholds revoked excerpts. Tracking whether a later action resolves each error is still open. |
 
 ### Repeat counter lifetime
 
-Kaji counts identical calls in the [current turn](../../crates/kaji-runtime/src/journal/turn/repeat.rs).
-The [driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+Kaji counts identical calls in the [current turn](../../packages/kaji-runtime/src/journal/turn/repeat.rs).
+The [driver tests](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 exercise six attempts in one turn and three calls in each of two turns.
 The first sequence stops before the sixth dispatch. The second completes
 all six calls, even when both questions use the same session and program.
@@ -45,16 +45,16 @@ host rebuilds the tool. Compare host lifetimes and failed executions separately.
 
 | Fabric behavior | Kaji evidence | Next comparison |
 | --- | --- | --- |
-| [Permissions and approvals][approval] | **Different.** The operator grants exact files. A [denied Inspector call](../../crates/kaji-runtime/src/actions/workspace_tests.rs) consumes one call and reads zero bytes. [Guest file lookup](../../tests/program.rs) outside the grant spends one find, reads zero bytes and returns `missing_file`. A batch rejected before dispatch spends no nested file actions. [Fix approvals](../../tests/fix.rs) bind a specific proposal and command. | [Work](../../tests/work.rs) and [draft](../../tests/fix/author.rs) tests withdraw a pending approval, reopen the session and refuse a late authorization. Compare upstream cancellation after dispatch separately. |
-| [Component activation][components] | **Different.** [Compiled factories](../../crates/kaji-runtime/src/composition.rs) bind the workspace and model at startup and unwind on cancellation. Changing the profile requires a new owner. | The [activation tests](../../crates/kaji-runtime/src/composition.rs) cancel a pending factory and check that it releases the earlier dependency. Compare upstream visibility and cleanup order separately. |
-| [Edit and write][edit] | **Unsupported** in guest code. The [work session](../releases/work.md#plan-several-edits-in-one-file) uses a separate editor. Both live modes exported the same single-edit patch. [Recorded work tests](../../tests/work.rs) and standalone [edit batches](../releases/author.md#review-multiple-edits-in-one-file) cover several replacements in one file. [Standalone](../releases/author.md#review-edits-to-several-files) and [delegated](../releases/work.md#plan-edits-across-several-files) file groups cover two to four targets in one request. Only recorded models have exercised these groups. A [standalone creation draft](../releases/author.md#propose-a-new-file) exports one new file after local verification. Recorded tests cover exact bytes and an interrupted reply. [Tests](../../tests/fix/author.rs) cover interruption, overlapping ranges and denied scope changes. | Compare exact bytes after approved creation, ambiguous edits, rejection and restart. |
-| [Bash and PowerShell][shell] | **Unsupported** in guest code. [Verification](../../crates/kaji-runtime/src/fix/runner/tests.rs) runs operator-approved commands on isolated copies. | Compare nonzero exit, clipped output, timeout and descendant cleanup. |
-| [Agent spawn, wait and handoff][agents] | **Different.** A [local task](../../tests/work.rs) delegates a model review under a pinned identity, reopens it and consumes the report. Guest programs cannot launch arbitrary children. | Compare nested delegation, cancellation and role handoff. |
-| [Mesh topics][mesh] and [actors][actors] | **Different.** [Team boards](../../crates/kaji-runtime/src/fix/team.rs) record tasks, claims and messages. [Peer tests](../../tests/peer.rs) cover recipient-specific cursors. No resident actor subscriptions. | [Peer tests](../../tests/peer.rs) restart between storage, processing and one reply. Duplicate requests replay the same receipt. The [local handoff](mesh.md#delivery-gates) survives four process cuts. Compare automatic turn delivery and external handoff separately. |
-| [Runner ownership][runner] | **Different.** [Local jobs](../../tests/job.rs) launch one worker across a lost reply and retry. [SSH jobs](../../tests/remote_job.rs) recover a receipt on a prepared host. [Lease tests](../../crates/kaji-runtime/src/fix/lease/tests.rs) simulate a provider. | Count launches across remote reconnection. Live VPS qualification remains deferred. |
-| [Provider discovery][discovery] and [dynamic types][dynamic] | **Unsupported** in guest code. A [saved program](../releases/import.md#request-a-search-term-during-execution) can request one [operator-pinned MCP search term](../../tests/import.rs). It cannot enumerate tools or select another binding. The [stdio server](../../tests/mcp.rs) publishes saved programs and prompts. | Remove a provider and compare discovery, declarations and dispatch under an existing binding. |
-| [Nested programs and extensions][extensions] | **Different.** The host selects [saved programs](../releases/program.md) and [review skills](../releases/review.md). General extension loading and nested guest runs are unsupported. | [Replacement during a call](../../src/mcp/profile.rs) withholds the result. [Discovery tests](../../tests/mcp.rs) check that restoring a missing file cannot revive the same connection. Compare nested execution separately. |
-| [Optional Fovea and Contour adapters](upstream.md#first-imports-to-evaluate) | **Unverified** against the installed upstream tools. [Adapter tests](../../tests/adapter.rs) use fixtures on verified candidates. | Check real pinned tools against the same candidate and withhold reports after drift. |
+| [Permissions and approvals][approval] | **Different.** The operator grants exact files. A [denied Inspector call](../../packages/kaji-runtime/src/actions/workspace_tests.rs) consumes one call and reads zero bytes. [Guest file lookup](../../apps/cli/tests/program.rs) outside the grant spends one find, reads zero bytes and returns `missing_file`. A batch rejected before dispatch spends no nested file actions. [Fix approvals](../../apps/cli/tests/fix.rs) bind a specific proposal and command. | [Work](../../apps/cli/tests/work.rs) and [draft](../../apps/cli/tests/fix/author.rs) tests withdraw a pending approval, reopen the session and refuse a late authorization. Compare upstream cancellation after dispatch separately. |
+| [Component activation][components] | **Different.** [Compiled factories](../../packages/kaji-runtime/src/composition.rs) bind the workspace and model at startup and unwind on cancellation. Changing the profile requires a new owner. | The [activation tests](../../packages/kaji-runtime/src/composition.rs) cancel a pending factory and check that it releases the earlier dependency. Compare upstream visibility and cleanup order separately. |
+| [Edit and write][edit] | **Unsupported** in guest code. The [work session](../releases/work.md#plan-several-edits-in-one-file) uses a separate editor. Both live modes exported the same single-edit patch. [Recorded work tests](../../apps/cli/tests/work.rs) and standalone [edit batches](../releases/author.md#review-multiple-edits-in-one-file) cover several replacements in one file. [Standalone](../releases/author.md#review-edits-to-several-files) and [delegated](../releases/work.md#plan-edits-across-several-files) file groups cover two to four targets in one request. Only recorded models have exercised these groups. A [standalone creation draft](../releases/author.md#propose-a-new-file) exports one new file after local verification. Recorded tests cover exact bytes and an interrupted reply. [Tests](../../apps/cli/tests/fix/author.rs) cover interruption, overlapping ranges and denied scope changes. | Compare exact bytes after approved creation, ambiguous edits, rejection and restart. |
+| [Bash and PowerShell][shell] | **Unsupported** in guest code. [Verification](../../packages/kaji-runtime/src/fix/runner/tests.rs) runs operator-approved commands on isolated copies. | Compare nonzero exit, clipped output, timeout and descendant cleanup. |
+| [Agent spawn, wait and handoff][agents] | **Different.** A [local task](../../apps/cli/tests/work.rs) delegates a model review under a pinned identity, reopens it and consumes the report. Guest programs cannot launch arbitrary children. | Compare nested delegation, cancellation and role handoff. |
+| [Mesh topics][mesh] and [actors][actors] | **Different.** [Team boards](../../packages/kaji-runtime/src/fix/team.rs) record tasks, claims and messages. [Peer tests](../../apps/cli/tests/peer.rs) cover recipient-specific cursors. No resident actor subscriptions. | [Peer tests](../../apps/cli/tests/peer.rs) restart between storage, processing and one reply. Duplicate requests replay the same receipt. The [local handoff](mesh.md#delivery-gates) survives four process cuts. Compare automatic turn delivery and external handoff separately. |
+| [Runner ownership][runner] | **Different.** [Local jobs](../../apps/cli/tests/job.rs) launch one worker across a lost reply and retry. [SSH jobs](../../apps/cli/tests/remote_job.rs) recover a receipt on a prepared host. [Lease tests](../../packages/kaji-runtime/src/fix/lease/tests.rs) simulate a provider. | Count launches across remote reconnection. Live VPS qualification remains deferred. |
+| [Provider discovery][discovery] and [dynamic types][dynamic] | **Unsupported** in guest code. A [saved program](../releases/import.md#request-a-search-term-during-execution) can request one [operator-pinned MCP search term](../../apps/cli/tests/import.rs). It cannot enumerate tools or select another binding. The [stdio server](../../apps/cli/tests/mcp.rs) publishes saved programs and prompts. | Remove a provider and compare discovery, declarations and dispatch under an existing binding. |
+| [Nested programs and extensions][extensions] | **Different.** The host selects [saved programs](../releases/program.md) and [review skills](../releases/review.md). General extension loading and nested guest runs are unsupported. | [Replacement during a call](../../apps/cli/src/mcp/profile.rs) withholds the result. [Discovery tests](../../apps/cli/tests/mcp.rs) check that restoring a missing file cannot revive the same connection. Compare nested execution separately. |
+| [Optional Fovea and Contour adapters](upstream.md#first-imports-to-evaluate) | **Unverified** against the installed upstream tools. [Adapter tests](../../apps/cli/tests/adapter.rs) use fixtures on verified candidates. | Check real pinned tools against the same candidate and withhold reports after drift. |
 
 ## Directory comparison
 
@@ -77,7 +77,7 @@ names in Pi's text lines with the strings returned by the Rust block.
 | Empty directory | Text notice | Empty list |
 | Requested dotfile | Includes `.txt` | Workspace denies the grant before execution |
 
-The [Rust tests](../../tests/program.rs) enforce grant filtering and the
+The [Rust tests](../../apps/cli/tests/program.rs) enforce grant filtering and the
 32-file bound. An empty projected list says nothing about ungranted files.
 This comparison covers the local tools only. The full Pi client, larger
 listings and alternate locales remain untested.
@@ -127,13 +127,13 @@ in input order. Fabric returned a runtime error and no result value in all
 cases. This run used no execution journal or billing layer. It establishes
 neither durable retention nor a Fabric charge count.
 
-An offline run of [Kaji's guest executor](../../crates/kaji-runtime/src/guest/execute.rs)
-at `703faf4` used the [MIXED block](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+An offline run of [Kaji's guest executor](../../packages/kaji-runtime/src/guest/execute.rs)
+at `703faf4` used the [MIXED block](../../packages/kaji-runtime/src/guest/vm/tests.rs)
 and a test filesystem. Each case charged two searches and two reads,
 entered each read once and cleared the reservation. The block returns
 the first error in input order. Any successful read remains in evidence.
 The VM test restores the frame after each read receipt. The separate
-[dispatcher test](../../crates/kaji-runtime/src/actions/dispatch/tests.rs)
+[dispatcher test](../../packages/kaji-runtime/src/actions/dispatch/tests.rs)
 uses one setup search and checks each worker entry and both charges.
 A denied read spends no bytes. The stale read spends its bytes before
 the revision mismatch surfaces.
@@ -141,7 +141,7 @@ the revision mismatch surfaces.
 ## Recovery comparison
 
 A Node 24 run of the pinned [Fabric execution journal][journal] and Kaji's
-[guest restart test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+[guest restart test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 compared two independent reads followed by a nonrepeatable action.
 Both read completion orders were tested at five cuts. With zero, one or
 two read receipts, both journals retained the same results and allowed
@@ -150,7 +150,7 @@ preserved a completed action. The Rust test also counted actual model
 dispatches. The comparison uses Fabric's journal API without QuickJS and
 Kaji's recorded provider. Storage formats differ.
 
-The [Kaji owner test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+The [Kaji owner test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 kills the process after both reads finish and only one receipt commits.
 It tries each receipt first. On restart, the owner rechecks evidence and
 receives a stop request. The saved state retains the first page, the other
@@ -169,7 +169,7 @@ during resume. A process trace showed no network connection or test launch.
 
 ### Owner stop during paired reads
 
-The [Kaji owner test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+The [Kaji owner test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 and the pinned [QuickJS runtime][host] with its [execution journal][journal]
 agreed on which reads to repeat. Both workers entered before the stop.
 Each case ran twice, with the unfinished workers waiting before or after

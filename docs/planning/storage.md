@@ -59,8 +59,8 @@ Keep domain operations such as `claim_task` and `commit_tool_result` above the b
 The [opt-in session](../releases/inspect.md#branch-from-an-answer) uses a
 single writer and one ordered feed. Each new branch records the selected
 answer cursor and checks the latest session revision. Its turn ID identifies
-the new child. The [reducer](../../crates/kaji-runtime/src/journal/branch.rs)
-walks only parent questions and applied steering. The [checkpoint tests](../../crates/kaji-runtime/src/journal/writer.rs)
+the new child. The [reducer](../../packages/kaji-runtime/src/journal/branch.rs)
+walks only parent questions and applied steering. The [checkpoint tests](../../packages/kaji-runtime/src/journal/writer.rs)
 recover links and receipts without copying a parent reservation.
 Independent writers and branch-specific access controls remain open.
 
@@ -199,21 +199,21 @@ This intentionally models one trusted project, one actor and one full replica. I
 
 [Full session verification](../releases/inspect.md#verify-a-session-journal)
 checks all recorded commits as well as checkpoint recovery at one cursor.
-[Tests](../../crates/kaji-runtime/src/journal/writer.rs) inject inconsistent
+[Tests](../../packages/kaji-runtime/src/journal/writer.rs) inject inconsistent
 receipts, events and intermediate checkpoints in decoded rows before the
-latest checkpoint. SQLite row checks remain independent. [Process cases](../../tests/inspect.rs)
+latest checkpoint. SQLite row checks remain independent. [Process cases](../../apps/cli/tests/inspect.rs)
 check both branch modes without the original checkout. An active owner
 can still inspect an interrupted session.
 
 The [diagnostic backup](../releases/inspect.md#make-a-diagnostic-backup)
-adds a local drill for gates 1 and 5. The [writer tests](../../crates/kaji-runtime/src/journal/writer.rs)
+adds a local drill for gates 1 and 5. The [writer tests](../../packages/kaji-runtime/src/journal/writer.rs)
 copy an open writer at revision 151 with a committed WAL entry. The writer
 advances to 152. After the original is removed the copy still verifies at
 151 and cannot resume even under the live filename. Separate child processes
 exit after copying, after verification, after rename and after directory
 sync. Only the last two leave a visible, verifiable backup. An exit after
 rename tests process loss while the filesystem stays mounted. Durability
-after power loss remains open. The [CLI check](../../tests/inspect.rs)
+after power loss remains open. The [CLI check](../../apps/cli/tests/inspect.rs)
 compares the saved receipt without the checkout or original session.
 The [blocked writer case](session-admission.md#offline-evidence) checks a
 failed stop against the live journal and the copy. In a separate local
@@ -222,7 +222,7 @@ during each of 20 backup calls. All 20 copies verified independently after
 moving the original. This exercise does not pinpoint commits within SQLite's
 copy step or simulate power loss.
 
-The [SQLite tests](../../crates/kaji-runtime/src/journal/sqlite/tests.rs)
+The [SQLite tests](../../packages/kaji-runtime/src/journal/sqlite/tests.rs)
 exercise an older schema and use `max_page_count` to check append rollback
 when SQLite runs out of pages. Artifact verification, independent
 encrypted storage, clean-machine restore, external fencing, reconciliation
