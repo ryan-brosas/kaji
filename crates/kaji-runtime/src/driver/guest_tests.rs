@@ -1042,3 +1042,212 @@ async fn stop_at_a_pure_yield_resumes_without_repeating_the_search() {
     );
     session.shutdown().await.unwrap();
 }
+
+struct PartialJoinGate {
+    ready: tokio::sync::Notify,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+static PARTIAL_JOIN: std::sync::OnceLock<PartialJoinGate> = std::sync::OnceLock::new();
+
+pub(crate) fn pause_partial_join(inspector: &crate::actions::Inspector) {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    if let Some(gate) = PARTIAL_JOIN.get() {
+        FIRST.call_once(|| {
+            gate.ready.notify_one();
+            gate.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            assert!(inspector.cancelled());
+        });
+    }
+}
+
+pub(crate) fn trace_read(path: &str) {
+    use std::io::Write;
+
+    if let Some(trace) = env::var_os("KAJI_READ_TRACE") {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(trace)
+            .unwrap();
+        file.write_all(format!("{path}\n").as_bytes()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stop_after_one_join_receipt_preserves_it_and_only_repeats_the_missing_read() {
+    if env::var_os("KAJI_PARTIAL_ROOT").is_none() {
+        for first in [0, 1] {
+            let dir = fixture();
+            let status = std::process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "driver::guest_tests::stop_after_one_join_receipt_preserves_it_and_only_repeats_the_missing_read",
+                    "--nocapture",
+                ])
+                .env("KAJI_PARTIAL_ROOT", dir.path())
+                .env("KAJI_READ_TRACE", dir.path().join("reads"))
+                .env("KAJI_GUEST_FIRST", first.to_string())
+                .status()
+                .unwrap();
+            assert!(status.success(), "first={first}");
+        }
+        return;
+    }
+    let root = std::path::PathBuf::from(env::var_os("KAJI_PARTIAL_ROOT").unwrap());
+    let first: usize = env::var("KAJI_GUEST_FIRST").unwrap().parse().unwrap();
+    let paths = ["src/main.rs", "tests/cli.rs"];
+    let trace_path = root.join("reads");
+    let status = child(&root, true, first as u32)
+        .env("KAJI_TEST_CUT", "after-9")
+        .env("KAJI_READ_TRACE", &trace_path)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(71));
+    let trace = || fs::read_to_string(&trace_path).unwrap();
+    let initial_trace = trace();
+    let mut initial_reads: Vec<_> = initial_trace.lines().collect();
+    initial_reads.sort_unstable();
+    assert_eq!(initial_reads, paths);
+
+    let (release, receiver) = std::sync::mpsc::channel();
+    let gate = PARTIAL_JOIN.get_or_init(|| PartialJoinGate {
+        ready: tokio::sync::Notify::new(),
+        release: std::sync::Mutex::new(receiver),
+    });
+    let session = open(&root, true, Some(MIXED)).await;
+    let client = &session.client;
+    let checkpoint = client.snapshot().await.unwrap();
+    let Status::Held(turn) = checkpoint.status else {
+        panic!("expected one committed join receipt")
+    };
+    assert_eq!(
+        history(&checkpoint),
+        (vec![1, 2, 4], vec![0, 1, 2 + first as u32])
+    );
+    assert_eq!(operations(client), 4);
+    let ledger = || serde_json::to_value(&client.view.borrow().turn.ledger).unwrap();
+    let before = ledger();
+    let file_bytes = paths.map(|path| fs::metadata(root.join("repo").join(path)).unwrap().len());
+    let allowance = serde_json::to_value(Ledger::default()).unwrap()["remaining"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        allowance - before["remaining"].as_u64().unwrap(),
+        7 * (file_bytes[0] + file_bytes[1])
+    );
+    assert_eq!(before["pages"].as_array().unwrap().len(), 3);
+    assert!(client.view.borrow().turn.ledger.has_reservation());
+
+    client
+        .submit(
+            CommandId(2),
+            Command::Resume {
+                turn,
+                expected: checkpoint.revision,
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), gate.ready.notified())
+        .await
+        .unwrap();
+    let stop = client
+        .submit(CommandId(3), Command::Stop { turn })
+        .await
+        .unwrap();
+    // A subsequent admission runs only after the owner has cancelled the
+    // active worker, so the gate does not race the stop request.
+    assert_eq!(
+        client
+            .submit(
+                CommandId(4),
+                Command::Resume {
+                    turn,
+                    expected: checkpoint.revision
+                }
+            )
+            .await,
+        Err(Error::Busy)
+    );
+    release.send(()).unwrap();
+    let mut feed = client.subscribe(Some(stop.cursor));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while feed.next().await.unwrap().unwrap().change != Change::Stopped {}
+    })
+    .await
+    .unwrap();
+    let stopped = client.snapshot().await.unwrap();
+    assert_eq!(stopped.status, Status::Held(turn));
+    assert_eq!(history(&stopped), history(&checkpoint));
+    let stopped_ledger = ledger();
+    for key in ["calls", "pages", "refs", "reserved_lane"] {
+        assert_eq!(stopped_ledger[key], before[key]);
+    }
+    assert_eq!(
+        before["remaining"].as_u64().unwrap() - stopped_ledger["remaining"].as_u64().unwrap(),
+        file_bytes[0] + file_bytes[1] + file_bytes[first]
+    );
+    assert_eq!(operations(client), 4);
+    assert!(client.view.borrow().turn.ledger.has_reservation());
+    assert_eq!(trace(), initial_trace);
+    session.shutdown().await.unwrap();
+
+    let session = open(&root, true, Some(MIXED)).await;
+    let client = &session.client;
+    assert_eq!(client.snapshot().await.unwrap(), stopped);
+    client
+        .submit(
+            CommandId(5),
+            Command::Resume {
+                turn,
+                expected: stopped.revision,
+            },
+        )
+        .await
+        .unwrap();
+    let answer = terminal(client).await;
+    assert!(matches!(answer, Change::Answer { .. }), "{answer:?}");
+    assert_eq!(operations(client), 4);
+    assert!(!client.view.borrow().turn.ledger.has_reservation());
+    let reads = trace();
+    let reads: Vec<_> = reads.lines().collect();
+    assert_eq!(reads.len(), 3);
+    assert_eq!(reads[2], paths[1 - first]);
+    let done = client.snapshot().await.unwrap();
+    assert_eq!(
+        history(&done),
+        (
+            vec![1, 2, 4],
+            vec![0, 1, 2 + first as u32, 3 - first as u32]
+        )
+    );
+    let turn = client.view.borrow().turn.clone();
+    let pages: Vec<_> = turn.pages().collect();
+    assert_eq!(pages.len(), 4);
+    let settled_page = pages[2 + first];
+    assert_eq!(settled_page.items[0].path, paths[first]);
+    let digest = blake3::hash(&serde_json::to_vec(settled_page).unwrap());
+    assert_eq!(before["pages"][2], json!(digest.as_bytes()));
+    let completed = serde_json::to_value(&turn.ledger).unwrap();
+    assert_eq!(completed["pages"][2], before["pages"][2]);
+    assert_eq!(completed["pages"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        stopped_ledger["remaining"].as_u64().unwrap() - completed["remaining"].as_u64().unwrap(),
+        6 * (file_bytes[0] + file_bytes[1])
+    );
+    let exchanges = turn.exchanges().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&exchanges[0].results[0].1).unwrap();
+    for lane in 0..2 {
+        assert_eq!(pages[2 + lane].items[0].path, paths[lane]);
+        assert_eq!(
+            result["Ok"][lane]["text"],
+            pages[2 + lane].text.as_deref().unwrap()
+        );
+    }
+    session.shutdown().await.unwrap();
+}

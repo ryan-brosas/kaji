@@ -698,6 +698,8 @@ impl Inspector {
     }
 
     fn read(&mut self, request: Read, mut span: Span, continued: bool) -> Result<Page, Fault> {
+        #[cfg(all(test, target_os = "linux", feature = "guest"))]
+        crate::driver::guest_tests::trace_read(&span.path);
         let source = self.source(&span.path, Some(&span.revision))?;
         let text = &source.text;
         if !continued {

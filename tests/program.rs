@@ -180,6 +180,7 @@ fn exact_read_ignores_comments_and_never_widens_the_grant() {
     fs::write(root.join("src/lib.rs"), "// fn load()\nUNGRANTED").unwrap();
     let denied = report(root, &args[..4], 1);
     assert_eq!(denied["calls"], 1);
+    assert_eq!(denied["bytes_read"], 0);
     assert_eq!(denied["result"]["Err"], "missing_file");
     assert!(
         denied["evidence"][0]["items"]
