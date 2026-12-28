@@ -4,7 +4,7 @@
 
 **A team should be able to delegate to an existing coding agent by role, follow its work from a phone and accept its result against the same checks as a native Kaji actor.** The external agent runs its own loop. Herdr Core keeps the interactive process reachable. Kaji owns the task, permissions it can enforce, evidence and next decision.
 
-This is an integration proposal. The [offline example](#run-the-team-exercise) exercises the team rules with synthetic observations. The four clients have different automation interfaces. Using an agent's model through [Kaji's provider layer](providers.md) is a separate option that runs Kaji's own loop.
+Linux Rust hosts can opt into [one Pi RPC delivery](../releases/pi.md). The host supplies a dedicated process and verifies its identity. Tests use a scripted peer. The managed bridge and mixed team below remain proposals. The [offline example](#run-the-team-exercise) exercises team rules with synthetic observations. [Kaji's provider layer](providers.md) runs Kaji's own loop.
 
 ## A mixed team on one issue
 
@@ -193,7 +193,7 @@ The [Rust exercise](examples/external_actors.rs) feeds synthetic normalized repo
 
 ## Qualification order
 
-1. **Pi first.** Use a scripted RPC peer. Exercise handled prompts, intermediate `agent_end`, late retries and abort. Verify zero duplicate submissions on reconnect.
+1. **Pi first.** The [scripted RPC peer](../../packages/kaji-runtime/tests/pi.rs) checks handled prompts, intermediate `agent_end`, late retries, abort, and exit before settlement. It reads through EOF to detect any duplicate send on reconnect. [Interruption tests](../../packages/kaji-runtime/src/pi/tests.rs) check the journal before and after each prompt commit. Installed clients, Fabric, permission mediation, and verified results remain open.
 2. **Codex and Claude Code.** Generate the installed Codex schema and replay recorded redacted notifications. Capture a bounded Claude stream with a reviewed configuration. Require a denied operation, successful result, cancellation and explicit resume case for each.
 3. **OpenCode.** Validate server version, event ordering, same-ID retry and permission isolation across two sessions. A queued message without a completed reply must leave the task open.
 4. **Core and phone.** Run one harmless interactive program and one managed bridge under Core. Detach during a turn, reconnect from the phone, rotate control and simulate program replacement. Require no stale keystrokes or task duplication.

@@ -6,6 +6,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod agent;
 pub mod fabric;
 
+#[cfg(all(feature = "pi", target_os = "linux"))]
+pub mod pi;
+
 #[cfg(all(target_os = "linux", any(feature = "local", feature = "profiles")))]
 mod confined;
 

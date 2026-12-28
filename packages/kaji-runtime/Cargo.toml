@@ -25,6 +25,7 @@ tokio-util = { version = "0.7", optional = true, default-features = false }
 serde = { version = "1", features = ["derive"] }
 
 [features]
+pi = ["local", "rustix/event"]
 daemon = ["local"]
 profiles = ["dep:jsonc-parser", "dep:toml", "dep:serde_json", "dep:rustix", "dep:blake3"]
 fix = ["local","dep:tempfile"]
