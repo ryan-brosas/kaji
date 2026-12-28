@@ -185,6 +185,11 @@ impl Inspector {
         self
     }
 
+    #[cfg(feature = "guest")]
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
     pub(crate) fn set_cancel(&mut self, token: CancellationToken) {
         self.cancel = token;
     }

@@ -109,6 +109,13 @@ state="$trial/paused"
 
 Ctrl-C requests a stop. A committed stop exits 130. An answer can win
 the race. Treat SIGTERM and SIGKILL as abrupt exits.
+In guest mode the interpreter checks for cancellation between groups of
+up to 64 instructions, including when reconstructing a saved frame.
+A stop can interrupt pure computation between two file operations.
+Resume may repeat that computation from the last saved frame. It
+revalidates the recorded evidence before continuing. A scheduling
+pause does not itself create a checkpoint or reset a tool budget.
+
 A forced exit can leave a pending request. Enter the session
 number printed after `Session` when prompted below.
 

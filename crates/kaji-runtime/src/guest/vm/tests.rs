@@ -50,7 +50,7 @@ fn waiting(vm: &mut Vm, image: &Image) -> Vec<Intent> {
 
 fn restore(vm: &Vm, image: &Image) -> Vm {
     let saved = vm.save().unwrap();
-    let restored = Vm::restore(image, "fixture", &saved).unwrap();
+    let restored = Vm::restore(image, "fixture", &saved, || false).unwrap();
     assert_eq!(restored.save().unwrap(), saved);
     restored
 }
@@ -205,16 +205,16 @@ fn stale_image_changed_grant_bad_pc_and_exhausted_fuel_fail_closed() {
     waiting(&mut vm, &image);
     let mut saved = vm.save().unwrap();
     assert_eq!(
-        Vm::restore(&image, "revoked", &saved).unwrap_err(),
+        Vm::restore(&image, "revoked", &saved, || false).unwrap_err(),
         "stale_frame"
     );
     let mut corrupt = image.clone();
     corrupt.code.clear();
-    assert!(Vm::restore(&corrupt, "fixture", &saved).is_err());
+    assert!(Vm::restore(&corrupt, "fixture", &saved, || false).is_err());
     saved[0] ^= 1;
-    assert!(Vm::restore(&image, "fixture", &saved).is_err());
+    assert!(Vm::restore(&image, "fixture", &saved, || false).is_err());
     vm.pc = usize::MAX;
-    assert!(Vm::restore(&image, "fixture", &vm.save().unwrap()).is_err());
+    assert!(Vm::restore(&image, "fixture", &vm.save().unwrap(), || false).is_err());
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn frame_rejects_budget_refills_and_tampered_operands() {
     vm.settle(0, Ok(page("hit", None))).unwrap();
     vm.bytes_left = MAX_OWNED;
     assert_eq!(
-        Vm::restore(&image, "fixture", &vm.save().unwrap()),
+        Vm::restore(&image, "fixture", &vm.save().unwrap(), || false),
         Err("invalid_frame")
     );
 }
@@ -352,6 +352,15 @@ fn pure_loop_can_resume_between_iterations_without_new_effects() {
         match vm.run(&image).unwrap() {
             Step::Yield => {
                 yielded = true;
+                let mut polls = 0;
+                let saved = vm.save().unwrap();
+                assert_eq!(
+                    Vm::restore(&image, "fixture", &saved, || {
+                        polls += 1;
+                        polls == 2
+                    }),
+                    Err("guest_cancelled")
+                );
                 vm = restore(&vm, &image);
             }
             Step::Complete(Ok(values)) => {
@@ -380,14 +389,20 @@ fn live_and_persisted_frames_have_the_same_wire_format_and_authority() {
     let mut changed = image.clone();
     changed.code.clear();
     for frame in [live, decoded] {
-        assert_eq!(frame.resume(&image, "fixture").unwrap(), vm);
-        assert_eq!(frame.resume(&image, "other"), Err("stale_frame"));
-        assert_eq!(frame.resume(&changed, "fixture"), Err("stale_frame"));
+        assert_eq!(frame.resume(&image, "fixture", || false).unwrap(), vm);
+        assert_eq!(frame.resume(&image, "other", || false), Err("stale_frame"));
+        assert_eq!(
+            frame.resume(&changed, "fixture", || false),
+            Err("stale_frame")
+        );
     }
     let mut bytes = vm.save().unwrap();
     bytes[0] ^= 1;
     let corrupt: Frame = serde_json::from_value(serde_json::to_value(bytes).unwrap()).unwrap();
-    assert_eq!(corrupt.resume(&image, "fixture"), Err("invalid_frame"));
+    assert_eq!(
+        corrupt.resume(&image, "fixture", || false),
+        Err("invalid_frame")
+    );
 }
 
 #[test]
