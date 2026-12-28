@@ -210,8 +210,10 @@ adds a local drill for gates 1 and 5. The [writer tests](../../crates/kaji-runti
 copy an open writer at revision 151 with a committed WAL entry. The writer
 advances to 152. After the original is removed the copy still verifies at
 151 and cannot resume even under the live filename. Separate child processes
-exit immediately before publication and after directory sync. Only the
-published generation verifies. The [CLI check](../../tests/inspect.rs)
+exit after copying, after verification, after rename and after directory
+sync. Only the last two leave a visible, verifiable backup. An exit after
+rename tests process loss while the filesystem stays mounted. Durability
+after power loss remains open. The [CLI check](../../tests/inspect.rs)
 compares the saved receipt without the checkout or original session.
 The [blocked writer case](session-admission.md#offline-evidence) checks a
 failed stop against the live journal and the copy. In a separate local
@@ -220,8 +222,9 @@ during each of 20 backup calls. All 20 copies verified independently after
 moving the original. This exercise does not pinpoint commits within SQLite's
 copy step or simulate power loss.
 
-The [migration tests](../../crates/kaji-runtime/src/journal/sqlite/tests.rs)
-exercise an older schema separately. Artifact verification, independent
+The [SQLite tests](../../crates/kaji-runtime/src/journal/sqlite/tests.rs)
+exercise an older schema and use `max_page_count` to check append rollback
+when SQLite runs out of pages. Artifact verification, independent
 encrypted storage, clean-machine restore, external fencing, reconciliation
 and measured recovery objectives remain open.
 

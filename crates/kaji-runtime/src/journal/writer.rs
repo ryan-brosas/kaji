@@ -724,7 +724,12 @@ mod tests {
                 .unwrap();
             panic!("expected exit during backup");
         }
-        for (phase, published) in [("verified", false), ("published", true)] {
+        for (phase, published) in [
+            ("copied", false),
+            ("verified", false),
+            ("renamed", true),
+            ("published", true),
+        ] {
             let tmp = tempfile::tempdir().unwrap();
             let dir = tmp.path().join("state");
             let copy = tmp.path().join("copy");

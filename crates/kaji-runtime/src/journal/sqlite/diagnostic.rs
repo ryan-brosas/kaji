@@ -68,6 +68,8 @@ impl Store {
             }
             Ok((guard, copy))
         })?;
+        #[cfg(test)]
+        cut("backup-copied", 0);
         // Produce one immutable file with no WAL dependency. A diagnostic
         // binding can never match the device:inode prefix of any writer.
         let mode: String = copy.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
@@ -88,6 +90,8 @@ impl Store {
         cut("backup-verified", 0);
         renameat_with(CWD, &stage, CWD, dir.join(FINAL), RenameFlags::NOREPLACE)
             .map_err(|_| Error::Unconfirmed)?;
+        #[cfg(test)]
+        cut("backup-renamed", 0);
         for path in [dir, parent] {
             File::open(path)
                 .and_then(|file| file.sync_all())
