@@ -221,8 +221,13 @@ The [manual replay](deepseek-provider.md#replay-a-reviewed-sse-response-offline)
 accepted synthetic Zro direct and guest responses and a synthetic native
 response on stdin. A mismatched expectation failed with `text_mismatch`
 without echoing the injected marker. The [automated test](../../crates/kaji-runtime/src/model/deepseek/tests/replay.rs)
-also rejects missing termination, wrong call identity, mode, usage and
-oversized input. No reviewed provider body was available. The historical
+also checks tool availability and rejects unexpected termination, wrong
+call identity, mode, usage and oversized input. Synthetic Zro failures in
+both modes preserve disputed cache counters. The same usage record yields
+`interrupted` before the completion marker and `cost_limit` after it
+when the reported cost exceeds the bound.
+
+No reviewed provider body was available. The historical
 live traces retain digests and cannot reconstruct one. A7 remains open.
 
 ### Failure accounting in A5 and A7
