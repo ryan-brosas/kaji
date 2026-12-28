@@ -103,10 +103,14 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
     }
 }
 
-fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> {
+fn preflight(tokens: TokenStream, depth: usize, left: &mut usize, type_group: bool) -> Result<()> {
     let mut stream = tokens.into_iter().peekable();
     let mut run = 0;
     let mut angles = 0usize;
+    let mut types = type_group;
+    let mut enum_body = false;
+    let mut operand = false;
+    let mut after_dash = false;
     let mut pipes = 0;
     while let Some(token) = stream.next() {
         let span = token.span();
@@ -117,15 +121,36 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
         } else {
             run += 1;
         }
-        // Commas reset the token run, but nested generic arguments can
-        // still recurse into the parser without entering a token group.
+        // In an expression, a generic argument list needs `::`. A bare
+        // `<` after an operand compares values. Keep counting in declarations
+        // and type positions, including grouped types and comma-separated args.
+        if let TokenTree::Ident(id) = &token {
+            match id.to_string().as_str() {
+                "enum" => {
+                    types = true;
+                    enum_body = true;
+                }
+                "fn" | "struct" | "type" | "as" | "impl" | "trait" | "union" | "where" => {
+                    types = true
+                }
+                _ => {}
+            }
+        }
         if let TokenTree::Punct(p) = &token {
             match p.as_char() {
                 // Each adapter takes a single closure in its own group.
                 // Bound recursive closure syntax before syn handles commas.
                 '|' => pipes += 1,
-                '<' => angles += 1,
-                '>' => angles = angles.saturating_sub(1),
+                ';' => {
+                    angles = 0;
+                    types = type_group;
+                }
+                ':' | '-' => types = true,
+                '<' if p.spacing() == proc_macro2::Spacing::Joint
+                    && matches!(stream.peek(), Some(TokenTree::Punct(next)) if next.as_char() == '=') =>
+                    {}
+                '<' if types || angles != 0 || !operand => angles += 1,
+                '>' if !after_dash => angles = angles.saturating_sub(1),
                 _ => {}
             }
         }
@@ -133,8 +158,26 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
             return Err(error("L001", span.byte_range()));
         }
         *left -= 1;
+        after_dash = matches!(&token, TokenTree::Punct(p) if p.as_char() == '-');
+        operand = !matches!(&token, TokenTree::Punct(p) if p.as_char() != '?');
         match token {
-            TokenTree::Group(g) => preflight(g.stream(), depth + angles + 1, left)?,
+            TokenTree::Group(g) => {
+                let block = g.delimiter() == proc_macro2::Delimiter::Brace;
+                preflight(
+                    g.stream(),
+                    depth + angles + 1,
+                    left,
+                    if block {
+                        enum_body
+                    } else {
+                        types || angles > 0
+                    },
+                )?;
+                if block {
+                    types = type_group;
+                    enum_body = false;
+                }
+            }
             // Permit the return arrow, never a recursive unary minus.
             TokenTree::Punct(p)
                 if p.as_char() == '-'
@@ -347,7 +390,7 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     let tokens = source
         .parse::<TokenStream>()
         .map_err(|e| error("P001", e.span().byte_range()))?;
-    preflight(tokens.clone(), 1, &mut 1024)?;
+    preflight(tokens.clone(), 1, &mut 1024, false)?;
     // Accept a Rust block body as well as an explicitly braced block.
     // Parsing the original token stream keeps source bytes and spans intact.
     let braced = matches!(tokens.clone().into_iter().next(), Some(TokenTree::Group(g))
