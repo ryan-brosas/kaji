@@ -1,0 +1,240 @@
+use super::*;
+use kaji_runtime::review::{self, Action, Outcome};
+use std::{
+    io::{ErrorKind, Read},
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+// Fill the child's stdout socket after negotiation. Observe the commit
+// independently, kill the blocked adapter, and verify no reply escaped.
+pub(super) fn kill_before_reply(
+    mut cmd: Command,
+    name: &str,
+    arguments: Value,
+    state: &Path,
+    committed: impl Fn() -> bool,
+) {
+    // A journal reader takes a shared directory lease. Poll the checkpoint
+    // without that lease so the test cannot deny the adapter's writer lock.
+    let db = state.join("state.sqlite3");
+    let before = fs::read(&db).unwrap();
+    let (mut writer, reader) = UnixStream::pair().unwrap();
+    let out = OwnedFd::from(writer.try_clone().unwrap());
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(cmd);
+    let mut reader = BufReader::new(reader);
+    let input = child.stdin.as_mut().unwrap();
+    let hello = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}});
+    writeln!(input, "{hello}").unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(serde_json::from_str::<Value>(&line).unwrap()["result"].is_object());
+    writer.set_nonblocking(true).unwrap();
+    let mut bytes = 0;
+    loop {
+        match writer.write(&[0; 8192]) {
+            Ok(n) if n > 0 => bytes += n,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            other => panic!("unexpected write {other:?}"),
+        }
+    }
+    writer.set_nonblocking(false).unwrap();
+    drop(writer);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(input,"{}",json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}})).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until && (fs::read(&db).unwrap() == before || !committed()) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    assert!(committed());
+    let mut pending = Vec::new();
+    reader.read_to_end(&mut pending).unwrap();
+    assert_eq!(pending.len(), bytes);
+    assert!(pending.iter().all(|b| *b == 0));
+}
+
+struct Fixture {
+    home: TempDir,
+    dir: PathBuf,
+    digest: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let home = fixture();
+        let dir = home.path().join("state");
+        let repo = home.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("one"), "target UNGRANTED").unwrap();
+        fs::write(repo.join("two"), "second").unwrap();
+        let ready = review::start(
+            &dir,
+            &repo,
+            home.path(),
+            "review",
+            vec!["one".into(), "two".into()],
+        )
+        .unwrap();
+        Self {
+            home,
+            dir,
+            digest: ready.digest,
+        }
+    }
+    fn command(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        c.env_clear()
+            .args(["mcp", "review"])
+            .arg(&self.dir)
+            .arg(&self.digest)
+            .args(["--until", &deadline().to_string()]);
+        c
+    }
+    fn client(&self) -> Client {
+        let mut c = Client::start(&mut self.command());
+        c.ready();
+        c
+    }
+}
+
+#[test]
+fn workflow_recovers_one_private_report_after_kill_before_reply() {
+    let f = Fixture::new();
+    let mut c = f.client();
+    let list = c.request("tools/list", json!({}));
+    let names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["workflow_start", "workflow_get", "receipt_get"]);
+    assert_eq!(call(&mut c, "workflow_get", json!({}))["state"], "ready");
+    assert_eq!(call(&mut c, "receipt_get", json!({}))["state"], "absent");
+    for (name, args) in [
+        ("workflow_start", json!({"template":"other"})),
+        ("workflow_get", json!({"id":"guess"})),
+        ("receipt_get", json!({"request_key":f.digest})),
+        ("workflow_cancel", json!({})),
+    ] {
+        let reply = c.request("tools/call", json!({"name":name,"arguments":args}));
+        assert_eq!(reply["error"]["code"], -32602);
+    }
+    kill_before_reply(f.command(), "workflow_start", json!({}), &f.dir, || {
+        review::show(&f.dir).is_ok_and(|r| matches!(r.view.outcome, Outcome::Reported { .. }))
+    });
+    fs::remove_file(f.home.path().join("review.kaji")).unwrap();
+    let mut resumed = f.client();
+    let receipt = call(&mut resumed, "receipt_get", json!({}));
+    let report = review::show(&f.dir).unwrap();
+    assert_eq!(
+        receipt,
+        json!({"id":report.view.session,"state":"committed","revision":2})
+    );
+    assert_eq!(call(&mut resumed, "workflow_start", json!({})), receipt);
+    assert_eq!(call(&mut c, "workflow_start", json!({})), receipt);
+    let status = call(&mut resumed, "workflow_get", json!({}));
+    assert_eq!(status["state"], "reported");
+    assert_eq!(status["ok"], true);
+    assert!(status.get("result").is_none());
+    assert!(
+        serde_json::to_string(&report)
+            .unwrap()
+            .contains("UNGRANTED")
+    );
+    assert_eq!(review::history(&f.dir).unwrap().len(), 2);
+    resumed.close();
+    c.close();
+}
+
+#[test]
+fn workflow_rechecks_assignment_and_program_before_admission() {
+    for change in ["cancel", "steer", "replace", "input"] {
+        let f = Fixture::new();
+        let mut c = f.client();
+        match change {
+            "cancel" => {
+                review::decide(&f.dir, &f.digest, Action::Cancel).unwrap();
+            }
+            "steer" => {
+                review::decide(&f.dir, &f.digest, Action::Narrow(vec!["two".into()])).unwrap();
+            }
+            "replace" => fs::write(f.home.path().join("review.kaji"), "{ Ok(1) }").unwrap(),
+            _ => fs::write(f.home.path().join("repo/one"), "changed").unwrap(),
+        }
+        assert_eq!(
+            call(&mut c, "workflow_start", json!({}))["error"],
+            "scope_revoked",
+            "{change}"
+        );
+        assert_eq!(
+            c.request("tools/list", json!({}))["result"]["tools"],
+            json!([])
+        );
+        assert!(!matches!(
+            review::show(&f.dir).unwrap().view.outcome,
+            Outcome::Reported { .. }
+        ));
+        c.close();
+    }
+}
+
+#[test]
+fn a_second_review_cannot_recover_the_first_receipt() {
+    let a = Fixture::new();
+    let mut c = a.client();
+    assert_eq!(
+        call(&mut c, "workflow_start", json!({}))["state"],
+        "committed"
+    );
+    let mut b = Fixture::new();
+    b.digest = a.digest;
+    let out = b.command().output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert_eq!(review::history(&b.dir).unwrap().len(), 1);
+    c.close();
+}
+
+#[test]
+fn concurrent_review_starts_share_one_report_and_reject_expired_grants() {
+    let f = Fixture::new();
+    for until in [0, deadline() + 3600] {
+        assert!(review::RunGrant::open(&f.dir, &f.digest, until).is_err());
+    }
+    let mut a = f.client();
+    let mut b = f.client();
+    let start =
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workflow_start"}});
+    a.send(&format!("{start}\n"));
+    b.send(&format!("{start}\n"));
+    let replies = [a.read(), b.read()];
+    let committed = |v: &Value| v["result"]["structuredContent"]["state"] == "committed";
+    assert!(replies.iter().any(committed), "{replies:?}");
+    for reply in replies {
+        assert!(
+            committed(&reply) || reply["result"]["structuredContent"]["error"] == "outcome_unknown",
+            "{reply}"
+        );
+    }
+    for mut c in [a, b] {
+        assert_eq!(call(&mut c, "workflow_start", json!({}))["revision"], 2);
+        c.close();
+    }
+    let history = review::history(&f.dir).unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(review::RunGrant::open(&f.dir, &history[1].digest, deadline()).is_err());
+}

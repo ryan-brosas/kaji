@@ -34,6 +34,9 @@ Use the latest JSON `digest` in place of DIGEST for each action.
 - `kaji review cancel "$dir" DIGEST` closes a pending assignment.
   A reported or cancelled review is final.
 
+A trusted [MCP client](mcp.md#run-one-assigned-review) can start a single
+assignment and recover its receipt. The report stays in this journal.
+
 A changed input or removed program prevents fresh execution. A file can
 change between checks. The runner compares revisions before and after a
 read and verifies each returned span. It does not lock the source tree.
