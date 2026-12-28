@@ -196,7 +196,7 @@ print(json.dumps([json.loads(retry.stdout), workers]))
     let lock = File::open(job.dir.join(format!("job-{id}-{}", job.proposal.digest))).unwrap();
     lock.lock().unwrap();
     assert_eq!(job.show()["status"], "running");
-    drop(lock);
+    lock.unlock().unwrap();
     assert_eq!(job.show()["status"], "awaiting_acceptance");
     let latest = result["review"]["digest"].as_str().unwrap();
     assert!(!job.cmd("start", latest).output().unwrap().status.success());
@@ -314,9 +314,13 @@ fn interrupted_worker_is_uncertain_and_cannot_be_relaunched() {
     }
     worker.kill().unwrap();
     worker.wait().unwrap();
-    let interrupted = job.show();
+    // A helper between fork and exec can still hold the receipt after
+    // the worker exits. Wait for the handoff, then check the exact outcome.
+    let interrupted = job.until(|s| s["status"] != "running");
     assert_eq!(interrupted["status"], "uncertain");
-    assert_eq!(job.ok("start", token)["status"], "uncertain");
+    let retry = job.ok("start", token);
+    assert_eq!(retry["reused"], true);
+    assert_eq!(retry["status"], "uncertain");
     assert!(
         !job.cmd("--worker", token)
             .output()
