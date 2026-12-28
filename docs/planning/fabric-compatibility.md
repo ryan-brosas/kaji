@@ -24,7 +24,7 @@ review. The host fixes the test command and the allowed files.
 | [Type checking][type] before effects | **Match** for rejecting invalid source before dispatch. [Driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) reject recursion and invalid loop bounds before the first read. | A wrong read count in the second `join2` lane highlights that argument. The driver checks zero operations and no evidence, including the earlier searches in the block. Compare the upstream diagnostic separately. |
 | [Model-authored tool calls][tools] | **Match** for independent composition. The [Zro runs](PROGRESS.md#model-authored-zro-evaluation) checked submitted source against the compiled image and compared the changed line across both modes. [Corrections](../../crates/kaji-runtime/src/driver/streaming_tests.rs) require a new model response. | Compare return values on larger repositories with multiple independent defects. |
 | [File tools][pi] | **Different.** [Three actions](../../crates/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) compare pages. Guest [`ls`](guest-release-a.md#listingv1) derives names from complete Find receipts under exact file grants. Directory traversal outside those grants, image reads and hashline anchors remain unsupported. | See the [directory comparison](#directory-comparison), [line comparison](#line-comparison) and [duplicate comment test](../../tests/program.rs). [Bounded match lists](guest-release-a.md#matchesv1) agree with direct Kaji dispatch for three hits and refuse incomplete pages. [Continued reads](guest-release-a.md#continuationsv1) match direct Kaji offsets on a split UTF-8 line. Compare pagination against the pinned upstream separately. |
-| [Parallel calls][pair] and [fan-out][fan] | **Match** for two results in input order after reverse completion. [Kaji VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs) also restore `join2` after each receipt in both orders with one or both reads failing. Successful evidence and both charges survive. Arbitrary fan-out is unsupported. | [Cancellation after the right result](../../crates/kaji-runtime/src/actions/dispatch/tests.rs) retains its page, charges both calls and clears the reservation. Compare upstream failure ordering and cancellation accounting separately. |
+| [Parallel calls][pair] and [fan-out][fan] | **Match** for results in input order. Each Kaji `join2` accepts two read-only requests. The [recovery comparison](#recovery-comparison) covers both receipt orders. | [Paired failures](#paired-failures) need a common workload to compare cancellation and charges. |
 | [Durable execution][journal] | **Different.** Fabric replays QuickJS calls. [Kaji](../../crates/kaji-runtime/src/guest/execute.rs) restores checked frames and revalidates evidence. [Uncertain model requests](../../tests/inspect.rs) cannot resend. | [Ten recovery decisions](#recovery-comparison) matched. Compare long-running handles separately. |
 | [Output limits][budget] and [compaction][fold] | **Different.** [Projection](../../crates/kaji-runtime/src/context/project.rs) omits whole earlier exchanges. [Expansion](../../crates/kaji-runtime/tests/context.rs) rechecks grants. No guest memory or compaction provider. | [Projection tests](../../crates/kaji-runtime/src/context/project.rs) require a warning when a fold hides a rejected batch or guest error. Error text stays out of the warning. The expansion test withholds revoked excerpts. Tracking whether a later action resolves each error is still open. |
 
@@ -83,6 +83,24 @@ a trailing empty line and Kaji denies an offset at the exact end of the
 file. The check covered text selection only. Pi's display notices, images
 and larger output limits were outside the comparison.
 
+## Paired failures
+
+The [Fabric tests][abort] reject one branch of `Promise.all` in guest code.
+Fabric signals the host call to stop. The workflow returns a runtime error
+even when the host ignores the signal.
+
+The [Kaji VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs) inject
+read failures into either or both lanes of `join2`. They restore the frame
+after each receipt in both orders. The example visits results in source
+order, so it returns the left error when both reads fail. Both calls stay
+charged and any successful page survives. A separate [dispatcher test](../../crates/kaji-runtime/src/actions/dispatch/tests.rs)
+cancels the left read after the right read succeeds. The dispatcher keeps
+the right page and releases the reservation.
+
+The Fabric assertions cover a guest exception. To compare read failures,
+fail the same two host calls in each runtime and record the first reported
+error, surviving results, and charges.
+
 ## Recovery comparison
 
 A Node 24 run of the pinned [Fabric execution journal][journal] and Kaji's
@@ -123,6 +141,7 @@ launches to detect duplicates.
 [pi]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/providers/pi-tools-provider.ts#L93-L111
 [pair]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/quickjs-runtime.test.ts#L135-L160
 [fan]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/quickjs-runtime.test.ts#L213-L234
+[abort]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/quickjs-runtime.test.ts#L619-L661
 [journal]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/exec-journal.ts#L25-L35
 [budget]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/output-budget.ts#L6-L24
 [fold]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/tests/compaction-qa.test.ts#L152-L197
