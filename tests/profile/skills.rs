@@ -34,12 +34,6 @@ fn run(dir: &Path, args: &[&str], roots: &[(&str, &Path)]) -> Output {
         .unwrap()
 }
 
-fn rejected(output: Output) -> bool {
-    matches!(output.status.code(), Some(code) if code != 0)
-        && output.stdout.is_empty()
-        && !String::from_utf8_lossy(&output.stderr).contains(SECRET)
-}
-
 #[test]
 fn list_qualifies_collisions_sorts_metadata_and_expand_preserves_body() {
     let tmp = tempfile::tempdir().unwrap();
@@ -74,15 +68,14 @@ fn list_qualifies_collisions_sorts_metadata_and_expand_preserves_body() {
         assert_eq!(expanded["digest"], digest);
         assert_eq!(expanded["instructions"], BODY);
     }
-    assert!(rejected(run(
-        tmp.path(),
-        &[
-            "expand",
-            "check-replay",
-            rows[0]["digest"].as_str().unwrap(),
-        ],
-        &roots,
-    )));
+    let digest = rows[0]["digest"].as_str().unwrap();
+    let out = run(tmp.path(), &["expand", "check-replay", digest], &roots);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains(SECRET),
+        "{out:?}"
+    );
 }
 
 #[test]
@@ -105,11 +98,21 @@ fn user_only_selection_keeps_arguments_and_resources_out_of_discovery() {
     assert_eq!(super::success(expanded)["argument"], "--root");
     let short = call(&[args.as_slice(), &["--budget", &(bytes - 1).to_string()]].concat());
     assert!(String::from_utf8_lossy(&short.stderr).contains(&format!("{bytes} bytes")));
-    assert!(rejected(short));
     let note = super::success(call(&["resource", id, digest, "notes"]));
     assert_eq!(note["text"], SECRET);
-    assert!(rejected(call(&["resource", id, digest, "../notes"])));
-    assert!(rejected(call(&["list", "--invoker", "operator"])));
+    let denied = [
+        ("short budget", short),
+        ("parent", call(&["resource", id, digest, "../notes"])),
+        ("invoker", call(&["list", "--invoker", "operator"])),
+    ];
+    for (case, out) in denied {
+        assert_eq!(out.status.code(), Some(1), "{case} {out:?}");
+        assert!(out.stdout.is_empty(), "{case} {out:?}");
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains(SECRET),
+            "{case} {out:?}"
+        );
+    }
 }
 
 #[test]
@@ -119,23 +122,21 @@ fn duplicate_labels_and_roots_are_rejected() {
     let b = tmp.path().join("b");
     package(&a, "one", "", BODY);
     package(&b, "two", "", BODY);
-    assert!(rejected(run(
-        tmp.path(),
-        &["list"],
-        &[("same", &a), ("same", &b)]
-    )));
-    assert!(rejected(run(
-        tmp.path(),
-        &["list"],
-        &[("first", &a), ("second", &a)]
-    )));
     let alias = tmp.path().join("alias");
     symlink(&a, &alias).unwrap();
-    assert!(rejected(run(
-        tmp.path(),
-        &["list"],
-        &[("first", &a), ("second", &alias)],
-    )));
+    for roots in [
+        [("same", a.as_path()), ("same", b.as_path())],
+        [("first", &a), ("second", &a)],
+        [("first", &a), ("second", &alias)],
+    ] {
+        let out = run(tmp.path(), &["list"], &roots);
+        assert_eq!(out.status.code(), Some(1), "{roots:?} {out:?}");
+        assert!(out.stdout.is_empty(), "{roots:?} {out:?}");
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains(SECRET),
+            "{roots:?} {out:?}"
+        );
+    }
 }
 
 #[test]
@@ -152,11 +153,14 @@ fn digest_pins_inert_scripts_and_instruction_content() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(rejected(run(
-        tmp.path(),
-        &["expand", "local/check-replay", &"0".repeat(64)],
-        &roots,
-    )));
+    let expand = |digest: &str| {
+        run(
+            tmp.path(),
+            &["expand", "local/check-replay", digest],
+            &roots,
+        )
+    };
+    let unknown = expand(&"0".repeat(64));
     fs::write(
         &script,
         format!("#!/bin/sh\ntouch {}\n# changed\n", marker.display()),
@@ -167,16 +171,8 @@ fn digest_pins_inert_scripts_and_instruction_content() {
         .unwrap()
         .to_owned();
     assert_ne!(original, updated);
-    assert!(rejected(run(
-        tmp.path(),
-        &["expand", "local/check-replay", &original],
-        &roots,
-    )));
-    let expanded = super::success(run(
-        tmp.path(),
-        &["expand", "local/check-replay", &updated],
-        &roots,
-    ));
+    let script_change = expand(&original);
+    let expanded = super::success(expand(&updated));
     assert_eq!(expanded["instructions"], BODY);
     package(
         &root,
@@ -184,11 +180,19 @@ fn digest_pins_inert_scripts_and_instruction_content() {
         "",
         "Changed SECRET_MARKER instructions.\n",
     );
-    assert!(rejected(run(
-        tmp.path(),
-        &["expand", "local/check-replay", &updated],
-        &roots,
-    )));
+    let denied = [
+        ("unknown", unknown),
+        ("changed script", script_change),
+        ("changed instructions", expand(&updated)),
+    ];
+    for (case, out) in denied {
+        assert_eq!(out.status.code(), Some(1), "{case} {out:?}");
+        assert!(out.stdout.is_empty(), "{case} {out:?}");
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains(SECRET),
+            "{case} {out:?}"
+        );
+    }
     assert!(!marker.exists());
 }
 
@@ -202,15 +206,18 @@ fn unsupported_kernel_is_listed_but_cannot_expand() {
     let row = &catalog["skills"][0];
     assert_eq!(row["id"], "local/python-guide");
     assert_eq!(row["supported"], false);
-    assert!(rejected(run(
+    let digest = row["digest"].as_str().unwrap();
+    let out = run(
         tmp.path(),
-        &[
-            "expand",
-            "local/python-guide",
-            row["digest"].as_str().unwrap(),
-        ],
+        &["expand", "local/python-guide", digest],
         &roots,
-    )));
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains(SECRET),
+        "{out:?}"
+    );
 }
 
 #[test]
@@ -219,47 +226,55 @@ fn invalid_paths_links_and_oversized_content_fail_closed() {
     let root = tmp.path().join("root");
     let dir = package(&root, "check-replay", "", BODY);
     let roots = [("local", root.as_path())];
+    let mut denied = Vec::new();
     for id in [
         "../SECRET_MARKER",
         "local/../SECRET_MARKER",
         "local//SECRET_MARKER",
     ] {
-        assert!(rejected(run(
-            tmp.path(),
-            &["expand", id, &"0".repeat(64)],
-            &roots
-        )));
+        denied.push((
+            id,
+            run(tmp.path(), &["expand", id, &"0".repeat(64)], &roots),
+        ));
     }
-    assert!(rejected(run(
-        tmp.path(),
-        &["list"],
-        &[("local", Path::new("root"))]
-    )));
+    denied.push((
+        "relative root",
+        run(tmp.path(), &["list"], &[("local", Path::new("root"))]),
+    ));
+    let list = || run(tmp.path(), &["list"], &roots);
 
     let outside = tmp.path().join("outside");
     fs::write(&outside, SECRET).unwrap();
     fs::write(dir.join(".hidden"), SECRET).unwrap();
-    assert!(rejected(run(tmp.path(), &["list"], &roots)));
+    denied.push(("hidden file", list()));
     fs::remove_file(dir.join(".hidden")).unwrap();
     symlink(&outside, dir.join("resource-link")).unwrap();
-    assert!(rejected(run(tmp.path(), &["list"], &roots)));
+    denied.push(("resource symlink", list()));
     fs::remove_file(dir.join("resource-link")).unwrap();
     fs::hard_link(&outside, dir.join("resource-hard-link")).unwrap();
-    assert!(rejected(run(tmp.path(), &["list"], &roots)));
+    denied.push(("resource hard link", list()));
     fs::remove_file(dir.join("resource-hard-link")).unwrap();
     fs::remove_file(dir.join("SKILL.md")).unwrap();
     symlink(&outside, dir.join("SKILL.md")).unwrap();
-    assert!(rejected(run(tmp.path(), &["list"], &roots)));
+    denied.push(("guide symlink", list()));
     fs::remove_file(dir.join("SKILL.md")).unwrap();
     fs::remove_dir(&dir).unwrap();
     let outside_pkg = package(&tmp.path().join("elsewhere"), "check-replay", "", BODY);
     symlink(&outside_pkg, &dir).unwrap();
-    assert!(rejected(run(tmp.path(), &["list"], &roots)));
+    denied.push(("package symlink", list()));
     fs::remove_file(&dir).unwrap();
 
     let dir = package(&root, "check-replay", "", &"x".repeat(8193));
-    assert!(rejected(run(tmp.path(), &["list"], &roots)));
+    denied.push(("oversized body", list()));
     package(&root, "check-replay", "", BODY);
     fs::write(dir.join("oversized-resource"), vec![b'x'; 64 * 1024 + 1]).unwrap();
-    assert!(rejected(run(tmp.path(), &["list"], &roots)));
+    denied.push(("oversized resource", list()));
+    for (case, out) in denied {
+        assert_eq!(out.status.code(), Some(1), "{case} {out:?}");
+        assert!(out.stdout.is_empty(), "{case} {out:?}");
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains(SECRET),
+            "{case} {out:?}"
+        );
+    }
 }
