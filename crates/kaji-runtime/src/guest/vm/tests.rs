@@ -252,18 +252,22 @@ fn rejected_join_and_failed_lane_keep_distinct_charges() {
     let calls = waiting(&mut vm, &image);
     assert_eq!(calls.len(), 2);
     assert_eq!(vm.charged(), 4);
+    for (call, handle) in calls.iter().zip(["branch", "test"]) {
+        assert_eq!(call.name, "read");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&call.arguments).unwrap(),
+            json!({"handle":handle,"count":3})
+        );
+    }
     let left = page("l", Some("left"));
     let right = page("r", Some("right"));
-    let revoked = Err("revoked".to_owned());
-    let missing = Err("missing".to_owned());
+    // Match the host faults and lane assignments in the dispatcher test.
+    let denied = Err("Denied".to_owned());
+    let stale = Err("Stale".to_owned());
     for (receipts, error, survivor) in [
-        (
-            [revoked.clone(), Ok(right.clone())],
-            "revoked",
-            Some(&right),
-        ),
-        ([Ok(left.clone()), missing.clone()], "missing", Some(&left)),
-        ([revoked, missing], "revoked", None),
+        ([denied.clone(), Ok(right.clone())], "Denied", Some(&right)),
+        ([Ok(left.clone()), stale.clone()], "Stale", Some(&left)),
+        ([denied, stale], "Denied", None),
     ] {
         for (first, second) in [(0, 1), (1, 0)] {
             let mut resumed = vm.clone();
