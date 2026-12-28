@@ -342,3 +342,17 @@ async fn serve(State(hub): State<Arc<Hub>>, request: Request) -> Response {
     }
     response
 }
+
+#[test]
+fn page_references_evict_the_least_recently_used_end() {
+    let mut pages = Pages::default();
+    let keys: Vec<_> = (0..64)
+        .map(|i| pages.remember(i.to_string().parse().unwrap()))
+        .collect();
+    let first = pages.resolve(&keys[0]).unwrap();
+    assert_eq!(pages.remember(first), keys[0]);
+    assert!(pages.resolve(&keys[1]).is_ok());
+    pages.remember("new".parse().unwrap());
+    assert_eq!(pages.resolve(&keys[1]), Err(StatusCode::GONE));
+    assert!(pages.resolve(&keys[0]).is_ok());
+}

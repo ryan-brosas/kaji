@@ -352,13 +352,6 @@ async fn verified_trace_pages_remain_contiguous_when_the_journal_advances() {
         Session::trace_json(dir.clone(), id, None, None).await,
         Err(Error::Denied)
     );
-    let foreign = Journal::persistent(SessionId(id.0 ^ 1)).cursor(1);
-    for invalid in [foreign, "1.invalid".parse().unwrap(), journal.cursor(307)] {
-        assert_eq!(
-            Session::trace_page(dir.clone(), id, Some(invalid)).await,
-            Err(Error::ExpiredCursor)
-        );
-    }
     let head = Session::trace_page(dir.clone(), id, None).await.unwrap();
     assert_eq!(head.through, journal.cursor(306));
     assert_eq!(head.older, Some(journal.cursor(50)));
@@ -404,6 +397,19 @@ async fn verified_trace_pages_remain_contiguous_when_the_journal_advances() {
     assert_eq!(decode(&origin_page.json)["events"], serde_json::json!([]));
     assert_eq!(decode(&origin_page.json)["through_head"], false);
     writer.close().await.unwrap();
+}
+
+#[test]
+fn trace_pages_reject_foreign_malformed_and_future_cursors() {
+    let mut journal = Journal::persistent(SessionId(1));
+    ask(&mut journal);
+    let foreign = Journal::persistent(SessionId(2)).cursor(1);
+    for invalid in [foreign, Cursor("1.invalid".into()), journal.cursor(2)] {
+        assert_eq!(
+            journal.trace_page(Some(&invalid)),
+            Err(Error::ExpiredCursor)
+        );
+    }
 }
 
 #[test]

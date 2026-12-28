@@ -305,6 +305,22 @@ fn hub_without_inspector_shows_only_the_session_trace() {
 }
 
 #[test]
+fn page_requests_check_identity_before_resolving_one_reference() {
+    let session = Recording::new("direct");
+    let hub = Hub::start(&session, None);
+    let mut headers = AUTH.to_vec();
+    let unknown = ("X-Kaji-Page", "00000000000000000000000000000000");
+    headers.push(unknown);
+    headers[1].1 = "other";
+    assert_eq!(hub.request("GET", "/api/session", &headers).status, 403);
+    headers[1] = AUTH[1];
+    assert_eq!(hub.request("GET", "/api/session", &headers).status, 410);
+    headers.push(unknown);
+    assert_eq!(hub.request("GET", "/api/session", &headers).status, 400);
+    hub.stop();
+}
+
+#[test]
 fn hub_walks_pinned_history_while_the_cli_appends() {
     for mode in ["direct", "guest"] {
         let session = Recording::new(mode);
@@ -385,15 +401,6 @@ fn hub_walks_pinned_history_while_the_cli_appends() {
         let latest = hub.request("GET", "/api/session", &AUTH).json();
         assert_ne!(latest["page"]["current"], current);
         assert_eq!(latest["trace"]["through_head"], true);
-        let mut unauthorized = headers(older);
-        unauthorized[1].1 = "other";
-        assert_eq!(
-            hub.request("GET", "/api/session", &unauthorized).status,
-            403
-        );
-        let mut duplicates = headers(older);
-        duplicates.push(("X-Kaji-Page", current));
-        assert_eq!(hub.request("GET", "/api/session", &duplicates).status, 400);
         hub.stop();
 
         let restarted = Hub::start(&session, None);
