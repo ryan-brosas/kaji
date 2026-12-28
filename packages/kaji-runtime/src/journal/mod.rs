@@ -368,6 +368,11 @@ impl Journal {
         if let Some(result) = self.lookup(id, &cmd) {
             return result;
         }
+        if let Command::SteerAt { expected, .. } = &cmd
+            && self.head() != *expected
+        {
+            return Err(Error::Conflict);
+        }
         if self.stopping {
             return Err(Error::Busy);
         }
@@ -390,7 +395,7 @@ impl Journal {
                 let prompt = self.branch_prompt(from, text)?;
                 Some(self.start(prompt))
             }
-            Command::Steer { turn, text } => {
+            Command::Steer { turn, text } | Command::SteerAt { turn, text, .. } => {
                 if self.status != Status::Running(*turn) {
                     return Err(Error::Conflict);
                 }
@@ -416,7 +421,7 @@ impl Journal {
                 }
                 let (original, receipt) = self.commands.get(command).ok_or(Error::Conflict)?;
                 let queue = match original {
-                    Command::Steer { .. } => &mut self.steering,
+                    Command::Steer { .. } | Command::SteerAt { .. } => &mut self.steering,
                     Command::FollowUp { .. } => &mut self.follow_ups,
                     _ => return Err(Error::Conflict),
                 };

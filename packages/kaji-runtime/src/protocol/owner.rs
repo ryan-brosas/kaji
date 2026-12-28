@@ -13,6 +13,13 @@ pub(super) enum Body {
         command: String,
         text: String,
     },
+    Steer {
+        session: String,
+        command: String,
+        turn: String,
+        expected: String,
+        text: String,
+    },
     FollowUp {
         session: String,
         command: String,
@@ -38,6 +45,9 @@ pub(super) enum Body {
     Status {
         session: String,
     },
+    Queued {
+        session: String,
+    },
 }
 
 pub(super) struct Owner {
@@ -48,6 +58,7 @@ pub(super) struct Owner {
 pub(super) enum Action {
     Submit(CommandId, Command),
     Status,
+    Queued,
 }
 
 fn canonical<T: FromStr + Display>(value: &str) -> Result<T, &'static str> {
@@ -110,6 +121,23 @@ impl Owner {
                 session,
                 Action::Submit(canonical(&command)?, Command::Ask { text: text(value)? }),
             ),
+            Body::Steer {
+                session,
+                command,
+                turn,
+                expected,
+                text: value,
+            } => (
+                session,
+                Action::Submit(
+                    canonical(&command)?,
+                    Command::SteerAt {
+                        turn: canonical(&turn)?,
+                        expected: canonical(&expected)?,
+                        text: text(value)?,
+                    },
+                ),
+            ),
             Body::FollowUp {
                 session,
                 command,
@@ -165,6 +193,7 @@ impl Owner {
                 ),
             ),
             Body::Status { session } => (session, Action::Status),
+            Body::Queued { session } => (session, Action::Queued),
         };
         if canonical::<SessionId>(&session)? != self.id() {
             return Err("denied");
@@ -182,6 +211,17 @@ impl Owner {
                     "admitted": true,
                     "turn": receipt.turn.map(|turn| turn.to_string()),
                     "revision": receipt.revision.to_string()
+                }))
+            }
+            Action::Queued => {
+                let queue = self.session.queued();
+                let ids =
+                    |items: &[CommandId]| items.iter().map(ToString::to_string).collect::<Vec<_>>();
+                Ok(json!({
+                    "revision": queue.revision.to_string(),
+                    "cursor": queue.cursor.as_str(),
+                    "steering": ids(&queue.steering),
+                    "follow_ups": ids(&queue.follow_ups)
                 }))
             }
             Action::Status => {

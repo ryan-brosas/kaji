@@ -200,7 +200,7 @@ cargo test --locked --manifest-path "$dir/Cargo.toml" --target-dir target/protoc
 
 The [input](examples/protocol/demo.jsonl) sends hello, two identical steering commands with distinct transport IDs, then a changes request. Replies 2 and 3 both return `accepted: 1`. Reply 4 contains exactly one `steer_queued` event. Edit only the second text to see `id_conflict`.
 
-The fixture accepts one synthetic project and principal, one simulated attempt A1 with lease 7, a numeric cursor and 4 KiB lines. The `--worker-fixture` option selects the test channel. Production derives that scope from authenticated transport. The tests reuse the same in-memory host across connections and split input one byte at a time. Restarting the executable clears its state. The exercise has no durable state. The product reader can query existing session receipts. Network listeners, SSE, project admission, steering over IPC and worker execution remain open for the daemon.
+The fixture accepts one synthetic project and principal, one simulated attempt A1 with lease 7, a numeric cursor and 4 KiB lines. The `--worker-fixture` option selects the test channel. Production derives that scope from authenticated transport. The tests reuse the same in-memory host across connections and split input one byte at a time. Restarting the executable clears its state. The exercise has no durable state. The product reader can query existing session receipts. Network listeners, SSE, project admission and worker execution remain open for the daemon.
 
 ## Delivery gates
 
@@ -236,6 +236,14 @@ It checks the Unix peer user and shares the existing journal writer
 across clients. [Control requests](../../packages/kaji-runtime/src/protocol/owner.rs)
 use the same admissions and receipts as the Rust API.
 
+The [steering operation](../releases/daemon.md#steer-a-running-turn)
+requires the current turn and revision. The journal checks both when
+admitting a new command. An identical retry returns its saved receipt.
+The [protocol tests](../../packages/kaji-runtime/tests/protocol.rs) race
+two requests at the same revision and resume with one applied instruction.
+The [replay test](../../packages/kaji-runtime/src/journal/writer.rs)
+checks legacy and revision-bound commands across a checkpoint.
+
 The [process tests](../../apps/cli/tests/inspect/daemon.rs) race two
 launchers and drop a follow-up reply in both direct and guest modes.
 They kill the owner, reopen the same session, retry the command, reject
@@ -255,7 +263,7 @@ cover the work journal and the authorization window.
 
 Gate 2 remains partial. The socket owner and the foreground work
 supervisor each manage one task. Project-wide scheduling, durable wake
-timers across tasks, IPC steering and live provider ownership still need
+timers across tasks and live provider ownership still need
 independent evidence. The Hub remains read-only.
 
 ### Qualification order

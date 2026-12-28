@@ -424,13 +424,52 @@ fn competing_daemon_launches_recover_the_committed_queue_in_both_modes() {
             ready.then_some(events)
         });
         assert!(!settled.iter().any(|row| row["kind"] == "answer"));
+
+        let read_queue = |client: &mut Client| {
+            let reply = client.request(json!({"id":"q","body":{"op":"queued","session":session}}));
+            assert_eq!(reply["id"], "q");
+            assert_eq!(reply["ok"].as_object().unwrap().len(), 4);
+            reply["ok"].clone()
+        };
+        let expected = settled.last().unwrap()["revision"].to_string();
+        let private_steering = "private steering input for this socket test";
+        let steer = |id: &str, command: &str, text: &str| {
+            json!({"id":id,"body":{"op":"steer","session":session,
+                "command":command,"turn":turn,"expected":expected,"text":text}})
+        };
+        let mut lost_steer = Client::connect(&socket, session, instance);
+        lost_steer.send(steer("lost-steer", "14", private_steering));
+        let original_steer = wait_for("steering admission", || {
+            let reply =
+                client.request(json!({"id":"receipt","body":{"op":"receipt","command":"14"}}));
+            (reply["ok"]["admitted"] == true).then(|| reply["ok"].clone())
+        });
+        drop(lost_steer);
+        assert_eq!(original_steer["turn"], turn);
+        let pending = wait_for("steering in the owner's queue", || {
+            let pending = read_queue(&mut client);
+            (pending["revision"] == original_steer["revision"]).then_some(pending)
+        });
+        let queue_row = &cli(&root, &queue)[0];
+        assert_eq!(
+            pending,
+            json!({
+                "revision":queue_row["revision"].to_string(), "cursor":queue_row["cursor"],
+                "steering":["14"], "follow_ups":["12"]
+            })
+        );
+        let stale = client.request(steer("stale", "15", private_steering));
+        assert_eq!(stale, json!({"id":"stale","error":"conflict"}));
+        let rejected = client.request(json!({"id":"r","body":{"op":"receipt","command":"15"}}));
+        assert_eq!(rejected["ok"]["admitted"], false);
+
         let mut watch = Client::connect(&socket, session, instance);
         daemons.signal(pid, "-KILL");
         watch.closed();
         wait_for("crashed owner exit", || (!daemons.owns(pid)).then_some(()));
         assert_eq!(
             cli(&root, &queue)[0]["payload"],
-            json!({"steering":[],"follow_ups":["12"]})
+            json!({"steering":["14"],"follow_ups":["12"]})
         );
 
         let restarted = daemons.launch(&state, mode, Some(session));
@@ -444,7 +483,14 @@ fn competing_daemon_launches_recover_the_committed_queue_in_both_modes() {
         let held = client.request(json!({"id":"held","body":{"op":"status","session":session}}));
         assert_eq!(held["ok"]["status"], "held");
         assert_eq!(held["ok"]["turn"], turn);
-        let revision = held["ok"]["revision"].as_str().unwrap();
+        let queued = read_queue(&mut client);
+        assert_eq!(queued["revision"], held["ok"]["revision"]);
+        assert_eq!(queued["steering"], json!(["14"]));
+        assert_eq!(queued["follow_ups"], json!(["12"]));
+        let retry_steer = client.request(steer("again", "14", private_steering));
+        assert_eq!(retry_steer, json!({"id":"again","ok":original_steer}));
+        let changed = client.request(steer("conflict", "14", "changed"));
+        assert_eq!(changed, json!({"id":"conflict","error":"conflict"}));
         let retry = client.request(json!({"id":"retry","body":{
             "op":"follow_up","session":session,"command":"12","text":QUESTION
         }}));
@@ -455,8 +501,20 @@ fn competing_daemon_launches_recover_the_committed_queue_in_both_modes() {
         assert_eq!(conflict, json!({"id":"conflict","error":"conflict"}));
         assert_eq!(
             cli(&root, &queue)[0]["payload"],
-            json!({"steering":[],"follow_ups":["12"]})
+            json!({"steering":["14"],"follow_ups":["12"]})
         );
+
+        let withdrawn = client.request(json!({"id":"withdraw","body":{
+            "op":"withdraw","session":session,"command":"16","queued":"14",
+            "expected":queued["revision"]
+        }}));
+        assert_eq!(withdrawn["ok"]["admitted"], true);
+        assert_eq!(withdrawn["ok"]["turn"], turn);
+        let after_withdrawal = read_queue(&mut client);
+        assert_eq!(after_withdrawal["revision"], withdrawn["ok"]["revision"]);
+        assert_eq!(after_withdrawal["steering"], json!([]));
+        assert_eq!(after_withdrawal["follow_ups"], json!(["12"]));
+        let revision = after_withdrawal["revision"].as_str().unwrap();
 
         let resume = client.request(json!({"id":"resume","body":{
             "op":"resume","session":session,"command":"13","turn":turn,"expected":revision
@@ -477,12 +535,26 @@ fn competing_daemon_launches_recover_the_committed_queue_in_both_modes() {
             .collect();
         assert_eq!(promoted.len(), 1);
         assert_eq!(promoted[0]["payload"]["command"], "12");
+        let steering_events: Vec<_> = events
+            .iter()
+            .filter(|row| row["payload"]["command"] == "14")
+            .map(|row| row["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(steering_events, ["accepted", "withdrawn"]);
+        let public = format!("{retry_steer}{withdrawn}{after_withdrawal}{events:?}");
+        for input in [private_steering, QUESTION] {
+            assert!(!public.contains(input));
+        }
         assert_eq!(
             cli(&root, &queue)[0]["payload"],
             json!({"steering":[],"follow_ups":[]})
         );
         let after = client.request(json!({"id":"after","body":{"op":"receipt","command":"12"}}));
         assert_eq!(after, json!({"id":"after","ok":original}));
+        let after_steer = client.request(json!({"id":"after-steer","body":{
+            "op":"receipt","command":"14"
+        }}));
+        assert_eq!(after_steer, json!({"id":"after-steer","ok":original_steer}));
 
         let mut watch = Client::connect(&socket, session, next_instance);
         daemons.signal(next_pid, "-TERM");

@@ -765,6 +765,50 @@ mod tests {
     }
 
     #[test]
+    fn checked_steering_replays_with_legacy_input_across_a_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let mut j = prepare(&dir, 125);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let turn = j.running().unwrap().0;
+        let old = Command::Steer {
+            turn,
+            text: "old".into(),
+        };
+        let legacy = Mutation::Submit(CommandId(500), old.clone())
+            .commit(&mut j)
+            .unwrap();
+        let new = Command::SteerAt {
+            turn,
+            expected: j.head(),
+            text: "new".into(),
+        };
+        let checked = Mutation::Submit(CommandId(501), new.clone())
+            .commit(&mut j)
+            .unwrap();
+        let settle = || Mutation::Settle(turn, Ok("done".into()));
+        let cut = settle().commit(&mut j).unwrap();
+        assert!(cut.checkpoint.is_some());
+        rows.extend([&legacy, &checked, &cut].map(|c| serde_json::to_vec(c).unwrap()));
+        let mut restored = restore(id, &rows).unwrap();
+        assert_eq!(
+            restored.submit(CommandId(500), old).unwrap(),
+            legacy.receipt.unwrap()
+        );
+        assert_eq!(
+            restored.submit(CommandId(501), new).unwrap(),
+            checked.receipt.unwrap()
+        );
+        assert_eq!(restored.pending_inputs().steering, [CommandId(501)]);
+        let tail = settle().commit(&mut restored).unwrap();
+        rows.push(serde_json::to_vec(&tail).unwrap());
+        assert_eq!(verify(id, &rows).unwrap().0.checkpoints, 1);
+        let fresh = restore(id, &rows).unwrap();
+        assert_eq!(fresh.running().unwrap().1, "inspect\nold\nnew");
+        assert!(fresh.pending_inputs().steering.is_empty());
+    }
+
+    #[test]
     fn checkpoint_and_tail_match_full_projection() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
