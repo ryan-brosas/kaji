@@ -19,8 +19,8 @@ the pending requests, receipt ordinal, and remaining call budget with the
 restored frame and dispatcher. Before the first receipt, the VM has charged
 both reads and the dispatcher has charged neither in the saved journal.
 After one receipt, the dispatcher has charged both and reserved the other
-request. A missing or mismatched reservation stops recovery before any
-file checks. The [dispatcher](../../crates/kaji-runtime/src/actions/dispatch.rs)
+request. A missing or mismatched reservation stops the guest before it
+rechecks saved evidence or dispatches a read. The [dispatcher](../../crates/kaji-runtime/src/actions/dispatch.rs)
 still counts physical bytes read during a valid resume.
 
 This covers one state directory. The [integration gates](#integration-gates)

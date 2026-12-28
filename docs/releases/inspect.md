@@ -137,9 +137,10 @@ same state directory, profile, and mode. For a different recording, set
   Resume recovers interrupted work or reports uncertainty.
 - For `finished`, resume shows the stored outcome without another send.
   Check the history for an answer or failure.
-- In guest mode, `guest_intent_mismatch` means the saved requests or
-  receipt marker disagree with the frame. `guest_ledger_mismatch` means
-  the call count or the reserved read disagrees. Preserve the state
+- In guest mode, `guest_intent_mismatch` means the saved requests, VM
+  charge count, or receipt marker disagree with the frame. A
+  `guest_ledger_mismatch` means the dispatcher's remaining call budget
+  or reserved read disagrees with the frame. Preserve the state
   directory and investigate the [local recovery checks](../planning/guest-migration.md#local-recovery-today)
   before starting new work.
 - For `uncertain` or exit 3, preserve the journal. Check provider records
