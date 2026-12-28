@@ -172,6 +172,16 @@ its follow-up omits the marker. Both journals retain the underlying reads.
 This comparison uses recorded responses. The QuickJS experiment above
 is separate.
 
+Gate 2 has partial coverage. The [driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+check that invalid input causes zero host operations. A second case
+pauses a running worker between the search and read until the owner
+signals cancellation. The stopped turn retains one search receipt.
+Reopening and explicitly resuming produces one read and one answer.
+[Frame recovery](../../crates/kaji-runtime/src/guest/vm/tests.rs) also
+polls cancellation during pure replay. These are cooperative checks in
+the host process. OS isolation, wall deadlines and teardown still need
+separate evidence.
+
 1. Compare a real read-only program with direct calls on identical inputs. Verify the same scoped results and that intermediate log sentinels never enter the next model request.
 2. Require a semantic type error to cause zero host calls. Run worker cancellation, heap, stack, wall-time and teardown tests on each supported OS. Demonstrate that a failed isolation setup disables untrusted execution.
 3. Add the MCP fixture above. Verify server identity and transcript parity, schema updates, cancellation, content limits and cross-actor isolation.

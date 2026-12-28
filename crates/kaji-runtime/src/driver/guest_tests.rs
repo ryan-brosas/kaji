@@ -788,3 +788,107 @@ async fn an_invalid_fold_blocks_the_initial_search() {
         Ok(hits.into_iter().fold(false, |_, hit| hit.line)) }"#;
     rejected_before_find(src, "T002", "hit.line").await;
 }
+
+// Installed only in the isolated child. Hold the first pure yield after a
+// search until the owner has actually cancelled its blocking task's token.
+static AT_YIELD: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+
+pub(crate) fn pause_at_yield(inspector: &crate::actions::Inspector) {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    if let Some(ready) = AT_YIELD.get()
+        && inspector.calls() == 1
+    {
+        FIRST.call_once(|| {
+            ready.notify_one();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !inspector.cancelled() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn stop_at_a_pure_yield_resumes_without_repeating_the_search() {
+    if env::var_os("KAJI_STOP_AT_YIELD").is_none() {
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "driver::guest_tests::stop_at_a_pure_yield_resumes_without_repeating_the_search",
+                "--nocapture",
+            ])
+            .env("KAJI_STOP_AT_YIELD", "1")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let ready = AT_YIELD.get_or_init(tokio::sync::Notify::new);
+    let dir = fixture();
+    let source = r#"{
+        let hit = kaji.grep("fn rejects_extra_arguments").await?;
+        let mut out = kaji.collector(6)?;
+        for n in [1,2,3,4,5,6] {
+            if n == 2 { continue; }
+            if n == 5 { break; }
+            out.push(n)?;
+        }
+        Ok(kaji.read(hit, 3).await?)
+    }"#;
+    let session = open(dir.path(), false, Some(source)).await;
+    let client = &session.client;
+    let turn = client
+        .submit(CommandId(1), ask(false))
+        .await
+        .unwrap()
+        .turn
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), ready.notified())
+        .await
+        .unwrap();
+    client
+        .submit(CommandId(2), Command::Stop { turn })
+        .await
+        .unwrap();
+    let mut feed = client.subscribe(None);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while feed.next().await.unwrap().unwrap().change != Change::Stopped {}
+    })
+    .await
+    .unwrap();
+    let held = client.snapshot().await.unwrap();
+    assert_eq!(held.status, Status::Held(turn));
+    assert_eq!(history(&held), (vec![1], vec![0]));
+    assert_eq!(operations(client), 1);
+    assert_eq!(client.view.borrow().turn.attempts, 1);
+    session.shutdown().await.unwrap();
+
+    let session = open(dir.path(), false, Some(source)).await;
+    let client = &session.client;
+    assert_eq!(client.snapshot().await.unwrap(), held);
+    client
+        .submit(
+            CommandId(3),
+            Command::Resume {
+                turn,
+                expected: held.revision,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(terminal(client).await, Change::Answer { .. }));
+    let done = client.snapshot().await.unwrap();
+    assert_eq!(history(&done), (vec![1, 2], vec![0, 1]));
+    assert_eq!(operations(client), 2);
+    assert_eq!(client.view.borrow().turn.attempts, 2);
+    assert_eq!(
+        done.recent
+            .iter()
+            .filter(|event| matches!(event.change, Change::Stopped))
+            .count(),
+        1
+    );
+    session.shutdown().await.unwrap();
+}

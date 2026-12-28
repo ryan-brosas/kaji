@@ -79,9 +79,14 @@ impl<'de> Deserialize<'de> for Frame {
 }
 
 impl Frame {
-    pub(super) fn resume(&self, image: &Image, scope: &str) -> Check<Vm> {
+    pub(super) fn resume(
+        &self,
+        image: &Image,
+        scope: &str,
+        cancelled: impl FnMut() -> bool,
+    ) -> Check<Vm> {
         let Some(vm) = &self.0.live else {
-            return Vm::restore(image, scope, &self.0.bytes);
+            return Vm::restore(image, scope, &self.0.bytes, cancelled);
         };
         if vm.scope != scope || vm.image != fingerprint(image)? {
             return Err("stale_frame");
@@ -167,7 +172,12 @@ impl Vm {
     /// Re-execute only pure transitions using recorded receipts. Comparing the
     /// canonical state checks register provenance, outstanding lanes, program
     /// counter and fuel together without giving the loader an I/O capability.
-    pub(crate) fn restore(image: &Image, scope: &str, frame: &[u8]) -> Check<Self> {
+    pub(crate) fn restore(
+        image: &Image,
+        scope: &str,
+        frame: &[u8],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Check<Self> {
         if !(32..=MAX_FRAME + 32).contains(&frame.len()) {
             return Err("frame_limit");
         }
@@ -187,6 +197,9 @@ impl Vm {
         // fingerprint was checked above, including all bytecode and origins.
         let mut vm = Self::start(image, scope, saved.limit, saved.image)?;
         loop {
+            if cancelled() {
+                return Err("guest_cancelled");
+            }
             if vm.fuel == saved.fuel && vm == saved {
                 return Ok(vm);
             }

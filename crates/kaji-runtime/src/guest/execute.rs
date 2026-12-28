@@ -33,6 +33,9 @@ pub(crate) fn advance(
     prior: Option<&Progress>,
     image: Option<&Image>,
 ) -> Result<Vec<(Advance, Ledger)>, &'static str> {
+    if inspector.cancelled() {
+        return Err("guest_cancelled");
+    }
     let program = Program::parse(raw).ok_or("invalid_program")?;
     // The accepted outer call pins one image for the entire invocation.
     // Legacy calls without it remain inspectable, but cannot start or resume.
@@ -46,7 +49,7 @@ pub(crate) fn advance(
     let mut vm = match prior {
         None => Vm::new(image, scope, 32u32.saturating_sub(inspector.calls() as u32))?,
         Some(saved) => {
-            let vm = saved.frame.resume(image, scope)?;
+            let vm = saved.frame.resume(image, scope, || inspector.cancelled())?;
             if saved.charged != vm.charged() || !vm.unsettled().eq(&saved.waiting) {
                 return Err("guest_intent_mismatch");
             }
@@ -57,8 +60,20 @@ pub(crate) fn advance(
         .revalidate(vm.pages())
         .map_err(|_| "guest_evidence_revoked")?;
     let intents = loop {
-        match vm.run(image)? {
-            Step::Yield => continue,
+        // Only the previously committed frame can be resumed. Discard pure
+        // work on stop, before publishing a new waiting set or result.
+        if inspector.cancelled() {
+            return Err("guest_cancelled");
+        }
+        let step = vm.run(image)?;
+        if inspector.cancelled() {
+            return Err("guest_cancelled");
+        }
+        match step {
+            Step::Yield => {
+                #[cfg(all(test, target_os = "linux"))]
+                crate::driver::guest_tests::pause_at_yield(inspector);
+            }
             Step::Waiting(intents) => break intents,
             Step::Complete(result) => {
                 let output = serde_json::to_string(&result).map_err(|_| "invalid_guest_output")?;
