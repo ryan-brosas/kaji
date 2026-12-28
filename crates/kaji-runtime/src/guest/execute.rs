@@ -26,6 +26,35 @@ pub(crate) enum Advance {
     Finish(String, Vec<Page>),
 }
 
+impl Advance {
+    /// Check each journal transition against the last committed wait. A
+    /// complete frame alone cannot tell which receipt arrived last.
+    pub(crate) fn follows(&self, prior: Option<&Progress>) -> bool {
+        let waiting = prior.map_or(&[][..], |p| p.waiting.as_slice());
+        let charged = prior.map_or(0, |p| p.charged);
+        let Self::Suspend(next) = self else {
+            return waiting.is_empty();
+        };
+        if let Some(ordinal) = next.settled {
+            return next.charged == charged
+                && waiting.len() == next.waiting.len() + 1
+                && waiting
+                    .iter()
+                    .filter(|i| i.ordinal != ordinal)
+                    .eq(&next.waiting);
+        }
+        waiting.is_empty()
+            && (1..=2).contains(&next.waiting.len())
+            && next.charged <= 32
+            && next.charged.checked_sub(charged) == Some(next.waiting.len() as u32)
+            && next
+                .waiting
+                .iter()
+                .map(|i| i.ordinal)
+                .eq(charged..next.charged)
+    }
+}
+
 pub(crate) fn advance(
     inspector: &mut Inspector,
     raw: &str,

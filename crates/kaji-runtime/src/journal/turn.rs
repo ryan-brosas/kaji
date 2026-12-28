@@ -337,7 +337,9 @@ impl Journal {
     }
 
     pub(super) fn tool(&mut self, turn: TurnId, page: Page, ledger: Ledger) -> Result<(), Error> {
-        if self.status != Status::Running(turn) || self.turn.pending().is_none() {
+        if self.status != Status::Running(turn)
+            || self.turn.pending().is_none_or(|c| c.name == "fabric_exec")
+        {
             return Err(Error::Conflict);
         }
         let revision = Revision(self.head().0 + 1);
@@ -372,6 +374,7 @@ impl Journal {
         use crate::guest::execute::Advance;
         if self.status != Status::Running(turn)
             || self.turn.pending().is_none_or(|c| c.name != "fabric_exec")
+            || !change.follows(self.turn.guest.as_ref())
         {
             return Err(Error::Conflict);
         }
