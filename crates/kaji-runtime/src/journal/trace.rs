@@ -93,6 +93,7 @@ impl Journal {
                 Change::BatchRejected { .. } => "batch_rejected",
                 Change::Reserved(_) => "reserved",
                 Change::NotSent(_) => "not_sent",
+                Change::ReplacementApproved(_) => "replacement_approved",
                 Change::Prepared { .. } => "prepared",
                 Change::CallsAccepted { .. } => "calls_accepted",
                 Change::Usage { .. } => "usage",

@@ -43,21 +43,35 @@ fn not_sent_identifies_the_cancelled_reservation_before_stop() {
 }
 
 #[test]
-fn http_429_distinguishes_unknown_delay_from_zero_without_promising_a_retry() {
-    for seconds in [None, Some(0), Some(u64::MAX)] {
+fn http_429_reports_deadlines_and_missing_delays_without_scheduling_a_retry() {
+    for (seconds, deadline) in [
+        (None, None),
+        (Some(0), None),
+        (Some(u64::MAX), None),
+        (Some(17), Some(u64::MAX)),
+    ] {
         let change = Change::Http429(kaji_runtime::session::Http429 {
             retry_after_seconds: seconds,
+            not_before_unix_sec: deadline,
         });
         let write = |r: &mut Renderer<Vec<u8>>| r.event(&event("c11", change.clone())).unwrap();
         let rows = records(&render(true, write));
         assert_eq!(rows[0]["kind"], "http_429");
-        assert_eq!(
-            rows[0]["payload"],
-            json!({"retry_after_seconds":seconds.map(|n| n.to_string())})
-        );
+        let mut expected = json!({"retry_after_seconds":seconds.map(|n| n.to_string())});
+        if let Some(deadline) = deadline {
+            expected["not_before_unix_sec"] = json!(deadline.to_string());
+        }
+        assert_eq!(rows[0]["payload"], expected);
         let plain = render(false, write);
         assert!(plain.contains("HTTP 429") && plain.contains("No retry scheduled"));
         assert_eq!(plain.contains("Retry-After"), seconds.is_some());
+        if let Some(deadline) = deadline {
+            assert!(plain.contains(&format!("not before Unix second {deadline}")));
+        } else if seconds.is_some_and(|delay| delay > 0) {
+            assert!(plain.contains("Replacement approval blocked"));
+        } else {
+            assert!(plain.contains("No numeric minimum"));
+        }
     }
 }
 

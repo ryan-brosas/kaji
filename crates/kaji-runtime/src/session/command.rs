@@ -59,4 +59,11 @@ pub enum Command {
         turn: TurnId,
         expected: Revision,
     },
+    /// Authorize a new attempt despite a possible charge on this exact
+    /// uncertain request. The original reservation is never refunded.
+    ReplaceUncertain {
+        turn: TurnId,
+        attempt: u64,
+        expected: Revision,
+    },
 }

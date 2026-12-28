@@ -261,10 +261,13 @@ impl Journal {
         let mut reports = 0;
         let mut pending = None;
         let mut first_missing = None;
+        let mut reconciliation_required = false;
         let mut cache = crate::session::CacheSummary::default();
         let (mut input_tokens, mut output_tokens) = (0u128, 0u128);
         for event in &self.events {
             match event.change {
+                // Replacement closes scheduling only. It cannot certify billing.
+                Change::ReconciliationRequired => reconciliation_required = true,
                 Change::Reserved(n) => {
                     reservations += 1;
                     if reservations != n {
@@ -301,7 +304,7 @@ impl Journal {
             input_tokens,
             output_tokens,
             outstanding: self.reserved.then_some(self.attempt),
-            reconciliation_required: matches!(self.status, Status::Uncertain(_)),
+            reconciliation_required,
         })
     }
 
@@ -445,6 +448,27 @@ impl Journal {
                 self.status = Status::Running(*turn);
                 Some(*turn)
             }
+            Command::ReplaceUncertain {
+                turn,
+                attempt,
+                expected,
+            } => {
+                if self.status != Status::Uncertain(*turn)
+                    || *expected != self.head()
+                    || !self.reserved
+                    || *attempt != self.attempt
+                {
+                    return Err(Error::Conflict);
+                }
+                if self.turn.attempts >= Turn::MAX_ATTEMPTS {
+                    return Err(Error::Denied);
+                }
+                // Keep the attempt counter, evidence and turn budget. The owner
+                // will revalidate and prepare a new request on its normal path.
+                self.reserved = false;
+                self.status = Status::Running(*turn);
+                Some(*turn)
+            }
         };
         self.append(revision, turn, Change::Accepted(id));
         match &cmd {
@@ -455,7 +479,10 @@ impl Journal {
                 self.append(revision, turn, Change::Withdrawn(*command))
             }
             Command::Stop { .. } => self.append(revision, turn, Change::StopRequested),
-            Command::Resume { turn, .. } => {
+            Command::Resume { turn, .. } | Command::ReplaceUncertain { turn, .. } => {
+                if let Command::ReplaceUncertain { attempt, .. } = &cmd {
+                    self.append(revision, Some(*turn), Change::ReplacementApproved(*attempt));
+                }
                 self.append(revision, Some(*turn), Change::Resumed(id));
                 self.apply_steering(revision, *turn);
             }

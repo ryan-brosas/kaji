@@ -11,12 +11,28 @@ mod tests;
 
 fn http_429(observation: &kaji_runtime::session::Http429) -> (Value, String) {
     let seconds = observation.retry_after_seconds.map(|n| n.to_string());
+    let mut payload = json!({"retry_after_seconds":seconds});
     let mut line = String::from("Provider returned HTTP 429.");
     if let Some(delay) = &seconds {
         line.push_str(&format!(" Retry-After {delay} seconds."));
     }
+    if let Some(deadline) = observation.not_before_unix_sec {
+        payload["not_before_unix_sec"] = json!(deadline.to_string());
+        line.push_str(&format!(
+            " Replacement approval not before Unix second {deadline}."
+        ));
+    } else if observation
+        .retry_after_seconds
+        .is_some_and(|delay| delay > 0)
+    {
+        line.push_str(
+            " Replacement approval blocked because the Retry-After deadline is unavailable.",
+        );
+    } else {
+        line.push_str(" No numeric minimum for replacement approval.");
+    }
     line.push_str(" No retry scheduled.");
-    (json!({"retry_after_seconds":seconds}), line)
+    (payload, line)
 }
 
 pub(crate) struct Renderer<W: Write> {
@@ -168,6 +184,48 @@ impl<W: Write> Renderer<W> {
             attempt.map(|a| a.turn),
             Some((view.revision, &view.cursor)),
             json!({"outstanding":detail}),
+            &line,
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn replacement(
+        &mut self,
+        review: &kaji_runtime::session::ReplacementReview,
+    ) -> io::Result<()> {
+        let mode = if review.guest { "guest" } else { "direct" };
+        let bound = review.request_bound_microusd;
+        let remaining = review.remaining_microusd;
+        let available = review.remaining_attempts > 0 && remaining >= bound;
+        let mut line = format!(
+            "Attempt {}  revision {}  {} ({mode})\n{} turn slots left. Request bound {bound} micro-USD, session budget remaining {remaining} micro-USD.",
+            review.attempt, review.revision, review.route, review.remaining_attempts
+        );
+        if !available {
+            line.push_str("\nNo replacement fits the remaining limits.");
+        }
+        if bound > 0 {
+            line.push_str(
+                "\nThe provider may bill both attempts. Check the original before deciding.",
+            );
+        }
+        let mut detail = json!({
+            "attempt": review.attempt.to_string(), "route": review.route, "mode": mode,
+            "remaining_attempts": review.remaining_attempts,
+            "request_bound_microusd": bound.to_string(), "remaining_microusd": remaining.to_string(),
+            "fits_budget": available, "possible_duplicate_charge": bound > 0
+        });
+        if let Some(observation) = &review.http_429 {
+            let (payload, message) = http_429(observation);
+            detail["http_429"] = payload;
+            line.push('\n');
+            line.push_str(&message);
+        }
+        self.write_record(
+            "replacement_review",
+            Some(review.turn),
+            Some((review.revision, &review.cursor)),
+            detail,
             &line,
         )?;
         self.flush()
@@ -451,6 +509,13 @@ impl<W: Write> Renderer<W> {
                 "not_sent",
                 json!({"attempt":attempt.to_string()}),
                 format!("Cancelled attempt {attempt} before dispatch"),
+            ),
+            Change::ReplacementApproved(attempt) => (
+                "replacement_approved",
+                json!({"attempt":attempt.to_string()}),
+                format!(
+                    "Replacement approved for attempt {attempt}. Original charge still uncertain."
+                ),
             ),
             Change::Prepared { bytes, .. } => (
                 "prepared",

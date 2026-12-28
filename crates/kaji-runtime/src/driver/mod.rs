@@ -323,11 +323,29 @@ impl Owner {
         result
     }
 
+    // Check live policy before accepting a replacement. Replaying an
+    // existing receipt must never depend on the current clock.
+    fn replacement_allowed(&self, attempt: u64) -> bool {
+        attempt
+            .checked_add(1)
+            .and_then(|n| self.services.model.budget_after(n))
+            .is_some()
+            && self.journal.borrow().outstanding().is_ok_and(|held| {
+                held.and_then(|a| a.http_429)
+                    .is_none_or(|rate| rate.delay_elapsed(std::time::SystemTime::now()))
+            })
+    }
+
     async fn admit(&mut self, request: Admission) -> Result<(), Error> {
-        let result = self
-            .commit(Mutation::Submit(request.id, request.command))
-            .await
-            .and_then(|receipt| receipt.ok_or(Error::Unconfirmed));
+        let result = if let Command::ReplaceUncertain { attempt, .. } = &request.command
+            && !self.replacement_allowed(*attempt)
+        {
+            Err(Error::Denied)
+        } else {
+            self.commit(Mutation::Submit(request.id, request.command))
+                .await
+                .and_then(|receipt| receipt.ok_or(Error::Unconfirmed))
+        };
         let fatal = matches!(result, Err(Error::Closed | Error::Unconfirmed));
         let _ = request.reply.send(Some(result));
         if let Ok(mut pending) = self.pending.lock() {

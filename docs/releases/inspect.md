@@ -157,7 +157,8 @@ same state directory, profile, and mode. For a different recording, set
   directory and investigate the [local recovery checks](../planning/guest-migration.md#local-recovery-today)
   before starting new work.
 - For `uncertain` or exit 3, preserve the journal. Check provider records
-  before any new paid work. Resume cannot replace an unconfirmed request.
+  before any new paid work. Plain `resume` leaves the request on hold.
+  [Review the cost of a replacement](#review-a-replacement) before deciding.
 - Exit 2 indicates usage errors. Exit 1 covers configuration, storage,
   output, and execution failures. Inspect existing state before retrying.
 
@@ -192,7 +193,7 @@ promoted follow-up or resume, supply its ID as a guard.
 Keep the original profile, mode, file grants and recording as above. A stale
 or unrelated command fails with exit 1. An empty session displays `idle`
 and exits 3 without reconstructing the question. A held turn continues
-under a new command ID. A completed or uncertain turn stays read-only.
+under a new command ID. This command leaves completed and uncertain turns unchanged.
 
 ## Page through a session
 
@@ -378,6 +379,61 @@ absent, repeated, malformed, date-based or overflowing value. Even a
 zero delay leaves the reservation open. Kaji never schedules a retry or
 switches providers on this evidence. Older sessions can lack this event.
 
+For a positive delay, Kaji records the earliest replacement time in
+`http_429.not_before_unix_sec`. The value is a decimal string in UTC
+seconds since the Unix epoch, rounded up to avoid shortening the wait.
+An early approval leaves the original hold and budget unchanged. Reopening
+the session preserves the deadline. The check relies on the host clock.
+If a positive delay has no deadline, Kaji blocks replacement. This can
+happen with older records or a delay too large to represent. Keep the
+newer reader for journals with deadlines. A missing or zero delay imposes
+no numeric wait. Replacement still requires explicit approval.
+
+### Review a replacement
+
+**The provider may bill both requests.** Check the original account first.
+Kaji cannot look up the lost reply or confirm the charge. If you want to
+wait, leave the session on hold. No action is required.
+
+To check the cost, use the original profile, mode and file grants.
+For example, review a scripted session that lost its reply.
+
+```bash
+"$bin" session review-replacement "$id" --state-dir "$state" \
+  --profile scripted --case "Simulate a lost response." --mode direct --json
+```
+
+This read checks the original binding without using a key or contacting
+the provider. The `replacement_review` record shows the route, mode,
+attempt, revision and remaining turn slots. For a paid route, compare
+`request_bound_microusd` with `remaining_microusd`. Both amounts use
+millionths of a US dollar. Kaji subtracts the full bound for each previous
+reservation, even if the provider reported zero tokens. Recordings cost
+nothing. `fits_budget` checks the turn and session limits only. Check
+`http_429` separately for a provider delay before approving.
+
+**Only proceed if you approve another attempt.** Use the attempt and
+revision you reviewed. The following example uses the same offline
+recording, which loses the second reply too.
+
+```bash
+"$bin" resume "$id" --state-dir "$state" --profile scripted \
+  --case "Simulate a lost response." --mode direct \
+  --replace-uncertain "$attempt" --expected "$revision" --json
+```
+
+The owner rejects a stale decision. An accepted decision records
+`replacement_approved` for the original attempt. The owner checks the
+current evidence, context and limits before reserving a new attempt.
+A replacement can make further model calls to complete the turn under
+the existing limits. Check [session usage](#check-session-usage) afterward.
+Keep the newer reader for journals with a replacement decision.
+
+In Rust, call `Session::review_replacement(options)` with the existing
+session ID. Submit `Command::ReplaceUncertain` with the reviewed turn,
+attempt and revision. Reuse the same command ID if the admission reply
+was lost. The original receipt remains available after restart.
+
 ## Check session usage
 
 Read the whole session, including earlier branches, from one committed
@@ -400,7 +456,7 @@ The report excludes message text, file paths, remote IDs and tool payloads.
 | `input_tokens`, `output_tokens` | Reported totals, including failures and interruptions. Decimal strings preserve large totals. |
 | `cache` | Breakdown of reported input by prompt cache status. |
 | `outstanding` | Attempt still awaiting a terminal decision, as a decimal string, or null. An active request may finish after this snapshot. |
-| `reconciliation_required` | The owner recorded an uncertain outcome. This can be true even when the provider reported tokens. Do not resend. |
+| `reconciliation_required` | An attempt still needs a billing check. This stays true after a successful replacement, even when `outstanding` is null. Find the original attempt in history. |
 
 The three decimal strings `cache.cached_tokens`, `cache.uncached_tokens` and
 `cache.unclassified_tokens` sum to `input_tokens`. A report with zero hits

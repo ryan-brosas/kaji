@@ -925,6 +925,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn legacy_http_429_preserves_approved_receipts_across_a_checkpoint() {
+        use crate::session::Http429;
+        use std::time::{Duration, UNIX_EPOCH};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let mut journal = prepare(&dir, 124);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let turn = journal.running().unwrap().0;
+        let legacy = r#"{"retry_after_seconds":17}"#;
+        let rate: Http429 = serde_json::from_str(legacy).unwrap();
+        assert_eq!(serde_json::to_string(&rate).unwrap(), legacy);
+        for m in [
+            Mutation::Prepared(turn, 42, 5, "input".into(), Ledger::default(), None),
+            Mutation::Submit(CommandId(500), Command::FollowUp { text: "one".into() }),
+            Mutation::Submit(CommandId(501), Command::FollowUp { text: "two".into() }),
+            Mutation::Http429(turn, rate),
+        ] {
+            rows.push(serde_json::to_vec(&m.commit(&mut journal).unwrap()).unwrap());
+        }
+        let (summary, restored) = verify(id, &rows).unwrap();
+        assert_eq!(summary.checkpoints, 1);
+        let hold = restored.outstanding().unwrap().unwrap();
+        assert!(
+            !hold
+                .http_429
+                .unwrap()
+                .delay_elapsed(UNIX_EPOCH + Duration::from_secs(500))
+        );
+
+        // A historical approval remains a fact even though a new one
+        // would need timing evidence that the old record cannot provide.
+        let cmd = Command::ReplaceUncertain {
+            turn,
+            attempt: 42,
+            expected: restored.head(),
+        };
+        let approval = Mutation::Submit(CommandId(502), cmd.clone())
+            .commit(&mut journal)
+            .unwrap();
+        rows.push(serde_json::to_vec(&approval).unwrap());
+        let (_, mut reopened) = verify(id, &rows).unwrap();
+        assert_eq!(
+            reopened.submit(CommandId(502), cmd).unwrap(),
+            approval.receipt.unwrap()
+        );
+        assert_eq!(reopened.snapshot(), journal.snapshot());
+    }
+
     #[tokio::test]
     async fn http_429_survives_reopen_without_releasing_the_reservation() {
         use crate::session::{Change, Http429, Session, Status};
@@ -933,9 +982,10 @@ mod tests {
         let id = prepare(&dir, 1).id();
         let (writer, mut journal) = Writer::open(dir.clone(), "benchmark".into()).await.unwrap();
         let turn = journal.running().unwrap().0;
-        let rate = Http429 {
-            retry_after_seconds: Some(17),
-        };
+        use std::time::{Duration, UNIX_EPOCH};
+        let observed = UNIX_EPOCH + Duration::from_millis(100_001);
+        let rate = Http429::observed(Some(17), observed);
+        assert_eq!(rate.not_before_unix_sec, Some(118));
         let observation = Mutation::Http429(turn, rate);
         assert_eq!(observation.apply(&mut journal), Err(Error::Conflict));
         let prepared = Mutation::Prepared(turn, 1, 5, "input".into(), Ledger::default(), None);
@@ -964,6 +1014,10 @@ mod tests {
             (1, 0, Some(1))
         );
         let (writer, mut restored) = Writer::open(dir, "benchmark".into()).await.unwrap();
+        let reopened = restored.outstanding().unwrap().unwrap().http_429.unwrap();
+        assert_eq!(reopened, rate);
+        assert!(!reopened.delay_elapsed(UNIX_EPOCH + Duration::from_millis(117_999)));
+        assert!(reopened.delay_elapsed(UNIX_EPOCH + Duration::from_secs(118)));
         assert_eq!(observation.apply(&mut restored), Err(Error::Conflict));
         let resume = Command::Resume {
             turn,
