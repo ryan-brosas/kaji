@@ -1,6 +1,9 @@
 //! Drive each CLI command in a fresh process on a copy of the A1 Git tree.
 #![cfg(all(feature = "inspect", target_os = "linux"))]
 
+#[path = "inspect/deliveries.rs"]
+mod deliveries;
+
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 

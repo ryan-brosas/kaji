@@ -364,6 +364,45 @@ replace a project backup. It contains no separate workspace, external
 artifacts or fencing authority. Preserve the original and reconcile
 unconfirmed effects before any operational recovery.
 
+## Check repeated event deliveries
+
+When a reader reconnects, it can receive events it already saw. Keep the
+event cursors in arrival order, including repeats. Use one reader and one
+session. A revision can cover several events, so compare cursors instead.
+Run this check only with access to the whole session. All question branches
+share one feed.
+
+For example, suppose you saved two plain `session history --json` responses
+as `page.jsonl` and `retry.jsonl`. Keep both files private. Use `jq` to
+omit the page markers and pass a single JSON array of cursor strings.
+
+```sh
+jq -s '[.[] | select(.kind != "page") | .cursor]' page.jsonl retry.jsonl |
+	"$bin" session deliveries "$id" --state-dir "$state" --json
+```
+
+Use the full event rows. A compact history can hide deliveries inside a
+fold. The input limit is 256 cursors and 32 KiB, including whitespace.
+The command [verifies the entire snapshot](#verify-a-session-journal).
+An invalid cursor, a cursor from another session, or a position before
+the first event rejects the entire list.
+
+If the first page contains events A, B, and C and the retry supplies B
+and C again, the result is equivalent to this object.
+
+```json
+{"v":1,"kind":"deliveries","deliveries":5,"distinct":3,"repeated":[2,3]}
+```
+
+`repeated` lists the first position of each repeated event in your input.
+Positions start at one. Each event appears at most once, even after several
+retries. The output omits identifiers and payloads. It still reveals
+activity counts. The journal confirms that each event exists. It cannot
+confirm what a reader received or how often it applied a change.
+
+In Rust, collect `Committed::cursor` values from the feed. Pass them to
+`Session::deliveries(state_dir, id, cursors).await`.
+
 ## Export a structural trace
 
 Use a trace to check which tool settlements an answer cited or whether a

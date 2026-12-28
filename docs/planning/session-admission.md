@@ -16,6 +16,13 @@ Own the ID and payload types in `crates/kaji-runtime/src/session/command.rs`, th
 | Cursor | Exclusive position after a visible record in a particular authorized feed. Bind to project incarnation, branch, principal, view version and retention generation | Reader. An opaque token maps to a sequence. Never accept an unchecked sequence supplied by a viewer |
 | Attempt and operation | Each paid send has a distinct reservation. Each child has a persisted ID under the admitted outer call and dynamic ordinal | Owner before dispatch. A provider wire ID only correlates protocol messages |
 
+The [local journal](../../crates/kaji-runtime/src/journal/mod.rs) has one
+authorized reader scope across all question branches. It checks a durable
+cursor against the session incarnation and event position. The
+[delivery report](../releases/inspect.md#check-repeated-event-deliveries)
+uses that same scope. Separate feeds by branch, principal, view version,
+and retention generation remain open.
+
 Persist a canonical versioned encoding of the typed command, or its domain-separated digest. Fix field order and numeric widths, length-prefix variable data and bind the exact UTF-8 bytes including whitespace. Reject malformed or duplicate fields first. Exclude transit metadata such as request time, display options and reconnect count. Do not treat arbitrary serialized JSON key order as intent.
 
 Keep fixture version 1 in `tests/fixtures/inspect/`. Pin a copy of the rejection branch, its covering test, a similarly named distractor and a unique private marker. The answer must name the branch and test and correctly describe exit code 2. Reject credit for a claim that the test asserts stderr. The [dependent-read trace](complete-loop.md) is a separate, narrower case with one known file.

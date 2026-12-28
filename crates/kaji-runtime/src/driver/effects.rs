@@ -6,8 +6,8 @@ use crate::{
     context::for_turn,
     model::{Failure, recorded::Recorded, stream::Terminal},
     session::{
-        Change, ContextFold, ContextProjection, ModelProfile, OpenOptions, Recall, RecallPage,
-        Response, Target, TurnId,
+        Change, ContextFold, ContextProjection, DeliveryReport, ModelProfile, OpenOptions, Recall,
+        RecallPage, Response, Target, TurnId,
     },
 };
 use std::path::PathBuf;
@@ -106,6 +106,20 @@ impl Session {
         id: SessionId,
     ) -> Result<crate::session::Verification, Error> {
         Writer::verified(dir, id, |summary, _| Ok(summary)).await
+    }
+
+    /// Validate up to 256 observed event cursors against a single verified
+    /// snapshot. Pass the cursors in delivery order, including redeliveries
+    /// after reconnect. An invalid cursor invalidates the entire report.
+    pub async fn deliveries(
+        dir: PathBuf,
+        id: SessionId,
+        observed: Vec<Cursor>,
+    ) -> Result<DeliveryReport, Error> {
+        if observed.len() > 256 {
+            return Err(Error::Denied);
+        }
+        Writer::verified(dir, id, move |_, journal| journal.deliveries(&observed)).await
     }
 
     /// Export structural JSON for at most 256 events after an exclusive

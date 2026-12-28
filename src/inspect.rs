@@ -15,6 +15,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session backup ID --state-dir DIR --to NEW_PRIVATE_DIR --json
        kaji session verify-backup ID --state-dir BACKUP_DIR --json
        kaji session trace ID --state-dir DIR [--after CURSOR] [--through CURSOR] --json
+       kaji session deliveries ID --state-dir DIR --json < cursors.json
        kaji session usage ID --state-dir DIR [--json]
        kaji session record-usage ID --state-dir DIR --request COMMAND_ID --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] < reviewed.json
        kaji session outstanding ID --state-dir DIR [--json]
@@ -68,6 +69,7 @@ enum Summary {
     Outstanding,
     Queue,
     Verify,
+    Deliveries,
     Receipt(CommandId),
 }
 
@@ -127,6 +129,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 "outstanding" => summary = Some(Summary::Outstanding),
                 "review-replacement" => review_replacement = true,
                 "verify" => summary = Some(Summary::Verify),
+                "deliveries" => summary = Some(Summary::Deliveries),
                 "backup" => backup = true,
                 "verify-backup" => summary = Some(Summary::VerifyBackup),
                 "withdraw" => withdraw = true,
@@ -298,7 +301,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         _ => return None,
     };
     if (backup && summary.is_none())
-        || (!json && (backup || matches!(summary, Some(Summary::VerifyBackup))))
+        || (!json
+            && (backup || matches!(summary, Some(Summary::VerifyBackup | Summary::Deliveries))))
     {
         return None;
     }
@@ -468,6 +472,15 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 }
                 Summary::Queue => renderer.queue(&Session::pending_inputs(state, id).await?)?,
                 Summary::Verify => renderer.verified(&Session::verify(state, id).await?)?,
+                Summary::Deliveries => {
+                    let bytes = read_report(
+                        32 * 1024,
+                        "redirect an array of event cursors into deliveries",
+                    )?;
+                    let observed =
+                        serde_json::from_slice(&bytes).map_err(|_| "invalid cursor list")?;
+                    renderer.deliveries(&Session::deliveries(state, id, observed).await?)?;
+                }
                 Summary::Receipt(command) => {
                     let receipt = Session::receipt(state, id, command).await?;
                     renderer.receipt(command, receipt.as_ref())?;
