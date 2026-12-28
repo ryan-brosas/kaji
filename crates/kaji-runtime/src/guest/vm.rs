@@ -495,18 +495,29 @@ impl Vm {
                     };
                     (dst, *value)
                 }
-                Call(_, ref requests) => {
+                Call(dst, ref requests) => {
                     if !(1..=2).contains(&requests.len())
                         || self.receipts.len() + requests.len() > self.limit as usize
                     {
                         return Err("child_limit");
                     }
                     let first = self.charged();
-                    let pending = requests
-                        .iter()
-                        .enumerate()
-                        .map(|(i, req)| self.intent(first + i as u32, req))
-                        .collect::<Check<Vec<_>>>()?;
+                    // Consume every operand even on a miss. Without a read
+                    // offset the whole group fails before charging any lane.
+                    let mut pending = Vec::with_capacity(requests.len());
+                    for (i, req) in requests.iter().enumerate() {
+                        if let Some(intent) = self.intent(first + i as u32, req)? {
+                            pending.push(intent);
+                        }
+                    }
+                    if pending.len() != requests.len() {
+                        self.put(
+                            dst,
+                            Value::wrap(Tag::Err, Value::Text("no_continuation".into())),
+                        )?;
+                        self.pc = next;
+                        continue;
+                    }
                     self.receipts
                         .resize(self.receipts.len() + pending.len(), None);
                     self.pending = pending;

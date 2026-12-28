@@ -254,6 +254,7 @@ Emit signatures from the same immutable catalog as direct tools. The following s
 | `lookup(query).await?` | A Grep projection returning `Option<Hit>` with the same uniqueness rule. Only a complete miss produces `None` |
 | `grep_in(file, query).await?`, `lookup_in(file, query).await?` | Consume one file handle yielded by Find. Apply the same Grep projection in that file alone, preserving the original grant, generation and completeness checks |
 | `read(hit, lines).await?` | A Read bound to the saved hit and its source digest. A file handle instead starts at line one. Reject limits outside 1–64 |
+| `read_next(page, lines).await?` | Consume a read page and continue from its issued byte offset. [ContinuationsV1](#continuationsv1) |
 | `join2(a, b).await?` | Two immediate request expressions of one result type. Produce two ordered per-lane Results. Outer failure covers invalid admission or unusable continuation |
 | `collector(n)?`, `out.push(item)?` | One local bounded collection, concrete item type fixed by all uses. Neither method performs I/O |
 
@@ -350,3 +351,21 @@ for 32 steps, a skipped list and a reversed, mapped prefix. The
 [image checks](../../crates/kaji-runtime/src/guest/ir.rs) reject aliased
 destinations and profile downgrades. A fold needs a FoldsV1 reader.
 Earlier blocks keep their original profiles.
+
+## ContinuationsV1
+
+A [continued read](../releases/program.md#continue-a-partial-read)
+uses the same offset handle and dispatcher as direct mode. A path, line
+number or string cannot stand in for the previous page. The compiler
+charges the normal read bounds. The VM consumes both operands before
+checking for an offset. An absent offset fails the group before creating
+intents, including a valid sibling in a join.
+
+[CLI tests](../../tests/program.rs) compare both modes at an 8 KiB boundary
+inside a multibyte character. The first page ends before the character.
+The second begins at the exact end byte on the same line. A
+[recovery test](../../crates/kaji-runtime/src/guest/execute.rs) restores
+the pending offset from a saved ledger and rejects a changed source before
+another read. [Image checks](../../crates/kaji-runtime/src/guest/ir.rs)
+require compiler and image 12 for `read_next`, including alongside a fold.
+Earlier programs retain their profile and checksum domain.

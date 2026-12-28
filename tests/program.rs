@@ -163,6 +163,110 @@ fn exact_read_ignores_comments_and_never_widens_the_grant() {
     );
 }
 
+const READ_NEXT: &str = r#"{
+    let file = kaji.file("a").await?;
+    let page = kaji.read(file, 1).await?;
+    Ok(kaji.read_next(page, 1).await?)
+}"#;
+
+#[test]
+fn read_next_resumes_at_the_exact_utf8_boundary_like_direct_read() {
+    use kaji_runtime::actions::Inspector;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("review.kaji"), READ_NEXT).unwrap();
+    let check = report(root, &["check", "review.kaji"], 0);
+    assert_eq!(check["profile"], "ContinuationsV1");
+    assert_eq!(check["operations"], json!(["file", "read", "read_next"]));
+    assert_eq!(check["bounds"]["calls"], 3);
+    assert_eq!(check["bounds"]["page_bytes"], 2 * 8192);
+
+    let text = format!("{}界tail\n", "x".repeat(8191));
+    fs::write(root.join("a"), &text).unwrap();
+    let run = report(root, &["run", "review.kaji", "--file", "a"], 0);
+    let mut direct = Inspector::open(root, vec!["a".into()]).unwrap();
+    let file = direct.execute("find", r#"{"glob":"a"}"#).unwrap();
+    let mut handle = Some(file.items[0].handle.clone());
+    for (i, start, end) in [(1, 0, 8191), (2, 8191, text.len())] {
+        let args = json!({"handle":handle,"count":1});
+        let read = direct.execute("read", &args.to_string()).unwrap();
+        let page = &run["evidence"][i];
+        assert_eq!(page["text"], &text[start..end]);
+        assert_eq!(page["text"], read.text.unwrap());
+        assert_eq!(page["items"][0]["line"], 1);
+        assert_eq!(page["items"][0]["start"], start);
+        assert_eq!(page["items"][0]["end"], end);
+        assert_eq!(page["complete"], read.complete);
+        handle = read.next;
+    }
+    assert_eq!(run["result"]["Ok"], run["evidence"][2]);
+    assert_eq!(run["calls"], direct.calls());
+    assert!(run["bytes_read"].as_u64().unwrap() >= direct.bytes_read() as u64);
+}
+
+#[test]
+fn read_next_on_a_final_page_does_not_issue_another_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("review.kaji"), READ_NEXT).unwrap();
+    fs::write(root.join("a"), "done").unwrap();
+    let run = report(root, &["run", "review.kaji", "--file", "a"], 1);
+    assert_eq!(run["result"]["Err"], "no_continuation");
+    assert_eq!(run["calls"], 2);
+    assert_eq!(run["evidence"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_missing_continuation_cancels_both_join_lanes_before_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a"), "done").unwrap();
+    fs::write(
+        root.join("review.kaji"),
+        r#"{
+        let a = kaji.file("a").await?;
+        let b = kaji.file("a").await?;
+        let page = kaji.read(a, 1).await?;
+        let mut out = kaji.collector(2)?;
+        for lane in kaji.join2(kaji.read(b, 1), kaji.read_next(page, 1)).await? {
+            out.push(lane?)?;
+        }
+        Ok(out)
+    }"#,
+    )
+    .unwrap();
+    let run = report(root, &["run", "review.kaji", "--file", "a"], 1);
+    assert_eq!(run["result"]["Err"], "no_continuation");
+    assert_eq!(run["calls"], 3);
+    assert_eq!(run["evidence"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn read_next_rejects_invalid_inputs_before_opening_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("a")).unwrap();
+    for (source, expected) in [
+        (
+            r#"{ let file = kaji.file("a").await?; Ok(kaji.read_next(file, 1).await?) }"#
+                .to_owned(),
+            "T002",
+        ),
+        (READ_NEXT.replace("page, 1", "page, 0"), "T008"),
+        (READ_NEXT.replace("page, 1", "page, 65"), "T002"),
+    ] {
+        fs::write(root.join("review.kaji"), source).unwrap();
+        let out = invoke(root, &["run", "review.kaji", "--file", "a"], 1);
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&format!("{expected} at bytes")),
+            "{out:?}"
+        );
+    }
+}
+
 #[test]
 fn missing_malformed_and_directory_grants_never_widen_access() {
     let dir = tempfile::tempdir().unwrap();

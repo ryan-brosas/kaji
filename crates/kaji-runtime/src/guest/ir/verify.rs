@@ -131,6 +131,7 @@ impl Slots {
                         Request::GrepIn(a, b)
                         | Request::GrepAllIn(a, b)
                         | Request::LookupIn(a, b)
+                        | Request::ReadNext(a, b)
                         | Request::Read(a, b) => {
                             self.take(a)?;
                             self.take(b)?;
