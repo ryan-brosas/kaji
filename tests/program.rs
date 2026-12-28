@@ -75,6 +75,32 @@ fn check_needs_only_the_source_and_reports_compiler_errors_before_access() {
 }
 
 #[test]
+fn diagnostic_offsets_distinguish_eof_from_token_and_delimiter_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = "// 🦀 e\u{301}\r\n\tlet x = ";
+    let statement = format!("{prefix}\"value\"\r\n");
+    let braced = format!("{{{statement}}}");
+    let at_token = format!("{prefix};");
+    for (source, code, range) in [
+        (statement.as_str(), "P001", statement.len()..statement.len()),
+        (prefix, "P001", prefix.len()..prefix.len()),
+        (braced.as_str(), "P001", braced.len() - 1..braced.len()),
+        (at_token.as_str(), "P001", prefix.len()..prefix.len() + 1),
+        ("{", "P001", 0..0),
+        ("", "T003", 0..0),
+    ] {
+        fs::write(dir.path().join("broken.kaji"), source).unwrap();
+        let output = invoke(dir.path(), &["check", "broken.kaji"], 1);
+        assert!(output.stdout.is_empty());
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            message.contains(&format!("{code} at bytes {range:?}.")),
+            "{source:?} expected {range:?}, got {message}"
+        );
+    }
+}
+
+#[test]
 fn every_run_uses_only_the_current_source_files_and_grants() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

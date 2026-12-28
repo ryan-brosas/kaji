@@ -83,7 +83,10 @@ A confirmed, well-formed batch can fail before dispatch when a reference
 was never issued or a guest program fails a compiler check. In this case
 `batch_rejected` means no sibling ran. The model receives an error for
 each tool call ID and can submit a fresh batch. Guest diagnostics include
-a code and byte range. Rejected source stays in private state.
+a code and a zero-based UTF-8 byte range in the decoded source. The end
+is exclusive. For example, an unfinished `let x =` in a bare program
+reports `P001` at `7..7`, the end of the input. Both bytes of each CRLF
+count toward offsets. Rejected source stays in private state.
 
 A turn permits up to two such corrections within the existing attempt,
 call, context and cost ceilings. The next request has a new reservation.
