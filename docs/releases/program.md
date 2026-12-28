@@ -132,6 +132,33 @@ integer expression such as `offsets.len()` or a literal from 0 through
 65,535. Bracket indexing and storing borrowed elements are unsupported.
 Both operations require an [IndexedV1 reader](../planning/guest-release-a.md#indexedv1).
 
+## Inspect a match before reading it
+
+Match `hits.get(i)` directly to check a line number while keeping the hits
+available. This program returns the first matching line number and its page,
+or two empty options when there are no matches.
+
+```rust
+{
+    let hits = kaji.grep_all("target").await?;
+    let line = match hits.get(0) {
+        Some(hit) => Some(hit.line),
+        None => None,
+    };
+    if let Some(hit) = hits.into_iter().nth(0) {
+        Ok((line, Some(kaji.read(hit, 1).await?)))
+    } else { Ok((line, None)) }
+}
+```
+
+Use `match` with `Some(name)` and `None`, or `if let Some(name)`, directly
+on a local collection's `.get(i)`. Read `hit.line`, use `text.len()` for
+UTF-8 bytes or `text.is_empty()`, or copy a number or boolean with `*name`.
+You can pass the binding to a synchronous helper taking a shared input.
+Finish both branches before moving the collection, pushing to it or
+awaiting a tool. Store the resulting number or boolean if you need it later.
+These lookups require a [BorrowedV1 reader](../planning/guest-release-a.md#borrowedv1).
+
 ## Read a known location
 
 When a function name also appears in comments, select its file and line

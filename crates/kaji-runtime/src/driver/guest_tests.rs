@@ -916,6 +916,17 @@ async fn match_list_scope_requires_a_file_before_running_the_first_query() {
 }
 
 #[tokio::test]
+async fn borrowed_lookup_cannot_suspend_even_on_the_missing_path() {
+    let src = r#"{ let hits=kaji.grep_all("fn").await?;
+        let line=match hits.get(0) {
+            Some(hit)=>hit.line,
+            None=>{let h=kaji.grep("fallback").await?; 1}
+        };
+        Ok(line) }"#;
+    rejected_before_find(src, "T005", r#"kaji.grep("fallback").await"#).await;
+}
+
+#[tokio::test]
 async fn an_invalid_fold_blocks_the_initial_search() {
     let src = r#"{ let hits=kaji.grep_all("fn").await?;
         Ok(hits.into_iter().fold(false, |_, hit| hit.line)) }"#;

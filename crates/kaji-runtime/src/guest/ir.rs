@@ -102,6 +102,11 @@ pub(crate) enum Op {
         index: Reg,
         copy: bool,
     },
+    Peek {
+        dst: Reg,
+        src: Reg,
+        index: Reg,
+    },
     Drop(Reg),
     Array(Reg, Vec<Reg>),
     Pair(Reg, Reg, Reg),
@@ -165,6 +170,7 @@ pub enum Profile {
     FoldsV1,
     ContinuationsV1,
     IndexedV1,
+    BorrowedV1,
 }
 
 impl Profile {
@@ -205,7 +211,11 @@ impl Profile {
     }
 
     fn continuations(self) -> bool {
-        matches!(self, Self::ContinuationsV1 | Self::IndexedV1)
+        self == Self::ContinuationsV1 || self.indexed()
+    }
+
+    fn indexed(self) -> bool {
+        matches!(self, Self::IndexedV1 | Self::BorrowedV1)
     }
 }
 
@@ -277,6 +287,7 @@ impl Image {
             Profile::FoldsV1 => "kaji-rust/1 folds-v1 compiler 11 image 11",
             Profile::ContinuationsV1 => "kaji-rust/1 continuations-v1 compiler 12 image 12",
             Profile::IndexedV1 => "kaji-rust/1 indexed-v1 compiler 13 image 13",
+            Profile::BorrowedV1 => "kaji-rust/1 borrowed-v1 compiler 14 image 14",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -314,6 +325,7 @@ impl Image {
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
             && match self.profile {
+                Profile::BorrowedV1 => self.code.iter().any(|op| matches!(op, Op::Peek { .. })),
                 Profile::IndexedV1 => self.code.iter().any(|op| matches!(op, Op::Index { .. })),
                 Profile::ContinuationsV1 => self.code.iter().any(Op::continues_read),
                 Profile::FoldsV1 => self.code.iter().any(|op| matches!(op, Op::FoldNext { .. })),
@@ -396,8 +408,8 @@ impl Op {
                 d < n
                     && ((1..=65535).contains(&v)
                         || (v == 0
-                            && profile == Profile::IndexedV1
-                            && matches!(code.get(pc+1), Some(Index { index, .. }) if *index==d)))
+                            && profile.indexed()
+                            && matches!(code.get(pc+1), Some(Index { index, .. } | Peek { index, .. }) if *index==d)))
             }
             Bool(d, _) | Unit(d) | Drop(d) | Return(d) => d < n,
             Move(d, r) | Copy(d, r) | Try(d, r) | Push(d, r) => d < n && r < n,
@@ -409,10 +421,12 @@ impl Op {
             }
             Line(d, r) | IsEmpty(d, r) => profile.shared() && d < n && r < n,
             Measure { dst, src, .. } => profile.lengths() && dst < n && src < n,
-            Index {
+            Peek { .. } if profile != Profile::BorrowedV1 => false,
+            Peek { dst, src, index }
+            | Index {
                 dst, src, index, ..
             } => {
-                profile == Profile::IndexedV1
+                profile.indexed()
                     && dst < n
                     && src < n
                     && index < n
@@ -667,6 +681,52 @@ mod tests {
         }
         invalid.digest = invalid.checksum().unwrap();
         assert!(!invalid.verify());
+    }
+
+    #[test]
+    fn borrowed_lookup_requires_live_distinct_registers_and_its_own_profile() {
+        use crate::guest::check::compile;
+        let old =
+            compile("{ let xs=[1,2]; Ok((xs.get(0).copied(),xs.into_iter().nth(1))) }").unwrap();
+        assert_eq!(
+            old.id(),
+            "eb345eb2dca82dfee56a471d68e0642690292a84e2682fa051886ff51cb40125"
+        );
+        let image = compile(
+            "{ let xs=[2,3]; let n=match xs.get(0){None=>1,Some(x)=>*x};
+            Ok((n,xs.into_iter().nth(0))) }",
+        )
+        .unwrap();
+        assert_eq!(image.profile, Profile::BorrowedV1);
+        assert!(image.verify());
+        let mut downgrade = image.clone();
+        downgrade.profile = Profile::IndexedV1;
+        downgrade.digest = downgrade.checksum().unwrap();
+        assert!(!downgrade.verify());
+        let mut upgrade = old;
+        upgrade.profile = Profile::BorrowedV1;
+        upgrade.digest = upgrade.checksum().unwrap();
+        assert!(!upgrade.verify());
+        let pc = image
+            .code
+            .iter()
+            .position(|op| matches!(op, Op::Peek { .. }))
+            .unwrap();
+        let Op::Peek { dst, src, index } = image.code[pc] else {
+            unreachable!()
+        };
+        for (dst, src, index) in [
+            (src, src, index),
+            (index, src, index),
+            (dst, index, index),
+            (dst, image.must_handle.len(), index),
+            (dst, src, src),
+        ] {
+            let mut invalid = image.clone();
+            invalid.code[pc] = Op::Peek { dst, src, index };
+            invalid.digest = invalid.checksum().unwrap();
+            assert!(!invalid.verify());
+        }
     }
 
     #[test]

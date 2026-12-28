@@ -408,3 +408,29 @@ restore the selected request before settlement, check the exact handle
 and retain one charge for search and one for read. The
 [image tests](../../crates/kaji-runtime/src/guest/ir.rs) reject a downgrade
 even when the program also continues a read.
+
+## BorrowedV1
+
+[Immediate matching](../releases/program.md#inspect-a-match-before-reading-it)
+uses compiler and image 14. The [checker](../../crates/kaji-runtime/src/guest/check/control.rs)
+holds a shared loan from the start of index evaluation to the end of
+`match` or `if let`. Both paths must be synchronous. The binding can
+forward a shared input to a helper. A bare `get`, storing the reference,
+moving the owner, or pushing to the borrowed collector fails admission.
+Borrowing a number from a mutable collector cannot prove a positive read
+bound. Borrowing records, nested collections and unsettled results remains
+unsupported.
+
+The [VM](../../crates/kaji-runtime/src/guest/vm/values.rs) keeps only
+the scalar, the starting line of a hit or the byte length of a string.
+The lookup takes one instruction regardless of position. A miss yields
+`None`. No second handle or reference enters a saved frame.
+
+The [image checks](../../crates/kaji-runtime/src/guest/ir.rs) pin an
+IndexedV1 image ID and reject mismatched profiles and aliased registers.
+The [driver test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+rejects an await on the missing path before dispatching the initial search.
+The [recovery test](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+restores a search, reads the second line number and consumes the first
+hit for one read. The [CLI test](../../tests/program.rs) checks the
+one-call miss and the two-call success.

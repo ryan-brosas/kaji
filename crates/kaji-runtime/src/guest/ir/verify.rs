@@ -87,17 +87,15 @@ impl Slots<'_> {
                 self.require(r)?;
                 self.put(d)?;
             }
-            Index {
-                dst,
-                src,
-                index,
-                copy,
+            Peek { dst, src, index }
+            | Index {
+                dst, src, index, ..
             } => {
                 self.take(index)?;
-                if copy {
-                    self.require(src)?;
-                } else {
+                if matches!(op, Index { copy: false, .. }) {
                     self.take(src)?;
+                } else {
+                    self.require(src)?;
                 }
                 self.put(dst)?;
             }

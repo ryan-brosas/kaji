@@ -791,6 +791,80 @@ fn indexed_reads_require_owned_items_or_copyable_scalars_and_settled_lanes() {
 }
 
 #[test]
+fn borrowed_lookup_blocks_escape_mutation_and_suspension() {
+    for (source, code) in [
+        (
+            "{ let a=[1]; let b=a; Ok(match a.get(0){Some(x)=>*x,None=>1}) }",
+            "T004",
+        ),
+        ("{ let a=[1]; let x=a.get(0); Ok(x) }", "T011"),
+        (
+            "{ let a=[1]; let Some(x)=a.get(0) else { return Err(\"missing\") }; Ok(*x) }",
+            "T011",
+        ),
+        (
+            "{ let a=[1]; Ok(match a.get(0){Some(x)=>Some(x),None=>None}) }",
+            "T005",
+        ),
+        (
+            "{ let a=[1]; if let Some(x)=a.get(0){let b=a;} Ok(true) }",
+            "T005",
+        ),
+        (
+            "{ let a=[1]; if let Some(x)=a.get({let b=a; 1}){} Ok(true) }",
+            "T005",
+        ),
+        (
+            "{ let a=[1]; if let Some(x)=a.get(0){}else{let h=kaji.grep(\"x\").await?;} Ok(true) }",
+            "T005",
+        ),
+        (
+            "{ let a=[1]; if let Some(x)=a.get(0){let h=kaji.grep(\"x\").await?;} Ok(true) }",
+            "T005",
+        ),
+        (
+            "{ let mut a=kaji.collector(2)?; a.push(1)?; if let Some(x)=a.get(0){a.push(*x)?;} Ok(a) }",
+            "T005",
+        ),
+        (
+            "{ let mut a=kaji.collector(2)?; a.push(1)?; if let Some(x)=a.get({a.push(1)?; 1}){} Ok(a) }",
+            "T005",
+        ),
+        (
+            "{ let a=[1]; if let Some(x)=a.get(0){if let Some(y)=a.get(0){} let b=a;} Ok(true) }",
+            "T005",
+        ),
+        (
+            "{ let a=[1]; Ok(match a.get(0){Some(mut x)=>*x,None=>1}) }",
+            "S001",
+        ),
+        (
+            "{ let a=[1]; Ok(match a.get(0){Some(x)=>*x,_=>1}) }",
+            "S001",
+        ),
+        ("{ let a=[1]; Ok(match a.get(0){Some(x)=>*x}) }", "T003"),
+        (
+            "{ let a=[\"x\"]; if let Some(x)=a.get(0){let s=*x;} Ok(true) }",
+            "T005",
+        ),
+        (
+            "{ let a=kaji.grep_all(\"x\").await?; if let Some(h)=a.get(0){let z=h;} Ok(true) }",
+            "T005",
+        ),
+        (
+            "{ let a=kaji.join2(kaji.grep(\"x\"),kaji.grep(\"y\")).await?; if let Some(h)=a.get(0){} Ok(true) }",
+            "T003",
+        ),
+        (
+            "{ let mut a=kaji.collector(2)?; a.push(1)?; let n=match a.get(0){Some(x)=>*x,None=>1}; let h=kaji.grep(\"x\").await?; Ok(kaji.read(h,n).await?) }",
+            "T002",
+        ),
+    ] {
+        assert_eq!(compile(source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
 fn loop_carried_collectors_keep_nested_element_bounds() {
     for consume in ["let _=c.into_iter().nth(0);", "for row in c {}"] {
         let source = format!(

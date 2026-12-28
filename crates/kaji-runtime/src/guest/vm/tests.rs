@@ -1081,6 +1081,79 @@ fn indexed_scalars_preserve_the_list_and_owned_selection_respects_adapter_order(
 }
 
 #[test]
+fn borrowed_lookup_returns_owned_projections_and_releases_the_collection() {
+    for (src, expected) in [
+        (
+            "{ fn number(n:&u64)->u64 { *n }
+               let mut xs=kaji.collector(2)?; xs.push(7)?;
+               let first=match xs.get(0) { Some(n)=>number(n), None=>1 };
+               xs.push(9)?; Ok((first,xs)) }",
+            json!([7, [7, 9]]),
+        ),
+        (
+            "{ let flags=[false,true];
+               let selected=if let Some(v)=flags.get(1) { *v } else { false };
+               Ok((selected,flags)) }",
+            json!([true, [false, true]]),
+        ),
+        (
+            r#"{ let words=["三é",""];
+                let info=match words.get(0) { Some(s)=>(s.len(),s.is_empty()), None=>(1,true) };
+                let miss=if let Some(v)=words.get(words.len()) { v.len() } else { 7 };
+                Ok((info,miss)) }"#,
+            json!([[5, false], 7]),
+        ),
+    ] {
+        let image = compile(src).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+        assert_eq!(
+            vm.run(&image).unwrap(),
+            Step::Complete(Ok(expected)),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn borrowed_lookup_restores_the_line_and_reads_the_original_first_hit_once() {
+    let image = compile(
+        r#"{
+        fn line(h:&Hit)->u64 { h.line }
+        let hits=kaji.grep_all("target").await?;
+        let second=match hits.get(1) { Some(hit)=>line(hit), None=>1 };
+        let Some(first)=hits.into_iter().nth(0) else { return Err("missing"); };
+        Ok((second,kaji.read(first,1).await?))
+    }"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 2).unwrap();
+    assert_eq!(waiting(&mut vm, &image)[0].name, "grep");
+    assert_eq!(vm.charged(), 1);
+    let mut hits = page("first", None);
+    hits.items.extend(page("second", None).items);
+    hits.items[1].line = 44;
+    vm.settle(0, Ok(hits)).unwrap();
+    let mut vm = restore(&vm, &image);
+    let read = waiting(&mut vm, &image);
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].name, "read");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&read[0].arguments).unwrap(),
+        json!({"handle":"first","count":1})
+    );
+    let mut vm = restore(&vm, &image);
+    assert_eq!(waiting(&mut vm, &image), read);
+    let result = page("first", Some("body"));
+    vm.settle(1, Ok(result.clone())).unwrap();
+    let mut vm = restore(&vm, &image);
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Ok(json!([44, result])))
+    );
+    assert_eq!(vm.charged(), 2);
+}
+
+#[test]
 fn indexed_hit_resumes_only_the_selected_read() {
     let image = compile(
         r#"{

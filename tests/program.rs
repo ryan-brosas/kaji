@@ -533,6 +533,38 @@ fn indexed_matches_read_only_the_second_granted_hit_when_present() {
 }
 
 #[test]
+fn borrowed_lookup_keeps_the_hit_available_for_an_owned_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("peek.kaji"),
+        r#"{
+        let hits = kaji.grep_all("target").await?;
+        let line = match hits.get(0) {
+            Some(hit) => Some(hit.line),
+            None => None,
+        };
+        if let Some(hit) = hits.into_iter().nth(0) {
+            Ok((line, Some(kaji.read(hit, 1).await?)))
+        } else { Ok((line, None)) }
+    }"#,
+    )
+    .unwrap();
+    let check = report(root, &["check", "peek.kaji"], 0);
+    assert_eq!(check["profile"], "BorrowedV1");
+    let args = ["run", "peek.kaji", "--file", "a"];
+    fs::write(root.join("a"), "first\ntarget\n").unwrap();
+    let run = report(root, &args, 0);
+    assert_eq!(run["calls"], 2);
+    assert_eq!(run["result"]["Ok"][0], 2);
+    assert_eq!(run["result"]["Ok"][1], run["evidence"][1]);
+    fs::write(root.join("a"), "absent\n").unwrap();
+    let miss = report(root, &args, 0);
+    assert_eq!(miss["calls"], 1);
+    assert_eq!(miss["result"]["Ok"], serde_json::json!([null, null]));
+}
+
+#[test]
 fn scoped_match_lists_distinguish_empty_ambiguous_and_incomplete_searches() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

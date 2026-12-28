@@ -66,7 +66,7 @@ Start with homogeneous arrays, owned bounded lists, tuples and the collector. Ca
 
 - An immutable local can be copied only when its SDK type is copyable. A `for` loop consumes its list. Track moves through patterns, exits and all paths to the loop back edge.
 - A collector has one local owner. Allow `push` and read-only `len` first. Reject aliasing, indexing assignments, storing a pending request, growing the collection being iterated and sharing a mutable collector across lanes.
-- Use [IndexedV1](guest-release-a.md#indexedv1) for optional owned selection and copied scalar reads. General [borrowed element matching](guest-types.md) remains open. Avoid panicking accessors, arbitrary iterators, recursive types and user-defined implementations of `IntoIterator`.
+- Use [IndexedV1](guest-release-a.md#indexedv1) for optional owned selection and copied scalar reads. [BorrowedV1](guest-release-a.md#borrowedv1) supports immediate matching on numbers, booleans, hits and strings. Avoid panicking accessors, arbitrary iterators, recursive types and user-defined implementations of `IntoIterator`.
 - Defer maps and sets until there is a concrete grouping task. Require deterministic ordering, maximum entries, key-byte limits and explicit duplicate-key behavior. Avoid implicit overwrites.
 
 A later profile can add bounded ranges and `if let` as sugar over the same loop and match instructions. Keep `while`, unbounded `loop`, recursion, arbitrary closures, user-defined futures and spawning outside this profile.

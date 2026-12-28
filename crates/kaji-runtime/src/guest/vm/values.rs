@@ -18,6 +18,10 @@ pub(super) enum Value {
     Tagged(Tag, Option<Box<Value>>),
     List(VecDeque<Value>),
     Collector(usize, VecDeque<Value>),
+    // A shared lookup may cross an interpreter quantum. Keep only the
+    // metadata needed by shared reads, never a pointer or a second handle.
+    HitLine(usize),
+    TextLength(usize),
 }
 
 impl Value {
@@ -28,6 +32,13 @@ impl Value {
         match self {
             Self::Bool(_) | Self::Int(_) => Ok(self.clone()),
             _ => Err("invalid_copy"),
+        }
+    }
+    pub(super) fn peek(&self) -> Check<Self> {
+        match self {
+            Self::Handle(hit) => Ok(Self::HitLine(hit.line)),
+            Self::Text(text) => Ok(Self::TextLength(text.len())),
+            _ => self.copied(),
         }
     }
     pub(super) fn text(self) -> Check<String> {
@@ -89,6 +100,7 @@ impl Value {
 
     pub(super) fn output(self) -> Check<Json> {
         Ok(match self {
+            Self::HitLine(_) | Self::TextLength(_) => return Err("invalid_output"),
             Self::Text(text) => Json::String(text),
             Self::Int(n) => n.into(),
             Self::Bool(b) => b.into(),
