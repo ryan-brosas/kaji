@@ -25,6 +25,36 @@ provider payload. A recorded reply can come from your own offline model.
 It must be a single UTF-8 JSON object, at most 16 KiB, with only the
 string fields `before` and `after`. The old text must match exactly once.
 
+## Propose a new file
+
+Use `kaji fix draft-create` or `author::draft_create` to approve one new
+text file. Choose a path at the repository root or inside an existing
+committed directory. The file must be absent from HEAD, the index and
+the checkout. Kaji rejects symlink parents and existing entries, even
+when Git ignores them.
+
+```sh
+parent=$(mktemp -d)
+draft="$parent/draft"
+kaji fix draft-create "$draft" greeting.txt --profile recorded "Write hello on one line" -- /usr/bin/python3 -c 'from pathlib import Path
+assert Path("greeting.txt").read_bytes() == b"hello\n"'
+kaji fix draft-show "$draft"
+printf '%s' '{"content":"hello\n"}' > "$parent/reply.json"
+kaji fix generate "$draft" DRAFT_DIGEST --reply "$parent/reply.json"
+```
+
+Check `plan.mode` for `create` and confirm `plan.file`, the instruction
+and the test before generation. The reply must contain only `content`,
+a nonempty string without NUL. The 16 KiB limit covers the entire JSON
+reply. Kaji preserves the text's final newline if present.
+
+Review the proposed addition with mode `100644`. Follow the
+[verification and acceptance steps](#cancel-or-verify-a-draft).
+Kaji checks for collisions again before generation, during verification
+and before acceptance. It cannot lock out other writers. Acceptance
+authorizes patch export only. Check the destination again before applying
+an exported patch. Creation is available in standalone drafts only.
+
 ## Review multiple edits in one file
 
 Use `kaji fix draft-batch` with the same arguments as `draft`, or call
@@ -106,7 +136,8 @@ Configure the [approved provider profile](inspect.md#live-provider-boundary)
 with `guest` set to false. Verify the price and account limit before sending.
 Prepare a new draft with `--profile zro` or `--profile deepseek`. No key
 is needed at this step. The exact request includes the instruction,
-relative paths and **entire contents** of all selected files. Exclude
+relative paths and **entire contents** of all selected existing files.
+A create draft sends the instruction and the new path. Exclude
 secrets. A live request is limited to 6,912 rendered bytes and 1,024 output
 tokens. The host must approve the bound for this model and request format.
 

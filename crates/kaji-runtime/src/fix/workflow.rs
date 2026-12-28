@@ -24,6 +24,9 @@ pub struct Proposal {
     /// Digest of the exact, operator-approved edit request, when model-authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
+    /// Create-only drafts require a fresh absence check through acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,11 +245,15 @@ impl Proposal {
     }
 
     fn verify_source(&self) -> Result<()> {
-        let m = fs::metadata(&self.source)?;
-        if m.dev() != self.device
-            || m.ino() != self.inode
-            || git::snapshot(&self.source)? != self.base
-        {
+        let m = fs::symlink_metadata(&self.source)?;
+        if m.dev() != self.device || m.ino() != self.inode {
+            return Err(denied("source changed since preview"));
+        }
+        let current = match &self.create {
+            Some(name) => git::create_target(&self.source, name)?.base,
+            None => git::snapshot(&self.source)?,
+        };
+        if current != self.base {
             return Err(denied("source changed since preview"));
         }
         Ok(())
@@ -515,7 +522,10 @@ pub struct Regression {
 pub(super) enum Origin {
     Patch,
     #[cfg(feature = "deepseek")]
-    Draft(String),
+    Draft {
+        digest: String,
+        create: Option<String>,
+    },
     Fork(Parent),
     Integration(Integration),
 }
@@ -541,17 +551,18 @@ pub(super) fn prepare(
     }
     let m = source.metadata()?;
     let (base, patch) = inputs(&source)?;
-    let (parent, draft, integration) = match origin {
-        Origin::Patch => (None, None, None),
+    let (parent, draft, create, integration) = match origin {
+        Origin::Patch => (None, None, None, None),
         #[cfg(feature = "deepseek")]
-        Origin::Draft(digest) => (None, Some(digest), None),
-        Origin::Fork(parent) => (Some(parent), None, None),
-        Origin::Integration(inputs) => (None, None, Some(inputs)),
+        Origin::Draft { digest, create } => (None, Some(digest), create, None),
+        Origin::Fork(parent) => (Some(parent), None, None, None),
+        Origin::Integration(inputs) => (None, None, None, Some(inputs)),
     };
     let p = Proposal {
         parent,
         integration,
         draft,
+        create,
         source,
         device: m.dev(),
         inode: m.ino(),
@@ -937,28 +948,35 @@ pub(super) mod tests {
         if let Some(dir) = std::env::var_os("KAJI_AUTHOR_CUT_DIR") {
             let dir = Path::new(&dir);
             let plan = author::show(dir).unwrap();
-            author::generate(
-                dir,
-                &plan.digest,
-                Provider::Recorded,
-                Some(r#"{"before":"wrong","after":"right"}"#),
-            )
-            .await
-            .unwrap();
+            let reply = std::env::var("KAJI_AUTHOR_CUT_REPLY").unwrap();
+            author::generate(dir, &plan.digest, Provider::Recorded, Some(&reply))
+                .await
+                .unwrap();
             panic!("did not interrupt generation");
         }
         let (tmp, repo) = fixture();
         // The draft journal appends the hold and reply at 2 and 3.
         // The separate fix journal starts at 1 with Preparing.
-        for cut in [2, 3, 1] {
-            let dir = tmp.path().join(format!("draft-{cut}"));
-            let argv = ["/usr/bin/grep", "-q", "right", "file"]
+        for (cut, file) in [(2, "file"), (3, "file"), (1, "file"), (3, "new")] {
+            let dir = tmp.path().join(format!("draft-{file}-{cut}"));
+            let argv = ["/usr/bin/grep", "-q", "right", file]
                 .map(String::from)
                 .into();
-            let plan = author::draft(
+            let create = file == "new";
+            let draft = if create {
+                author::draft_create
+            } else {
+                author::draft
+            };
+            let reply = if create {
+                r#"{"content":"right\n"}"#
+            } else {
+                r#"{"before":"wrong","after":"right"}"#
+            };
+            let plan = draft(
                 &repo,
                 &dir,
-                "file",
+                file,
                 "Correct the test",
                 argv,
                 Provider::Recorded,
@@ -968,9 +986,20 @@ pub(super) mod tests {
                 .args(["--exact","fix::workflow::tests::interrupted_authoring_never_resends_or_reports_an_incomplete_preview"])
                 .env_clear()
                 .env("KAJI_AUTHOR_CUT_DIR",&dir)
+                .env("KAJI_AUTHOR_CUT_REPLY",reply)
                 .env("KAJI_TEST_CUT",format!("after-{cut}")).output().unwrap();
             assert_eq!(child.status.code(), Some(71), "{child:?}");
             let evidence = serde_json::to_vec(&author::show(&dir).unwrap()).unwrap();
+            if create {
+                std::fs::write(repo.join(file), "occupied").unwrap();
+                assert!(
+                    author::generate(&dir, &plan.digest, Provider::Recorded, None)
+                        .await
+                        .is_err()
+                );
+                assert!(!dir.join("fix").exists());
+                std::fs::remove_file(repo.join(file)).unwrap();
+            }
             let retry = author::generate(
                 &dir,
                 &plan.digest,
@@ -981,6 +1010,12 @@ pub(super) mod tests {
             let fix = dir.join("fix");
             match cut {
                 2 => assert!(retry.is_err() && !fix.exists()),
+                3 if create => {
+                    let recovered = retry.unwrap();
+                    assert_eq!(recovered.proposal().create.as_deref(), Some(file));
+                    assert!(recovered.proposal().patch.ends_with("\n+right\n"));
+                    assert!(!repo.join(file).exists());
+                }
                 3 => assert!(
                     retry
                         .unwrap()
