@@ -481,13 +481,24 @@ fn compile_context<'a>(
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
+    let page_info = b.code.iter().any(Op::reads_page_info);
     if query_alias.is_some() {
         if b.query_alias.is_some() {
             return Err(b.err("S001"));
         }
-        b.profile = ir::Profile::ImportQueryV1;
+        b.profile = if page_info {
+            ir::Profile::ImportQueryV2
+        } else {
+            ir::Profile::ImportQueryV1
+        };
     } else if b.code.iter().any(|op| op.inspector_handle().is_some()) {
-        b.profile = ir::Profile::InspectorV1;
+        b.profile = if page_info {
+            ir::Profile::InspectorV2
+        } else {
+            ir::Profile::InspectorV1
+        };
+    } else if page_info {
+        b.profile = ir::Profile::PageInfoV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Compare(..))) {
         b.profile = ir::Profile::OrderedV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {

@@ -472,6 +472,21 @@ impl Builder<'_> {
         let syn::Member::Named(key) = &f.member else {
             return Err(self.err("S001"));
         };
+        if let Some(binding) = self.local_place(&f.base)?
+            && self.ty(binding.reg) == &Ty::Page
+        {
+            use ir::PageField;
+            let (field, ty) = match key.to_string().as_str() {
+                "complete" => (PageField::Complete, Ty::Bool),
+                "line" => (PageField::Line, Ty::Int(u64::MAX)),
+                "start" => (PageField::Start, Ty::Length),
+                "end" => (PageField::End, Ty::Length),
+                _ => return Err(error("N001", key.span().byte_range())),
+            };
+            let dst = self.reg(ty);
+            self.emit(Op::PageInfo(dst, binding.reg, field));
+            return Ok(dst);
+        }
         if key == "line"
             && let Ok(hit) = self.shared_name(&f.base)
             && self.ty(hit) == &Ty::Hit

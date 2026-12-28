@@ -478,3 +478,25 @@ The [VM](../../packages/kaji-runtime/src/guest/vm.rs) records a separate
 receipt for each call. Recovery validates the result against its pending
 intent before the program continues. File receipts retain their original
 encoding. Saved programs and imports have no Inspector grant.
+
+## PageInfoV1
+
+A guest can [check for the end of a file](../releases/program.md#stop-at-the-end-of-the-file)
+before consuming a read page. On a bound `Page`, `complete` is a boolean,
+`line` is the first one-based line and `start..end` describes the half-open
+UTF-8 byte range in the source. A projection reads one scalar from the
+receipt. It charges VM fuel and exposes no continuation handle. The
+[checker](../../packages/kaji-runtime/src/guest/check/tests.rs) rejects a
+projection after a move and rejects byte offsets as read counts.
+
+These fields require compiler and image 18. Programs combining them with
+an imported query use `ImportQueryV2` and still [refuse disk replay](../../packages/kaji-runtime/src/guest/vm/tests.rs).
+Programs combining them with a granted report use `InspectorV2` and still
+[check the grant before dispatch](../../packages/kaji-runtime/src/guest/execute.rs).
+Programs without projections retain their previous image versions.
+
+The [CLI comparison](../../apps/cli/tests/program.rs) checks a final
+newline, a second line and a UTF-8 split against direct reads. The
+[VM test](../../packages/kaji-runtime/src/guest/vm/tests.rs) restores the
+receipt before selecting a branch. This covers explicitly authored blocks.
+The model prompt and live qualification remain unchanged.

@@ -235,6 +235,29 @@ is an outer error and neither lane runs. Return the pages you want the
 model to see. A saved program's local evidence includes all completed
 reads. Continuing requires `ContinuationsV1` or a later image profile.
 
+### Stop at the end of the file
+
+Check `page.complete` before continuing when the file might fit in one
+page. This program returns the first page if it reaches EOF. Otherwise
+it reads one more page and returns that page, which may still be partial.
+
+```rust
+{
+    let file = kaji.file("lib.rs").await?;
+    let page = kaji.read(file, 1).await?;
+    let last = if page.complete { page } else { kaji.read_next(page, 1).await? };
+    Ok(last)
+}
+```
+
+You can also read `page.line` (the first line, counted from 1) and
+`page.start` and `page.end` (file byte offsets, counted from 0 with the
+end excluded). Two pages can start on the same line. These fields leave
+the page available to return or continue. Checking them costs no tool
+calls. The example reserves three calls and uses two if the first page
+is complete. See [PageInfoV1](../planning/guest-release-a.md#pageinfov1)
+for reader compatibility.
+
 ## Named strings in a guest request
 
 In a model turn, `fabric_exec` accepts an optional `payloads` object

@@ -39,6 +39,63 @@ fn page(handle: &str, body: Option<&str>) -> Page {
 }
 
 #[test]
+fn page_info_branches_on_the_restored_receipt() {
+    let image = compile(
+        r#"{
+        let hit=kaji.grep("x").await?;
+        let p=kaji.read(hit,1).await?;
+        let last=if p.complete { p } else { kaji.read_next(p,1).await? };
+        Ok((last.line,last.end))
+    }"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 3).unwrap();
+    waiting(&mut vm, &image);
+    vm.settle(0, Ok(page("hit", None))).unwrap();
+    waiting(&mut vm, &image);
+    let mut first = page("read", Some("one\n"));
+    let mut done = restore(&vm, &image);
+    done.settle(1, Ok(first.clone())).unwrap();
+    let mut done = restore(&done, &image);
+    assert_eq!(
+        done.run(&image).unwrap(),
+        Step::Complete(Ok(json!([23, 4])))
+    );
+    assert_eq!(done.charged(), 2);
+
+    first.complete = false;
+    first.next = Some("offset".into());
+    first.partial.push(crate::actions::Partial::PageLimit);
+    vm.settle(1, Ok(first)).unwrap();
+    let mut vm = restore(&vm, &image);
+    let calls = waiting(&mut vm, &image);
+    assert_eq!(
+        calls[0].arguments,
+        json!({"handle":"offset","count":1}).to_string()
+    );
+    assert_eq!(waiting(&mut restore(&vm, &image), &image), calls);
+    assert_eq!(vm.charged(), 3);
+}
+
+#[test]
+fn page_info_does_not_make_imported_queries_replayable() {
+    let source = r#"{ let q=kaji.import_query("docs.lookup").await?;
+        let h=kaji.grep(q).await?; let p=kaji.read(h,1).await?; Ok(p.complete) }"#;
+    let (image, _) =
+        crate::guest::check::compile_bound(source, Default::default(), Some("docs.lookup"))
+            .unwrap();
+    assert_eq!(image.profile(), crate::guest::ir::Profile::ImportQueryV2);
+    let mut vm = Vm::new(&image, "fixture", 3).unwrap();
+    assert_eq!(vm.run(&image).unwrap(), Step::ImportQuery);
+    vm.accept_query(&image, "needle".to_owned()).unwrap();
+    waiting(&mut vm, &image);
+    assert_eq!(
+        Vm::restore(&image, "fixture", &vm.save().unwrap(), || false).unwrap_err(),
+        "import_not_replayable"
+    );
+}
+
+#[test]
 fn saved_query_can_continue_in_memory_but_cannot_replay_from_bytes() {
     let source = r#"{ let q=kaji.import_query("docs.lookup").await?;
         let hit=kaji.grep(q).await?; Ok(kaji.read(hit,1).await?) }"#;

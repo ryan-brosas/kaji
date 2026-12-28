@@ -87,7 +87,11 @@ impl Slots<'_> {
                     self.require(r)?;
                 }
             }
-            Copy(d, r) | Line(d, r) | IsEmpty(d, r) | Measure { dst: d, src: r, .. } => {
+            Copy(d, r)
+            | Line(d, r)
+            | PageInfo(d, r, _)
+            | IsEmpty(d, r)
+            | Measure { dst: d, src: r, .. } => {
                 self.require(r)?;
                 self.put(d)?;
             }

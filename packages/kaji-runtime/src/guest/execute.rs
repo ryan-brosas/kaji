@@ -87,7 +87,7 @@ pub(crate) fn advance_with_query(
     // The accepted outer call pins one image for the entire invocation.
     // Legacy calls without it remain inspectable, but cannot start or resume.
     let image = image.ok_or("missing_guest_image")?;
-    if image.profile() == super::ir::Profile::InspectorV1 {
+    if image.profile().inspector() {
         let trace = inspector
             .grant
             .as_ref()
@@ -490,6 +490,30 @@ mod tests {
             Err("guest_evidence_revoked")
         );
         assert_eq!(resumed.calls(), 1);
+    }
+
+    #[test]
+    fn page_info_still_requires_the_inspector_grant_before_any_call() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("demo"), "needle").unwrap();
+        let mut inspector = Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let trace = "a".repeat(64);
+        let source = format!(
+            r#"{{
+            let f=kaji.file("demo").await?;
+            let p=kaji.read(f,1).await?;
+            Ok((p.complete,kaji.duplicates({trace:?}).await?))
+        }}"#
+        );
+        let raw = json!({"source":source}).to_string();
+        let image =
+            crate::guest::check::compile_inspector(&source, Default::default(), &trace).unwrap();
+        assert_eq!(image.profile(), crate::guest::ir::Profile::InspectorV2);
+        assert_eq!(
+            advance(&mut inspector, &raw, "scope", None, Some(&image)),
+            Err("guest_inspector_denied")
+        );
+        assert_eq!(inspector.calls(), 0);
     }
 
     #[test]
