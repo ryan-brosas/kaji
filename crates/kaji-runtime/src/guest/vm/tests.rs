@@ -113,7 +113,9 @@ fn duplicate_receipt_replays_without_redispatch_or_file_evidence() {
     assert_eq!(vm.unsettled().count(), 0);
     let output = Step::Complete(Ok(json!(report)));
     assert_eq!(vm.run(&image).unwrap(), output);
-    assert_eq!(restore(&vm, &image).run(&image).unwrap(), output);
+    let mut replay = restore(&vm, &image);
+    assert_eq!(replay.run(&image).unwrap(), output);
+    assert!(replay.returned_report);
     assert_eq!(vm.pages().count(), 0);
 }
 

@@ -174,8 +174,8 @@ prompt insertion.
 Gate 2 works for the [built-in Inspector](../releases/inspect.md#grant-one-report-to-a-rust-session)
 in local Rust sessions. A host grants one verified list of observations.
 The [session tests](../../crates/kaji-runtime/tests/inspector.rs) compare
-direct and guest results, denied batches, and recovery. Both modes use the
-[same handler](../../crates/kaji-runtime/src/actions/dispatch.rs).
+direct and guest results, denied batches, correction after an invalid call,
+and recovery. Both modes use the [same handler](../../crates/kaji-runtime/src/actions/dispatch.rs).
 Each repeated event has a local ID equal to its first observation number.
 The private tool result includes no raw cursor or file citation.
 

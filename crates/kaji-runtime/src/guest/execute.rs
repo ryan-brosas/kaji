@@ -23,7 +23,11 @@ pub(crate) struct Progress {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Advance {
     Suspend(Progress),
-    Finish(String, Vec<Page>),
+    Finish(
+        String,
+        Vec<Page>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")] bool,
+    ),
 }
 
 impl Advance {
@@ -155,7 +159,10 @@ pub(crate) fn advance_with_query(
             Step::Complete(result) => {
                 let output = serde_json::to_string(&result).map_err(|_| "invalid_guest_output")?;
                 let pages = vm.pages().cloned().collect();
-                return Ok(vec![(Advance::Finish(output, pages), inspector.ledger())]);
+                return Ok(vec![(
+                    Advance::Finish(output, pages, vm.returned_report),
+                    inspector.ledger(),
+                )]);
             }
         }
     };
@@ -370,7 +377,7 @@ mod tests {
             Some(&image),
         )
         .unwrap();
-        let Advance::Finish(_, pages) = &done[0].0 else {
+        let Advance::Finish(_, pages, _) = &done[0].0 else {
             panic!("expected completion")
         };
         assert_eq!(pages[0].items[0].line, 2);
@@ -404,7 +411,7 @@ mod tests {
                 let (step, ledger) = steps.pop().unwrap();
                 let saved = match step {
                     Advance::Suspend(saved) => saved,
-                    Advance::Finish(output, _) => {
+                    Advance::Finish(output, _, _) => {
                         break serde_json::from_str::<serde_json::Value>(&output).unwrap();
                     }
                 };
@@ -512,7 +519,7 @@ mod tests {
             panic!("missing receipt")
         };
         let finished = advance(&mut resumed, &raw, "scope", Some(progress), Some(&image)).unwrap();
-        let Advance::Finish(_, pages) = &finished[0].0 else {
+        let Advance::Finish(_, pages, _) = &finished[0].0 else {
             panic!("expected completion")
         };
         assert_eq!(pages[2].items[0].line, 2);

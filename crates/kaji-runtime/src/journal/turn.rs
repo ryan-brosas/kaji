@@ -33,6 +33,8 @@ pub(crate) struct Batch {
 struct Outcome {
     content: String,
     pages: Vec<(EvidenceId, Page)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    returned_report: bool,
 }
 impl Turn {
     pub(crate) const MAX_ATTEMPTS: usize = 8;
@@ -115,11 +117,21 @@ impl Turn {
             .flat_map(|b| &b.results)
             .flat_map(|o| o.pages.iter().map(|(_, page)| page))
     }
-    pub fn citations(&self) -> Vec<EvidenceId> {
+    fn visible_results(&self) -> impl Iterator<Item = &Outcome> {
         self.batches
             .iter()
             .skip(self.omitted.unwrap_or_default())
             .flat_map(|b| &b.results)
+    }
+
+    pub(crate) fn has_answer_evidence(&self) -> bool {
+        self.visible_results().any(|result| {
+            result.returned_report || result.pages.iter().any(|(_, page)| page.text.is_some())
+        })
+    }
+
+    pub fn citations(&self) -> Vec<EvidenceId> {
+        self.visible_results()
             .flat_map(|result| {
                 result
                     .pages
@@ -269,7 +281,8 @@ impl Journal {
         let results = vec![
             Outcome {
                 content,
-                pages: vec![]
+                pages: vec![],
+                returned_report: false,
             };
             count
         ];
@@ -373,6 +386,7 @@ impl Journal {
             Outcome {
                 content,
                 pages: vec![settled],
+                returned_report: false,
             },
         )
     }
@@ -401,6 +415,7 @@ impl Journal {
             Outcome {
                 content,
                 pages: vec![],
+                returned_report: true,
             },
         )
     }
@@ -455,7 +470,7 @@ impl Journal {
                 self.turn_mut().guest = Some(progress);
                 self.append(revision, Some(turn), visible);
             }
-            Advance::Finish(content, pages) => {
+            Advance::Finish(content, pages, returned_report) => {
                 let mut evidence = Vec::new();
                 for page in pages {
                     evidence.push(self.settle_page(turn, revision, page));
@@ -470,6 +485,7 @@ impl Journal {
                     .push(Outcome {
                         content,
                         pages: evidence,
+                        returned_report,
                     });
                 self.append(revision, Some(turn), Change::GuestComplete);
                 if self.turn.pending().is_none() {

@@ -742,7 +742,7 @@ impl Owner {
         // A failed call cannot become a successful unsupported answer.
         if terminal.calls.is_empty()
             && journal.turn.repairs_left() < 2
-            && journal.turn.citations().is_empty()
+            && !journal.turn.has_answer_evidence()
         {
             return Mutation::RejectBatch(turn, terminal.usage, None);
         }

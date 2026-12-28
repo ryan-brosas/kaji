@@ -608,7 +608,7 @@ mod tests {
 
         // A pending lane also rules out restarting the group or closing it
         // through either the guest or the direct tool path.
-        let Mutation::Guest(_, Advance::Finish(_, pages), ledger) = &finish.mutation else {
+        let Mutation::Guest(_, Advance::Finish(_, pages, _), ledger) = &finish.mutation else {
             panic!("missing guest result")
         };
         let direct = Mutation::Tool(turn, pages[0].clone(), ledger.clone());

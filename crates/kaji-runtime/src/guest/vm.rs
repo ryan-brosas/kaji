@@ -68,6 +68,10 @@ pub(crate) struct Vm {
     pending: Vec<Intent>,
     receipts: Vec<Option<StoredReceipt>>,
     terminal: Option<Output>,
+    // Only conversion of a typed report in the final value sets this.
+    // Waiting frames have no output yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) returned_report: bool,
 }
 
 // Only a frame created by this VM can carry an in-memory continuation.
@@ -166,6 +170,7 @@ impl Vm {
             pending: Vec::new(),
             receipts: Vec::new(),
             terminal: None,
+            returned_report: false,
         })
     }
 
@@ -372,7 +377,7 @@ impl Vm {
 
     fn complete(&mut self, result: Value) -> Check<Step> {
         let output = match result {
-            Value::Tagged(Tag::Ok, Some(value)) => Ok(value.output()?),
+            Value::Tagged(Tag::Ok, Some(value)) => Ok(value.output(&mut self.returned_report)?),
             Value::Tagged(Tag::Err, Some(value)) => Err(value.text()?),
             _ => return Err("invalid_return"),
         };

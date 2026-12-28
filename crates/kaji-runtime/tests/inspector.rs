@@ -156,6 +156,117 @@ impl Fixture {
         owner.shutdown().await.unwrap();
         (existing, grant, events)
     }
+
+    async fn repaired(&self, guest: bool, correction: (String, String, String)) -> Vec<Committed> {
+        let grant = self.package.grant().unwrap();
+        let invalid = if guest {
+            (
+                "bad".into(),
+                "fabric_exec".into(),
+                json!({"source":"let x ="}).to_string(),
+            )
+        } else {
+            (
+                "bad".into(),
+                "read".into(),
+                json!({"handle":"unissued","count":1}).to_string(),
+            )
+        };
+        let script = [
+            response(vec![
+                call("skipped", grant.trace().unwrap(), guest),
+                invalid,
+            ]),
+            response(vec![correction]),
+            response(vec![]),
+        ];
+        let name = format!("repair-{guest}");
+        let config = options(self.temp.path(), &name, Target::New, &script, false);
+        let owner = Session::open(config.with_inspector(&grant)).await.unwrap();
+        let id = owner.id();
+        let client = owner.handle();
+        let mut feed = client.subscribe(None);
+        client
+            .submit(CommandId(1), ask("Inspect deliveries"))
+            .await
+            .unwrap();
+        until(&mut feed, |c| {
+            matches!(c, Change::Answer { .. } | Change::Failed { .. })
+        })
+        .await;
+        owner.shutdown().await.unwrap();
+        Session::history(self.temp.path().join(name), id, None)
+            .await
+            .unwrap()
+            .events
+    }
+}
+
+#[tokio::test]
+async fn returned_report_supports_an_answer_after_correction() {
+    let f = Fixture::new().await;
+    let grant = f.package.grant().unwrap();
+    for &guest in routes() {
+        let events = f
+            .repaired(guest, call("fixed", grant.trace().unwrap(), guest))
+            .await;
+        assert!(events.iter().any(|e| matches!(
+            e.change,
+            Change::BatchRejected {
+                count: 2,
+                remaining: 1
+            }
+        )));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(&e.change, Change::Answer {cites,..} if cites.is_empty())),
+            "{events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn skipped_or_discarded_report_cannot_support_a_repaired_answer() {
+    let f = Fixture::new().await;
+    let grant = f.package.grant().unwrap();
+    let trace = grant.trace().unwrap();
+    for &guest in routes() {
+        let correction = if guest {
+            let source =
+                format!(r#"{{ let _report = kaji.duplicates("{trace}").await?; Ok(true) }}"#);
+            (
+                "discard".into(),
+                "fabric_exec".into(),
+                json!({"source":source}).to_string(),
+            )
+        } else {
+            (
+                "search".into(),
+                "grep".into(),
+                json!({"query":"sibling"}).to_string(),
+            )
+        };
+        let events = f.repaired(guest, correction).await;
+        assert!(events.iter().any(|e| matches!(
+            e.change,
+            Change::BatchRejected {
+                count: 2,
+                remaining: 1
+            }
+        )));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.change, Change::GuestComplete | Change::ToolSettled { .. })),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(&e.change, Change::Failed{code} if code=="invalid_call"))
+        );
+    }
 }
 
 #[tokio::test]

@@ -431,7 +431,10 @@ For the five observations above, the report contains the handle,
 `"repeated":[2,3]`, `"total":2`, and `"truncated":false`. All 128 possible
 repeats fit in one report. Guest programs can return the report inside
 `Ok`. Each call consumes one of the 32 operations in the turn.
-The report supplies no file citations.
+The report supplies no file citations. After a rejected call, the model
+can answer from a report in its current request. A skipped call, a report
+discarded by the guest, or a result folded out of context cannot support
+that answer.
 
 A successful replacement changes what new grants select. Existing
 grants keep their snapshot. To restore one after a host restart, install
