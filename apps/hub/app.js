@@ -5,8 +5,10 @@ const ui = {
   connection: $('connection'), connectionLabel: $('connection-label'),
   refresh: $('refresh'), refreshLabel: $('refresh-label'), checked: $('checked'),
   notice: $('notice'), noticeTitle: $('notice-title'), noticeCopy: $('notice-copy'),
-  content: $('content'), latestKind: $('latest-kind'), latestMeta: $('latest-meta'),
-  eventCount: $('event-count'), timeline: $('timeline'), timelineEmpty: $('timeline-empty'),
+  content: $('content'), latestHeading: $('latest-heading'), latestKind: $('latest-kind'), latestMeta: $('latest-meta'),
+  coverageRange: $('coverage-range'), coverageBoundary: $('coverage-boundary'),
+  timelineHeading: $('timeline-heading'), eventCount: $('event-count'), timeline: $('timeline'), timelineEmpty: $('timeline-empty'),
+  timelineNavigation: $('timeline-navigation'), earlierEvents: $('earlier-events'), latestEvents: $('latest-events'),
   inspector: $('inspector-content'), inspectorHeading: $('inspector-heading'),
   dialog: $('event-dialog'), dialogTitle: $('dialog-title'),
   dialogDescription: $('dialog-description'), detail: $('event-detail'),
@@ -30,6 +32,7 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 const positive = (value) => Number.isSafeInteger(value) && value > 0;
 const nonnegative = (value) => Number.isSafeInteger(value) && value >= 0;
 const isHash = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const isPageToken = (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 const publicKind = (kind) => Object.hasOwn(kinds, kind) ? kind : '';
 const kindLabel = (kind) => kinds[kind] || 'Activity recorded';
 
@@ -37,6 +40,9 @@ let pollTimer = null;
 let sessionRequest = null;
 let pageHidden = false;
 let traceKey = null;
+let selectedPage = null;
+let pageInfo = null;
+let focusTimelineAfterLoad = false;
 let currentReport;
 let detailRequest = null;
 
@@ -47,12 +53,24 @@ function node(tag, className, text) {
   return item;
 }
 
-function readSnapshot(value) {
+function readSnapshot(value, requestedPage) {
   if (!isObject(value) || value.v !== 1 || !isObject(value.trace)) throw new Error('invalid');
   const trace = value.trace;
   if (trace.v !== 1 || trace.kind !== 'trace' || !isHash(trace.blake3) ||
-      trace.from_origin !== true || trace.through_head !== true ||
+      typeof trace.from_origin !== 'boolean' || typeof trace.through_head !== 'boolean' ||
       !Array.isArray(trace.events) || trace.events.length > 256) throw new Error('invalid');
+  let page = null;
+  if (value.page === undefined) {
+    if (requestedPage !== null || !trace.from_origin || !trace.through_head) throw new Error('invalid');
+  } else {
+    if (!isObject(value.page) || !isPageToken(value.page.current) ||
+        !(value.page.older === null || isPageToken(value.page.older)) ||
+        value.page.older === value.page.current) throw new Error('invalid');
+    if (!trace.events.length || trace.from_origin !== (value.page.older === null)) throw new Error('invalid');
+    if (requestedPage === null ? trace.from_origin || !trace.through_head
+        : value.page.current !== requestedPage) throw new Error('invalid');
+    page = { current: value.page.current, older: value.page.older };
+  }
   const events = trace.events.map((event, index) => {
     if (!isObject(event) || event.seq !== index + 1 || !positive(event.commit) ||
         !(event.turn === null || positive(event.turn)) || typeof event.kind !== 'string' ||
@@ -76,7 +94,8 @@ function readSnapshot(value) {
     report = { trace: input.trace, repeated: input.repeated.slice(),
       total: input.total, truncated: input.truncated };
   }
-  return { trace: { events, blake3: trace.blake3 }, report };
+  return { trace: { events, blake3: trace.blake3,
+    fromOrigin: trace.from_origin, throughHead: trace.through_head }, report, page };
 }
 
 function readDetail(value, selection) {
@@ -92,7 +111,8 @@ function readDetail(value, selection) {
 
 function setStatus(next) {
   const messages = {
-    connecting: ['Connecting', 'Connecting to the session', 'Waiting for the latest activity.'],
+    connecting: ['Connecting', 'Connecting to the session', 'Waiting for session activity.'],
+    stale: ['Updating', 'Returning to latest activity', 'This part of the history is no longer available.'],
     connected: ['Connected', '', ''],
     unavailable: ['Connection lost', 'Session unavailable', 'Activity is hidden while we reconnect.'],
     auth: ['Access unavailable', 'Access unavailable', 'Your session may have expired. Reconnect to try again.'],
@@ -146,6 +166,7 @@ function clearView(focusNotice = false) {
   ui.eventCount.textContent = '';
   ui.checked.textContent = '';
   traceKey = null;
+  pageInfo = null;
   currentReport = undefined;
   if (focusNotice && hadFocus && active()) ui.noticeTitle.focus();
 }
@@ -157,12 +178,14 @@ function schedule() {
 
 function unavailable(reason) {
   stopSessionRequest();
+  if (reason === 'auth') selectedPage = null;
+  focusTimelineAfterLoad = false;
   clearView(true);
   setStatus(reason);
   schedule();
 }
 
-function renderTrace(trace) {
+function renderTrace(trace, preserveFocus) {
   const events = trace.events;
   const latest = events[events.length - 1];
   ui.latestKind.textContent = latest ? kindLabel(latest.kind) : 'No activity yet';
@@ -210,7 +233,31 @@ function renderTrace(trace) {
   }
   const focused = ui.timeline.contains(document.activeElement) && document.activeElement.id;
   ui.timeline.replaceChildren(rows);
-  if (focused) ($(focused) || $('timeline-heading')).focus({ preventScroll: true });
+  if (focused) {
+    const target = preserveFocus ? $(focused) : null;
+    (target || ui.timelineHeading).focus({ preventScroll: true });
+  }
+}
+
+function renderCoverage(trace, page) {
+  ui.latestHeading.textContent = selectedPage === null ? 'Latest activity' : 'Activity on this page';
+  ui.timelineHeading.textContent = selectedPage === null ? 'Activity timeline' : 'Earlier activity';
+  if (trace.fromOrigin && trace.throughHead) {
+    ui.coverageRange.textContent = 'Full session history';
+    ui.coverageBoundary.textContent = 'Through the latest commit';
+  } else if (trace.throughHead) {
+    ui.coverageRange.textContent = 'Latest part of session';
+    ui.coverageBoundary.textContent = 'Earlier events not shown';
+  } else if (trace.fromOrigin) {
+    ui.coverageRange.textContent = 'Beginning of session';
+    ui.coverageBoundary.textContent = 'Later events not shown';
+  } else {
+    ui.coverageRange.textContent = 'Part of session history';
+    ui.coverageBoundary.textContent = 'Earlier and later events not shown';
+  }
+  ui.timelineNavigation.hidden = page === null;
+  ui.earlierEvents.disabled = !page?.older;
+  ui.latestEvents.disabled = selectedPage === null;
 }
 
 function renderReport(report) {
@@ -253,11 +300,15 @@ function renderReport(report) {
 function applySnapshot(snapshot) {
   ui.notice.hidden = true;
   ui.content.hidden = false;
-  const nextTraceKey = snapshot.trace.blake3;
+  renderCoverage(snapshot.trace, snapshot.page);
+  // Different windows can have identical event shapes. Local row IDs are
+  // stable across appends only while the whole trace fits on one page.
+  const nextTraceKey = snapshot.trace.blake3 + (snapshot.page?.current || '');
   if (nextTraceKey !== traceKey) {
-    renderTrace(snapshot.trace);
+    renderTrace(snapshot.trace, !pageInfo && !snapshot.page);
     traceKey = nextTraceKey;
   }
+  pageInfo = snapshot.page;
   if (currentReport === undefined || currentReport?.trace !== snapshot.report?.trace) {
     const restoreFocus = ui.dialog.open || ui.inspector.contains(document.activeElement);
     closeDetail(false);
@@ -267,6 +318,10 @@ function applySnapshot(snapshot) {
   }
   setStatus('connected');
   ui.checked.textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}`;
+  if (focusTimelineAfterLoad && active()) {
+    focusTimelineAfterLoad = false;
+    ui.timelineHeading.focus();
+  }
 }
 
 async function get(path, controller, headers = {}) {
@@ -292,18 +347,42 @@ async function sync() {
   clearTimeout(pollTimer);
   const controller = new AbortController();
   sessionRequest = controller;
+  const requestedPage = selectedPage;
   try {
-    const data = await get('/api/session', controller);
+    const headers = requestedPage === null ? {} : { 'X-Kaji-Page': requestedPage };
+    const data = await get('/api/session', controller, headers);
     if (sessionRequest !== controller || !active()) return;
-    try { applySnapshot(readSnapshot(data)); } catch { unavailable('invalid'); }
+    try { applySnapshot(readSnapshot(data, requestedPage)); } catch { unavailable('invalid'); }
   } catch (error) {
-    if (sessionRequest === controller && active()) failedRequest(error);
+    if (sessionRequest === controller && active()) {
+      if (error.cause === 410 && requestedPage !== null) {
+        const restoreFocus = focusTimelineAfterLoad || ui.dialog.open || ui.content.contains(document.activeElement);
+        stopSessionRequest();
+        selectedPage = null;
+        clearView(true);
+        focusTimelineAfterLoad = restoreFocus;
+        setStatus('stale');
+        sync();
+      } else {
+        failedRequest(error);
+      }
+    }
   } finally {
     if (sessionRequest === controller) {
       sessionRequest = null;
       schedule();
     }
   }
+}
+
+function navigatePage(page) {
+  if (!active()) return;
+  stopSessionRequest();
+  selectedPage = page;
+  clearView(true);
+  focusTimelineAfterLoad = true;
+  setStatus('connecting');
+  sync();
 }
 
 function renderDetail(event, trace) {
@@ -346,6 +425,12 @@ async function openDetail(first, opener) {
 }
 
 ui.refresh.addEventListener('click', sync);
+ui.earlierEvents.addEventListener('click', () => {
+  if (pageInfo?.older) navigatePage(pageInfo.older);
+});
+ui.latestEvents.addEventListener('click', () => {
+  if (selectedPage !== null) navigatePage(null);
+});
 ui.closeDialog.addEventListener('click', () => closeDetail());
 ui.doneDialog.addEventListener('click', () => closeDetail());
 ui.dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDetail(); });
@@ -356,6 +441,7 @@ function visibilityChanged() {
     sync();
   } else {
     stopSessionRequest();
+    focusTimelineAfterLoad = false;
     clearView();
     setStatus('paused');
   }

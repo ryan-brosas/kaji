@@ -146,6 +146,22 @@ impl Session {
         .await
     }
 
+    /// Export the newest bounded structural trace through an inclusive cursor,
+    /// or through the current head when omitted. One complete snapshot is
+    /// verified before paging. Keep the returned cursors private to the host.
+    /// Pages reserve space for the head flag to change after an append.
+    /// An event that cannot fit on its own is denied.
+    pub async fn trace_page(
+        dir: PathBuf,
+        id: SessionId,
+        through: Option<Cursor>,
+    ) -> Result<crate::session::TracePage, Error> {
+        Writer::verified(dir, id, move |_, journal| {
+            journal.trace_page(through.as_ref())
+        })
+        .await
+    }
+
     /// Capture and verify a private SQLite snapshot, including committed WAL
     /// entries. The destination must be new and on operator-protected storage.
     /// A successful copy is for diagnosis only and cannot start an owner.

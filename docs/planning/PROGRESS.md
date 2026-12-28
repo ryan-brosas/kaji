@@ -218,10 +218,11 @@ check that the host returns only the report reference, observation
 numbers, and event kind. The opt-in Linux `terminal` build can reopen a
 report in [plain text or JSON](../../apps/cli/tests/inspect/terminal.rs) and
 [expand an event with the keyboard](../../apps/cli/tests/inspect/terminal.py).
-The opt-in Linux [Hub](../releases/hub.md) serves one verified timeline
+The opt-in Linux [Hub](../releases/hub.md) serves a [paged timeline](../releases/hub.md#read-an-earlier-page)
 and an optional report. The [socket tests](../../apps/cli/tests/inspect/hub.rs)
-compare direct and guest traces with the CLI, deny unauthorized requests,
-and revoke the report while the timeline stays available. The gateway
+compare direct and guest pages with CLI exports across appends, reject
+expired references after restart, and deny unauthorized requests.
+Revoking the report leaves the timeline available. The gateway
 must authenticate each request. See [Hub gate 1](hub.md#release-gates)
 for the browser checks. The [multi-client gate](plugins.md#delivery-gates)
 still needs live replacement and revocation across independent clients.

@@ -63,8 +63,8 @@
         </div>
         <div class="coverage">
           <span class="coverage-label">TRACE COVERAGE</span>
-          <strong>Full session history</strong>
-          <span>Through the latest commit</span>
+          <strong id="coverage-range">Full session history</strong>
+          <span id="coverage-boundary">Through the latest commit</span>
         </div>
       </section>
 
@@ -76,6 +76,13 @@
               <h2 id="timeline-heading" tabindex="-1">Activity timeline</h2>
             </div>
             <span class="count-badge" id="event-count"></span>
+          </div>
+          <div class="timeline-navigation" id="timeline-navigation" hidden>
+            <nav class="page-controls" aria-label="Timeline pages">
+              <button class="page-button" id="earlier-events" type="button">← Earlier events</button>
+              <button class="page-button" id="latest-events" type="button">Latest</button>
+            </nav>
+            <p>Event, commit, and turn numbers are local to this page.</p>
           </div>
           <ol class="timeline" id="timeline"></ol>
           <p class="empty-state" id="timeline-empty" hidden>No activity has been recorded yet.</p>
@@ -91,7 +98,7 @@
             <span class="inspector-symbol" aria-hidden="true">⌁</span>
           </div>
           <div id="inspector-content"></div>
-          <p class="inspector-note">A single action can produce multiple deliveries.</p>
+          <p class="inspector-note">A single action can produce multiple deliveries. Observation positions refer to the delivery report.</p>
         </aside>
       </div>
     </div>

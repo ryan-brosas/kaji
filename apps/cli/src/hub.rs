@@ -5,17 +5,19 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use kaji_runtime::session::{InspectorGrant, Session, SessionId};
+use kaji_runtime::session::{Cursor, Error, InspectorGrant, Session, SessionId};
 use serde_json::json;
 use std::{
+    collections::VecDeque,
     ffi::OsString,
     fs,
     future::IntoFuture,
+    hash::{BuildHasher, RandomState},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::PathBuf,
     process::ExitCode,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use tokio::{
     net::UnixListener,
@@ -110,6 +112,34 @@ struct Hub {
     options: Options,
     inspector: Option<InspectorGrant>,
     reads: Semaphore,
+    pages: Mutex<Pages>,
+}
+
+// One process serves exactly one session and viewer. These aliases carry
+// no authority and expire on eviction or restart. Never cache trace data.
+#[derive(Default)]
+struct Pages {
+    scope: RandomState,
+    recent: VecDeque<(String, Cursor)>,
+}
+
+impl Pages {
+    fn remember(&mut self, cursor: Cursor) -> String {
+        let tag = |part: u8| self.scope.hash_one((part, cursor.as_str()));
+        let key = format!("{:016x}{:016x}", tag(0), tag(1));
+        self.recent.retain(|(k, _)| *k != key);
+        self.recent.push_front((key.clone(), cursor));
+        self.recent.truncate(64);
+        key
+    }
+
+    fn resolve(&self, key: &str) -> Result<Cursor, StatusCode> {
+        self.recent
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, cursor)| cursor.clone())
+            .ok_or(StatusCode::GONE)
+    }
 }
 
 async fn start(options: Options) -> Result<(), Box<dyn std::error::Error>> {
@@ -122,9 +152,9 @@ async fn start(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         options,
         inspector,
         reads: Semaphore::new(4),
+        pages: Mutex::default(),
     });
-    // Reject an unavailable journal or an oversized view before announcing readiness.
-    hub.timeline().await?;
+    Session::trace_page(hub.options.state.clone(), hub.options.id, None).await?;
     let dir = std::path::absolute(&hub.options.socket_dir)?;
     if dir
         .parent()
@@ -193,10 +223,46 @@ impl Hub {
                 ))
     }
 
-    async fn timeline(&self) -> Result<String, Box<dyn std::error::Error>> {
-        let raw =
-            Session::trace_json(self.options.state.clone(), self.options.id, None, None).await?;
-        Ok(String::from_utf8(raw)?)
+    async fn timeline(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
+        let pinned = headers.contains_key("x-kaji-page");
+        let through = if pinned {
+            let key = single(headers, "x-kaji-page").ok_or(StatusCode::BAD_REQUEST)?;
+            Some(
+                self.pages
+                    .lock()
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                    .resolve(key)?,
+            )
+        } else {
+            None
+        };
+        let page = Session::trace_page(self.options.state.clone(), self.options.id, through)
+            .await
+            .map_err(|err| match err {
+                Error::ExpiredCursor => StatusCode::GONE,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            })?;
+        let trace = std::str::from_utf8(&page.json).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let navigation = if pinned || page.older.is_some() {
+            let mut pages = self
+                .pages
+                .lock()
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            let current = pages.remember(page.through);
+            let older = page.older.map(|cursor| pages.remember(cursor));
+            format!(r#","page":{}"#, json!({"current": current, "older": older}))
+        } else {
+            String::new()
+        };
+        let report = self
+            .inspector
+            .as_ref()
+            .and_then(|grant| grant.report().ok());
+        // Keep the runtime's JSON verbatim. Reordering fields changes the trace digest.
+        Ok(format!(
+            r#"{{"v":1,"trace":{trace},"report":{}{navigation}}}"#,
+            json!(report)
+        ))
     }
 
     async fn read(&self, request: axum::http::request::Parts) -> Result<Response, StatusCode> {
@@ -237,16 +303,7 @@ impl Hub {
             .try_acquire()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let view = if path == "/api/session" {
-            let trace = self
-                .timeline()
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            let report = self
-                .inspector
-                .as_ref()
-                .and_then(|grant| grant.report().ok());
-            // Keep the runtime's JSON verbatim. Reordering fields changes the trace digest.
-            format!(r#"{{"v":1,"trace":{trace},"report":{}}}"#, json!(report))
+            self.timeline(headers).await?
         } else {
             let first = path
                 .strip_prefix("/api/event/")
@@ -284,4 +341,18 @@ async fn serve(State(hub): State<Arc<Hub>>, request: Request) -> Response {
             .insert(key, HeaderValue::from_static(value));
     }
     response
+}
+
+#[test]
+fn page_references_evict_the_least_recently_used_end() {
+    let mut pages = Pages::default();
+    let keys: Vec<_> = (0..64)
+        .map(|i| pages.remember(i.to_string().parse().unwrap()))
+        .collect();
+    let first = pages.resolve(&keys[0]).unwrap();
+    assert_eq!(pages.remember(first), keys[0]);
+    assert!(pages.resolve(&keys[1]).is_ok());
+    pages.remember("new".parse().unwrap());
+    assert_eq!(pages.resolve(&keys[1]), Err(StatusCode::GONE));
+    assert!(pages.resolve(&keys[0]).is_ok());
 }
