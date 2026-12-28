@@ -2,13 +2,13 @@
 //! rebuild this view on every request without another copy of the evidence.
 use crate::{
     journal::Journal,
-    session::{Error, EvidenceId, SessionId, TurnId},
+    session::{Cursor, Error, EvidenceId, SessionId, TurnId},
 };
 
 const EXCERPT: usize = 256;
 const PAGE: usize = 4;
 
-/// One operation against the current turn. A link conveys no authority.
+/// One operation against the selected turn. A link conveys no authority.
 pub enum Recall {
     /// Continue after a previous page's last match, or start at the newest read.
     Search { after: Option<String> },
@@ -33,7 +33,31 @@ pub struct RecallHit {
     pub link: String,
 }
 
-/// Coverage is limited to returned reads in the active turn, including folds.
+impl RecallHit {
+    pub(crate) fn slice(
+        &mut self,
+        offset: usize,
+        max_bytes: usize,
+    ) -> Result<Option<usize>, Error> {
+        if !self.text.is_char_boundary(offset) {
+            return Err(Error::Denied);
+        }
+        let end = self.text.floor_char_boundary(offset + max_bytes);
+        if end <= offset {
+            return Err(Error::Conflict);
+        }
+        let more = end < self.text.len();
+        self.first += self.text[..offset].bytes().filter(|&b| b == b'\n').count();
+        self.end = self.start + end;
+        self.start += offset;
+        self.truncated = offset != 0 || more;
+        self.text.truncate(end);
+        self.text.drain(..offset);
+        Ok(more.then_some(end))
+    }
+}
+
+/// Coverage is limited to returned reads in the selected turn, including folds.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RecallPage {
     pub scanned: usize,
@@ -66,6 +90,7 @@ impl Recall {
         owner: (SessionId, TurnId),
         journal: &Journal,
         query: &str,
+        answer: Option<&Cursor>,
     ) -> Result<RecallPage, Error> {
         let reads = journal.turn.returned_reads()?;
         let mut page = RecallPage {
@@ -84,6 +109,11 @@ impl Recall {
             };
             let Some(at) = text.find(query) else { continue };
             let mut hash = blake3::Hasher::new_derive_key("kaji private read recall v1");
+            // A historical projection can coincide with an earlier live head.
+            // Keep those links separate without changing active-turn links.
+            if let Some(at) = answer {
+                serde_json::to_writer(&mut hash, at).map_err(|_| Error::Conflict)?;
+            }
             serde_json::to_writer(&mut hash, &(owner, &cursor, query, evidence, read))
                 .map_err(|_| Error::Conflict)?;
             let link = hash.finalize().to_hex().to_string();

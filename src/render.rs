@@ -257,7 +257,11 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
-    pub(crate) fn recall(&mut self, page: kaji_runtime::session::RecallPage) -> io::Result<()> {
+    pub(crate) fn recall(
+        &mut self,
+        page: kaji_runtime::session::RecallPage,
+        continuation: Option<Option<usize>>,
+    ) -> io::Result<()> {
         let hits: Vec<_> = page
             .hits
             .into_iter()
@@ -269,15 +273,12 @@ impl<W: Write> Renderer<W> {
                 })
             })
             .collect();
-        self.write_record(
-            "recall",
-            None,
-            None,
-            json!({
-                "scanned":page.scanned, "hits":hits, "next":page.next
-            }),
-            "",
-        )?;
+        let mut payload = json!({"scanned":page.scanned, "hits":hits, "next":page.next});
+        // Only sliced reads carry this field. Null marks their last piece.
+        if let Some(offset) = continuation {
+            payload["next_offset"] = json!(offset);
+        }
+        self.write_record("recall", None, None, payload, "")?;
         self.flush()
     }
 

@@ -126,11 +126,17 @@ Unused space may remain empty. Required content can borrow from optional allocat
 ## Recall, expansion and compaction
 
 The [local recall command](../releases/inspect.md#recall-a-file-read-from-the-active-turn)
-and Rust API scan the active turn's returned file reads, including folded
-exchanges. Every lookup rebuilds the view from the journal. The
+and Rust API scan the returned file reads in one turn, including folded
+exchanges. The default selects the active turn. An answer cursor selects
+the input to a completed answer. Every lookup rebuilds the view from
+the journal. The
 [runtime checks](../../crates/kaji-runtime/tests/context.rs) recover a
-seven-byte read when the full fold exceeds 6,912 bytes, paginate five
-joined reads, reject a sibling link and stop after source removal.
+seven-byte read when the full fold exceeds 6,912 bytes and paginate five
+joined reads. They also reconstruct a folded UTF-8 read in pieces of
+at most 512 bytes, reject a sibling link and stop after source removal.
+The [direct and guest CLI test](../../tests/inspect.rs) checks that each
+piece keeps the original evidence ID and file coordinates. A queued
+follow-up at the answer's revision cannot use that answer's links.
 The [guest test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
 keeps an intermediate read out of both search and the model request.
 The [exchange command](../releases/inspect.md#read-one-omitted-exchange)
@@ -141,7 +147,7 @@ compare a selected guest exchange with the original joined results.
 The limit bounds the returned messages. Each request still revalidates
 all sources in the turn. Cumulative retrieval budgets remain open.
 
-This covers local retrieval in E. Search across turns, guest memory,
+This covers local retrieval in E. Search across multiple turns, guest memory,
 remote reconnect and switching model windows remain open.
 
 **Search in stages.** Start with SQLite metadata indexes and optional full-text search over authorized retained extracts. A query like “why did retries change?” first resolves the task, changed files and exact failure IDs. Return a few short excerpts with provenance, version bindings, match reasons, coverage and an opaque continuation. No hit in a partial index means unknown. Never disclose hidden titles, hit counts or snippets through ranking or coverage.

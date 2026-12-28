@@ -290,12 +290,53 @@ impl Session {
         query: &str,
         action: Recall,
     ) -> Result<RecallPage, Error> {
+        Self::recall_at(options, None, query, action).await
+    }
+
+    /// Search or follow within one completed answer's input. Pass the same
+    /// answer cursor for every page. None selects the active turn.
+    pub async fn recall_at(
+        options: OpenOptions,
+        answer: Option<Cursor>,
+        query: &str,
+        action: Recall,
+    ) -> Result<RecallPage, Error> {
         action.validate(query)?;
         let query = query.to_owned();
-        Self::read_context(options, None, move |journal, owner, _, _| {
-            action.read(owner, journal, &query)
+        Self::read_context(options, answer.clone(), move |journal, owner, _, _| {
+            action.read(owner, journal, &query, answer.as_ref())
         })
         .await
+    }
+
+    /// Read part of one matching read. The offset and optional next offset
+    /// count UTF-8 bytes from the start of that read. The hit keeps absolute
+    /// file coordinates. The budget (1–8,192 bytes) must fit one character.
+    pub async fn recall_slice(
+        options: OpenOptions,
+        answer: Option<Cursor>,
+        query: &str,
+        link: &str,
+        offset: usize,
+        max_bytes: usize,
+    ) -> Result<(RecallPage, Option<usize>), Error> {
+        if !(1..=8192).contains(&max_bytes) || offset >= 8192 {
+            return Err(Error::Denied);
+        }
+        if link.len() != 64 {
+            return Err(Error::ExpiredCursor);
+        }
+        // Follow revalidates the turn and returns at most one bounded read.
+        let follow = Recall::Follow {
+            link: link.to_owned(),
+            max_bytes: 8192,
+        };
+        let mut page = Self::recall_at(options, answer, query, follow).await?;
+        let [hit] = page.hits.as_mut_slice() else {
+            return Err(Error::Conflict);
+        };
+        let next = hit.slice(offset, max_bytes)?;
+        Ok((page, next))
     }
 
     async fn read_context<T: Send + 'static>(
