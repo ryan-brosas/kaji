@@ -218,6 +218,43 @@ This command watches one existing team proposal. It cannot start a new
 investigation, grant approval, accept a patch or run a live model.
 The [session daemon](daemon.md) runs independently.
 
+### Watch several proposals on one board
+
+Use `supervise-board` when the lead might approve the second proposal
+before the first. Start with distinct recorded tasks on the same board.
+Plan each with `--await-approval` and run each through `proposed`. Pass
+each work directory followed by its original authorization.
+
+```sh
+kaji work supervise-board "$board" \
+  "$parser_state" "$parser_authorization" \
+  "$tests_state" "$tests_authorization"
+```
+
+The foreground process checks the entire list before starting work.
+It refuses another board supervisor while the first holds
+`supervisor.lock` in the private board directory. Leave this file in
+place. Process exit releases the lock. Other terminals can still submit
+plans, approve work and read the journals.
+
+The supervisor checks once per second while waiting. It skips pending
+entries and runs one approved verification and review at a time. Other
+deadlines keep counting down during that run. Each result is one JSON
+line on stdout. The zero-based `index` refers to the original input order.
+
+| Status | What to do |
+| --- | --- |
+| `reviewed` | Read `work show` and check the verdict against the returned `digest`. Acceptance and completion are separate decisions. |
+| `blocked` | Check `work show`, the claim and the [verification slots](team.md#limit-team-verifications). Follow the recovery steps below before retrying interrupted work. |
+
+A blocked task leaves the others running. The process exits 1 if any
+entry was blocked. No slot is refunded automatically. While waiting,
+Ctrl-C exits 130 and SIGTERM exits 143. Let an admitted verification
+finish. To resume, repeat the same command. Within the original 15-minute
+window, an already reviewed proposal with a matching active approval
+returns its digest again without another test or model reservation.
+Closing the supervisor ends polling. It never picks up unlisted tasks.
+
 ## Run and recover
 
 ```sh

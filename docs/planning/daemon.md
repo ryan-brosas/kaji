@@ -255,16 +255,22 @@ paused turn stable as admissions push the tool result out of the
 recent event window.
 
 The [work supervisor](../releases/work.md#wait-for-approval-in-one-process)
-handles a separate local case. It waits for the lead to approve one
-recorded proposal under its original deadline. It can exit while waiting
-and observe the same decision on restart. The [CLI tests](../../apps/cli/tests/work.rs)
-exercise the approval wait. The [runtime checks](../../packages/kaji-runtime/src/fix/work/tests.rs)
-cover the work journal and the authorization window.
+can wait for one recorded proposal or [several on one board](../releases/work.md#watch-several-proposals-on-one-board).
+The [board supervisor](../../packages/kaji-runtime/src/fix/work/supervisor.rs)
+holds a separate lock and reads the original deadlines from the work
+journals. It skips pending tasks and passes each ready proposal to the
+normal runner for a fresh admission check.
 
-Gate 2 remains partial. The socket owner and the foreground work
-supervisor each manage one task. Project-wide scheduling, durable wake
-timers across tasks and live provider ownership still need
-independent evidence. The Hub remains read-only.
+The [CLI test](../../apps/cli/tests/work.rs) approves the second task
+first, interrupts the watcher and recovers the same result before
+approving the first task. Both tasks reach one verification and one
+review. The [runtime checks](../../packages/kaji-runtime/src/fix/work/tests.rs)
+cover board membership, competing owners, claim release and expiry.
+
+Gate 2 remains partial. Restart requires the original list of proposals
+and authorizations. Automatic project discovery, wakeups without a
+foreground supervisor and live provider ownership remain open. The
+socket owner handles one scripted session. The Hub remains read-only.
 
 ### Qualification order
 
