@@ -521,6 +521,92 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "guest")]
+    #[test]
+    fn replay_rejects_a_duplicate_join_receipt_even_when_the_event_agrees() {
+        use crate::guest::execute::{Advance, advance};
+        use crate::session::Change;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let mut journal = prepare(&dir, 1);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let turn = journal.running().unwrap().0;
+        std::fs::write(root.path().join("demo"), "left\nright").unwrap();
+        let mut inspector =
+            crate::actions::Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let source = r#"{ for r in kaji.join2(kaji.grep("left"),kaji.grep("right")).await? { r?; } Ok(true) }"#;
+        let raw = serde_json::json!({"source":source}).to_string();
+        let reply = Terminal {
+            text: String::new(),
+            usage: None,
+            calls: vec![crate::model::stream::Call {
+                image: Some(Box::new(crate::guest::validate(&raw).unwrap())),
+                wire_id: "pair".into(),
+                name: "fabric_exec".into(),
+                arguments: raw,
+                wire_arguments: None,
+            }],
+        };
+        for mutation in [
+            Mutation::Prepared(turn, 1, 5, "input".into(), Ledger::default(), None),
+            Mutation::Terminal(turn, reply),
+        ] {
+            rows.push(serde_json::to_vec(&mutation.commit(&mut journal).unwrap()).unwrap());
+        }
+        let scope = format!("{id}:{turn}:1:pair");
+        // Commit the wait, both receipts and the outer result.
+        for _ in 0..3 {
+            let call = journal.turn.pending().unwrap();
+            let changes = advance(
+                &mut inspector,
+                &call.arguments,
+                &scope,
+                journal.turn.guest.as_ref(),
+                call.image.as_deref(),
+            )
+            .unwrap();
+            for (change, ledger) in changes {
+                let commit = Mutation::Guest(turn, change, ledger)
+                    .commit(&mut journal)
+                    .unwrap();
+                rows.push(serde_json::to_vec(&commit).unwrap());
+            }
+        }
+        verify(id, &rows).unwrap();
+        let finish: Commit = serde_json::from_slice(&rows.pop().unwrap()).unwrap();
+        let mut partial = restore(id, &rows[..rows.len() - 1]).unwrap();
+        let [.., wait, first, last] = rows.as_mut_slice() else {
+            unreachable!()
+        };
+        let wait: Commit = serde_json::from_slice(wait).unwrap();
+        let first: Commit = serde_json::from_slice(first).unwrap();
+        let Change::GuestSettled { ordinal } = first.events[0].change else {
+            panic!("missing first receipt")
+        };
+        let mut second: Commit = serde_json::from_slice(last).unwrap();
+        let Mutation::Guest(_, Advance::Suspend(progress), _) = &mut second.mutation else {
+            panic!("missing second receipt")
+        };
+        assert_ne!(progress.settled, Some(ordinal));
+        progress.settled = Some(ordinal);
+        second.events[0].change = Change::GuestSettled { ordinal };
+        *last = serde_json::to_vec(&second).unwrap();
+        assert!(matches!(verify(id, &rows), Err(Error::Conflict)));
+
+        // A pending lane also rules out restarting the group or closing it
+        // through either the guest or the direct tool path.
+        let Mutation::Guest(_, Advance::Finish(_, pages), ledger) = &finish.mutation else {
+            panic!("missing guest result")
+        };
+        let direct = Mutation::Tool(turn, pages[0].clone(), ledger.clone());
+        let before = partial.snapshot();
+        for mutation in [wait.mutation, finish.mutation, direct] {
+            assert_eq!(mutation.apply(&mut partial), Err(Error::Conflict));
+            assert_eq!(partial.snapshot(), before);
+        }
+    }
+
     #[test]
     fn correction_replays_without_materializing_a_call_or_refunding_the_budget() {
         let root = tempfile::tempdir().unwrap();

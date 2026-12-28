@@ -6,6 +6,22 @@
 
 This is the proposed execution contract for one code-mode call inside the local harness. The [runnable prototype](examples/native-guest/tests/bytecode/unified/async_runtime.rs) exercises the existing compiler, SQLite VM and Tokio on a trusted file. The [migration experiment](guest-migration.md#run-the-experiment) adds loopback transfer between processes. Enrolled hosts, isolation and production tool adapters remain integration work.
 
+## Local receipt order
+
+The [local journal](../../crates/kaji-runtime/src/journal/turn.rs) checks
+each [guest transition](../../crates/kaji-runtime/src/guest/execute.rs)
+against the previous pending requests. Each invocation numbers requests
+from zero. A wait adds one or two consecutive ordinals. Each receipt
+removes one pending ordinal and preserves the other request and charge
+count. Either lane can finish first.
+
+The [replay test](../../crates/kaji-runtime/src/journal/writer.rs) changes
+the second receipt and its public event to repeat the first ordinal.
+[Full verification](../releases/inspect.md#verify-a-session-journal) rejects
+the duplicate. An outstanding request also blocks a new wait and completion
+of the outer call. These checks use a single journal. The two-worker trace
+below runs in the experiment.
+
 ## Follow a join across two workers
 
 Consider the first iteration of the [collection program](examples/native-guest/collection-guest.rs).

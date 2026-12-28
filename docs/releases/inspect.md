@@ -233,6 +233,12 @@ A successful `verified` record gives the cursor, revision, command count,
 event count and checkpoint count. Later commits require another check.
 Full verification takes more work and memory than opening a recent view.
 
+Each guest request has a number within its invocation. Verification checks
+that the number on each receipt still belongs to a pending request. It
+rejects a repeated number even if the stored event agrees with it. Either
+read in a pair can finish first. Opening a session can skip history before
+a checkpoint. Use `session verify` to check the entire sequence.
+
 A failure yields no verified record. Preserve the journal and investigate
 using a compatible reader. Verification checks internal consistency only.
 It does not authenticate a backup, inspect current source files, resolve
