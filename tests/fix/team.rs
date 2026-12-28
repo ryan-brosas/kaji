@@ -30,6 +30,87 @@ fn ok(board: &Path, verb: &str, request: Option<&Value>) -> Value {
 }
 
 #[test]
+fn peer_context_stays_stable_and_forgets_revoked_senders() {
+    for count in [1, 5, 20] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("team");
+        let peers: Vec<_> = (0..count).map(|i| format!("peer{i}")).collect();
+        let init = json!({"id":"start","lead":"lead","peers":peers,"attempts":1,
+            "tasks":[{"id":"patch","requires":[]}]});
+        let board = ok(&dir, "create", Some(&init));
+        let id = board["board"].as_str().unwrap();
+        let send = |actor: &str, expected: u64, action: Value| {
+            let request = json!({"id":format!("req-{expected}"),"board":id,
+                "actor":actor,"expected":expected,"action":action});
+            ok(&dir, "send", Some(&request))
+        };
+        let context = |member: &str| {
+            let mut cmd = cli(&dir, "context", None);
+            cmd.args([member, id]);
+            cmd
+        };
+        let render = |args: &[&str]| {
+            let out = context("peer0").args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            out.stdout
+        };
+        let parse = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+        let note = json!({"type":"message","to":"peer0","text":"CI [passed]"});
+        let receipt = send("lead", 1, note.clone());
+        assert_eq!(send("lead", 1, note), receipt);
+        let bytes = render(&[]);
+        let initial = parse(&bytes);
+        assert_eq!(initial["v"], 1);
+        assert_eq!(initial["omitted"], 0);
+        let messages = &initial["messages"];
+        assert_eq!(messages.as_array().unwrap().len(), 1);
+        assert_eq!(messages[0]["revision"], receipt["revision"]);
+        assert_eq!(messages[0]["from"], "lead");
+        assert_eq!(messages[0]["text"], "CI [passed]");
+        if count == 1 {
+            continue;
+        }
+
+        // Each other recipient receives a private message and has their
+        // own view. Neither the text nor the global revision enters peer0's.
+        let mut revision = 2;
+        for peer in &peers[1..] {
+            send(
+                "lead",
+                revision,
+                json!({"type":"message","to":peer,"text":format!("only {peer}")}),
+            );
+            revision += 1;
+            let out = context(peer).output().unwrap();
+            assert!(out.status.success());
+            let view = parse(&out.stdout);
+            assert_eq!(view["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(view["messages"][0]["text"], format!("only {peer}"));
+        }
+        assert_eq!(render(&[]), bytes);
+
+        let conflict = json!({"type":"message","to":"peer0","text":"CI [failed]"});
+        send("peer1", revision, conflict);
+        let search = ["--search", "[failed]"];
+        assert_eq!(parse(&render(&[]))["messages"].as_array().unwrap().len(), 2);
+        let found = parse(&render(&search));
+        assert_eq!(found["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(found["messages"][0]["from"], "peer1");
+        assert_eq!(found["messages"][0]["text"], "CI [failed]");
+
+        send(
+            "lead",
+            revision + 1,
+            json!({"type":"revoke","peer":"peer1"}),
+        );
+        assert_eq!(&parse(&render(&[]))["messages"], messages);
+        assert_eq!(parse(&render(&search))["messages"], json!([]));
+        let denied = context("peer1").output().unwrap();
+        assert!(!denied.status.success() && denied.stdout.is_empty());
+    }
+}
+
+#[test]
 fn verification_slots_survive_replay_and_release_until_the_fix_settles() {
     use kaji_runtime::fix::{self, Decision, Review};
 

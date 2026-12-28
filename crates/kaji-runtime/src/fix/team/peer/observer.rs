@@ -37,19 +37,15 @@ impl Observer {
     /// dependency names which may belong to unrelated actors.
     pub fn assignments(&self) -> Result<Value> {
         let (binding, board) = self.snapshot()?;
-        let mut assignments = json!({});
-        for (name, work) in &board.tasks {
-            let mine = work.owner.as_ref() == Some(&binding.member);
-            let offered = work
-                .assignment
-                .as_ref()
-                .is_some_and(|a| a.peer == binding.member);
-            let review = work.reviewer.as_ref() == Some(&binding.member);
-            if (mine || offered || review) && work.status != Status::Completed {
-                assignments[name] = json!({"status":work.status, "mine":mine, "offered":offered, "reviewer":review});
-            }
-        }
+        let assignments = board.assignments(&binding.member);
         Ok(json!({"revision":board.revision,"assignments":assignments}))
+    }
+
+    /// Project this binding's current context. Never trust a caller-supplied
+    /// member or reuse the previous projection after a board change.
+    pub fn context(&self, search: Option<&str>) -> Result<Value> {
+        let (binding, board) = self.snapshot()?;
+        board.context(&binding.member, &binding.board, search)
     }
 
     fn cursor(&self, revision: u64) -> String {

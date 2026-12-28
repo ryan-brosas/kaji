@@ -651,3 +651,44 @@ fn only_the_current_assignment_reaches_a_peer_and_claims_still_require_readiness
     assert_eq!(claimed["tasks"]["patch"]["mine"], true);
     assert!(claimed["tasks"]["patch"].get("assigned_to_me").is_none());
 }
+
+#[test]
+fn withdrawn_messages_and_revoked_bindings_stay_unavailable_after_reopen() {
+    let t = Team::new();
+    t.ok("ada", claim());
+    let msg = command(
+        "note",
+        2,
+        json!({"type":"message","to":"bob","text":"private"}),
+    );
+    t.ok("ada", msg.clone());
+    let withdraw = command("undo", 3, json!({"type":"withdraw_message","message":3}));
+    t.deny("bob", withdraw.clone());
+    t.ok("ada", withdraw.clone());
+    t.ok("ada", withdraw);
+    t.ok("ada", msg.clone());
+    assert_eq!(
+        t.ok("bob", json!({"op":"inbox","after":0}))["entries"],
+        json!([])
+    );
+    t.deny(
+        "bob",
+        command("process", 4, json!({"type":"processed","message":3})),
+    );
+    t.lead(4, json!({"type":"assign","task":"next","peer":"ada"}));
+    t.lead(5, json!({"type":"revoke","peer":"ada"}));
+    t.deny("ada", msg);
+    t.deny("ada", json!({"op":"view"}));
+    let current = t.ok("bob", json!({"op":"view"}));
+    assert_eq!(current["remaining"], 3);
+    assert_eq!(current["tasks"]["patch"]["status"], "ready");
+    assert!(current["tasks"]["next"].get("assigned_to_me").is_none());
+    t.ok(
+        "bob",
+        command("take", 6, json!({"type":"claim","task":"patch"})),
+    );
+    assert_eq!(
+        t.ok("bob", json!({"op":"view"}))["tasks"]["patch"]["epoch"],
+        2
+    );
+}

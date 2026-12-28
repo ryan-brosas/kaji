@@ -57,9 +57,10 @@ fn team_observer_exposes_only_current_assignments_and_never_changes_the_board() 
     let mut c = b.client("ada");
     let list = c.request("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), 3);
     assert_eq!(tools[0]["name"], "assignment_get");
     assert_eq!(tools[1]["name"], "inbox_read");
+    assert_eq!(tools[2]["name"], "context_read");
     assert!(
         tools
             .iter()
@@ -67,6 +68,10 @@ fn team_observer_exposes_only_current_assignments_and_never_changes_the_board() 
     );
     for (name, args) in [
         ("assignment_get", json!({"member":"bob"})),
+        ("context_read", json!({"member":"bob"})),
+        ("context_read", json!({"search":12})),
+        ("context_read", json!({"search":" "})),
+        ("context_read", json!({"search":"界".repeat(683)})),
         ("inbox_read", json!({"after":0})),
         ("inbox_read", json!({"cursor":"invented"})),
         ("mesh_send", json!({})),
@@ -312,4 +317,29 @@ fn concurrent_messengers_commit_once_and_recover_the_same_revision() {
         c.close();
     }
     assert_eq!(team::show(&b.dir).unwrap().revision, 2);
+}
+
+#[test]
+fn an_open_observer_rechecks_withdrawal_and_membership_on_every_read() {
+    let b = Board::new();
+    let mut c = b.client("ada");
+    let cursor = call(&mut c, "inbox_read", json!({}))["cursor"].clone();
+    b.send(json!({"type":"message","to":"ada","text":"private"}));
+    let read = json!({"cursor":cursor});
+    let search = json!({"search":"priv"});
+    let view = call(&mut c, "context_read", search.clone());
+    assert_eq!(view["messages"][0]["text"], "private");
+    b.send(json!({"type":"message","to":"bob","text":"private elsewhere"}));
+    assert_eq!(view, call(&mut c, "context_read", search.clone()));
+    let before = call(&mut c, "inbox_read", read.clone());
+    assert_eq!(before["entries"][0]["action"]["text"], "private");
+    b.send(json!({"type":"withdraw_message","message":2}));
+    assert_eq!(call(&mut c, "context_read", search)["messages"], json!([]));
+    assert_eq!(
+        call(&mut c, "inbox_read", read.clone())["entries"],
+        json!([])
+    );
+    b.send(json!({"type":"revoke","peer":"ada"}));
+    assert_eq!(call(&mut c, "inbox_read", read)["error"], "scope_revoked");
+    c.close();
 }
