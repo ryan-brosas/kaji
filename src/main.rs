@@ -92,7 +92,9 @@ fn help() {
     );
     #[cfg(all(feature = "remote", target_os = "linux"))]
     println!("  remote           Request a preapproved SSH review");
-    #[cfg(feature = "profiles")]
+    #[cfg(all(feature = "profiles", target_os = "linux"))]
+    println!("  profile          Inspect client settings and manage offline sandboxes");
+    #[cfg(all(feature = "profiles", not(target_os = "linux")))]
     println!("  profile          Inspect client settings and preview changes offline");
     println!("{OPTIONS}");
 }

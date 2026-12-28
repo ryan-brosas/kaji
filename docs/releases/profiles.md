@@ -1,10 +1,14 @@
-# Inventory MCP declarations and preview changes
+# Compare MCP settings and stage isolated projects
 
 Build with `cargo build --locked --features profiles`. The `inventory`,
 `resolve`, `exposure`, `preview` and `diff` commands read snapshots from stdin. On Linux,
 `scan` reads files you name. None of these commands looks for installed
 clients, expands variables, writes settings or starts a server. Keep
 snapshots private and remove credentials before use.
+
+On Linux, [`sandbox apply` and `sandbox rollback`](#stage-an-isolated-project)
+write new project directories in a private sandbox. They leave installed
+clients alone.
 
 ## Example
 
@@ -223,3 +227,80 @@ Every action is a read-only prediction. Kaji trusts the caller to supply the
 base and all consumers for this comparison. The report establishes neither
 ownership nor permission to change settings. Review client policy, trust
 and activation separately.
+
+## Stage an isolated project
+
+Use an empty directory outside your current directory, Git worktrees, and
+client settings. Keep the directory and its ancestors under trusted control.
+Use an absolute path without symbolic links. You must own the parent with
+mode `0700`. Reserve one parent per sandbox. Choose a new, nonhidden name.
+Keep the parent outside `.agents`, `.claude`, `.codex`, `.config`, `.opencode`,
+and `.pi` directories. The filesystem
+requirements for [scan](#scan-staged-files) also apply here.
+
+Run this Linux example from your checkout. The executable and manifest are
+example paths. Kaji records them without opening them.
+
+```sh
+private=$(mktemp -d)
+root="$private/review"
+target/debug/kaji profile sandbox apply "$root" 0 <<'JSON'
+{"dialect":"codex-v1","executable":"/opt/kaji","manifest":"/private/catalog.json","files":["src/lib.rs"]}
+JSON
+target/debug/kaji profile sandbox status "$root"
+```
+
+The first command creates generation 1. Both reports give the dialect,
+generation, and BLAKE3 digest of the configuration bytes. The field
+`restored_from` identifies the source of a rollback. Otherwise it is null.
+`active` is always null. No command checks trust, starts a client, or
+grants access. Keep the generated files private.
+
+| Dialect | File below `$root/1/project` |
+| --- | --- |
+| `claude-code-v1` | `.mcp.json` |
+| `codex-v1` | `.codex/config.toml` |
+| `opencode-v2` | `opencode.jsonc` |
+| `pi-v1` | `.pi/mcp.json` |
+
+Each file declares one `kaji` server. Its command runs
+[`mcp profile`](mcp.md#register-a-group-of-programs-and-prompts) with the
+manifest and one `--file` per grant. Choose an inspect build for that
+command. File grants refer to the server's working directory. Check that
+directory, the executable, and the manifest before any separate launch.
+Keep workspace files out of the managed tree.
+
+Supply all four fields in one JSON object of at most 256 KiB. Use absolute
+paths for the executable and manifest and 1 to 32 distinct relative file
+paths. Each path allows up to 4,095 ASCII letters, digits, slashes, dots,
+underscores, and hyphens. Omit empty components, `.`, and `..`. File grants
+cannot start with a hyphen or include hidden components.
+
+For a change, pass the current generation after the root. Keep the dialect
+fixed. To restore an earlier generation, give its number last.
+
+```sh
+target/debug/kaji profile sandbox apply "$root" 1 <<'JSON'
+{"dialect":"codex-v1","executable":"/opt/kaji","manifest":"/private/catalog.json","files":["src/main.rs"]}
+JSON
+target/debug/kaji profile sandbox rollback "$root" 2 1
+```
+
+Generation 3 contains the bytes of generation 1. Earlier generations
+remain in place. An unchanged request leaves the files untouched. A root
+holds up to 64 generations. Start a new sandbox when you reach the limit.
+
+### Recover an interrupted change
+
+Repeat the original command with the same input and expected generation.
+Kaji verifies the history under a lock on the private parent. If the last
+generation still has a pending receipt, only a matching retry can finish it.
+An interruption before publication can leave a private `.kaji-stage-*`
+directory beside the root. Kaji ignores these directories. Inspect each
+one privately before you remove it while all writers are stopped.
+
+Kaji rejects missing project files, edits, links, extra entries, and moved
+roots. If verification fails, preserve the directory for inspection.
+Keep an independent copy of the last report. Local receipts cannot detect
+loss of the entire history or deletion of both the latest generation and
+its receipt. They cannot protect against a writer with your credentials.

@@ -11,6 +11,10 @@ use std::{
 #[path = "profile/scan.rs"]
 mod scan;
 
+#[cfg(target_os = "linux")]
+#[path = "profile/sandbox.rs"]
+mod sandbox;
+
 #[path = "profile/exposure.rs"]
 mod exposure;
 

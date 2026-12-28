@@ -204,10 +204,13 @@ Recovery from another authority remains open.
 The [offline parser](../../crates/kaji-runtime/src/profile.rs) inventories
 supplied MCP declarations. The [four-format tests](../../tests/profile.rs)
 run both with the isolated `profiles` feature and in the combined suite.
-Compared with `ab62a41`, the Linux normal and build dependency sets stayed
-at 13 packages for replay and 125 for inspect. Profiles alone selected
-19 packages including the opt-in TOML and JSONC parsers. The [profile
-gates](profile-sync.md#release-gates) still require installed client checks.
+The [Linux sandbox](../releases/profiles.md#stage-an-isolated-project)
+uses BLAKE3 to check generated settings and their history. The
+[sandbox tests](../../tests/profile/sandbox.rs) cover recovery and rollback.
+The [profile gates](profile-sync.md#release-gates) still require activation
+checks with installed clients. Run `cargo tree --locked -p kaji --features profiles
+-e normal,build --prefix none --format '{p}' | awk '{print $1,$2}' | sort -u`
+to list the 31 Linux packages for this build. Replay still uses 13.
 
 ### Citations after a context fold
 

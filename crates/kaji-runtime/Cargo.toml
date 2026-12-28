@@ -25,7 +25,7 @@ tokio-util = { version = "0.7", optional = true, default-features = false }
 serde = { version = "1", features = ["derive"] }
 
 [features]
-profiles = ["dep:jsonc-parser", "dep:toml", "dep:serde_json", "dep:rustix"]
+profiles = ["dep:jsonc-parser", "dep:toml", "dep:serde_json", "dep:rustix", "dep:blake3"]
 fix = ["local","dep:tempfile"]
 deepseek = ["local", "dep:proc-macro2", "dep:reqwest", "dep:futures-util"]
 guest = ["local", "dep:syn", "dep:proc-macro2"]
