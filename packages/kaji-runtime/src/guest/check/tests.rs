@@ -3,6 +3,28 @@ use super::*;
 const TRACE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
+fn page_info_borrows_live_pages_and_keeps_offsets_out_of_read_counts() {
+    let source = r#"{
+        struct Chunk { page: Page, complete: bool }
+        fn done(p: &Page) -> bool { p.complete }
+        let f = kaji.file("demo").await?;
+        let chunk = Chunk { page: kaji.read(f, 1).await?, complete: false };
+        Ok(((chunk.complete, done(&chunk.page)), (chunk.page.end > chunk.page.start, chunk.page)))
+    }"#;
+    assert!(compile(source).unwrap().verify());
+    for (tail, code) in [
+        ("let moved=p; Ok(p.complete)", "T004"),
+        ("Ok(p.next)", "N001"),
+        ("Ok(p.text)", "N001"),
+        ("let n=p.end; Ok(kaji.read_next(p,n).await?)", "T002"),
+    ] {
+        let source =
+            format!(r#"{{ let h=kaji.grep("x").await?; let p=kaji.read(h,1).await?; {tail} }}"#);
+        assert_eq!(compile(&source).unwrap_err().code, code, "{tail}");
+    }
+}
+
+#[test]
 fn inspector_charges_one_child_and_the_literal_handle() {
     let source = format!("{{ Ok(kaji.duplicates({TRACE:?}).await?) }}");
     let image = compile_inspector(&source, Default::default(), TRACE).unwrap();

@@ -234,6 +234,80 @@ fn read_next_resumes_at_the_exact_utf8_boundary_like_direct_read() {
 }
 
 #[test]
+fn page_info_projects_receipts_without_consuming_pages_or_extra_calls() {
+    use kaji_runtime::actions::Inspector;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("review.kaji"),
+        r#"{
+        let file = kaji.file("a").await?;
+        let page = kaji.read(file, 1).await?;
+        let first = (page.complete, (page.line, (page.start, page.end)));
+        let last = if page.complete { page } else { kaji.read_next(page, 1).await? };
+        Ok((first, (last.complete, (last.line, (last.start, last.end)))))
+    }"#,
+    )
+    .unwrap();
+    let check = report(root, &["check", "review.kaji"], 0);
+    assert_eq!(check["profile"], "PageInfoV1");
+    assert_eq!(check["operations"], json!(["file", "read", "read_next"]));
+    assert_eq!(check["bounds"]["calls"], 3);
+    assert_eq!(check["bounds"]["page_bytes"], 2 * 8192);
+
+    for (text, calls, expected) in [
+        (
+            "done\n".to_owned(),
+            2,
+            json!([[true, [1, [0, 5]]], [true, [1, [0, 5]]]]),
+        ),
+        (
+            "head\nlast\n".to_owned(),
+            3,
+            json!([[false, [1, [0, 5]]], [true, [2, [5, 10]]]]),
+        ),
+        (
+            format!("{}界tail\n", "x".repeat(8191)),
+            3,
+            json!([[false, [1, [0, 8191]]], [true, [1, [8191, 8199]]]]),
+        ),
+    ] {
+        fs::write(root.join("a"), &text).unwrap();
+        let run = report(root, &["run", "review.kaji", "--file", "a"], 0);
+        assert_eq!(run["calls"], calls);
+        assert_eq!(run["evidence"].as_array().unwrap().len(), calls);
+        assert_eq!(run["result"]["Ok"], expected);
+
+        let mut direct = Inspector::open(root, vec!["a".into()]).unwrap();
+        let file = direct.execute("find", r#"{"glob":"a"}"#).unwrap();
+        let mut handle = Some(file.items[0].handle.clone());
+        for i in 0..calls - 1 {
+            let args = json!({"handle":handle,"count":1});
+            let read = direct.execute("read", &args.to_string()).unwrap();
+            let span = &read.items[0];
+            let projection = json!([read.complete, [span.line, [span.start, span.end]]]);
+            let receipt = &run["evidence"][i + 1];
+            assert_eq!(projection, expected[i]);
+            assert_eq!(receipt["complete"], projection[0]);
+            for (field, value) in [
+                ("line", &projection[1][0]),
+                ("start", &projection[1][1][0]),
+                ("end", &projection[1][1][1]),
+            ] {
+                assert_eq!(&receipt["items"][0][field], value);
+            }
+            assert_eq!(receipt["text"], &text[span.start..span.end]);
+            assert_eq!(receipt["text"], read.text.unwrap());
+            handle = read.next;
+        }
+        assert!(handle.is_none());
+        assert_eq!(run["calls"], direct.calls());
+    }
+}
+
+#[test]
 fn read_next_on_a_final_page_does_not_issue_another_read() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

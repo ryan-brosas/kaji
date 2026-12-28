@@ -9,6 +9,14 @@ pub(crate) const HANDLE_LIST_LIMIT: usize = 8;
 pub(super) const MAX_OWNED: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) enum PageField {
+    Complete,
+    Line,
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum Relation {
     Lt,
     Le,
@@ -100,6 +108,7 @@ pub(crate) enum Op {
     Copy(Reg, Reg),
     Require(Vec<Reg>),
     Line(Reg, Reg),
+    PageInfo(Reg, Reg, PageField),
     IsEmpty(Reg, Reg),
     Measure {
         dst: Reg,
@@ -186,6 +195,9 @@ pub enum Profile {
     OrderedV1,
     ImportQueryV1,
     InspectorV1,
+    PageInfoV1,
+    ImportQueryV2,
+    InspectorV2,
 }
 
 impl Profile {
@@ -238,9 +250,21 @@ impl Profile {
     }
 
     fn ordered(self) -> bool {
+        matches!(self, Self::OrderedV1 | Self::PageInfoV1) || self.imports() || self.inspector()
+    }
+
+    pub(super) fn imports(self) -> bool {
+        matches!(self, Self::ImportQueryV1 | Self::ImportQueryV2)
+    }
+
+    pub(super) fn inspector(self) -> bool {
+        matches!(self, Self::InspectorV1 | Self::InspectorV2)
+    }
+
+    fn page_info(self) -> bool {
         matches!(
             self,
-            Self::OrderedV1 | Self::ImportQueryV1 | Self::InspectorV1
+            Self::PageInfoV1 | Self::ImportQueryV2 | Self::InspectorV2
         )
     }
 }
@@ -317,6 +341,9 @@ impl Image {
             Profile::OrderedV1 => "kaji-rust/1 ordered-v1 compiler 15 image 15",
             Profile::ImportQueryV1 => "kaji-rust/1 import-query-v1 compiler 16 image 16",
             Profile::InspectorV1 => "kaji-rust/1 inspector-v1 compiler 17 image 17",
+            Profile::PageInfoV1 => "kaji-rust/1 page-info-v1 compiler 18 image 18",
+            Profile::ImportQueryV2 => "kaji-rust/1 import-query-v2 compiler 18 image 18",
+            Profile::InspectorV2 => "kaji-rust/1 inspector-v2 compiler 18 image 18",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -353,14 +380,16 @@ impl Image {
         let n = self.must_handle.len();
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
+            && self.profile.page_info() == self.code.iter().any(Op::reads_page_info)
             && match self.profile {
-                Profile::InspectorV1 => {
+                Profile::PageInfoV1 => true,
+                Profile::InspectorV1 | Profile::InspectorV2 => {
                     let mut handles = self.code.iter().filter_map(Op::inspector_handle);
                     handles
                         .next()
                         .is_some_and(|first| handles.all(|handle| handle == first))
                 }
-                Profile::ImportQueryV1 => {
+                Profile::ImportQueryV1 | Profile::ImportQueryV2 => {
                     cost.children >= 1
                         && cost.parallel >= 1
                         && self.payloads.is_empty()
@@ -408,6 +437,10 @@ impl Image {
 }
 
 impl Op {
+    pub(super) fn reads_page_info(&self) -> bool {
+        matches!(self, Self::PageInfo(..))
+    }
+
     pub(super) fn inspector_handle(&self) -> Option<&str> {
         if let Self::Call(_, requests) = self
             && let [Request::Duplicates(handle)] = requests.as_slice()
@@ -466,7 +499,7 @@ impl Op {
             Text(d, ref s) => d < n && s.len() <= 8192,
             Payload(d, ref name) => d < n && payloads.contains_key(name),
             ImportQuery(d) => {
-                profile == Profile::ImportQueryV1
+                profile.imports()
                     && d < n
                     && !code[pc + 1..]
                         .iter()
@@ -488,6 +521,7 @@ impl Op {
                 profile.shared() && (1..=16).contains(&regs.len()) && regs.iter().all(|&r| r < n)
             }
             Line(d, r) | IsEmpty(d, r) => profile.shared() && d < n && r < n,
+            PageInfo(d, r, _) => d < n && r < n && d != r,
             Measure { dst, src, .. } => profile.lengths() && dst < n && src < n,
             Compare(d, a, _, b) => {
                 profile.ordered() && d < n && a.is_none_or(|r| r < n) && b.is_none_or(|r| r < n)
@@ -576,7 +610,7 @@ impl Op {
                     && (1..=2).contains(&requests.len())
                     && requests.iter().all(|req| match *req {
                         Request::Duplicates(ref handle) => {
-                            profile == Profile::InspectorV1
+                            profile.inspector()
                                 && requests.len() == 1
                                 && crate::inspector::valid_handle(handle)
                         }
@@ -645,6 +679,38 @@ pub(super) use verify::{Mask, ownership};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_info_requires_a_matching_profile_and_distinct_registers() {
+        use crate::guest::check::compile;
+        let source = r#"{ let h=kaji.grep("x").await?; let p=kaji.read(h,1).await?; Ok(p.end>0) }"#;
+        let image = compile(source).unwrap();
+        assert_eq!(image.profile, Profile::PageInfoV1);
+        assert!(image.verify());
+        for profile in [
+            Profile::OrderedV1,
+            Profile::InspectorV2,
+            Profile::ImportQueryV2,
+        ] {
+            let mut altered = image.clone();
+            altered.profile = profile;
+            altered.digest = altered.checksum().unwrap();
+            assert!(!altered.verify());
+        }
+        let mut old = compile("{ Ok(2>1) }").unwrap();
+        old.profile = Profile::PageInfoV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+
+        let mut aliased = image;
+        for op in &mut aliased.code {
+            if let Op::PageInfo(dst, src, _) = op {
+                *dst = *src;
+            }
+        }
+        aliased.digest = aliased.checksum().unwrap();
+        assert!(!aliased.verify());
+    }
 
     #[test]
     fn inspector_images_require_one_valid_pinned_handle_and_single_lane() {

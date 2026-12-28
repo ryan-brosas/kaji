@@ -4,7 +4,7 @@
 mod tests;
 mod values;
 
-use super::ir::{Image, MAX_OWNED, Mask, Op, Reg, Tag};
+use super::ir::{Image, MAX_OWNED, Mask, Op, PageField, Reg, Tag};
 use crate::actions::Page;
 use crate::inspector::Duplicates;
 use serde::{Deserialize, Serialize};
@@ -247,7 +247,7 @@ impl Vm {
     ) -> Check<Self> {
         // Imported text is scoped to one in-process run. It has no durable
         // receipt from which a new process could reconstruct the query.
-        if image.profile() == super::ir::Profile::ImportQueryV1 {
+        if image.profile().imports() {
             return Err("import_not_replayable");
         }
         if !(32..=MAX_FRAME + 32).contains(&frame.len()) {
@@ -525,6 +525,24 @@ impl Vm {
                         _ => return Err("expected_handle"),
                     };
                     (dst, Value::Int(line as u64))
+                }
+                PageInfo(dst, src, field) => {
+                    let Value::Page(page) = self.get(src)? else {
+                        return Err("expected_page");
+                    };
+                    let [span] = page.items.as_slice() else {
+                        return Err("invalid_read");
+                    };
+                    if page.complete != page.next.is_none() {
+                        return Err("invalid_read");
+                    }
+                    let value = match field {
+                        PageField::Complete => Value::Bool(page.complete),
+                        PageField::Line => Value::Int(span.line as u64),
+                        PageField::Start => Value::Int(span.start as u64),
+                        PageField::End => Value::Int(span.end as u64),
+                    };
+                    (dst, value)
                 }
                 IsEmpty(dst, src) | Measure { dst, src, .. } => {
                     let len = match self.get(src)? {
