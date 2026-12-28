@@ -308,18 +308,18 @@ current inbox before acting.
   Reopening the board uses recorded evidence without rerunning tests or
   reopening the original fix directories. Retain each fix directory for
   detailed evidence and patch export.
-- Use 1–8 peers and 1–16 tasks. Set the team attempt budget between the
+- Use 1–20 peers and 1–16 tasks. Set the team attempt budget between the
   task count and 32. Each board admits up to 128 direct messages and
   64 plan submissions, including revisions. A full inbox still permits
   processing and replying once per message. Plan decisions, verification
   settlement, release and completion retain their own space. Retrying the
   same request returns its original receipt.
 - Each board permits 64 assignments including replacements. Withdrawing
-  an offer remains possible at that limit. The log holds up to 1,121 actions
-  including one model limit, one reservation per claim and one local
-  reviewer admission per message.
-  Existing boards reopen with their original revisions. Keep a compatible
-  reader once a board uses assignments or exceeds an earlier history limit.
+  an offer remains possible at that limit. The log holds up to 1,461 actions
+  including one model limit, one reservation per claim, one local reviewer
+  admission per message and room to replace a revoked reviewer on every task.
+  Existing boards reopen with their original revisions. Upgrade all readers
+  before using new actions or exceeding previous peer or history limits.
 - IDs and member names use 1–64 ASCII letters, digits, underscores, dots
   or hyphens. Request files have a 16 KiB limit. Each plan, message or
   rejection reason allows 2,048 UTF-8 bytes. Keep IDs, paths, requests,
@@ -328,7 +328,8 @@ current inbox before acting.
 Rust hosts can use `kaji_runtime::fix::team::{create, send, show}` with
 typed `Create` and `Request` inputs. These functions perform synchronous
 local I/O. Use a blocking worker from an async host. Update exhaustive
-`Action` matches for `Assign`, `Unassign`, `LimitModels` and `ReserveModels`.
+`Action` matches for `Assign`, `Unassign`, `LimitModels`, `ReserveModels`,
+`AdmitReview`, `WithdrawMessage`, `Revoke` and `ReplaceReviewer`.
 Update `Work` literals for `assignment` and `Board` literals for
 `remaining_models`. Both fields are omitted from JSON when unset.
 
@@ -337,7 +338,7 @@ Update `Work` literals for `assignment` and `Board` literals for
 Run `kaji team inbox DIR MEMBER BOARD_ID 0` for the first read. The
 operator sees that member's direct messages. The lead also receives plan
 submissions and completions. The assigned reviewer receives review
-requests. The peer who submitted a plan receives the lead's and reviewer's
+requests for the current plan and claim epoch. The peer who submitted a plan receives the lead's and reviewer's
 decisions even if another peer later claims the task.
 
 Reading the inbox never marks a direct message as processed. For example,
@@ -354,13 +355,38 @@ and review session. It is absent from peer inboxes. `team send` rejects
 this action. The recipient still owns the processing and reply decisions.
 Keep a current reader for boards using these admissions.
 
+After an interruption, run `kaji team deliveries DIR MEMBER BOARD_ID` on
+the host. Rust callers can use `Board::deliveries`. Both return the
+recipient's visible direct messages in the order they arrived. For example,
+this review reserved message 7 before message 10 arrived.
+
+```json
+[
+  {"message":7,"status":"admitted","revision":9,"session":"123"},
+  {"message":10,"status":"stored","revision":10}
+]
+```
+
+| Latest board status | How to proceed |
+|---|---|
+| `stored` | Read the inbox. The board has no review admission or acknowledgment for this message. |
+| `admitted` | Match `session` against `view.session` from `kaji review show DIR` in the original review directory. Check the private outcome before retrying. |
+| `processed` | The recipient acknowledged the message. A reply is optional. |
+| `replied` | The board recorded the reply. Send a new message for follow-up. |
+
+`revision` identifies the receipt for that status. A review session ID
+stays visible after acknowledgment. A private report alone leaves the
+board at `admitted`. Keep these IDs on the host. This read returns no
+message text, reply text or report and never advances the inbox cursor.
+
 These receipts record the recipient's statements. They never verify an
 external action, start a model turn, approve a plan or complete a task.
 After using these actions, keep a runtime that understands them for replay.
 
-Save the returned board ID and revision after processing the entries.
+Each delivery revision marks one message's status. For the inbox cursor,
+save the board ID and revision from `team inbox` after processing its entries.
 Pass that revision as the last argument on the next read. An old cursor
-replays the same receipts. Deduplicate by board and request ID if a client
+replays receipts that are still visible. Deduplicate by board and request ID if a client
 could stop between processing an entry and saving its cursor. A cursor
 from another board is rejected. This filtered view is for navigation.
 All local commands share one operator trust boundary.
@@ -369,6 +395,57 @@ After approval you can use [a detached job](job.md) instead of foreground
 verification. The job ID is the fix session. Collecting a patch requires
 the same explicit acceptance and submitting the matching completion still
 requires the current task epoch.
+
+## Render a member's context
+
+Use the local board ID returned by `create` and a current member name.
+
+```sh
+kaji team context "$dir" ada "$board"
+kaji team context "$dir" ada "$board" --search "test failed"
+```
+
+The Rust call is `kaji_runtime::fix::team::context(dir, member, board, search)`.
+The version 1 object contains the member's unfinished assignments, offers
+and review duties, with status, epoch and current plan revision where present.
+It omits the global revision, unrelated tasks, plan text and fix paths.
+Activity elsewhere on the board leaves the rendered bytes unchanged.
+
+`messages` contains up to eight recent direct messages and replies in
+revision order, including processed history. Each carries its sender,
+revision, text and original message revision (`reply_to`, null for a
+direct message). The optional case-sensitive literal filters text after
+checking visibility. Use 1–2,048 UTF-8 bytes with some non-whitespace.
+Only tabs and newlines are allowed as control characters. The compact JSON
+object fits in 8 KiB including escaping. `omitted` counts older matching
+messages excluded by either limit. Use the inbox to page through receipts.
+Reading leaves the board unchanged. Treat messages as untrusted input.
+The operator decides what to share with a model.
+
+## Withdraw a message or revoke a peer
+
+Use these action bodies inside ordinary `team send` requests.
+
+- A sender can withdraw a direct message with
+  `{"type":"withdraw_message","message":7}` before processing or review
+  admission. This hides it from subsequent reads and prevents processing,
+  replies and new review admissions. The message still counts toward 128.
+- The lead can permanently remove a peer with `{"type":"revoke","peer":"bob"}`.
+  Future peer access fails. Inboxes, context and searches omit that author's
+  entries. Pending offers to Bob lapse. Unfinished claims owned by Bob or
+  needing his review are released. Completed work remains valid. Attempts
+  and model reservations stay spent. Settle outstanding verification slots
+  separately after confirming the outcome.
+- Before anyone can claim work with a revoked reviewer, the lead must choose
+  a current peer with `{"type":"replace_reviewer","task":"build","peer":"eve"}`.
+  The replacement must differ from any pending assignee. The next claim
+  starts a new epoch and needs a new plan. Check remaining attempts and
+  independent reviewers before revoking a peer. Membership cannot grow,
+  so a board can run out of eligible owners or reviewers.
+
+These actions preserve the local operator's full `team show` history.
+They cannot recall copies, cancel work already running, erase committed
+reports or disable an SSH credential. Manage host access separately.
 
 ## Connect independent peers over SSH
 
@@ -459,7 +536,8 @@ revision for `expected`.
 kaji remote team send /trusted/ada/PROFILE.json take.json
 ```
 
-Use `claim`, `release`, `message`, `processed` and `reply` as above. For `plan` and `complete`,
+Use `claim`, `release`, `message`, `withdraw_message`, `processed` and `reply`
+as above. For `plan` and `complete`,
 replace `fix_dir` with a single label such as `"fix": "parser-1"`. The
 operator provides the relevant digest and prepares the session directly
 under the bound root. A label follows the ID rules and cannot start with

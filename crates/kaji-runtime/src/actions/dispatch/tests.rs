@@ -139,17 +139,20 @@ fn invalid_or_exhausted_checkpoint_never_grants_additional_reads() {
 #[cfg(feature = "guest")]
 mod pair {
     use super::*;
-    use std::sync::{Mutex, mpsc};
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
 
-    // The right worker drops the last sender on thread exit, after its result
-    // has been queued. This enforces reverse settlement without sleeps.
-    struct RightFirst {
+    // Both reads must enter before the first can finish. That worker drops
+    // the last sender on thread exit, after its result has been queued.
+    struct OrderedReads {
+        first: usize,
+        faults: [Option<Fault>; 2],
+        entries: Mutex<[usize; 2]>,
+        entered: Condvar,
         sender: Mutex<Option<mpsc::Sender<()>>>,
         done: Mutex<mpsc::Receiver<()>>,
-        cancel_left: bool,
     }
 
-    impl Files for RightFirst {
+    impl Files for OrderedReads {
         fn files(&self, _: &CancellationToken) -> Result<(Vec<String>, bool), Fault> {
             panic!("paired reads must use issued handles")
         }
@@ -162,13 +165,26 @@ mod pair {
             thread_local! {
                 static DONE:std::cell::OnceCell<mpsc::Sender<()>>=const{std::cell::OnceCell::new()};
             }
-            if path == "right.rs" {
+            let lane = match path {
+                "src.rs" => 0,
+                "right.rs" => 1,
+                _ => panic!("unexpected path {path}"),
+            };
+            let mut entries = self.entries.lock().unwrap();
+            entries[lane] += 1;
+            if lane == self.first {
+                let (entries, _) = self
+                    .entered
+                    .wait_timeout_while(entries, Duration::from_secs(5), |n| n[1 - lane] == 0)
+                    .unwrap();
+                assert_eq!(*entries, [1, 1]);
                 DONE.with(|done| {
                     done.set(self.sender.lock().unwrap().take().unwrap())
                         .unwrap()
                 });
             } else {
-                assert_eq!(path, "src.rs");
+                self.entered.notify_one();
+                drop(entries);
                 assert_eq!(
                     self.done
                         .lock()
@@ -176,20 +192,29 @@ mod pair {
                         .recv_timeout(Duration::from_secs(5)),
                     Err(mpsc::RecvTimeoutError::Disconnected)
                 );
-                if self.cancel_left {
+            }
+            let revision = match self.faults[lane] {
+                Some(Fault::Cancelled) => {
                     cancel.cancel();
                     return Err(Fault::Cancelled);
                 }
-            }
+                Some(Fault::Stale) => "v2",
+                Some(fault) => return Err(fault),
+                None => "v1",
+            };
             *remaining -= DATA.len();
             Ok(Source {
                 text: DATA.into(),
-                revision: "v1".into(),
+                revision: revision.into(),
             })
         }
     }
 
-    fn prepared(cancel_left: bool) -> (Inspector, [String; 2]) {
+    fn prepared(
+        first: usize,
+        faults: [Option<Fault>; 2],
+        count: usize,
+    ) -> (Inspector, [String; 2], Arc<OrderedReads>) {
         let mut i = inspector(DATA, "v1");
         let hits = i.execute("grep", GREP).unwrap();
         let mut right = hits.items[1].clone();
@@ -198,19 +223,24 @@ mod pair {
             .refs
             .insert(right.handle.clone(), Reference::File(right));
         let (tx, rx) = mpsc::channel();
-        i.files = std::sync::Arc::new(RightFirst {
+        let reads = Arc::new(OrderedReads {
+            first,
+            faults,
+            entries: Mutex::default(),
+            entered: Condvar::new(),
             sender: Mutex::new(Some(tx)),
             done: Mutex::new(rx),
-            cancel_left,
         });
-        let args =
-            std::array::from_fn(|n| json!({"handle":hits.items[n].handle,"count":1}).to_string());
-        (i, args)
+        i.files = reads.clone();
+        let args = std::array::from_fn(|n| {
+            json!({"handle":hits.items[n].handle,"count":count}).to_string()
+        });
+        (i, args, reads)
     }
 
     #[test]
     fn right_settles_first_and_only_the_missing_lane_can_resume() {
-        let (mut i, [left, right]) = prepared(false);
+        let (mut i, [left, right], _) = prepared(1, [None, None], 1);
         let replies = i.pair([("read", &left), ("read", &right)]).unwrap();
         let [(1, Ok(first), checkpoint), (0, Ok(last), complete)] = replies.as_slice() else {
             panic!("wrong completion order: {replies:?}")
@@ -244,7 +274,7 @@ mod pair {
 
     #[test]
     fn cancellation_after_right_settlement_preserves_its_page_and_both_charges() {
-        let (mut i, [left, right]) = prepared(true);
+        let (mut i, [left, right], _) = prepared(1, [Some(Fault::Cancelled), None], 1);
         let replies = i.pair([("read", &left), ("read", &right)]).unwrap();
         assert!(matches!(
             replies.as_slice(),
@@ -254,6 +284,41 @@ mod pair {
         assert_eq!(i.bytes_read(), 2 * DATA.len());
         assert_eq!(i.ledger.pages.len(), 2);
         assert!(!i.has_reservation());
+    }
+
+    #[test]
+    fn faults_settle_in_completion_order_and_keep_the_successful_page() {
+        for first in [0, 1] {
+            for (faults, pages, bytes) in [
+                ([Some(Fault::Denied), None], 2, 2 * DATA.len()),
+                ([None, Some(Fault::Stale)], 2, 3 * DATA.len()),
+                ([Some(Fault::Denied), Some(Fault::Stale)], 1, 2 * DATA.len()),
+            ] {
+                let (mut i, [left, right], reads) = prepared(first, faults, 3);
+                let replies = i.pair([("read", &left), ("read", &right)]).unwrap();
+                assert_eq!(*reads.entries.lock().unwrap(), [1, 1]);
+                assert_eq!(replies.len(), 2);
+                for ((lane, result, ledger), expected) in replies.iter().zip([first, 1 - first]) {
+                    assert_eq!(*lane, expected);
+                    assert_eq!(result.as_ref().err(), faults[expected].as_ref());
+                    assert_eq!(ledger.calls, 3);
+                    assert_eq!(BYTES - ledger.remaining, bytes);
+                    assert_eq!(ledger.has_reservation(), expected == first);
+                    if let Ok(page) = result {
+                        assert_eq!(page.items[0].path, ["src.rs", "right.rs"][expected]);
+                        assert_eq!(page.text.as_deref(), Some([DATA, "hello\n"][expected]));
+                        assert!(
+                            i.ledger
+                                .pages
+                                .contains(&Proof::Read(page_digest(page).unwrap()))
+                        );
+                    }
+                }
+                assert_eq!(i.ledger.pages.len(), pages);
+                assert_eq!(i.ledger, replies[1].2);
+                assert!(!i.has_reservation());
+            }
+        }
     }
 
     #[test]

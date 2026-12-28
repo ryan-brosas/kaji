@@ -30,6 +30,87 @@ fn ok(board: &Path, verb: &str, request: Option<&Value>) -> Value {
 }
 
 #[test]
+fn peer_context_stays_stable_and_forgets_revoked_senders() {
+    for count in [1, 5, 20] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("team");
+        let peers: Vec<_> = (0..count).map(|i| format!("peer{i}")).collect();
+        let init = json!({"id":"start","lead":"lead","peers":peers,"attempts":1,
+            "tasks":[{"id":"patch","requires":[]}]});
+        let board = ok(&dir, "create", Some(&init));
+        let id = board["board"].as_str().unwrap();
+        let send = |actor: &str, expected: u64, action: Value| {
+            let request = json!({"id":format!("req-{expected}"),"board":id,
+                "actor":actor,"expected":expected,"action":action});
+            ok(&dir, "send", Some(&request))
+        };
+        let context = |member: &str| {
+            let mut cmd = cli(&dir, "context", None);
+            cmd.args([member, id]);
+            cmd
+        };
+        let render = |args: &[&str]| {
+            let out = context("peer0").args(args).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            out.stdout
+        };
+        let parse = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+        let note = json!({"type":"message","to":"peer0","text":"CI [passed]"});
+        let receipt = send("lead", 1, note.clone());
+        assert_eq!(send("lead", 1, note), receipt);
+        let bytes = render(&[]);
+        let initial = parse(&bytes);
+        assert_eq!(initial["v"], 1);
+        assert_eq!(initial["omitted"], 0);
+        let messages = &initial["messages"];
+        assert_eq!(messages.as_array().unwrap().len(), 1);
+        assert_eq!(messages[0]["revision"], receipt["revision"]);
+        assert_eq!(messages[0]["from"], "lead");
+        assert_eq!(messages[0]["text"], "CI [passed]");
+        if count == 1 {
+            continue;
+        }
+
+        // Each other recipient receives a private message and has their
+        // own view. Neither the text nor the global revision enters peer0's.
+        let mut revision = 2;
+        for peer in &peers[1..] {
+            send(
+                "lead",
+                revision,
+                json!({"type":"message","to":peer,"text":format!("only {peer}")}),
+            );
+            revision += 1;
+            let out = context(peer).output().unwrap();
+            assert!(out.status.success());
+            let view = parse(&out.stdout);
+            assert_eq!(view["messages"].as_array().unwrap().len(), 1);
+            assert_eq!(view["messages"][0]["text"], format!("only {peer}"));
+        }
+        assert_eq!(render(&[]), bytes);
+
+        let conflict = json!({"type":"message","to":"peer0","text":"CI [failed]"});
+        send("peer1", revision, conflict);
+        let search = ["--search", "[failed]"];
+        assert_eq!(parse(&render(&[]))["messages"].as_array().unwrap().len(), 2);
+        let found = parse(&render(&search));
+        assert_eq!(found["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(found["messages"][0]["from"], "peer1");
+        assert_eq!(found["messages"][0]["text"], "CI [failed]");
+
+        send(
+            "lead",
+            revision + 1,
+            json!({"type":"revoke","peer":"peer1"}),
+        );
+        assert_eq!(&parse(&render(&[]))["messages"], messages);
+        assert_eq!(parse(&render(&search))["messages"], json!([]));
+        let denied = context("peer1").output().unwrap();
+        assert!(!denied.status.success() && denied.stdout.is_empty());
+    }
+}
+
+#[test]
 fn verification_slots_survive_replay_and_release_until_the_fix_settles() {
     use kaji_runtime::fix::{self, Decision, Review};
 
@@ -136,6 +217,77 @@ fn verification_slots_survive_replay_and_release_until_the_fix_settles() {
     assert_eq!(state["verifications"]["active"], json!([5]));
     assert_eq!(state["tasks"]["a"]["status"], "ready");
     f.original();
+}
+
+#[test]
+fn deliveries_track_the_recipient_without_repeating_private_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let created = ok(
+        &dir,
+        "create",
+        Some(&json!({
+            "id":"start","lead":"lee","peers":["ada","bob"],"attempts":1,
+            "tasks":[{"id":"test","requires":[]}]
+        })),
+    );
+    let board = created["board"].as_str().unwrap();
+    let send = |actor: &str, expected: u64, action: Value| {
+        ok(
+            &dir,
+            "send",
+            Some(&json!({
+                "id":format!("r{expected}"),"board":board,"actor":actor,"expected":expected,"action":action
+            })),
+        )
+    };
+    let read = |member: &str| {
+        let out = cli(&dir, "deliveries", None)
+            .args([member, board])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    send(
+        "lee",
+        1,
+        json!({"type":"message","to":"ada","text":"private question"}),
+    );
+    send(
+        "lee",
+        2,
+        json!({"type":"message","to":"bob","text":"other mail"}),
+    );
+    assert_eq!(
+        read("ada"),
+        json!([{"message":2,"status":"stored","revision":2}])
+    );
+    send("ada", 3, json!({"type":"processed","message":2}));
+    assert_eq!(
+        read("ada"),
+        json!([{"message":2,"status":"processed","revision":4}])
+    );
+    send(
+        "ada",
+        4,
+        json!({"type":"reply","message":2,"text":"private reply"}),
+    );
+    assert_eq!(
+        read("ada"),
+        json!([{"message":2,"status":"replied","revision":5}])
+    );
+    assert_eq!(
+        read("bob"),
+        json!([{"message":3,"status":"stored","revision":3}])
+    );
+    assert_eq!(read("lee"), json!([]));
+    for args in [["ada", "0"], ["unknown", board]] {
+        let out = cli(&dir, "deliveries", None).args(args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert_eq!(ok(&dir, "show", None)["revision"], 5);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! The public CLI projection is versioned independently of the journal.
 use kaji_runtime::session::{
-    Change, Committed, Cursor, HistoryPage, Preview, Revision, SessionId, Snapshot, Status, TurnId,
+    Change, CommandId, Committed, Cursor, HistoryPage, Preview, Receipt, Revision, SessionId,
+    Snapshot, Status, TurnId,
 };
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -25,13 +26,32 @@ impl<W: Write> Renderer<W> {
         }
     }
 
-    pub(crate) fn opened(&mut self) -> io::Result<()> {
+    pub(crate) fn opened(&mut self, command: CommandId) -> io::Result<()> {
         self.write_record(
             "opened",
             None,
             None,
-            json!({}),
-            &format!("Session {}", self.session),
+            json!({"command":command.to_string()}),
+            &format!("Session {}  Command {command}", self.session),
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn receipt(&mut self, id: CommandId, receipt: Option<&Receipt>) -> io::Result<()> {
+        let line = match receipt {
+            Some(r) => format!(
+                "Command {id} admitted at revision {}  cursor {}",
+                r.revision,
+                r.cursor.as_str()
+            ),
+            None => format!("Command {id} has no committed receipt"),
+        };
+        self.write_record(
+            "receipt",
+            receipt.and_then(|r| r.turn),
+            receipt.map(|r| (r.revision, &r.cursor)),
+            json!({"command":id.to_string(),"admitted":receipt.is_some()}),
+            &line,
         )?;
         self.flush()
     }
@@ -47,6 +67,20 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn backup(&mut self, backup: &kaji_runtime::session::Backup) -> io::Result<()> {
+        let summary = &backup.verified;
+        self.write_record(
+            "backup",
+            None,
+            Some((summary.revision, &summary.cursor)),
+            json!({"commands":summary.commands, "events":summary.events,
+                "checkpoints":summary.checkpoints, "started_unix_sec":backup.started_unix_sec,
+                "digest":backup.digest}),
+            "",
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn verified(
         &mut self,
         summary: &kaji_runtime::session::Verification,
@@ -58,6 +92,67 @@ impl<W: Write> Renderer<W> {
             json!({"commands":summary.commands,"events":summary.events,"checkpoints":summary.checkpoints}),
             &format!("Verified revision {}  Commands {}  Events {}  Checkpoints {}",
                 summary.revision, summary.commands, summary.events, summary.checkpoints),
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn outstanding(
+        &mut self,
+        view: &kaji_runtime::session::AttemptView,
+    ) -> io::Result<()> {
+        let attempt = view.outstanding.as_ref();
+        let (detail, line) = if let Some(a) = attempt {
+            let status = if a.reconciliation_required {
+                "Uncertain"
+            } else {
+                "Running"
+            };
+            let mut line = format!(
+                "Journal state  {status}  Attempt {}  Turn {}  Reserved at revision {}",
+                a.attempt, a.turn, a.reserved_at
+            );
+            if let Some(bytes) = a.prepared_bytes {
+                line.push_str(&format!("  Prepared {bytes} input bytes"));
+            }
+            let usage = if let Some(u) = &a.usage {
+                line.push_str(&format!(
+                    "\nReported tokens  {} in, {} out",
+                    u.input, u.output
+                ));
+                json!({
+                    "input_tokens": u.input.to_string(),
+                    "output_tokens": u.output.to_string(),
+                    "cache": u.cache
+                })
+            } else {
+                line.push_str("\nUsage unknown");
+                Value::Null
+            };
+            line.push_str("\nDo not resend. Check the original attempt with the provider.");
+            let detail = json!({
+                "attempt": a.attempt.to_string(),
+                "reserved_at": a.reserved_at,
+                "reserved_cursor": a.reserved_cursor.as_str(),
+                "prepared_bytes": a.prepared_bytes,
+                "usage": usage,
+                "reconciliation_required": a.reconciliation_required
+            });
+            (detail, line)
+        } else {
+            (
+                Value::Null,
+                format!(
+                    "No outstanding model reservation at revision {}",
+                    view.revision
+                ),
+            )
+        };
+        self.write_record(
+            "outstanding_attempt",
+            attempt.map(|a| a.turn),
+            Some((view.revision, &view.cursor)),
+            json!({"outstanding":detail}),
+            &line,
         )?;
         self.flush()
     }
@@ -142,6 +237,30 @@ impl<W: Write> Renderer<W> {
                 ids(&steering),
                 ids(&follow_ups)
             ),
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn recall(&mut self, page: kaji_runtime::session::RecallPage) -> io::Result<()> {
+        let hits: Vec<_> = page
+            .hits
+            .into_iter()
+            .map(|hit| {
+                json!({
+                    "evidence":hit.evidence.to_string(), "path":hit.path, "revision":hit.revision,
+                    "first":hit.first, "start":hit.start, "end":hit.end, "text":hit.text,
+                    "truncated":hit.truncated, "complete":hit.complete, "link":hit.link,
+                })
+            })
+            .collect();
+        self.write_record(
+            "recall",
+            None,
+            None,
+            json!({
+                "scanned":page.scanned, "hits":hits, "next":page.next
+            }),
+            "",
         )?;
         self.flush()
     }
@@ -467,6 +586,8 @@ fn public_failure(code: &str) -> &str {
         | "invalid_evidence"
         | "evidence_revoked"
         | "guest_evidence_revoked"
+        | "guest_intent_mismatch"
+        | "guest_ledger_mismatch"
         | "guest_budget"
         | "invalid_frame"
         | "stale_frame"

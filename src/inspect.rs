@@ -10,14 +10,21 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OPENING: &str = "Where does this CLI reject extra arguments, and which test covers it?";
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
+       kaji session receipt ID --command COMMAND_ID --state-dir DIR [--json]
        kaji session verify ID --state-dir DIR [--json]
+       kaji session backup ID --state-dir DIR --to NEW_PRIVATE_DIR --json
+       kaji session verify-backup ID --state-dir BACKUP_DIR --json
+       kaji session trace ID --state-dir DIR [--after CURSOR] [--through CURSOR] --json
        kaji session usage ID --state-dir DIR [--json]
+       kaji session outstanding ID --state-dir DIR [--json]
        kaji session queue ID --state-dir DIR [--json]
        kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand] [--json]
+       kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] --query TEXT [--after LINK | --follow LINK [--max-bytes N]] --json
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
+Resume accepts --command COMMAND_ID to require the latest execution command.
 Context --expand reads a private context JSON report from stdin.
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
 Use a separate private state directory per session, outside the checkout.
@@ -28,6 +35,8 @@ Zro requires an approved KAJI_ZRO_PROFILE and KAJI_ZRO_API_KEY.";
 #[derive(Default)]
 struct History {
     after: Option<Cursor>,
+    through: Option<Cursor>,
+    trace: bool,
     compact: bool,
 }
 
@@ -36,15 +45,21 @@ struct Context {
     at: Option<Cursor>,
     limit: Option<usize>,
     expand: bool,
+    recall: Option<(String, Recall)>,
 }
 
 enum Summary {
+    Backup(PathBuf),
+    VerifyBackup,
     Usage,
+    Outstanding,
     Queue,
     Verify,
+    Receipt(CommandId),
 }
 
 struct Args<'a> {
+    resume_command: Option<CommandId>,
     context: Option<Context>,
     branch: Option<(Cursor, Revision)>,
     summary: Option<Summary>,
@@ -64,24 +79,42 @@ struct Args<'a> {
 fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut words = args.iter().map(|s| s.to_str());
     let command = words.next()??;
+    let mut receipt = false;
     let mut branch = false;
     let mut summary = None;
+    let mut backup = false;
     let mut withdraw = false;
-    let (mut queued, mut request) = (None, None);
+    let (mut command_id, mut request) = (None, None);
     let (mut from, mut expected) = (None, None);
     let mut history = None;
     let mut context = None;
+    let mut recall = false;
+    let (mut query, mut after, mut follow) = (None, None, None);
     let id = match command {
         "ask" => None,
         "session" => {
             match words.next()?? {
                 "branch" => branch = true,
+                "receipt" => receipt = true,
                 "queue" => summary = Some(Summary::Queue),
                 "usage" => summary = Some(Summary::Usage),
+                "outstanding" => summary = Some(Summary::Outstanding),
                 "verify" => summary = Some(Summary::Verify),
+                "backup" => backup = true,
+                "verify-backup" => summary = Some(Summary::VerifyBackup),
                 "withdraw" => withdraw = true,
+                "trace" => {
+                    history = Some(History {
+                        trace: true,
+                        ..History::default()
+                    })
+                }
                 "history" => history = Some(History::default()),
                 "context" => context = Some(Context::default()),
+                "recall" => {
+                    recall = true;
+                    context = Some(Context::default());
+                }
                 "show" => {}
                 _ => return None,
             }
@@ -97,11 +130,14 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     while let Some(word) = words.next() {
         match word? {
             "--state-dir" if state.is_none() => state = Some(PathBuf::from(words.next()??)),
+            "--to" if backup && summary.is_none() => {
+                summary = Some(Summary::Backup(std::path::absolute(words.next()??).ok()?))
+            }
             "--file" if profiled && files.len() < 32 => files.push(words.next()??.to_owned()),
             "--json" if !json => json = true,
             "--from" if branch && from.is_none() => from = Some(words.next()??.parse().ok()?),
-            "--command" if withdraw && queued.is_none() => {
-                queued = Some(words.next()??.parse().ok()?)
+            "--command" if (withdraw || receipt || command == "resume") && command_id.is_none() => {
+                command_id = Some(words.next()??.parse().ok()?)
             }
             "--request" if withdraw && request.is_none() => {
                 request = Some(words.next()??.parse().ok()?)
@@ -109,7 +145,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--expected" if (branch || withdraw) && expected.is_none() => {
                 expected = Some(words.next()??.parse().ok()?)
             }
-            "--at" if context.as_ref()?.at.is_none() => {
+            "--query" if recall && query.is_none() => query = Some(words.next()??.to_owned()),
+            "--follow" if recall && follow.is_none() => follow = Some(words.next()??.to_owned()),
+            "--after" if recall && after.is_none() => after = Some(words.next()??.to_owned()),
+            "--at" if !recall && context.as_ref()?.at.is_none() => {
                 context.as_mut()?.at = Some(words.next()??.parse().ok()?);
             }
             "--max-bytes" if context.as_ref()?.limit.is_none() => {
@@ -119,11 +158,16 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 }
                 context.as_mut()?.limit = Some(limit);
             }
-            "--expand" if !context.as_ref()?.expand => context.as_mut()?.expand = true,
+            "--expand" if !recall && !context.as_ref()?.expand => context.as_mut()?.expand = true,
             "--after" if history.as_ref()?.after.is_none() => {
                 history.as_mut()?.after = Some(words.next()??.parse().ok()?);
             }
-            "--compact" if !history.as_ref()?.compact => history.as_mut()?.compact = true,
+            "--through" if history.as_ref()?.trace && history.as_ref()?.through.is_none() => {
+                history.as_mut()?.through = Some(words.next()??.parse().ok()?);
+            }
+            "--compact" if !history.as_ref()?.trace && !history.as_ref()?.compact => {
+                history.as_mut()?.compact = true
+            }
             "--profile" if profile.is_none() && profiled => profile = Some(words.next()??),
             "--mode" if mode.is_none() && profiled => mode = Some(words.next()??),
             "--pause-after-tool" if !pause && command == "ask" => pause = true,
@@ -142,7 +186,22 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             _ => return None,
         }
     }
+    if recall {
+        let ctx = context.as_mut()?;
+        let action = match (after, follow, ctx.limit) {
+            (after, None, None) if json => Recall::Search { after },
+            (None, Some(link), limit) if json && limit.unwrap_or(8192) <= 8192 => Recall::Follow {
+                link,
+                max_bytes: limit.unwrap_or(8192),
+            },
+            _ => return None,
+        };
+        ctx.recall = Some((query?, action));
+    }
     if (command == "ask" || branch) && question.is_none() {
+        return None;
+    }
+    if history.as_ref().is_some_and(|h| h.trace) && !json {
         return None;
     }
     if profiled && !matches!(profile, Some("scripted" | "deepseek" | "zro")) {
@@ -158,16 +217,29 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "guest" => true,
         _ => return None,
     };
+    if (backup && summary.is_none())
+        || (!json && (backup || matches!(summary, Some(Summary::VerifyBackup))))
+    {
+        return None;
+    }
     let state = std::path::absolute(state?).ok()?;
     if files.is_empty() {
         files = vec!["src/main.rs".into(), "tests/cli.rs".into()];
     } else {
         kaji_runtime::program::validate_files(&files).ok()?;
     }
+    if receipt {
+        summary = Some(Summary::Receipt(command_id?));
+    }
     Some(Args {
+        resume_command: if command == "resume" {
+            command_id
+        } else {
+            None
+        },
         summary,
         withdraw: if withdraw {
-            Some((queued?, request?, expected?))
+            Some((command_id?, request?, expected?))
         } else {
             None
         },
@@ -253,26 +325,56 @@ fn read_fold() -> Result<ContextFold> {
 }
 
 async fn execute(args: Args<'_>) -> Result<u8> {
+    let mut previous = None;
     if let Some(id) = args.id
         && args.context.is_none()
     {
         if let Some(summary) = args.summary {
             let mut renderer = Renderer::new(output::stdout()?, args.json, id);
             match summary {
+                Summary::Backup(to) => {
+                    renderer.backup(&Session::backup(args.state, id, to).await?)?
+                }
+                Summary::VerifyBackup => {
+                    renderer.backup(&Session::verify_backup(args.state, id).await?)?
+                }
                 Summary::Usage => renderer.usage(&Session::usage(args.state, id).await?)?,
+                Summary::Outstanding => {
+                    renderer.outstanding(&Session::outstanding(args.state, id).await?)?
+                }
                 Summary::Queue => {
                     renderer.queue(&Session::pending_inputs(args.state, id).await?)?
                 }
                 Summary::Verify => renderer.verified(&Session::verify(args.state, id).await?)?,
+                Summary::Receipt(command) => {
+                    let receipt = Session::receipt(args.state, id, command).await?;
+                    renderer.receipt(command, receipt.as_ref())?;
+                }
             }
             return Ok(0);
         }
         if let Some(history) = args.history {
+            if history.trace {
+                use std::io::Write;
+                // Bypass the normal renderer, which includes the session ID.
+                let mut bytes =
+                    Session::trace_json(args.state, id, history.after, history.through).await?;
+                bytes.push(b'\n');
+                let mut out = output::stdout()?;
+                out.write_all(&bytes)?;
+                out.flush()?;
+                return Ok(0);
+            }
             let page = Session::history(args.state, id, history.after).await?;
             Renderer::new(output::stdout()?, args.json, id).history(&page, history.compact)?;
             return Ok(0);
         }
-        let view = Session::inspect(args.state.clone(), id).await?;
+        let (view, receipt) =
+            if args.profile.is_some() && args.branch.is_none() && args.withdraw.is_none() {
+                Session::reconnect(args.state.clone(), id).await?
+            } else {
+                (Session::inspect(args.state.clone(), id).await?, None)
+            };
         if let Some((_, expected)) = &args.branch {
             if view.revision != *expected || !matches!(view.status, Status::Finished(_)) {
                 return Err(Error::Conflict.into());
@@ -281,17 +383,23 @@ async fn execute(args: Args<'_>) -> Result<u8> {
             if !matches!(view.status, Status::Held(_) | Status::Uncertain(_)) {
                 return Err(Error::Conflict.into());
             }
-        } else if args.profile.is_none()
-            || matches!(view.status, Status::Finished(_) | Status::Uncertain(_))
-        {
+        } else if args.profile.is_none() || matches!(view.status, Status::Idle) {
             Renderer::new(output::stdout()?, args.json, id).snapshot(&view)?;
-            return Ok(
-                if args.profile.is_some() && matches!(view.status, Status::Uncertain(_)) {
+            return Ok(if args.profile.is_some() { 3 } else { 0 });
+        } else {
+            let receipt = receipt.ok_or(Error::Unconfirmed)?;
+            if args.resume_command.is_some_and(|id| id != receipt.command) {
+                return Err(Error::Conflict.into());
+            }
+            if matches!(view.status, Status::Finished(_) | Status::Uncertain(_)) {
+                Renderer::new(output::stdout()?, args.json, id).snapshot(&view)?;
+                return Ok(if matches!(view.status, Status::Uncertain(_)) {
                     3
                 } else {
                     0
-                },
-            );
+                });
+            }
+            previous = Some((view, receipt));
         }
     }
     let profile = match args.profile {
@@ -316,6 +424,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     };
     if let Some(context) = args.context {
         let id = args.id.ok_or(Error::Denied)?;
+        if let Some((query, action)) = context.recall {
+            let page = Session::recall(options, &query, action).await?;
+            Renderer::new(output::stdout()?, true, id).recall(page)?;
+            return Ok(0);
+        }
         let expand = context.expand.then(read_fold).transpose()?;
         let limit = context.limit.unwrap_or(6912);
         let view = match context.at {
@@ -325,33 +438,40 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         Renderer::new(output::stdout()?, args.json, id).context(view)?;
         return Ok(0);
     }
+    let sink = output::stdout()?;
     let session = Session::open(options).await?;
+    let mut output = Renderer::new(sink, args.json, session.id());
     if let Some((command, request, expected)) = args.withdraw {
         let result = session
             .handle()
             .submit(request, Command::Withdraw { command, expected })
             .await;
         let queue = session.queued();
-        let id = session.id();
         session.shutdown().await?;
         result?;
-        Renderer::new(output::stdout()?, args.json, id).queue(&queue)?;
+        output.queue(&queue)?;
         return Ok(0);
     }
-    let result = drive(&session, args.json, args.question, args.branch).await;
+    let result = drive(&session, output, args.question, args.branch, previous).await;
     session.shutdown().await?;
     result
 }
 
 async fn drive(
     session: &Session,
-    json: bool,
+    mut output: Renderer<impl std::io::Write>,
     question: Option<&str>,
     branch: Option<(Cursor, Revision)>,
+    previous: Option<(Snapshot, Receipt)>,
 ) -> Result<u8> {
     let handle = session.handle();
     let view = handle.snapshot().await?;
-    let mut output = Renderer::new(output::stdout()?, json, session.id());
+    if let Some((before, receipt)) = previous
+        && (handle.receipt(receipt.command).await?.as_ref() != Some(&receipt)
+            || !same_execution(&before, &view))
+    {
+        return Err(Error::Conflict.into());
+    }
     let command = match (question, &view.status, branch) {
         (Some(q), Status::Finished(_), Some((from, expected))) => Command::Branch {
             from,
@@ -375,7 +495,19 @@ async fn drive(
     tokio::pin!(interrupt);
     // Install the signal listener before emitting the session id.
     tokio::select! {biased; signal=&mut interrupt=>{signal?;return Ok(130)}, _=std::future::ready(())=>{}}
-    output.opened()?;
+    // A lost opening or rejected command leaves the revision unchanged.
+    // Use a fresh pair even then, and skip any IDs already used by the host.
+    let (id, stop) = loop {
+        use std::hash::{BuildHasher, RandomState};
+        let seed = RandomState::new();
+        let high = u128::from(seed.hash_one(0u8)) << 64;
+        let id = high | u128::from(seed.hash_one(1u8));
+        let (id, stop) = (CommandId(id), CommandId(id ^ 1));
+        if handle.receipt(id).await?.is_none() && handle.receipt(stop).await?.is_none() {
+            break (id, stop);
+        }
+    };
+    output.opened(id)?;
     if question.is_none() {
         for event in &view.recent {
             if matches!(event.change, Change::Source { .. }) {
@@ -383,16 +515,8 @@ async fn drive(
             }
         }
     }
-    // Host commands can use arbitrary IDs. The CLI owns the only writer
-    // here and must keep both this submission and its possible stop fresh.
-    let mut id = view.revision.to_string().parse::<u128>()? + 1;
-    while handle.receipt(CommandId(id)).await?.is_some()
-        || handle.receipt(CommandId(id + 1)).await?.is_some()
-    {
-        id += 2;
-    }
     let turn = handle
-        .submit(CommandId(id), command)
+        .submit(id, command)
         .await?
         .turn
         .ok_or(Error::Unconfirmed)?;
@@ -403,7 +527,7 @@ async fn drive(
             signal=&mut interrupt, if !stopping=>{
                 signal?;
                 stopping=true;
-                match handle.submit(CommandId(id+1),Command::Stop{turn}).await{
+                match handle.submit(stop,Command::Stop{turn}).await{
                     Ok(_)|Err(Error::Conflict)=>{},
                     Err(e)=>return Err(e.into())
                 }
@@ -422,6 +546,20 @@ async fn drive(
     };
     render_status(&mut output, cursor, &mut events, handle.snapshot().await?).await?;
     Ok(code)
+}
+
+// The only change allowed between read-only lookup and acquiring the
+// writer is recovery of the interrupted turn itself.
+fn same_execution(before: &Snapshot, current: &Snapshot) -> bool {
+    if before.cursor == current.cursor {
+        return true;
+    }
+    let Status::Running(turn) = before.status else {
+        return false;
+    };
+    matches!(current.recent.as_slice(), [.., prior, last]
+        if prior.cursor == before.cursor && last.turn == Some(turn)
+        && matches!(last.change, Change::Stopped | Change::ReconciliationRequired))
 }
 
 async fn render_status(
@@ -489,13 +627,20 @@ mod tests {
     use std::io::{self, Write};
 
     #[derive(Default)]
-    struct Output(Vec<u8>, usize);
+    struct Output {
+        bytes: Vec<u8>,
+        flushes: usize,
+        fail_at: usize,
+    }
     impl Write for Output {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.write(bytes)
+            self.bytes.write(bytes)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.1 += 1;
+            self.flushes += 1;
+            if self.flushes == self.fail_at {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
             Ok(())
         }
     }
@@ -507,6 +652,52 @@ mod tests {
                 Some(event) => Ok(Some(event)),
                 None => std::future::pending().await,
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn output_loss_before_and_after_admission_leaves_distinct_durable_receipts() {
+        for flush in [1, 2] {
+            let temp = tempfile::tempdir().unwrap();
+            let state = temp.path().join("state");
+            let session = Session::scripted_at(state.clone(), "answer".into())
+                .await
+                .unwrap();
+            let id = session.id();
+            let mut sink = Output {
+                fail_at: flush,
+                ..Output::default()
+            };
+            let output = Renderer::new(&mut sink, true, id);
+            let error = drive(&session, output, Some("question"), None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+            session.shutdown().await.unwrap();
+            let records: Vec<serde_json::Value> = sink
+                .bytes
+                .split(|&c| c == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice(line).unwrap())
+                .collect();
+            assert_eq!(records.len(), flush);
+            assert_eq!(records[0]["kind"], "opened");
+            if flush == 2 {
+                assert_eq!(records[1]["kind"], "accepted");
+                assert_eq!(records[1]["payload"], records[0]["payload"]);
+            }
+            let command = records[0]["payload"]["command"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let (view, receipt) = Session::reconnect(state.clone(), id).await.unwrap();
+            assert_eq!(receipt, Session::receipt(state, id, command).await.unwrap());
+            assert_eq!(receipt.is_some(), flush == 2);
+            assert_eq!(view.status == Status::Idle, flush == 1);
         }
     }
 
@@ -523,6 +714,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_recovery_may_advance_a_reconnecting_head() {
+        let turn = "2".parse().unwrap();
+        let before = Snapshot {
+            status: Status::Running(turn),
+            revision: event(5).revision,
+            cursor: event(5).cursor,
+            recent: vec![event(5)],
+        };
+        let mut after = Snapshot {
+            status: Status::Held(turn),
+            revision: event(6).revision,
+            cursor: event(6).cursor,
+            recent: vec![event(5), event(6)],
+        };
+        assert!(same_execution(&before, &after));
+        assert!(same_execution(&after, &after));
+        after.recent.insert(1, event(7));
+        assert!(!same_execution(&before, &after));
+    }
+
     #[tokio::test]
     async fn flushes_at_limit_terminal_and_pending_feed() {
         let mut sink = Output::default();
@@ -537,8 +749,8 @@ mod tests {
             };
             assert_eq!(result, expected.map(|code| (code, event(6).cursor)));
         }
-        assert_eq!(sink.1, 3);
-        let cursors: Vec<_> = String::from_utf8(sink.0)
+        assert_eq!(sink.flushes, 3);
+        let cursors: Vec<_> = String::from_utf8(sink.bytes)
             .unwrap()
             .lines()
             .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["cursor"].clone())

@@ -129,15 +129,9 @@ impl Turn {
             .collect()
     }
 
-    /// Work delegates may cite a read only when its complete page was part
-    /// of that call's tool result. Guest code may discard successful reads.
-    #[cfg(all(
-        feature = "fix",
-        feature = "guest",
-        feature = "deepseek",
-        target_os = "linux"
-    ))]
-    pub(crate) fn returned_reads(&self) -> Result<Vec<EvidenceId>, Error> {
+    /// Only expose a read when its complete page was part of that call's
+    /// tool result. Guest code may discard successful reads.
+    pub(crate) fn returned_reads(&self) -> Result<Vec<(EvidenceId, &Page)>, Error> {
         use serde_json::Value;
 
         fn contains_page(value: &Value, page: &Value) -> bool {
@@ -160,7 +154,7 @@ impl Turn {
                         &serde_json::to_value(page).map_err(|_| Error::Conflict)?,
                     )
                 {
-                    returned.push(*id);
+                    returned.push((*id, page));
                 }
             }
         }
@@ -337,7 +331,9 @@ impl Journal {
     }
 
     pub(super) fn tool(&mut self, turn: TurnId, page: Page, ledger: Ledger) -> Result<(), Error> {
-        if self.status != Status::Running(turn) || self.turn.pending().is_none() {
+        if self.status != Status::Running(turn)
+            || self.turn.pending().is_none_or(|c| c.name == "fabric_exec")
+        {
             return Err(Error::Conflict);
         }
         let revision = Revision(self.head().0 + 1);
@@ -372,6 +368,7 @@ impl Journal {
         use crate::guest::execute::Advance;
         if self.status != Status::Running(turn)
             || self.turn.pending().is_none_or(|c| c.name != "fabric_exec")
+            || !change.follows(self.turn.guest.as_ref())
         {
             return Err(Error::Conflict);
         }

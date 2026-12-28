@@ -1,5 +1,7 @@
 //! Synchronous, single-project storage. The session owns the payload codec.
 //! A row is one atomic batch, irrespective of how many events it contains.
+#[cfg(target_os = "linux")]
+mod diagnostic;
 mod directory;
 #[cfg(test)]
 mod tests;
@@ -63,6 +65,10 @@ fn reader(dir: &Path, lock: &directory::Guard) -> Result<Connection, Error> {
     if !lock.idle(dir) {
         return connect(&path, false);
     }
+    immutable(&path)
+}
+
+fn immutable(path: &Path) -> Result<Connection, Error> {
     let path = path.canonicalize().map_err(|_| Error::Denied)?;
     let path = path
         .to_str()
@@ -274,6 +280,15 @@ impl Store {
         profile: Option<&str>,
         expected: Option<SessionId>,
     ) -> Result<(u128, Vec<Vec<u8>>), Error> {
+        Self::snapshot(dir, profile, expected, |tx, id| Ok((id, read_rows(tx, 2)?)))
+    }
+
+    fn snapshot<T>(
+        dir: &Path,
+        profile: Option<&str>,
+        expected: Option<SessionId>,
+        read: impl FnOnce(&Connection, u128) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let guard = directory::open(dir, false)?;
         if dir.join("state.sqlite3-wal").exists() && !dir.join("state.sqlite3-shm").exists() {
             return Err(Error::Denied);
@@ -292,7 +307,7 @@ impl Store {
         if profile.is_some_and(|p| p != suffix) || expected.is_some_and(|e| e.0 != id) {
             return Err(Error::Denied);
         }
-        Ok((id, read_rows(&tx, 2)?))
+        read(&tx, id)
     }
 
     pub(crate) fn append(&mut self, expected: u64, bytes: &[u8]) -> Result<(), Error> {

@@ -125,6 +125,17 @@ Unused space may remain empty. Required content can borrow from optional allocat
 
 ## Recall, expansion and compaction
 
+The [local recall command](../releases/inspect.md#recall-a-file-read-from-the-active-turn)
+and Rust API scan the active turn's returned file reads, including folded
+exchanges. Every lookup rebuilds the view from the journal. The
+[runtime checks](../../crates/kaji-runtime/tests/context.rs) recover a
+seven-byte read when the full fold exceeds 6,912 bytes, paginate five
+joined reads, reject a sibling link and stop after source removal.
+The [guest test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+keeps an intermediate read out of both search and the model request.
+This covers local retrieval in E. Search across turns, guest memory,
+remote reconnect and switching model windows remain open.
+
 **Search in stages.** Start with SQLite metadata indexes and optional full-text search over authorized retained extracts. A query like “why did retries change?” first resolves the task, changed files and exact failure IDs. Return a few short excerpts with provenance, version bindings, match reasons, coverage and an opaque continuation. No hit in a partial index means unknown. Never disclose hidden titles, hit counts or snippets through ranking or coverage.
 
 Proposed guest interface, independent of the final guest language.
@@ -206,7 +217,47 @@ committed digest, a single correction, one citation and the absence of
 the log marker. Three independent rebuilds and expansions return identical
 bytes, including every original call ID, result and log excerpt. Removing
 the folded file blocks expansion. This exercises the inspection stage of
-Fix with recorded responses. The C–E comparisons remain open.
+Fix with recorded responses.
+
+### Delegate seed comparison
+
+[Work review](../releases/work.md#check-what-the-reviewer-receives) uses
+a neutral host question for new plans. The [sandboxed regression](../../crates/kaji-runtime/src/fix/work/tests.rs)
+rebuilds the pinned reviewer's input and checks for both the lead's private
+change description and a separate private question. Only the question
+crossed the boundary on legacy plans. A fresh reviewer session alone
+did not prevent this.
+
+A local Linux upgrade check used the two-file threshold fixture. The
+`129c9d9` test process stopped after the reviewer finished, just before
+the parent committed the report. The `30bf730` CLI resumed that plan twice.
+Both runs reported the original reviewer session and identical usage.
+Reservations stayed at seven in direct mode and five in guest mode.
+
+The [recorded C comparison](../../crates/kaji-runtime/tests/context.rs)
+uses one threshold bug, the same grant, a 6,912-byte request limit and
+three attempts per measured turn. A fixture checks the exact excerpt
+before releasing the answer. Each run also checks the final request digest,
+the one citation and its byte range. Three runs per seed on Linux with
+all features returned the same totals.
+
+| Input selected by the host | Prepared bytes in the turn | Prior setup bytes | Correct line citations | Expansions |
+| --- | ---: | ---: | ---: | ---: |
+| Task only | 6,356 | 0 | 1/1 | 0 |
+| Task plus an excerpt and the file content digest | 6,665 | 0 | 1/1 | 0 |
+| Branch from a requirement | 6,467 | 12,709 | 1/1 | 0 |
+
+The prior setup is a root turn and a sibling with a withheld marker.
+Neither the sibling marker nor an earlier answer entered the measured
+request. All three scripted answers identified the excluded threshold.
+The excerpt was supplied as reviewed task text and the branch shared one
+owner. This experiment does not implement independent cross-actor forks
+or establish live answer quality or token costs. Those comparisons and
+D–E remain open.
+
+```sh
+cargo test --locked -p kaji-runtime --all-features --test context comparing_review_seeds -- --nocapture
+```
 
 Run the [standalone projection fixture](examples/context.rs) from the repo root.
 
@@ -225,5 +276,18 @@ The fixture uses UTF-8 byte limits, immutable test records and caller-supplied s
 | C • Delegate | Compare task-only, selected evidence and branch seeds on the same bug | Report answer quality, citation accuracy, total input cost and number of expansions. Independent reviewers see no withheld rationale |
 | D • Collaborate | Fan out to 1, 5 and 20 actors. Add duplicate reports, contradictory findings, a superseded patch and a revoked member | Unrelated activity leaves an unaffected actor's rendered input stable. New direct evidence appears once. Revoked content is absent from future renders and searches |
 | E • Recover | Drop caches, rebuild the index, reconnect on a phone and move the session to a smaller model window | Required evidence remains accessible or the handoff explicitly pauses. No old branch, purged source or previous approval resurfaces |
+
+### Actor context on a local board
+
+For D, the [CLI test](../../tests/fix/team.rs) sends addressed messages
+to 1, 5 and 20 peers. It checks one delivery after an identical retry,
+byte-stable output during other peers' traffic, conflicting statements
+from different senders and exclusion after revocation. The [board tests](../../crates/kaji-runtime/src/fix/team/tests.rs)
+replace a rejected patch within the same claim, check the reviewer's
+current request and bound whole messages after JSON escaping. An
+[open MCP client](../../tests/mcp/team_reader.rs) loses access on revocation.
+The [rendered context](../releases/team.md#render-a-members-context)
+is an operator or pinned client read. Automatic model input, cross-host
+delivery and measured fan-out costs remain open.
 
 Benchmark against full transcript sharing and task-only delegation on identical snapshots with the same model and root budget. Record per-turn input and p95 request size, total team tokens including retries, model calls triggered by messages, evidence retrieval latency, omitted required facts, stale citations, task success and cost per accepted fix. Count cached tokens separately. Treat unauthorized disclosure and false acceptance as release blockers even if average cost improves.

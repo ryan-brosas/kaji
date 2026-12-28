@@ -198,7 +198,7 @@ fn replay(id: u128, rows: &[Vec<u8>], checkpoint: usize) -> Result<Journal, Erro
     Ok(journal)
 }
 
-fn verify(id: u128, rows: &[Vec<u8>]) -> Result<Verification, Error> {
+fn verify(id: u128, rows: &[Vec<u8>]) -> Result<(Verification, Journal), Error> {
     let full = replay(id, rows, 0)?;
     let checkpoints = rows.len() / CHECKPOINT_INTERVAL;
     if checkpoints > 0 {
@@ -210,13 +210,14 @@ fn verify(id: u128, rows: &[Vec<u8>]) -> Result<Verification, Error> {
             return Err(Error::Conflict);
         }
     }
-    Ok(Verification {
+    let summary = Verification {
         revision: full.head(),
         cursor: full.cursor(full.events.len()),
         commands: full.commands.len(),
         events: full.events.len(),
         checkpoints,
-    })
+    };
+    Ok((summary, full))
 }
 
 // An Answer can promote a queued question in the very same commit.
@@ -295,10 +296,30 @@ impl Writer {
         Ok((Self { queue, thread }, journal))
     }
 
-    pub(crate) async fn verify(dir: PathBuf, expected: SessionId) -> Result<Verification, Error> {
+    pub(crate) async fn verified<T: Send + 'static>(
+        dir: PathBuf,
+        expected: SessionId,
+        read: impl FnOnce(Verification, &Journal) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
         tokio::task::spawn_blocking(move || {
             let (id, rows) = Store::view(&dir, None, Some(expected))?;
-            verify(id, &rows)
+            let (summary, journal) = verify(id, &rows)?;
+            read(summary, &journal)
+        })
+        .await
+        .map_err(|_| Error::Closed)?
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn backup(
+        dir: PathBuf,
+        id: SessionId,
+        destination: Option<PathBuf>,
+    ) -> Result<crate::session::Backup, Error> {
+        tokio::task::spawn_blocking(move || {
+            Store::diagnostic(&dir, id, destination.as_deref(), |rows| {
+                verify(id.0, rows).map(|(summary, _)| summary)
+            })
         })
         .await
         .map_err(|_| Error::Closed)?
@@ -485,7 +506,7 @@ mod tests {
                 rows.push(serde_json::to_vec(&commit).unwrap());
             }
         }
-        assert_eq!(verify(42, &rows).unwrap().checkpoints, 1);
+        assert_eq!(verify(42, &rows).unwrap().0.checkpoints, 1);
         let usage = restore(42, &rows).unwrap().usage().unwrap();
         assert_eq!((usage.input_tokens, usage.output_tokens), (5000, 350));
         assert_eq!(
@@ -498,6 +519,92 @@ mod tests {
                 unclassified_tokens: 2000
             }
         );
+    }
+
+    #[cfg(feature = "guest")]
+    #[test]
+    fn replay_rejects_a_duplicate_join_receipt_even_when_the_event_agrees() {
+        use crate::guest::execute::{Advance, advance};
+        use crate::session::Change;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let mut journal = prepare(&dir, 1);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let turn = journal.running().unwrap().0;
+        std::fs::write(root.path().join("demo"), "left\nright").unwrap();
+        let mut inspector =
+            crate::actions::Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let source = r#"{ for r in kaji.join2(kaji.grep("left"),kaji.grep("right")).await? { r?; } Ok(true) }"#;
+        let raw = serde_json::json!({"source":source}).to_string();
+        let reply = Terminal {
+            text: String::new(),
+            usage: None,
+            calls: vec![crate::model::stream::Call {
+                image: Some(Box::new(crate::guest::validate(&raw).unwrap())),
+                wire_id: "pair".into(),
+                name: "fabric_exec".into(),
+                arguments: raw,
+                wire_arguments: None,
+            }],
+        };
+        for mutation in [
+            Mutation::Prepared(turn, 1, 5, "input".into(), Ledger::default(), None),
+            Mutation::Terminal(turn, reply),
+        ] {
+            rows.push(serde_json::to_vec(&mutation.commit(&mut journal).unwrap()).unwrap());
+        }
+        let scope = format!("{id}:{turn}:1:pair");
+        // Commit the wait, both receipts and the outer result.
+        for _ in 0..3 {
+            let call = journal.turn.pending().unwrap();
+            let changes = advance(
+                &mut inspector,
+                &call.arguments,
+                &scope,
+                journal.turn.guest.as_ref(),
+                call.image.as_deref(),
+            )
+            .unwrap();
+            for (change, ledger) in changes {
+                let commit = Mutation::Guest(turn, change, ledger)
+                    .commit(&mut journal)
+                    .unwrap();
+                rows.push(serde_json::to_vec(&commit).unwrap());
+            }
+        }
+        verify(id, &rows).unwrap();
+        let finish: Commit = serde_json::from_slice(&rows.pop().unwrap()).unwrap();
+        let mut partial = restore(id, &rows[..rows.len() - 1]).unwrap();
+        let [.., wait, first, last] = rows.as_mut_slice() else {
+            unreachable!()
+        };
+        let wait: Commit = serde_json::from_slice(wait).unwrap();
+        let first: Commit = serde_json::from_slice(first).unwrap();
+        let Change::GuestSettled { ordinal } = first.events[0].change else {
+            panic!("missing first receipt")
+        };
+        let mut second: Commit = serde_json::from_slice(last).unwrap();
+        let Mutation::Guest(_, Advance::Suspend(progress), _) = &mut second.mutation else {
+            panic!("missing second receipt")
+        };
+        assert_ne!(progress.settled, Some(ordinal));
+        progress.settled = Some(ordinal);
+        second.events[0].change = Change::GuestSettled { ordinal };
+        *last = serde_json::to_vec(&second).unwrap();
+        assert!(matches!(verify(id, &rows), Err(Error::Conflict)));
+
+        // A pending lane also rules out restarting the group or closing it
+        // through either the guest or the direct tool path.
+        let Mutation::Guest(_, Advance::Finish(_, pages), ledger) = &finish.mutation else {
+            panic!("missing guest result")
+        };
+        let direct = Mutation::Tool(turn, pages[0].clone(), ledger.clone());
+        let before = partial.snapshot();
+        for mutation in [wait.mutation, finish.mutation, direct] {
+            assert_eq!(mutation.apply(&mut partial), Err(Error::Conflict));
+            assert_eq!(partial.snapshot(), before);
+        }
     }
 
     #[test]
@@ -629,6 +736,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn diagnostic_backup_pins_the_committed_wal_without_transferring_ownership() {
+        use crate::session::{Session, Target};
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("live");
+        let backup = tmp.path().join("copy");
+        let mut journal = prepare(&dir, 150);
+        let id = journal.id();
+        let mut db = Store::open(&dir, "benchmark").unwrap();
+        let submit = Mutation::Submit(
+            CommandId(900),
+            Command::Ask {
+                text: "later".into(),
+            },
+        );
+        let cmd = submit.commit(&mut journal).unwrap();
+        db.append(150, &serde_json::to_vec(&cmd).unwrap()).unwrap();
+        assert!(fs::metadata(dir.join("state.sqlite3-wal")).unwrap().len() > 32);
+        let expected = Session::verify(dir.clone(), id).await.unwrap();
+        assert_eq!(expected.checkpoints, 1);
+        assert_eq!(expected.revision.0, 151);
+        assert!(
+            Session::backup(dir.clone(), SessionId(id.0 ^ 1), backup.clone())
+                .await
+                .is_err()
+        );
+        assert!(!backup.exists());
+        assert!(
+            Session::backup(dir.clone(), id, dir.join("nested"))
+                .await
+                .is_err()
+        );
+        assert!(!dir.join("nested").exists());
+        let report = Session::backup(dir.clone(), id, backup.clone())
+            .await
+            .unwrap();
+        assert_eq!(report.verified, expected);
+        let turn = journal.running().unwrap().0;
+        let reserve = Mutation::Reserve(turn, 51).commit(&mut journal).unwrap();
+        db.append(151, &serde_json::to_vec(&reserve).unwrap())
+            .unwrap();
+        assert_eq!(
+            Session::verify(dir.clone(), id).await.unwrap().revision.0,
+            152
+        );
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            Session::verify_backup(backup.clone(), id).await.unwrap(),
+            report
+        );
+        let file = backup.join("diagnostic.sqlite3");
+        assert_eq!(
+            blake3::hash(&fs::read(&file).unwrap()).to_hex().as_str(),
+            report.digest
+        );
+        assert!(Store::acquire(&backup, "benchmark", Some(Target::New)).is_err());
+        fs::rename(file, backup.join("state.sqlite3")).unwrap();
+        assert!(Store::acquire(&backup, "benchmark", Some(Target::Existing(id))).is_err());
+        assert!(Session::verify(backup, id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn diagnostic_backup_is_visible_only_after_publication() {
+        use crate::session::Session;
+        use std::{env, process::Command as Process};
+        if let Some(root) = env::var_os("KAJI_BACKUP_FIXTURE") {
+            let root = PathBuf::from(root);
+            let id = env::var("KAJI_BACKUP_SESSION").unwrap().parse().unwrap();
+            Session::backup(root.join("state"), id, root.join("copy"))
+                .await
+                .unwrap();
+            panic!("expected exit during backup");
+        }
+        for (phase, published) in [
+            ("copied", false),
+            ("verified", false),
+            ("renamed", true),
+            ("published", true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("state");
+            let copy = tmp.path().join("copy");
+            let id = prepare(&dir, 6).id();
+            let original = Session::verify(dir.clone(), id).await.unwrap();
+            let out = Process::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "journal::writer::tests::diagnostic_backup_is_visible_only_after_publication",
+                ])
+                .env("KAJI_BACKUP_FIXTURE", tmp.path())
+                .env("KAJI_BACKUP_SESSION", id.to_string())
+                .env("KAJI_TEST_CUT", format!("backup-{phase}-0"))
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(71), "{out:?}");
+            assert_eq!(copy.join("diagnostic.sqlite3").exists(), published);
+            assert_eq!(copy.join("diagnostic.pending").exists(), !published);
+            assert_eq!(
+                Session::backup(dir.clone(), id, copy.clone()).await,
+                Err(Error::Conflict)
+            );
+            let saved = Session::verify_backup(copy, id).await;
+            if published {
+                assert_eq!(saved.unwrap().verified, original);
+            } else {
+                assert!(saved.is_err());
+            }
+            assert_eq!(Session::verify(dir, id).await.unwrap(), original);
+        }
+    }
+
+    #[tokio::test]
     async fn full_replay_detects_inconsistencies_before_the_latest_checkpoint() {
         use crate::session::Session;
         let tmp = tempfile::tempdir().unwrap();
@@ -656,10 +876,120 @@ mod tests {
             let original =
                 std::mem::replace(&mut rows[index], serde_json::to_vec(&record).unwrap());
             assert!(restore(id, &rows).is_ok());
-            assert_eq!(verify(id, &rows), Err(Error::Conflict));
+            assert!(matches!(verify(id, &rows), Err(Error::Conflict)));
             rows[index] = original;
         }
-        assert_eq!(verify(id, &rows).unwrap(), checked);
+        assert_eq!(verify(id, &rows).unwrap().0, checked);
+    }
+
+    #[tokio::test]
+    async fn trace_windows_cross_checkpoints_without_absolute_positions() {
+        use crate::session::Session;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("project");
+        let journal = prepare(&dir, 300);
+        let trace = |after, through| Session::trace_json(dir.clone(), journal.id(), after, through);
+        assert_eq!(trace(None, None).await, Err(Error::Denied));
+        let foreign = Journal::persistent(SessionId(journal.id().0 ^ 1)).cursor(0);
+        assert_eq!(trace(None, Some(foreign)).await, Err(Error::ExpiredCursor));
+        let json = trace(Some(journal.cursor(44)), None).await.unwrap();
+        let bundle: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(bundle["from_origin"], false);
+        assert_eq!(bundle["through_head"], true);
+        let rows = bundle["events"].as_array().unwrap();
+        assert_eq!(rows.len(), 256);
+        assert_eq!(rows[0]["commit"], 1);
+        assert_eq!(rows[0]["turn"], 1);
+        assert_eq!(rows[0]["kind"], "answer");
+        assert_eq!(rows[255]["seq"], 256);
+        let text = std::str::from_utf8(&json).unwrap();
+        let (_, payload) = text.split_once("\"events\":").unwrap();
+        let (bytes, _) = payload.rsplit_once(",\"blake3\":").unwrap();
+        assert_eq!(
+            bundle["blake3"],
+            blake3::hash(bytes.as_bytes()).to_hex().as_str()
+        );
+        let first = trace(None, Some(journal.cursor(3))).await.unwrap();
+        let last = trace(Some(journal.cursor(297)), None).await.unwrap();
+        let first: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        let last: serde_json::Value = serde_json::from_slice(&last).unwrap();
+        assert_eq!(first["events"], last["events"]);
+        assert_eq!(first["blake3"], last["blake3"]);
+        assert_eq!(
+            Session::verify(dir, journal.id()).await.unwrap().events,
+            300
+        );
+    }
+
+    #[tokio::test]
+    async fn outstanding_attempt_survives_checkpoint_and_interruption() {
+        use crate::session::{CacheCounters, CacheSummary, Session};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let id = prepare(&dir, 124).id();
+        let initial = Session::outstanding(dir.clone(), id).await.unwrap();
+        assert!(initial.outstanding.is_none());
+        let (writer, mut journal) = Writer::open(dir.clone(), "benchmark".into()).await.unwrap();
+        let turn = journal.running().unwrap().0;
+        let next = journal.events.len();
+        let prepared = Mutation::Prepared(turn, 42, 5, "input".into(), Ledger::default(), None);
+        writer.append(&mut journal, prepared).await.unwrap();
+        for i in 200..232 {
+            let follow = Command::FollowUp {
+                text: "next".into(),
+            };
+            writer
+                .append(&mut journal, Mutation::Submit(CommandId(i), follow))
+                .await
+                .unwrap();
+        }
+        let reserved = &journal.events[next];
+        assert!(!journal.snapshot().recent.contains(reserved));
+        let head = Session::verify(dir.clone(), id).await.unwrap();
+        assert_eq!(head.checkpoints, 1);
+        let view = Session::outstanding(dir.clone(), id).await.unwrap();
+        assert_eq!(view.revision, head.revision);
+        assert_eq!(view.cursor, head.cursor);
+        let running = view.outstanding.unwrap();
+        assert_eq!((running.attempt, running.turn), (42, turn));
+        assert_eq!(running.reserved_at, reserved.revision);
+        assert_eq!(running.reserved_cursor, reserved.cursor);
+        assert_eq!(running.prepared_bytes, Some(5));
+        assert!(!running.reconciliation_required);
+        assert!(running.usage.is_none());
+        assert_eq!(Session::verify(dir.clone(), id).await.unwrap(), head);
+
+        let report = TokenUsage(
+            0,
+            0,
+            Some(CacheCounters {
+                hits: Some(0),
+                ..Default::default()
+            }),
+        );
+        let interrupted = Mutation::ModelFailure(turn, "interrupted".into(), report);
+        writer.append(&mut journal, interrupted).await.unwrap();
+        writer.close().await.unwrap();
+        let view = Session::outstanding(dir.clone(), id).await.unwrap();
+        let pending = view.outstanding.unwrap();
+        assert_eq!(pending.reserved_cursor, running.reserved_cursor);
+        assert_eq!(pending.prepared_bytes, running.prepared_bytes);
+        assert!(pending.reconciliation_required);
+        let usage = pending.usage.unwrap();
+        assert_eq!((usage.input, usage.output), (0, 0));
+        assert_eq!(
+            usage.cache,
+            CacheSummary {
+                classified_reports: 1,
+                ..Default::default()
+            }
+        );
+
+        let legacy = root.path().join("legacy");
+        let other = prepare(&legacy, 2).id();
+        assert!(Session::outstanding(dir, other).await.is_err());
+        let view = Session::outstanding(legacy, other).await.unwrap();
+        assert_eq!(view.outstanding.unwrap().prepared_bytes, None);
     }
 
     #[tokio::test]

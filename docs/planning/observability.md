@@ -4,7 +4,10 @@
 
 **Did the agent run the command twice, or did the client display the same completion twice?** Kaji should let an operator answer that question from a phone after the disposable worker is gone. Start with durable evidence on the project supervisor. Add optional distributed tracing for performance and offline fixtures for reproducing bugs.
 
-This is a design proposal. Only the standalone replay exercise below is executable today.
+The local runtime supports [journal verification](../releases/inspect.md#verify-a-session-journal),
+[structural traces](../releases/inspect.md#export-a-structural-trace) and
+[usage summaries](../releases/inspect.md#check-session-usage). The distributed
+incident below and the tracing backend remain proposals.
 
 ## Investigate a reconnect incident
 
@@ -186,7 +189,16 @@ distinguish missing usage, explicit zero and totals wider than 64 bits.
 [Work usage](../releases/work.md#check-work-usage) reads the three pinned
 roles in one task. The [recovery matrix](../../crates/kaji-runtime/src/fix/work/tests.rs)
 checks counts before the parent records each child result. Account-wide
-invoices, cross-host correlation and export remain open.
+invoices and cross-host correlation remain open.
+
+The [local trace](../../crates/kaji-runtime/src/journal/trace.rs) verifies
+the complete journal before filtering. The [CLI test](../../tests/inspect.rs)
+compares repeated exports, checks citation links and excludes identifying
+payloads. A [300-event test](../../crates/kaji-runtime/src/journal/writer.rs)
+selects 256 events across two checkpoints, validates the row checksum and
+compares equivalent windows at opposite ends. This covers the local
+structural part of step 4. Actor filtering, revocation, audited sharing,
+expiration and replayable bundles remain open.
 
 1. Replay the same journal from zero and from every checkpoint. Compare projections at each cursor. Test forked branches, expired evidence, schema upgrades, missing history and duplicate notifications.
 2. Feed the [provider fixture](examples/providers/src/lib.rs) through scripted attempts and the [code-mode fixture](examples/code-mode/src/lib.rs) through recorded results. Inject a mismatched call and prove the driver stops before any live adapter can run.

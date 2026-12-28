@@ -55,7 +55,7 @@ For the [disposable dependency resolution](rust-architecture.md#what-the-depende
 
 | Candidate | Reason and boundary | License evidence to retain |
 |---|---|---|
-| Serde, serde_json, syn, proc-macro2 | Keep Serde for records. Enable the guest parser and span support only for code mode | MIT or Apache-2.0. Inventory both resolved syn majors |
+| Serde, serde_json, syn, proc-macro2 | Keep Serde for records. Guest enables the syn 2 parser. Guest and DeepSeek both use span locations | MIT or Apache-2.0. Inventory both resolved syn majors |
 | Tokio and tokio-util | One executor with bounded channels and cancellation | MIT. Preserve notices for selected sources |
 | rusqlite and libsqlite3-sys | A3 reference writer | MIT wrappers. Verify bundled SQLite provenance and compile options separately. Reconsider [Turso](turso.md) only after parity |
 | rustix, globset and BLAKE3 | Scoped Linux reads, path matching and revision identity | MIT is an available choice for the first two. BLAKE3 offers CC0-1.0 or Apache options. Include native objects in the review |
@@ -65,6 +65,42 @@ For the [disposable dependency resolution](rust-architecture.md#what-the-depende
 Run `cargo +stable metadata --locked --offline --format-version 1` and the [package-specific trees](rust-architecture.md#what-the-dependency-experiment-established). Join resolved name, version and source against the selected build graph. Inspect crate archives, native sources, generated files and notices separately. The planning snapshot has no repository license file or declared Cargo license for either Kaji package. Keep both private. Record an owner-approved redistribution policy before distributing a binary or publishing packages. The planning work grants no license on behalf of the owner.
 
 [GDP Wired at the fixture pin](https://github.com/monotykamary/gdp-wired/blob/d20fc421f06f7c01ec36cd91836726f3267f150e/LICENSE) carries an MIT license. Keep its three admission laws and deliberately wrong mutation in the [policy experiment](verification.md#reproduce-from-the-repository-root). Bend 2 remains a second specification. Its redistribution terms must be checked before bundling. The Forge archive inspected for the [build comparison](verification.md#prism-forge) includes MIT and Apache license files. Keep stable Cargo as the shipping reference until performance, parity and compiler provenance are established.
+
+### Selected Linux builds
+
+The [CI release builds](../../.github/workflows/ci.yml) pipe Cargo's JSON
+messages to the [release ledger](../../.github/release_ledger.py) using
+Python 3.11 or later. Each row joins a compiled package ID to Cargo metadata
+and one lock entry by name, version and source. Features are the union across
+that package's artifacts, including build tools. The log lists declared
+licenses, locked checksums and build-script link requests. `readelf -d`
+reports shared libraries separately. A build input need not ship in the binary.
+
+At `bcf7b95` with Rust and Cargo 1.101.0 on `x86_64-unknown-linux-gnu`,
+the lock contained 195 packages. For each profile the compiled set matched
+`cargo +stable tree --locked --offline -p kaji --target x86_64-unknown-linux-gnu -e normal,build`
+with the same features. Fresh and cached builds produced identical rows.
+Separately, SHA-256 of every selected registry archive matched the lock.
+
+| Build | Packages including two private crates | Registry archives | Static library requests |
+|---|---|---|---|
+| Replay | 13 including syn 3.0.10 | 11 | None from Cargo build scripts |
+| `--features inspect` | 125 including syn 2.0.119 and 3.0.10 | 123 | aws-lc-sys 0.48.0, blake3 1.8.9 and libsqlite3-sys 0.35.0 |
+
+Both binaries needed libgcc_s, libc and the Linux loader. Inspect also
+needed libm. Inspect compiled openssl-probe, with no libssl entry in
+`DT_NEEDED`. Neither build compiled ring.
+
+In the bundled SQLite archive, `sqlite3_libversion` reported 3.50.2 and
+`sqlite3_compileoption_get` listed `THREADSAFE=1`, `DEFAULT_FOREIGN_KEYS`
+and `ENABLE_FTS5`.
+The SQLite amalgamation SHA-256 was
+`c9a0b6829b81d5f1b78392181f09744c818117a725667411d517b98149fcd3be`.
+Review the SQLite source separately from the wrapper's MIT declaration.
+Include the nested AWS-LC and third-party Fiat licenses and BLAKE3 assembly
+in the notice review. Redistribution and exact-artifact qualification
+remain open. CI records checksum declarations. Archive and native-source
+inspection remain separate steps.
 
 ## Keeping upstream useful
 

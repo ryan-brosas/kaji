@@ -4,7 +4,20 @@
 
 **Give the agent a precise location, evidence for the failure and a bounded way to submit a correction.** A failed check produces no executable artifact. A successful check produces a verified candidate. The host makes a separate decision about whether that candidate may run.
 
-This document proposes the protocol for the Rust guest behind [code mode](code-mode.md). The [frontend experiment](examples/native-guest/tests/bytecode/unified/frontend.rs) now records expression origins and exposes a small [diagnostic and repair fixture](examples/native-guest/tests/bytecode/unified/diagnostics.rs). The production wire envelope, durable repair history and model interaction below are design work. The fixture exercises the same compiler and verifier without calling a model.
+The opt-in [guest checker](../../crates/kaji-runtime/src/guest/check.rs) reports one
+diagnostic with a code, a half-open byte range, an expectation and a hint.
+The [CLI cases](../../tests/program.rs) distinguish an incomplete block body at EOF
+from a misplaced token, a closing brace and a lexical error at byte zero.
+[Scripted model corrections](../../crates/kaji-runtime/src/driver/streaming_tests.rs)
+check the journal event and the next request against the original decoded
+source. When two identical reads would consume the same handle, the checker
+flags its second use even after an emoji, combining mark, tabs and CRLF.
+Neither read runs.
+
+The [repair fixture](examples/native-guest/tests/bytecode/unified/diagnostics.rs)
+demonstrates compiler-generated edits in the [frontend experiment](examples/native-guest/tests/bytecode/unified/frontend.rs).
+The product asks the model for fresh source. Related labels, revision-bound
+edits and the full [code mode](code-mode.md) protocol below remain design work.
 
 ## A failed call and its correction
 

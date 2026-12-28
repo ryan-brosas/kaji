@@ -17,10 +17,10 @@ simulated provider or transport.
 | --- | --- | --- |
 | A · Inspect | [Direct and guest sessions](../releases/inspect.md), explicit file grants, interruption and recovery. [Guest programs](guest-release-a.md#implemented-profile-limits) support bounded loops, named data, helpers, shared borrows, inline map/filter, [fold](guest-release-a.md#foldsv1), [continued reads](guest-release-a.md#continuationsv1), [granted directory listings](guest-release-a.md#listingv1) and [multi-hit searches](guest-release-a.md#matchesv1). | A7 captured stream replay, A9 acceptance, target storage performance and reconciliation of earlier live usage |
 | B · Fix | [Model proposals](../releases/author.md), [delegated multi-file review](../releases/work.md#plan-edits-across-several-files), [private patch alternatives](../releases/fix.md), withdrawal of pending plan and draft approvals, isolated tests, [accept or discard](../releases/work.md#accept-or-discard) and [local job stop](../releases/job.md#stop-a-local-job). [Skills](../releases/review.md#select-a-review-skill), [reversible context folds](../releases/inspect.md#inspect-a-folded-model-context-from-the-cli) and [question branches](../releases/inspect.md#branch-from-an-answer) | Multi-file edits have recorded coverage only. The editor must change every disclosed target and each changed range must fit the review budget. Branches share one authorized owner. [Live evaluation](#model-authored-zro-evaluation) covers synthetic repositories. |
-| C · Delegate | [Work tasks](../releases/work.md) delegate candidate review. [Named reviewers](../releases/review.md) support narrowing, local assignment history, cancellation and one durable report. [MCP review](../releases/mcp.md#run-one-assigned-review) recovers the assigned report receipt after adapter death. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
+| C · Delegate | [Work tasks](../releases/work.md) delegate candidate review with a [neutral prompt](../releases/work.md#check-what-the-reviewer-receives). [Named reviewers](../releases/review.md) support narrowing, local assignment history, cancellation and one durable report. [MCP review](../releases/mcp.md#run-one-assigned-review) recovers the assigned report receipt after adapter death. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
 | D · Collaborate | [Team board](../releases/team.md), [future assignments](../releases/team.md#assign-future-work), [shared request and cost limits](../releases/team.md#share-a-model-budget) and [board approval before testing](../releases/work.md#require-board-approval-before-testing), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch, plus [integration of two completed tasks](../releases/team.md#integrate-completed-tasks) | The host controls bindings and delivers the [review snapshot](../releases/team.md#export-review-evidence) privately. Raw test logs stay on the host. [Shared approval limits](../releases/team.md#limit-team-verifications) cover board-authorized test pairs. Host-wide resource limits, automatic conflict routing and reconciliation of actual model charges remain open. Cross-host deployment remains unqualified. |
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [lease recovery](../releases/leases.md) across unsettled jobs, with separate reporting for missing exports, unconfirmed cleanup and pending invoices | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
-| F · Extend | [Saved programs](../releases/program.md), [read-only team MCP](../releases/mcp.md#observe-one-team-peer), [one-message grants and receipts](../releases/mcp.md#authorize-one-local-message), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [MCP lookups as saved program inputs](../releases/import.md#use-a-lookup-as-program-input), [offline Responses replay](../releases/recordings.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
+| F · Extend | [Saved programs](../releases/program.md), [read-only team MCP](../releases/mcp.md#observe-one-team-peer), [one-message grants and receipts](../releases/mcp.md#authorize-one-local-message), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [MCP lookups as saved program inputs](../releases/import.md#use-a-lookup-as-program-input), [offline Responses and Messages replay](../releases/recordings.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
 
 ## Offline release checks
 
@@ -40,7 +40,7 @@ cannot satisfy these checks.
 | A5 | [`driver::streaming_tests::rejected_turns_never_dispatch_even_a_valid_sibling`](../../crates/kaji-runtime/src/driver/streaming_tests.rs) | Reject the entire scripted response before dispatch. |
 | A6 | [`guest::vm::tests::mixed_reverse_join_restores_only_the_missing_lane`](../../crates/kaji-runtime/src/guest/vm/tests.rs) | Recover only outstanding guest work after reverse completion. |
 | A7 | [`model::deepseek::sse::tests::tool_usage_every_split_and_strict_prefix`](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs) | Synthetic SSE only. Captured frame replay and usage reconciliation remain open. |
-| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../tests/inspect.rs) | Reopen scripted sessions across CLI processes. Full qualification depends on A7. |
+| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../tests/inspect.rs) | Recover the original admission from the opening IDs and reopen completed direct and guest sessions without resending. See [lost replies](session-admission.md#recovering-an-opening-record). Full qualification depends on A7. |
 | A9 | [`paired_recordings_preserve_evidence_and_charges`](../../tests/inspect.rs) | Check recorded answers and charges. Keep inspect opt-in pending operator acceptance and candidate qualification. |
 | B | [`one_task_investigates_edits_tests_and_delegates_before_acceptance`](../../tests/work.rs) | Connect investigation, proposal, isolated test and delegated review with recorded replies. |
 | C | [`steering_and_replayed_delivery_produce_one_attributed_report`](../../tests/review.rs) | Narrow one local review and recover the report. VPS qualification is deferred. |
@@ -144,6 +144,10 @@ keeps its staged, unstaged and untracked changes.
 - [Local job tests](../../tests/job.rs) stop a reserved job before launch,
   then exercise both test phases. A detached process holds a lock on the
   staged file. The lock must be free when the worker reports `stopped`.
+  A separate Linux test loses the start reply to `/dev/full`, retries the
+  same approval and counts detached children with a subreaper. Exactly one
+  worker exits successfully before acceptance and repeated export. Remote
+  process counts and live VPS qualification remain open.
 - [Authoring recovery](../../crates/kaji-runtime/src/fix/workflow.rs)
   interrupts the process after reserving a send, recording a reply and
   starting a preview. [Remote job tests](../../tests/remote_job.rs)
@@ -251,7 +255,11 @@ unresolved, including when the reported cost exceeds its bound.
 
 [Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
 exercise both wire formats with malformed siblings, empty answers, length
-stops and refusals. The [CLI regression](../../tests/inspect.rs) reopens
+stops and refusals. In both Zro modes,
+`zro_followups_correct_denied_batches_but_stop_on_malformed_arguments`
+checks the three request digests and usage receipts across a successful
+lookup, a rejected pair and a malformed pair. Only the lookup settles.
+The [CLI regression](../../tests/inspect.rs) reopens
 a recorded session and checks the saved counts and status in a separate
 process. These checks use synthetic data. Earlier sessions keep their
 recorded history, including missing usage. Four unknown charges from the

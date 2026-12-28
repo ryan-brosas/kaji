@@ -5,10 +5,28 @@ Build on [supported Linux hosts](fix.md#scope-and-recovery) with
 The default replay build has no `work` command.
 
 One parent journal tracks a lead investigator, a proposed patch, isolated
-tests and a separate reviewer. The lead investigates the targets and poses a review
-question. The reviewer gets the candidate and the question in a fresh
-session. Both sessions must return source excerpts. The reviewer must
-cover the changed lines. A verdict alone cannot release a patch.
+tests and a separate reviewer. Both sessions must return source excerpts.
+The reviewer must cover the changed lines. A verdict alone cannot release
+a patch.
+
+## Check what the reviewer receives
+
+New authorizations pin `plan.neutral_review` to true. A fresh session gets
+the operator's goal, granted paths, changed files and inclusive line ranges
+on the tested candidate. The host asks whether the candidate meets the
+goal without introducing a regression. The lead's proposed change goes
+to the editor. Its free-text review question remains in the private
+assignment for the operator. Neither field is copied into the reviewer
+prompt.
+
+Inspect the goal and candidate too. Both are visible to the reviewer.
+Separate sessions can still use the same provider and model. A peer
+decision on the [team board](team.md#require-independent-review) has
+its own identity requirements.
+
+Existing plans without the field retain the original lead-authored question
+on recovery. Start a new plan if you require a neutral prompt. Use the
+current reader for new plans. Older readers reject the added field.
 
 Keep the required excerpts in the final request for each role. If later
 tool results push those exchanges out of context, Kaji refuses the

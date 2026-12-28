@@ -11,6 +11,7 @@ use std::{
 };
 
 mod branch;
+mod trace;
 mod turn;
 pub(crate) use turn::Turn;
 const QUEUE_LIMIT: usize = 32;
@@ -163,6 +164,67 @@ impl Journal {
         }
     }
 
+    pub(crate) fn outstanding(&self) -> Result<Option<crate::session::OutstandingAttempt>, Error> {
+        use crate::session::{AttemptUsage, CacheSummary, OutstandingAttempt};
+        if !self.reserved {
+            return Ok(None);
+        }
+        let (turn, reconciliation_required) = match self.status {
+            Status::Running(turn) => (turn, false),
+            Status::Uncertain(turn) => (turn, true),
+            _ => return Err(Error::Conflict),
+        };
+        // Queued input can push the reservation out of Snapshot::recent.
+        // Stop at the latest reservation even when an older one has usage.
+        let (index, reserved) = self
+            .events
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, row)| matches!(row.change, Change::Reserved(_)))
+            .ok_or(Error::Conflict)?;
+        if reserved.turn != Some(turn) || reserved.change != Change::Reserved(self.attempt) {
+            return Err(Error::Conflict);
+        }
+        let mut prepared_bytes = None;
+        let mut usage = None;
+        for row in &self.events[index + 1..] {
+            match row.change {
+                Change::Prepared { bytes, .. }
+                    if row.revision == reserved.revision
+                        && row.turn == Some(turn)
+                        && prepared_bytes.is_none() =>
+                {
+                    prepared_bytes = Some(bytes);
+                }
+                Change::Usage {
+                    input,
+                    output,
+                    cache,
+                } if row.turn == Some(turn) && usage.is_none() => {
+                    let mut counters = CacheSummary::default();
+                    counters.record(input, cache);
+                    usage = Some(AttemptUsage {
+                        input,
+                        output,
+                        cache: counters,
+                    });
+                }
+                Change::Prepared { .. } | Change::Usage { .. } => return Err(Error::Conflict),
+                _ => {}
+            }
+        }
+        Ok(Some(OutstandingAttempt {
+            attempt: self.attempt,
+            turn,
+            reserved_at: reserved.revision,
+            reserved_cursor: reserved.cursor.clone(),
+            prepared_bytes,
+            usage,
+            reconciliation_required,
+        }))
+    }
+
     pub(crate) fn usage(&self) -> Result<crate::session::UsageSummary, Error> {
         // The full retained feed includes earlier branches and all events
         // before a checkpoint. Only one reservation can be open at a time.
@@ -225,6 +287,24 @@ impl Journal {
 
     pub(crate) fn receipt(&self, id: CommandId) -> Option<Receipt> {
         self.commands.get(&id).map(|(_, receipt)| receipt.clone())
+    }
+
+    // Use the retained feed, not the last 32 display events. Steering and
+    // stopping can share a turn with the command that started execution.
+    pub(crate) fn execution_receipt(&self) -> Option<Receipt> {
+        self.events
+            .iter()
+            .rev()
+            .find_map(|event| match event.change {
+                Change::Promoted(id) | Change::Resumed(id) => self.receipt(id),
+                Change::Accepted(id) => match self.commands.get(&id) {
+                    Some((Command::Ask { .. } | Command::Branch { .. }, receipt)) => {
+                        Some(receipt.clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
     }
 
     fn append(&mut self, revision: Revision, turn: Option<TurnId>, change: Change) {

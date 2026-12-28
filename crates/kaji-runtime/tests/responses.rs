@@ -71,10 +71,17 @@ fn replay<const N: usize>(item: Value, updates: [(&str, Value); N]) -> Response 
         emit(kind, data);
     }
     emit("output_item.done", json!({"output_index":0,"item":item}));
-    let usage = json!({"input_tokens":12,"output_tokens":4});
+    let input = match item["name"].as_str() {
+        Some("grep") => 10,
+        Some(_) => 12,
+        None => 14,
+    };
+    let usage = json!({"input_tokens":input,"output_tokens":4});
     let done = json!({"id":id,"status":"completed","output":[item],"usage":usage});
     emit("completed", json!({"response":done}));
-    receive(body)
+    let response = receive(body);
+    assert_eq!(response.usage, Some((input, 4)));
+    response
 }
 
 fn call(name: &str, args: &str) -> Response {
@@ -91,9 +98,12 @@ fn call(name: &str, args: &str) -> Response {
     response
 }
 
-async fn run(mut responses: Vec<Response>) {
-    let answer = "界 on line two.";
-    let part = json!({"type":"output_text","text":answer,"annotations":[]});
+const ANSWER: &str = "界 on line two.";
+const GREP: &str = r#"{"query":"界"}"#;
+const READ: &str = r#"{"handle":"$last","count":1}"#;
+
+fn answer() -> Response {
+    let part = json!({"type":"output_text","text":ANSWER,"annotations":[]});
     let message = json!({"type":"message","id":"msg_1","status":"completed",
         "role":"assistant","content":[part]});
     let empty = json!({"type":"output_text","text":"","annotations":[]});
@@ -101,11 +111,58 @@ async fn run(mut responses: Vec<Response>) {
         ("content_part.added", json!({"part":empty})),
         ("output_text.delta", json!({"delta":"界"})),
         ("output_text.delta", json!({"delta":" on line two."})),
-        ("output_text.done", json!({"text":answer})),
+        ("output_text.done", json!({"text":ANSWER})),
         ("content_part.done", json!({"part":part})),
     ];
-    responses.push(replay(message, updates));
-    let attempts = responses.len();
+    replay(message, updates)
+}
+
+fn messages(tool: Option<&str>, content: &str) -> Response {
+    let (block, delta, stop) = match tool {
+        Some(name) => (
+            json!({"type":"tool_use","id":format!("toolu_{name}"),"name":name,"input":{}}),
+            json!({"type":"input_json_delta","partial_json":content}),
+            "tool_use",
+        ),
+        None => (
+            json!({"type":"text","text":""}),
+            json!({"type":"text_delta","text":content}),
+            "end_turn",
+        ),
+    };
+    let mut stream = MessagesStream::new();
+    let mut emit = |kind: &str, mut data: Value| {
+        data["type"] = json!(kind);
+        let frame = format!("event: {kind}\ndata: {data}\n\n");
+        for byte in frame.as_bytes().chunks(1) {
+            stream.push(byte).unwrap();
+        }
+    };
+    let input = match tool {
+        Some("grep") => 21,
+        Some(_) => 23,
+        None => 25,
+    };
+    let message = json!({"type":"message","id":format!("msg_{}",tool.unwrap_or("answer")),
+        "role":"assistant","model":"fixture","content":[],"stop_reason":null,
+        "usage":{"input_tokens":input,"output_tokens":1}});
+    emit("message_start", json!({"message":message}));
+    emit(
+        "content_block_start",
+        json!({"index":0,"content_block":block}),
+    );
+    emit("content_block_delta", json!({"index":0,"delta":delta}));
+    emit("content_block_stop", json!({"index":0}));
+    let end = json!({"delta":{"stop_reason":stop},"usage":{"output_tokens":5}});
+    emit("message_delta", end);
+    emit("message_stop", json!({}));
+    let response = stream.finish().unwrap();
+    assert_eq!(response.usage, Some((input, 5)));
+    response
+}
+
+async fn run(responses: Vec<Response>) {
+    let expected: Vec<_> = responses.iter().map(|r| r.usage.unwrap()).collect();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     fs::create_dir(&root).unwrap();
@@ -132,13 +189,17 @@ async fn run(mut responses: Vec<Response>) {
         .await
         .unwrap();
     let mut usage = Vec::new();
+    let mut settled = Vec::new();
     loop {
         let next = tokio::time::timeout(Duration::from_secs(10), events.next());
         match next.await.unwrap().unwrap().unwrap().change {
             Change::Usage { input, output, .. } => usage.push((input, output)),
+            Change::ToolSettled { evidence } => settled.push(evidence),
             Change::Answer { text, cites } => {
-                assert_eq!(text, answer);
-                assert_eq!(cites.len(), 1);
+                assert_eq!(text, ANSWER);
+                assert_eq!(settled.len(), 2);
+                assert_ne!(settled[0], settled[1]);
+                assert_eq!(cites, [settled[1]]);
                 break;
             }
             change @ (Change::Failed { .. } | Change::ReconciliationRequired) => {
@@ -147,15 +208,27 @@ async fn run(mut responses: Vec<Response>) {
             _ => {}
         }
     }
-    assert_eq!(usage, vec![(12, 4); attempts]);
+    assert_eq!(usage, expected);
     owner.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn streamed_functions_and_answer_reach_a_direct_session() {
+    run(vec![call("grep", GREP), call("read", READ), answer()]).await;
+}
+
+#[tokio::test]
+async fn switching_between_responses_and_messages_preserves_evidence_and_usage() {
     run(vec![
-        call("grep", r#"{"query":"界"}"#),
-        call("read", r#"{"handle":"$last","count":1}"#),
+        call("grep", GREP),
+        messages(Some("read"), READ),
+        answer(),
+    ])
+    .await;
+    run(vec![
+        messages(Some("grep"), GREP),
+        call("read", READ),
+        messages(None, ANSWER),
     ])
     .await;
 }
@@ -165,5 +238,5 @@ async fn streamed_functions_and_answer_reach_a_direct_session() {
 async fn streamed_function_and_answer_reach_a_guest_session() {
     let source = r#"{let hit=kaji.grep("界").await?; Ok(kaji.read(hit,1).await?)}"#;
     let args = json!({"source":source}).to_string();
-    run(vec![call("fabric_exec", &args)]).await;
+    run(vec![call("fabric_exec", &args), answer()]).await;
 }
