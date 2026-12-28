@@ -28,8 +28,10 @@ The [operator-run Rust workflow](../releases/import.md#use-a-lookup-as-program-i
 supports one approved lookup that returns one name as text. The
 [offline test](../../tests/import.rs) binds that name to a saved program
 and reads only the matching granted line. The host chooses the tool
-before guest execution. Guest-initiated MCP, a structured list of checks
-and multi-server dispatch remain open.
+before guest execution. Kaji checks the program and its input key before
+the lookup. It checks the program again with the actual result before
+reading any granted files. Guest-initiated MCP, a
+structured list of checks and multi-server dispatch remain open.
 
 ### How a turn executes
 

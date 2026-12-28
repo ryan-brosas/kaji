@@ -363,6 +363,7 @@ struct Loop {
 struct Builder<'a> {
     items: items::Items<'a>,
     payloads: super::Payloads,
+    used_payload: bool,
     calls: Vec<functions::Call>,
     expansions: usize,
     expr_depth: usize,
@@ -389,6 +390,13 @@ pub(crate) fn compile(source: &str) -> Result<Image> {
 }
 
 pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> Result<Image> {
+    compile_with_payload_usage(source, payloads).map(|(image, _)| image)
+}
+
+pub(crate) fn compile_with_payload_usage(
+    source: &str,
+    payloads: super::Payloads,
+) -> Result<(Image, bool)> {
     if source.len() > 8192 {
         return Err(error("L001", 0..source.len()));
     }
@@ -493,7 +501,7 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
         return Err(b.err("T008"));
     }
     let must_handle = b.verify_moves()?;
-    Image::seal(
+    let image = Image::seal(
         source,
         b.payloads,
         b.profile,
@@ -502,7 +510,8 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
         b.origins,
         b.cost,
     )
-    .ok_or_else(|| error("V001", 0..source.len()))
+    .ok_or_else(|| error("V001", 0..source.len()))?;
+    Ok((image, b.used_payload))
 }
 
 // A naked awaited request is a Result too, but returning it directly would
@@ -689,7 +698,7 @@ impl Builder<'_> {
     }
 
     // Resolve only a literal key from this program's pinned input map.
-    fn payload(&self, call: &syn::ExprMethodCall) -> Result<(String, &str)> {
+    fn payload(&mut self, call: &syn::ExprMethodCall) -> Result<(String, &str)> {
         if simple(&call.receiver).as_deref() == Some("kaji")
             && call.turbofish.is_none()
             && call.args.len() == 1
@@ -699,6 +708,7 @@ impl Builder<'_> {
         {
             let name = key.value();
             if let Some(value) = self.payloads.get(&name) {
+                self.used_payload = true;
                 return Ok((name, value));
             }
         }

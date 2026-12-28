@@ -258,6 +258,68 @@ fn paginated_discovery_invocation_and_results_stay_scoped() {
 }
 
 #[test]
+fn invalid_programs_fail_before_starting_the_server() {
+    let f = Fixture::new();
+    // If an exchange starts, this server disconnects at initialization.
+    f.file(
+        "server",
+        "#!/usr/bin/python3 -IBS\nimport sys\nsys.exit(0)\n",
+        0o700,
+    );
+    let pin = f.register();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let run = |source: &str| {
+        fs::write(root.join("test.kaji"), source).unwrap();
+        f.run_in(
+            root,
+            "run",
+            &[
+                &pin,
+                "docs.lookup",
+                &"0".repeat(64),
+                "--text",
+                "value",
+                "--bind",
+                "check",
+                "test.kaji",
+                "--file",
+                "missing",
+            ],
+        )
+    };
+    for source in [
+        r#"{ let = ; }"#,
+        r#"{ Ok(true) }"#,
+        r#"{ Ok(kaji.payload("other")) }"#,
+        r#"{ // kaji.payload("check")
+              Ok("kaji.payload(\"check\")") }"#,
+        r#"{ fn unused() -> String { kaji.payload("check") } Ok(true) }"#,
+        r#"{ let q = kaji.payload("check"); Ok(kaji.delete(q).await?) }"#,
+        r#"{ let q = kaji.payload("check"); let f = kaji.file("../private").await?; Ok(q) }"#,
+        r#"{ let q = kaji.payload("check"); let f = kaji.file("visible").await?; Ok(kaji.read_at(f, 0, 1).await?) }"#,
+    ] {
+        let out = run(source);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && out.stdout.is_empty() && err.contains("invalid_program"),
+            "{source}: {out:?}"
+        );
+    }
+    // This valid program reaches the failing exchange even though its grant
+    // is missing, establishing both the control and the lookup-first order.
+    let out = run(r#"{ Ok(kaji.payload("check")) }"#);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    assert!(
+        err.contains("disconnected")
+            || (std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none()
+                && err.contains("sandbox_unavailable")),
+        "{err}"
+    );
+}
+
+#[test]
 fn imported_check_name_drives_only_the_granted_program_read() {
     use kaji_runtime::program::Invocation;
     let f = Fixture::new();
@@ -315,6 +377,10 @@ fn imported_check_name_drives_only_the_granted_program_read() {
     assert_eq!(result["evidence"][0]["items"][0]["path"], "cli.rs");
     assert_eq!(result["calls"], 2);
     assert_eq!(result["bytes_read"], expected.bytes_read);
+    // The placeholder passes preflight, but a real invalid query must not run.
+    let invalid_result = run(&["docs.lookup", lookup, "--text", "two\nlines"]);
+    assert!(!invalid_result.status.success() && invalid_result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid_result.stderr).contains("invalid_program"));
     // A fresh grant revision changes the binding even for the same match.
     fs::write(root.join("cli.rs"), format!("// changed\n{excerpt}")).unwrap();
     let changed = success();

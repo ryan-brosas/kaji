@@ -149,6 +149,7 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         .ok_or("usage")?;
     let source_path = Path::new(file);
     let (source, fingerprint) = program::source(source_path).map_err(|_| "invalid_program")?;
+    program::check_import(&source, key).map_err(|_| "invalid_program")?;
     let argument = call.text.clone();
     let response = exchange(path, Some(pin), Some(call))?;
     if response["isError"] != false {
