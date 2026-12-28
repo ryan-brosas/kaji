@@ -62,6 +62,7 @@ pub use crate::driver::Session;
 #[cfg(feature = "deepseek")]
 pub use crate::model::deepseek::DeepSeekOptions;
 pub use crate::model::recorded::Response;
+pub use crate::model::responses::ResponsesStream;
 
 /// Select a fresh directory or require an exact, existing incarnation.
 #[derive(Clone, Copy)]

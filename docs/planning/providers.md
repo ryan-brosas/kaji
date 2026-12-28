@@ -201,6 +201,14 @@ These are TypeScript references. Prefer porting behavior tests and comparing nor
 
 ## Implementation sequence and evidence
 
+The [Responses recording reader](../releases/recordings.md) covers the
+offline part of step 2. [Loopback HTTP tests](../../crates/kaji-runtime/tests/responses.rs)
+split a Unicode response and deliver each body byte separately. Direct
+and guest fixtures require the same exact excerpt and verify reported
+usage. [Decoder tests](../../crates/kaji-runtime/src/model/responses/tests.rs)
+exercise strict prefixes, reverse completion, cancellation and conflicting
+snapshots. Live transport and credential handling for this protocol remain open.
+
 1. **Replay first.** Define the canonical entry types and reducer, then test recorded normalized events, steering and cancellation with a fake clock. Use the same driver for terminal, JSON and Hub.
 2. **One native protocol.** Start with OpenAI Responses as the proposed fixture target. Use a local HTTP server that splits UTF-8, SSE frames and JSON across arbitrary boundaries. Exercise final snapshots, missing terminals, cancellation and usage before an opt-in live call with an authorized account.
 3. **Second protocol.** Add Anthropic Messages to force a real cross-protocol conversion. Test A → B → A with a completed tool batch, image, edited branch and provider-only metadata. Require stable canonical IDs and zero duplicate dispatches.
