@@ -274,7 +274,7 @@ provider-only metadata, authentication and retry recovery remain open.
 Run the [offline fixture](examples/providers/src/lib.rs) from the repository root.
 
 ```sh
-cargo test --locked --manifest-path docs/planning/examples/providers/Cargo.toml --target-dir target/providers
+forge test --no-llvm-fallback --locked --manifest-path docs/planning/examples/providers/Cargo.toml --target-dir target/providers
 ```
 
 The fixture assembles normalized events and returns raw argument strings in declaration order on a successful finish. The caller validates the complete batch before dispatch. Tests cover interleaving, bounds, invalid siblings, duplicate IDs, interrupted and late events, required capabilities and restricted fallback. The [complete loop experiment](complete-loop.md#run-the-experiment) uses the same assembler with a SQLite journal and checked Rust calls. Real SSE decoding, credential refresh and live inference still require separate qualification.

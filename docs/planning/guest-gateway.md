@@ -214,8 +214,8 @@ From the repository root, use stable Rust and a native C toolchain for AWS-LC an
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable test --locked --offline --manifest-path "$manifest" \
+forge fetch --locked --manifest-path "$manifest"
+forge test --no-llvm-fallback --locked --offline --manifest-path "$manifest" \
   --target-dir target/native-guest --test bytecode https_gateway
 ```
 

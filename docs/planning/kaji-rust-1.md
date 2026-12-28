@@ -133,8 +133,8 @@ The [Rust test module](examples/native-guest/tests/collections.rs) checks a clos
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable test --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test collections
+forge fetch --locked --manifest-path "$manifest"
+forge test --no-llvm-fallback --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test collections
 ```
 
 The nine tests cover ordered output against compiled Rust, invalid arms and calls, inner-loop break, sibling settlement on failure, collector overflow, denied or insufficient admission, stale and duplicate receipts, a later group exhausting credits and an all-miss result.

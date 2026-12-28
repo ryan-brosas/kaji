@@ -124,16 +124,16 @@ Run each package profile separately. A workspace-wide all-features build can mas
 
 ```sh
 set -eu
-cargo +stable fmt --all --check
-cargo +stable clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo +stable test --workspace --locked --offline
-cargo +stable test --locked --offline -p kaji --no-default-features
-cargo +stable test --locked --offline -p kaji-runtime --no-default-features
+forge fmt --all --check
+forge clippy --workspace --all-targets --all-features --locked -- -D warnings
+forge test --no-llvm-fallback --workspace --locked --offline
+forge test --no-llvm-fallback --locked --offline -p kaji --no-default-features
+forge test --no-llvm-fallback --locked --offline -p kaji-runtime --no-default-features
 for profile in local guest deepseek guest,deepseek; do
-  cargo +stable test --locked --offline -p kaji-runtime --no-default-features --features "$profile"
+  forge test --no-llvm-fallback --locked --offline -p kaji-runtime --no-default-features --features "$profile"
 done
-cargo +stable test --locked --offline -p kaji --features inspect
-cargo +stable tree --locked --offline -p kaji -e normal,build
+forge test --no-llvm-fallback --locked --offline -p kaji --features inspect
+forge tree --locked --offline -p kaji -e normal,build
 bash docs/planning/examples/regressions.sh
 ```
 

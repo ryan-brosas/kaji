@@ -1,7 +1,7 @@
 # Run a local coding task
 
 Build on [supported Linux hosts](fix.md#scope-and-recovery) with
-`cargo build --locked --release -p kaji --features inspect,author`.
+`forge build --no-llvm-fallback --locked --release -p kaji --features inspect,author`.
 The default replay build has no `work` command.
 
 One parent journal tracks a lead investigator, a proposed patch, isolated
@@ -337,7 +337,7 @@ checkout untouched and makes no commit or network publication.
 
 [The CLI tests](../../apps/cli/tests/work.rs) demonstrate a recorded model with
 two response lists and one JSON edit string in each supported format. Run them without credentials
-with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --features inspect,author --test work`.
+with `KAJI_REQUIRE_SANDBOX=1 forge test --no-llvm-fallback --locked -p kaji --features inspect,author --test work`.
 [Crash tests](../../packages/kaji-runtime/src/fix/work/tests.rs) interrupt
 the process between child and parent commits.
 

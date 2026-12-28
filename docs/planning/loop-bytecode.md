@@ -140,8 +140,8 @@ From the repository root, use the isolated native guest manifest.
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable test --offline --locked --manifest-path "$manifest" --target-dir target/native-guest --test collections loop_vm
+forge fetch --locked --manifest-path "$manifest"
+forge test --no-llvm-fallback --offline --locked --manifest-path "$manifest" --target-dir target/native-guest --test collections loop_vm
 ```
 
 The seven tests exercise both completion orders against compiled Rust, invalid ownership and progress edges, inner-loop break, stale and duplicate lanes, tool and capacity errors, exhausted budgets and restart in a fresh process. The async driver forces completion order with a one-shot gate and restores a JSON frame after every nonterminal instruction and the first receipt. The separate process test drops the parent frame and passes a trusted synthetic snapshot to a new test process. The child supplies the missing receipt and rejects any redispatch.

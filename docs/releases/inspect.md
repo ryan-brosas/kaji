@@ -14,17 +14,17 @@ Use Linux x86-64 with `openat2` support (Linux 5.6 or newer), accessible
 Use ext4, XFS, Btrfs, or overlayfs for state. Avoid network mounts and
 tmpfs. Choose a private home directory outside the checkout.
 
-For the commands below, use Bash, coreutils, rustup with stable Rust and
-Cargo, a native C toolchain with glibc headers, and binutils. Some targets need CMake
+Start with [Prism Forge and the pinned Rust toolchain](../../README.md#run-locally).
+Use Bash, coreutils, a native C toolchain with glibc headers and binutils. Some targets need CMake
 and Make for native dependencies. Start in the Kaji source root.
 The locked fetch needs registry access unless the dependencies
 are cached. Skip the fetch on a fully provisioned offline host.
 
 ```bash
-cargo +stable fetch --locked
 host=x86_64-unknown-linux-gnu
+forge fetch --target "$host" --locked
 trial=$(mktemp -d "$HOME/kaji-trial.XXXXXXXX")
-cargo +stable build --locked --offline --release -p kaji --features inspect \
+forge build --no-llvm-fallback --locked --offline --release -p kaji --features inspect \
   --target "$host" --target-dir "$trial/build"
 bin="$trial/bin/kaji"
 install -Dm755 "$trial/build/$host/release/kaji" "$bin"
@@ -1152,7 +1152,7 @@ and use a fresh state directory.
    A copy has a different directory identity and cannot replace the
    original for resume.
 3. For unrelated replay work, build from the source root with
-   `cargo +stable build --locked --offline --release -p kaji --no-default-features --target-dir target/replay`.
+   `forge build --no-llvm-fallback --locked --offline --release -p kaji --no-default-features --target-dir target/replay`.
    Use `target/replay/release/kaji run examples/members.json Cargo.toml`.
 4. Use an older inspector only after verifying schema and guest image
    compatibility. Journals with the new `ModelFailure` record require a

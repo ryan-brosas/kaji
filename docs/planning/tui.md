@@ -19,14 +19,14 @@ editor, team walkthrough, and remote decisions below remain open.
 Run from the repository root on stable Rust. Cargo needs the dependencies on first build. After that the exercise runs offline in memory. Use a terminal at least 48 columns by 14 rows with function keys enabled.
 
 ```sh
-cargo run --locked --manifest-path docs/planning/examples/tui/Cargo.toml --target-dir target/tui
+forge run --no-llvm-fallback --locked --manifest-path docs/planning/examples/tui/Cargo.toml --target-dir target/tui
 ```
 
 1. Type `Keep the failing test` without sending. Press F2 and Down to preview Builder. Verify the recipient still says Lead. Enter switches to Builder. Type another draft. F2, Up, Enter restores the Lead draft.
 2. Toggle the simulated connection with F6. Try Enter while disconnected, then reconnect. The draft stays unsent. Enter delivers it to the mock inbox.
 3. F4 shows the blocked join. F3 opens the board. Enter assigns the review, then Enter simulates a passing result. F4 returns to the run.
 4. Enter inspects P1. Enter opens a one-time confirmation. Press F5 to simulate an approval from the phone, then Enter again. The stale action is refused. Restart and omit F5 to see the terminal win.
-5. Esc backs out. Ctrl-C exits this preview. Run `cargo test --locked --manifest-path docs/planning/examples/tui/Cargo.toml --target-dir target/tui` to exercise the reducer.
+5. Esc backs out. Ctrl-C exits this preview. Run `forge test --no-llvm-fallback --locked --manifest-path docs/planning/examples/tui/Cargo.toml --target-dir target/tui` to exercise the reducer.
 
 The demo has a single fixture, a 42-cell single-line editor and a simulated change summary. It stores only the last sent message per actor. It has no real workers, permissions, network, patch application or persistence. F5 and F6 inject test events. Production bindings and screens below are proposals.
 

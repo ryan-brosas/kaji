@@ -1,6 +1,6 @@
 # Review a local fix
 
-Build with `cargo build --release --locked --features fix`. This is a separate
+Build with `forge build --no-llvm-fallback --release --locked --features fix`. This is a separate
 opt-in Linux workflow. Supply a patch or preview one exact text replacement.
 The separate [author profile](author.md) can propose a replacement
 or [one new file](author.md#propose-a-new-file).

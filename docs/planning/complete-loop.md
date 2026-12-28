@@ -196,8 +196,8 @@ Run from the repository root with the locked dependencies cached.
 
 ```sh
 manifest=docs/planning/examples/harness/Cargo.toml
-cargo +stable test --offline --locked --manifest-path "$manifest" --target-dir target/harness inspect:: -- --nocapture
-cargo +stable test --offline --locked --manifest-path "$manifest" --target-dir target/harness
+forge test --no-llvm-fallback --offline --locked --manifest-path "$manifest" --target-dir target/harness inspect:: -- --nocapture
+forge test --no-llvm-fallback --offline --locked --manifest-path "$manifest" --target-dir target/harness
 ```
 
 The [integrated tests](examples/harness/src/inspect.rs) create a private test workspace containing a copy of [the CLI test file](../../apps/cli/tests/cli.rs) and an unrelated sentinel. The script sees only serialized prompt data and its fixed response program. The fixture reads a real file for grep and read, rejects drift, limits page bytes and checks that the sentinel never appears in a provider request. It reopens SQLite on each tick. A separate child exits immediately after committing revision 4, and the parent finishes from disk for each route.

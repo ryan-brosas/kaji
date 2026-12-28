@@ -1,6 +1,6 @@
 # Run a local fix after disconnecting
 
-Build with `cargo build --release --locked --features fix` on Linux. Use the
+Build with `forge build --no-llvm-fallback --release --locked --features fix` on Linux. Use the
 [local fix workflow](fix.md) to propose a patch in a new private state
 directory outside the repository. Review the full proposal, test arguments,
 committed base, exclusions and 15-minute deadline before starting.

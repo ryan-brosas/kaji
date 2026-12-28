@@ -149,8 +149,8 @@ From the repository root, fetch once and run the isolated integration tests.
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable test --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test bytecode
+forge fetch --locked --manifest-path "$manifest"
+forge test --no-llvm-fallback --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test bytecode
 ```
 
 The eight tests compare the true path with the same reviewed source compiled by Rust, check the false path's tool trace, exercise ownership and types, reject malformed images, check stale and mistyped receipts, enforce image identity and fuel, handle tool failure and validate the published byte sequence against the emitted image.

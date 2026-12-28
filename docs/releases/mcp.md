@@ -83,7 +83,7 @@ program or catalog still match, other tools remain available. A revoked
 binding stays revoked even if the missing file returns.
 
 Run the [pipe tests](../../apps/cli/tests/mcp.rs) from the repository root with
-`cargo +stable test --locked --offline -p kaji --features inspect --test mcp`.
+`forge test --no-llvm-fallback --locked --offline -p kaji --features inspect --test mcp`.
 They exercise concurrent bindings, rejected handle reuse, revocation and
 limits. The wider [gateway plan](../planning/gateway.md) covers remote
 authorization, durable workflows and qualification of individual clients.

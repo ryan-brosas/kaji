@@ -120,7 +120,7 @@ From the repository root after [fetching dependencies](native-code-mode.md#run-t
 
 ```sh
 cd docs/planning/examples/native-guest
-cargo +stable test --locked --offline --test bytecode unified -- --nocapture
+forge test --no-llvm-fallback --locked --offline --test bytecode unified -- --nocapture
 ```
 
 The [planning regression runner](examples/regressions.sh) also includes these tests.

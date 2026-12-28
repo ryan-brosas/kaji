@@ -109,7 +109,7 @@ The guest sees one value per call. The host keeps three receipts and charges the
 The [Rust fixture](examples/code-mode/src/tests/core_tools.rs) uses the [QuickJS bridge](examples/code-mode/src/lib.rs) as a compatibility experiment. Run from the repository root on Linux with `/bin/bash` available.
 
 ```sh
-cargo +stable test --locked --manifest-path docs/planning/examples/code-mode/Cargo.toml --target-dir target/code-mode core_tools
+forge test --no-llvm-fallback --locked --manifest-path docs/planning/examples/code-mode/Cargo.toml --target-dir target/code-mode core_tools
 ```
 
 One fixed program creates a two-line file, finds it, searches it, reads a page, edits the first line and invokes a fixed Bash check. Five more tests cover direct and guest page parity, revoked mutations, stale or ambiguous changes, rejected inputs and a nonzero exit. Only a single filename, fixed glob, literal matching, single replacement and one shell command are supported. The version counter assumes one writer. The approval flag and in-memory success list stand in for policy and receipts. Use trusted fixtures only.

@@ -1,6 +1,6 @@
 # Compare client profiles and stage isolated projects
 
-Build with `cargo build --locked --features profiles`. The `inventory`,
+Build with `forge build --no-llvm-fallback --locked --features profiles`. The `inventory`,
 `resolve`, `exposure`, `preview` and `diff` commands read snapshots from stdin. On Linux,
 `scan` reads files you name and `skill-preview` compares staged skill trees.
 None of these commands looks for installed clients, expands variables,

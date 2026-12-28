@@ -189,7 +189,7 @@ finished read and called the host for the rest. Twenty repetitions of
 each case returned both excerpts in input order after resume. Fabric
 billing and remote cancellation remain open.
 
-Run `cargo test -p kaji-runtime --features guest owner_stop_retries`
+Run `forge test --no-llvm-fallback -p kaji-runtime --features guest owner_stop_retries`
 on Linux. Kaji also stops the retries, resumes again in the same owner,
 and checks every byte charge. The original two searches and two reads
 still cost four logical calls. A terminal tool error keeps its receipt.

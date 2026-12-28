@@ -99,9 +99,9 @@ From the repository root, use stable Rust 1.98 or later. Fetch the locked depend
 
 ```sh
 manifest=docs/planning/examples/rust-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable run --offline --locked --manifest-path "$manifest" --target-dir target/rust-guest
-cargo +stable test --offline --locked --manifest-path "$manifest" --target-dir target/rust-guest
+forge fetch --locked --manifest-path "$manifest"
+forge run --no-llvm-fallback --offline --locked --manifest-path "$manifest" --target-dir target/rust-guest
+forge test --no-llvm-fallback --offline --locked --manifest-path "$manifest" --target-dir target/rust-guest
 ```
 
 The program returns `rejects_extra_arguments` at lines 28–30 of the [recorded CLI fixture](../../tests/fixtures/inspect/repo/tests/cli.rs). The input stays fixed as the current CLI evolves. It accepts up to four static `pi.read` calls with literal fields and one `return local.lines`. It uses a fixed catalog, a boolean grant, an in-memory receipt list and one fuel unit per instruction. No JavaScript engine participates.

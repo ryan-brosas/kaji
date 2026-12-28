@@ -69,7 +69,7 @@ interrupt discard after intent, child discard and cleanup. The broader [Fabric c
 tracks the differences that remain.
 
 Run the combined workflow on a [supported Linux host](../releases/job.md)
-with `KAJI_REQUIRE_SANDBOX=1 cargo test --locked -p kaji --all-features`.
+with `KAJI_REQUIRE_SANDBOX=1 forge test --no-llvm-fallback --locked -p kaji --all-features`.
 The [team scenario](../../apps/cli/tests/fix/team.rs) starts with a recorded model
 edit. Two peers race for one task, revise a rejected plan and obtain lead
 approval. A detached job reproduces the failure and verifies the patch.
@@ -188,7 +188,7 @@ keeps its staged, unstaged and untracked changes.
 
 ## Release A implementation
 
-**A1–A6 and A8 scripted checks passed after review. The Zro live fixture passed in both modes. A9 remains opt-in pending operator review.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. Both modes default to two files. Repeated `--file RELATIVE` arguments replace that grant list. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
+**A1–A6 and A8 scripted checks passed after review. The Zro live fixture passed in both modes. A9 remains opt-in pending operator review.** The root default remains replay. Use `forge build --no-llvm-fallback --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. Both modes default to two files. Repeated `--file RELATIVE` arguments replace that grant list. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
 ### Full journal replay in A3
 
@@ -248,7 +248,7 @@ The Linux [skill preview](../releases/profiles.md#preview-a-skill-shared-by-code
 compares the staged copies requested by Codex and Pi. It leaves client
 directories and ownership records untouched.
 The [profile gates](profile-sync.md#release-gates) still require activation
-checks with installed clients. Run `cargo tree --locked -p kaji --features profiles
+checks with installed clients. Run `forge tree --locked -p kaji --features profiles
 -e normal,build --prefix none --format '{p}' | awk '{print $1,$2}' | sort -u`
 to list the 31 Linux packages for this build. Replay still uses 13.
 
@@ -656,12 +656,14 @@ The planning corpus contains 66 Markdown files including the two skill fixtures.
 
 ## How to reproduce the offline baseline
 
-From the repository root with the stable toolchain and dependency cache available, run the following commands. Each planning workspace has its own lockfile where applicable. The future feature matrix belongs to the candidate build.
+From the repository root, use the [pinned Forge setup](../../README.md#run-locally) and a populated dependency cache. Each planning workspace has its own lockfile. [CI](../../.github/workflows/ci.yml) exercises each product profile.
 
 ```sh
-cargo +stable fmt --all --check
-cargo +stable clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
-cargo +stable test --workspace --locked --offline
+forge doctor
+export FORGE_NO_LLVM_FALLBACK=1
+forge fmt --all --check
+forge clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
+forge test --no-llvm-fallback --workspace --locked --offline
 bash docs/planning/examples/regressions.sh
 ```
 

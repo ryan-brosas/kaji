@@ -39,9 +39,9 @@ From the repository root on stable Rust, run the [synthetic journal](examples/re
 
 ```sh
 manifest=docs/planning/examples/replay/Cargo.toml
-cargo run --locked --manifest-path "$manifest" --target-dir target/replay -- 8
-cargo run --locked --manifest-path "$manifest" --target-dir target/replay -- 9
-cargo test --locked --manifest-path "$manifest" --target-dir target/replay
+forge run --no-llvm-fallback --locked --manifest-path "$manifest" --target-dir target/replay -- 8
+forge run --no-llvm-fallback --locked --manifest-path "$manifest" --target-dir target/replay -- 9
+forge test --no-llvm-fallback --locked --manifest-path "$manifest" --target-dir target/replay
 ```
 
 Try 6 for `waiting for approval`, 7 for `approved`, 8 for `outcome unknown at cursor` and 9 for `applied`. The tests inject duplicate and conflicting deliveries, a missing record, a wrong receipt, a wrong parent and evidence for different patches.

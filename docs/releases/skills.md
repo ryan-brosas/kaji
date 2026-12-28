@@ -11,7 +11,7 @@ Markdown link, or sends instructions to a provider.
 Run these commands from the Kaji checkout.
 
 ```sh
-cargo build --locked --features profiles
+forge build --no-llvm-fallback --locked --features profiles
 root="$PWD/examples/skills"
 target/debug/kaji skills list --root samples "$root"
 target/debug/kaji skills prompt --root samples "$root"
@@ -54,7 +54,7 @@ stderr and writes nothing to stdout.
 
 ## Share eligible prompts over MCP
 
-Build with `cargo build --locked --features profiles,inspect`. Choose a
+Build with `forge build --no-llvm-fallback --locked --features profiles,inspect`. Choose a
 root whose public instructions you have reviewed. Start one process per client.
 
 ```sh

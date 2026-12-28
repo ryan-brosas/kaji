@@ -336,11 +336,11 @@ On Linux x86-64 with stable Rust 1.101.0, a disposable copy of `1c3e555` with th
 To reproduce the resolution, copy the two manifests, lockfile, `src`, `crates`, `examples` and `tests` from the baseline to a scratch directory. Append the two fragments there, then run the commands below in that directory. Substitute each selection above for `-p kaji` on the tree command. The scratch lockfile is experimental. Future resolutions can differ.
 
 ```sh
-cargo +stable metadata --format-version 1 >meta.json
-cargo +stable check --workspace --all-features --locked --offline
-cargo +stable tree --offline --locked -p kaji -e normal,build --prefix none --format '{p}' |
+forge metadata --format-version 1 >meta.json
+forge check --no-llvm-fallback --workspace --all-features --locked --offline
+forge tree --offline --locked -p kaji -e normal,build --prefix none --format '{p}' |
   sed 's/ (\*)$//' | sort -u | wc -l
-cargo +stable tree --offline --locked -p kaji-runtime --features guest -e features -i syn@2.0.119
+forge tree --offline --locked -p kaji-runtime --features guest -e features -i syn@2.0.119
 ```
 
 The scratch build warned about unused dependencies because the baseline had no production callers. Separate smoke tests exercised channels, cancellation, an in-memory query, a scoped Linux open, path matching, hashing and JSON. The [existing guest checker](examples/native-guest/src/lib.rs) accepted the awaited grep/read block and rejected a page size of 42 without enabling `syn/extra-traits`. An HTTPS client built with proxies, redirects and retries disabled. The byte stream consumer type-checked.

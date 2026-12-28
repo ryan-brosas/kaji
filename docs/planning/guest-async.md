@@ -249,8 +249,8 @@ From the repository root, with stable Rust and a C compiler for bundled SQLite, 
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable test --locked --offline --manifest-path "$manifest" \
+forge fetch --locked --manifest-path "$manifest"
+forge test --no-llvm-fallback --locked --offline --manifest-path "$manifest" \
   --target-dir target/native-guest --test bytecode unified::async_runtime
 ```
 

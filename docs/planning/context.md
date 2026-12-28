@@ -270,7 +270,7 @@ or establish live answer quality or token costs. Those comparisons and
 D–E remain open.
 
 ```sh
-cargo test --locked -p kaji-runtime --all-features --test context comparing_review_seeds -- --nocapture
+forge test --no-llvm-fallback --locked -p kaji-runtime --all-features --test context comparing_review_seeds -- --nocapture
 ```
 
 Run the [standalone projection fixture](examples/context.rs) from the repo root.

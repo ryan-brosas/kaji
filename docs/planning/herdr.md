@@ -141,8 +141,8 @@ Core gives a client account-level powers. Per the [upstream trust contract](http
 
 ```sh
 dir=docs/planning/examples/herdr
-cargo run --locked --manifest-path "$dir/Cargo.toml" --target-dir target/herdr
-cargo test --locked --manifest-path "$dir/Cargo.toml" --target-dir target/herdr
+forge run --no-llvm-fallback --locked --manifest-path "$dir/Cargo.toml" --target-dir target/herdr
+forge test --no-llvm-fallback --locked --manifest-path "$dir/Cargo.toml" --target-dir target/herdr
 ```
 
 The [Rust fixture](examples/herdr/src/main.rs) decodes a synthetic observer request, simulates a TUI-to-phone handoff and rejects stale input. Optionally pass the inspected checkout's `schema/hc.openrpc.json` as the first program argument after `--` to check the selected method names, parameters and attach result fields. The field check passed against the pinned 0.1.23 schema. It does not validate every type, runtime response or relay.
