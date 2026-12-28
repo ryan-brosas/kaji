@@ -151,6 +151,16 @@ A model switch does not move a workspace. A [workspace move](continuity.md) does
 
 ## Retry and fallback policy
 
+The [inspect adapter](../../crates/kaji-runtime/src/model/deepseek.rs)
+records HTTP 429 and a single numeric delay in the
+[outstanding request](../releases/inspect.md#check-an-outstanding-request).
+[Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+check one POST per native and Zro case. A 503 with the same header leaves
+the request uncertain without a 429 observation. The
+[journal test](../../crates/kaji-runtime/src/journal/writer.rs) reopens
+the hold without inventing a usage report. Provider rejection evidence,
+account scope, durable wake times and approved fallback remain open.
+
 Retry means another attempt on the same binding. Account failover changes the authorized account. Model fallback changes the model or endpoint. Each step requires a separately eligible candidate. The adapter reports typed facts such as response status, request acceptance, output observed, retry delay and usage certainty. The driver owns the decision, so SDK retries must be disabled or explicitly accounted for.
 
 | Observation | Default action |

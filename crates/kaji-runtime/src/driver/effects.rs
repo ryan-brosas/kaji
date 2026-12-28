@@ -589,11 +589,16 @@ impl Owner {
             }
             Some(Completion::Model(Ok(terminal))) if tools => self.admit_batch(turn, terminal),
             Some(Completion::Model(Ok(terminal))) => Mutation::Settle(turn, Ok(terminal.text)),
-            Some(Completion::Model(Err(failure))) => match (failure.code, failure.usage) {
-                (code, Some(usage)) => Mutation::ModelFailure(turn, code.into(), usage),
-                ("interrupted", None) => Mutation::Recover,
-                (code, None) => Mutation::Settle(turn, Err(code.into())),
-            },
+            Some(Completion::Model(Err(failure))) => {
+                match (failure.code, failure.usage, failure.http_429) {
+                    ("interrupted", None, Some(observation)) => {
+                        Mutation::Http429(turn, observation)
+                    }
+                    (code, Some(usage), _) => Mutation::ModelFailure(turn, code.into(), usage),
+                    ("interrupted", None, _) => Mutation::Recover,
+                    (code, None, _) => Mutation::Settle(turn, Err(code.into())),
+                }
+            }
             Some(Completion::Tool(page, ledger)) => Mutation::Tool(turn, page, ledger),
             Some(Completion::Failure(code, ledger)) => Mutation::Failed(turn, code, ledger),
             Some(Completion::Prepared(view, ledger)) if !self.journal.borrow().is_stopping() => {

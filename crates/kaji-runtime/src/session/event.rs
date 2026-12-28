@@ -69,6 +69,8 @@ pub struct OutstandingAttempt {
     pub reserved_cursor: Cursor,
     /// Older reservations can lack a matching preparation.
     pub prepared_bytes: Option<usize>,
+    /// Present only if the provider returned HTTP 429. No retry is authorized.
+    pub http_429: Option<Http429>,
     /// Missing usage is distinct from a report of zero tokens.
     pub usage: Option<AttemptUsage>,
     /// The owner recorded uncertainty. Counts cannot settle the attempt.
@@ -210,8 +212,19 @@ pub enum Change {
         code: String,
     },
     Stopped,
+    /// The response status alone cannot establish acceptance or billing.
+    Http429(Http429),
     ReconciliationRequired,
 }
+
+/// A provider hint, never a scheduled retry. No response text is retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Http429 {
+    /// A single numeric Retry-After value, including an explicit zero.
+    pub retry_after_seconds: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Committed {
