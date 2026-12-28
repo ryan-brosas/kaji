@@ -16,6 +16,14 @@ pub(in crate::fix) struct Claim {
 }
 
 impl Claim {
+    pub(in crate::fix) fn task_on(&self, dir: &Path, board: &str) -> Result<&str> {
+        require(
+            self.dir == dir && self.board == board,
+            "different team board",
+        )?;
+        Ok(&self.task)
+    }
+
     pub(in crate::fix) fn pin(
         dir: &Path,
         task: &str,
