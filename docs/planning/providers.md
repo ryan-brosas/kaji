@@ -209,6 +209,15 @@ usage. [Decoder tests](../../crates/kaji-runtime/src/model/responses/tests.rs)
 exercise strict prefixes, reverse completion, cancellation and conflicting
 snapshots. Live transport and credential handling for this protocol remain open.
 
+The [Messages reader](../releases/recordings.md#replay-anthropic-messages)
+covers part of step 3. [Decoder tests](../../crates/kaji-runtime/src/model/messages/tests.rs)
+split every byte boundary and reject broken sibling calls. The same
+downstream tests alternate recorded Responses and Messages in both orders.
+Each run settles a search and a read once, checks the exact excerpt and
+its citation, and accounts for three attempts. These are normalized local
+responses. Cross-provider request conversion, images, edited branches,
+provider-only metadata, authentication and retry recovery remain open.
+
 1. **Replay first.** Define the canonical entry types and reducer, then test recorded normalized events, steering and cancellation with a fake clock. Use the same driver for terminal, JSON and Hub.
 2. **One native protocol.** Start with OpenAI Responses as the proposed fixture target. Use a local HTTP server that splits UTF-8, SSE frames and JSON across arbitrary boundaries. Exercise final snapshots, missing terminals, cancellation and usage before an opt-in live call with an authorized account.
 3. **Second protocol.** Add Anthropic Messages to force a real cross-protocol conversion. Test A → B → A with a completed tool batch, image, edited branch and provider-only metadata. Require stable canonical IDs and zero duplicate dispatches.

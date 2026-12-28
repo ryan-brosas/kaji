@@ -8,7 +8,7 @@ use super::{
     recorded::Response,
     stream::{Assembler, Frame, TokenUsage, sse::Framing},
 };
-use crate::{actions, json};
+use crate::json;
 use serde_json::Value;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -61,17 +61,7 @@ impl ResponsesStream {
     /// Call only at clean transport EOF. Return a complete recording or no batch.
     pub fn finish(self) -> Result<Response> {
         self.framing.finish()?;
-        let terminal = self.state.assembly.eof(actions::valid)?;
-        Ok(Response {
-            text: terminal.text,
-            calls: terminal
-                .calls
-                .into_iter()
-                .map(|c| (c.wire_id, c.name, c.arguments))
-                .collect(),
-            usage: terminal.usage.map(TokenUsage::totals),
-            interrupted: false,
-        })
+        Response::assembled(self.state.assembly)
     }
 }
 

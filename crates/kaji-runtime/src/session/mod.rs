@@ -61,6 +61,7 @@ pub trait SessionHandle: Clone + Send + Sync + 'static {
 pub use crate::driver::Session;
 #[cfg(feature = "deepseek")]
 pub use crate::model::deepseek::DeepSeekOptions;
+pub use crate::model::messages::MessagesStream;
 pub use crate::model::recorded::Response;
 pub use crate::model::responses::ResponsesStream;
 
