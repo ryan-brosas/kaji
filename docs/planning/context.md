@@ -196,9 +196,17 @@ An earlier implementation cited all three reads.
 
 The [work tests](../../tests/work.rs) exercise guest assignments and reviews
 where a later read hides the only target excerpt. Both decisions fail
-again after restart without a fourth request. The correction and joined
-read cases exercise parts of B independently. A combined long-running
-workflow and the C–E comparisons remain open.
+again after restart without a fourth request.
+
+The [recorded B test](../../crates/kaji-runtime/tests/context.rs) stops a
+guest after its first lookup and a correction. It reopens the session and
+finishes five pairs of joined log reads plus a final read in a second file.
+The final 6,912-byte budget folds all five pairs. The test checks the
+committed digest, a single correction, one citation and the absence of
+the log marker. Three independent rebuilds and expansions return identical
+bytes, including every original call ID, result and log excerpt. Removing
+the folded file blocks expansion. This exercises the inspection stage of
+Fix with recorded responses. The C–E comparisons remain open.
 
 Run the [standalone projection fixture](examples/context.rs) from the repo root.
 
