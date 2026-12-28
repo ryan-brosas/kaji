@@ -18,7 +18,11 @@ fn inspector_drives_a_controlling_terminal_and_restores_it_on_exit() {
         .env_clear()
         .env("TERM", "xterm-256color")
         .arg("-c")
-        .arg(include_str!("terminal.py"))
+        .arg(concat!(
+            include_str!("../terminal.py"),
+            "\n",
+            include_str!("terminal.py")
+        ))
         .arg(env!("CARGO_BIN_EXE_kaji"))
         .arg(&session.id)
         .arg(&cursors)

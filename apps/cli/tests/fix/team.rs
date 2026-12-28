@@ -49,6 +49,50 @@ fn trace(dir: &Path, who: &str, id: &str, flags: &[&str]) -> (Vec<u8>, Value) {
     (out.stdout, view)
 }
 
+#[cfg(feature = "terminal")]
+#[test]
+fn team_terminal_refreshes_the_selected_task_without_mutating_the_board() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let init = json!({"id":"start","lead":"lee","peers":["ada","bob"],"attempts":2,
+        "tasks":[{"id":"zeta","requires":[]},{"id":"alpha","requires":[]}]});
+    let created = ok(&dir, "create", Some(&init));
+    let board = created["board"].as_str().unwrap();
+    let message = json!({"id":"private","board":board,"actor":"lee","expected":1,
+        "action":{"type":"message","to":"ada","text":"PRIVATE_MESSAGE_SENTINEL"}});
+    ok(&dir, "send", Some(&message));
+    let before = ok(&dir, "show", None);
+    let assign = json!({"id":"offer","board":board,"actor":"lee","expected":2,
+        "action":{"type":"assign","task":"zeta","peer":"ada"}});
+    let request = tmp.path().join("offer.json");
+    fs::write(&request, assign.to_string()).unwrap();
+
+    let out = Command::new("python3")
+        .current_dir(tmp.path())
+        .env_clear()
+        .env("TERM", "xterm-256color")
+        .arg("-c")
+        .arg(concat!(
+            include_str!("../terminal.py"),
+            "\n",
+            include_str!("team_terminal.py")
+        ))
+        .arg(env!("CARGO_BIN_EXE_kaji"))
+        .arg(&dir)
+        .arg(board)
+        .arg(&request)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "PTY regression failed: {out:?}");
+    let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["revision"], 3);
+    let mut expected = before;
+    expected["revision"] = json!(3);
+    expected["tasks"]["zeta"]["assignment"] = json!({"peer":"ada","revision":3});
+    expected["log"].as_array_mut().unwrap().push(receipt);
+    assert_eq!(ok(&dir, "show", None), expected);
+}
+
 #[test]
 fn team_trace_is_stable_scoped_and_revocation_checked() {
     let tmp = tempfile::tempdir().unwrap();
