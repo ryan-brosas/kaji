@@ -12,7 +12,7 @@ for current limits. Default enablement remains pending operator review.
 
 ## Choose a build
 
-Use the default build for replay. Add one or more Cargo features on Linux.
+Use the default build for replay. On Linux, select optional features with `forge build --features`.
 Run `kaji --help` to see the commands in your build.
 
 | Feature | Workflows |
@@ -28,6 +28,9 @@ Run `kaji --help` to see the commands in your build.
 | `fix` | [Review and compare patches](docs/releases/fix.md), [coordinate a team](docs/releases/team.md), [collect a detached test job](docs/releases/job.md), [inspect a tested patch with Fovea or Contour](docs/releases/adapters.md) |
 | `remote` | [Request a review over SSH](docs/releases/remote.md) or run local programs and reviewers without a model provider |
 | `remote,fix` | [Verify an approved job](docs/releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [coordinate authenticated peers](docs/releases/team.md#connect-independent-peers-over-ssh) over SSH |
+
+Rust hosts can opt into [Pi RPC delivery](docs/releases/pi.md) with the
+`pi` feature of `kaji-runtime` on Linux. Tests use a scripted peer.
 
 See [delivery progress](docs/planning/PROGRESS.md) for current limits and the
 [planning index](docs/planning/README.md) for design proposals.
