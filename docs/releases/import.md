@@ -102,25 +102,32 @@ The client accepts MCP `2025-11-25` with a static tools capability.
 Servers may also advertise prompts, resources, logging and completions.
 Their advertisements are pinned in the handshake. The client uses only
 `tools/list` and `tools/call` after initialization.
-It supports closed object input schemas with `additionalProperties: false`
-and either no properties or one required plain string. Supply that string
-as one argument of at most 1,024 UTF-8 bytes. Keep secrets out of arguments,
-profiles and output. Shell history and process listings may retain them.
+It supports closed object input and output schemas with
+`additionalProperties: false` and either no properties or one required
+plain string. Supply the input string as one argument of at most 1,024 UTF-8
+bytes. The listing includes an advertised `outputSchema` and the descriptor
+digest binds it. Keep secrets out of arguments, profiles and output. Shell
+history and process listings may retain them.
 
 Each connection allows 4 listing pages, 32 advertised tools and at most
 one invocation. The client accepts one newline-terminated JSON-RPC response
 per request, up to 32 KiB per frame. It rejects reverse requests, progress,
 schema references, resource links, media and independent structured results.
-The [Kaji server](mcp.md) can send a JSON object as both text and
-`structuredContent`. The client accepts this shape only when the one text
-block parses to the same object with unique keys. It discards the duplicate
-structure. This is wire compatibility only. The sandbox cannot launch a
-checkout-backed `kaji mcp serve` invocation that requires arguments or files.
+For a successful result with a declared output schema, `structuredContent`
+must be an object that matches the schema. The result must also contain one
+text block that parses to the same object with unique keys. Kaji discards
+the duplicate structure and returns the text. Without an output schema,
+`structuredContent` is optional. On a tool error, Kaji does not require the
+declared shape. In both cases, any `structuredContent` must still match one
+text block with unique keys. The [Kaji server](mcp.md) uses this mirrored
+shape. The sandbox cannot launch a checkout-backed `kaji mcp serve`
+invocation that requires arguments or files.
 
-Successful output is JSON with `isError: false` and an `untrusted_text` array of up
-to 8 blocks totaling 8 KiB. The array may be empty. Tool errors keep the
-text and set `isError: true` with exit status 1. Protocol errors, timeouts
-and lost connections fail with a diagnostic. Never run returned text as
+Successful output is JSON with `isError: false` and an `untrusted_text` array
+of up to 8 blocks totaling 8 KiB. The array may be empty when no output schema
+is declared. Tool errors keep the text and set `isError: true` with exit status
+1. Protocol errors, timeouts and lost connections fail with a diagnostic and
+no result. Kaji does not retry a failed call. Never run returned text as
 instructions. Check failures before any manual retry.
 
 The host needs Bubblewrap, Linux user and PID namespaces, a merged
