@@ -60,7 +60,7 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         ),
         "T005" => (
             "synchronous shared read",
-            "Pass &local to a shared parameter. Finish the call before moving the owner or awaiting.",
+            "Pass &local to a shared parameter or match .get(i) directly. Finish the call or match before moving, pushing or awaiting.",
         ),
         "T006" => (
             "synchronous callback",
@@ -80,7 +80,7 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         ),
         "T011" => (
             "optional element",
-            "Match the Option from .get(i).copied() for scalars or .into_iter().nth(i) for owned items.",
+            "Match the Option from .get(i) immediately, add .copied() for scalars or use .into_iter().nth(i) for owned items.",
         ),
         "T012" => (
             "stable collector bounds",
@@ -380,7 +380,9 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(|op| matches!(op, Op::Index { .. })) {
+    if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {
+        b.profile = ir::Profile::BorrowedV1;
+    } else if b.code.iter().any(|op| matches!(op, Op::Index { .. })) {
         b.profile = ir::Profile::IndexedV1;
     } else if b.code.iter().any(Op::continues_read) {
         b.profile = ir::Profile::ContinuationsV1;
@@ -850,7 +852,7 @@ impl Builder<'_> {
                 Ok(dst)
             }
             Expr::MethodCall(c) if c.method == "fold" => self.fold(c),
-            Expr::MethodCall(c) if c.method == "nth" => self.index(c, false),
+            Expr::MethodCall(c) if c.method == "nth" => self.index(c, control::Selection::Take),
             Expr::MethodCall(c)
                 if c.method == "copied"
                     && c.args.is_empty()
@@ -858,7 +860,7 @@ impl Builder<'_> {
                     && let Expr::MethodCall(get) = &*c.receiver
                     && get.method == "get" =>
             {
-                self.index(get, true)
+                self.index(get, control::Selection::Copy)
             }
             Expr::MethodCall(c) if c.method == "get" || c.method == "copied" => {
                 Err(error("T011", c.method.span().byte_range()))

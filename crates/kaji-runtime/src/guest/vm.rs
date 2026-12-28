@@ -352,29 +352,32 @@ impl Vm {
                 Unit(dst) => (dst, Value::Unit),
                 Move(dst, src) => (dst, self.take(src)?),
                 Copy(dst, src) => (dst, self.get(src)?.copied()?),
-                Index {
-                    dst,
-                    src,
-                    index,
-                    copy,
+                Peek { dst, src, index }
+                | Index {
+                    dst, src, index, ..
                 } => {
                     let Value::Int(index) = self.take(index)? else {
                         return Err("expected_integer");
                     };
                     let index = usize::try_from(index).unwrap_or(usize::MAX);
-                    let item = if copy {
-                        let (Value::List(items) | Value::Collector(_, items)) = self.get(src)?
-                        else {
-                            return Err("expected_sequence");
-                        };
-                        items.get(index).map(Value::copied).transpose()?
-                    } else {
+                    let item = if matches!(op, Index { copy: false, .. }) {
                         let (Value::List(items) | Value::Collector(_, items)) = self.take(src)?
                         else {
                             return Err("expected_sequence");
                         };
                         self.fuel = self.fuel.checked_sub(items.len()).ok_or("fuel_exhausted")?;
                         items.into_iter().nth(index)
+                    } else {
+                        let (Value::List(items) | Value::Collector(_, items)) = self.get(src)?
+                        else {
+                            return Err("expected_sequence");
+                        };
+                        let item = items.get(index);
+                        if matches!(op, Peek { .. }) {
+                            item.map(Value::peek).transpose()?
+                        } else {
+                            item.map(Value::copied).transpose()?
+                        }
                     };
                     (
                         dst,
@@ -392,14 +395,17 @@ impl Vm {
                     continue;
                 }
                 Line(dst, src) => {
-                    let Value::Handle(span) = self.get(src)? else {
-                        return Err("expected_handle");
+                    let line = match self.get(src)? {
+                        Value::Handle(span) => span.line,
+                        Value::HitLine(line) => *line,
+                        _ => return Err("expected_handle"),
                     };
-                    (dst, Value::Int(span.line as u64))
+                    (dst, Value::Int(line as u64))
                 }
                 IsEmpty(dst, src) | Measure { dst, src, .. } => {
                     let len = match self.get(src)? {
                         Value::Text(text) => text.len(),
+                        Value::TextLength(len) => *len,
                         Value::List(items) | Value::Collector(_, items) => items.len(),
                         _ => return Err("expected_sequence"),
                     };

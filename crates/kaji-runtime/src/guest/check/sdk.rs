@@ -38,6 +38,9 @@ impl Builder<'_> {
                 if b.access != Access::Mutable || self.ty(b.reg) != &Ty::Collector {
                     return Err(self.err("T002"));
                 }
+                if self.loans.contains(&b.reg) {
+                    return Err(error("T005", call.receiver.span().byte_range()));
+                }
                 let item = self.expr(&call.args[0])?;
                 let Some((cap, old)) = &self.collector else {
                     return Err(self.err("T001"));
