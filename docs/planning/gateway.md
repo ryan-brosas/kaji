@@ -194,8 +194,14 @@ the existing review journal. [Workflow tests](../../tests/mcp/workflow.rs)
 and [message tests](../../tests/mcp/team_reader.rs) block stdout after
 negotiation, observe the committed row, kill the adapter and confirm no
 reply escaped. Each reconnect recovers one receipt. Racing starts share
-one report. Cancellation and narrowing remain operator actions. The
-workflow is one bounded local program. External delivery, queued templates,
+one report. Cancellation and narrowing remain operator actions.
+
+The [review CLI test](../../tests/review.rs) loses the cancellation
+reply after narrowing the file grants. Only the last pending assignment
+digest recovers the receipt. The [runtime test](../../crates/kaji-runtime/src/review.rs)
+discards a local result after inbox admission. Cancelling twice preserves
+the reservation and the board log. The workflow covers one local program.
+External delivery, queued templates,
 remote execution and vendor-client qualification remain open.
 
 | Stage | Required evidence |
