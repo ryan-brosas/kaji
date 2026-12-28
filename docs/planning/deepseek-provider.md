@@ -63,3 +63,43 @@ Adapt DSH's [SSE](https://github.com/ryan-brosas/deepseek-harness/blob/31156978c
 - Interrupt after a partial tool object and after a completed edit. The first case dispatches nothing. The second preserves exactly one receipt.
 - Force a fold and switch to a generic endpoint. Verify that no private adapter fields cross the boundary.
 - Compare no-hit, partial-hit, missing-usage and contradictory responses. Correctness must hold with the cache entirely cold.
+
+### Replay a reviewed SSE response offline
+
+The [manual test](../../crates/kaji-runtime/src/model/deepseek/tests/replay.rs)
+checks one successful redacted response at a time. Prepare the file outside
+the checkout. Use a reviewed response body from an authorized synthetic
+task. Exclude HTTP headers, credentials, private content and identifying
+values. Keep consistent replacements for IDs and text across fragments.
+Preserve UTF-8, line endings, event order, usage and terminal framing.
+
+The first line is a JSON expectation derived independently from the
+reviewed response. The remaining bytes are the SSE body through its last
+blank line. This example is **synthetic**.
+
+```text
+{"revision":"deepseek-v4.1-flash-1214","guest":false,"request_bound_microusd":40000,"text":"café","calls":[],"usage":[10,3]}
+data: {"id":"test","model":"deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":"café"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}
+
+data: [DONE]
+
+```
+
+Use the approved request bound for the original run. Supply each call as
+`[id, name, raw_arguments_string]` in order. Supply input and output totals
+once or `null` for missing usage. The revision selects the pinned Zro route
+or the dated native profile. A file may contain up to 2 MiB including the
+expectation. The decoder's 1 MiB body and 64 KiB record limits still apply.
+
+```sh
+cargo test --locked --offline -p kaji-runtime --all-features --lib \
+  model::deepseek::tests::replay::reviewed_response -- --exact --ignored \
+  < "$REVIEWED_RESPONSE"
+```
+
+Require exactly one passing test. The test checks previews, final text,
+ordered calls and usage with the whole body and again one byte at a time.
+It uses the normal decoder and terminal validation without resolving a key,
+sending a request or running tools. It cannot establish capture provenance
+or reconcile billing. Keep the input private. Record only the revision,
+route, mode, review reference and pass or failure code in the run record.

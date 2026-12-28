@@ -203,6 +203,16 @@ restart, three rebuilds preserve all five folded pairs of joined reads
 and the final request digest. Historical records retain
 their original behavior. New folded requests need the current reader.
 
+### Offline stream qualification
+
+The [manual replay](deepseek-provider.md#replay-a-reviewed-sse-response-offline)
+accepted synthetic Zro direct and guest responses and a synthetic native
+response on stdin. A mismatched expectation failed with `text_mismatch`
+without echoing the injected marker. The [automated test](../../crates/kaji-runtime/src/model/deepseek/tests/replay.rs)
+also rejects missing termination, wrong call identity, mode, usage and
+oversized input. No reviewed provider body was available. The historical
+live traces retain digests and cannot reconstruct one. A7 remains open.
+
 ### Failure accounting in A5 and A7
 
 [Session usage](../releases/inspect.md#check-session-usage) totals validated
