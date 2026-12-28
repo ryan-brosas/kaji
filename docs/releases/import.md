@@ -69,10 +69,15 @@ kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
   --bind check regression.kaji --file tests/cli.rs
 ```
 
-Kaji validates the grant names and reads the program before starting the
-server. It requires exactly one nonblank text block, preserves the text
-as a string and compiles the program with that input. The local file
-snapshot is taken after the lookup. It is checked again around execution.
+Kaji checks the grant names and compiles the program with a placeholder
+before starting the server. The compiled program must reference the selected
+key. A reference in an unused helper does not count. An invalid program
+or a missing input stops the lookup.
+
+The server must return one nonblank text block. Kaji compiles the program
+again with that string. If the text fails a check, such as the rules for
+a file path, Kaji stops before reading granted files. Kaji takes the file
+snapshot after the lookup and checks it again around execution.
 The program file and registration must still match at publication.
 A lookup can therefore have run even when a later error withholds output.
 There is no automatic retry. The server never sees the program or grants.
@@ -82,7 +87,7 @@ and `bytes_read` count the guest execution, excluding grant snapshots.
 `import.calls` counts the single tool invocation separately from discovery.
 The `import.receipt` fingerprint binds the registration, alias, descriptor,
 optional argument, program identity, image and sorted file revisions.
-The image covers the source, key and exact text, including unused inputs.
+The image covers the source, key and exact text.
 The fingerprint identifies the inputs for comparison. It is neither a
 signature nor a durable record of a unique invocation.
 

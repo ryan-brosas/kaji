@@ -7,7 +7,7 @@ pub use crate::model::stream::decode_object;
 use crate::{
     actions::{Fault, Inspector, Page},
     guest::{
-        check::compile_with_payloads,
+        check::{self, compile_with_payloads},
         execute,
         ir::{Image, Op, Request},
         valid_payloads,
@@ -117,15 +117,10 @@ impl Invocation {
         if !valid_payloads(&payloads) {
             return Err(Error::Runtime("invalid_payloads"));
         }
-        let image = compile_with_payloads(source, payloads).map_err(|d| {
-            Error::Compile(Diagnostic {
-                code: d.code.into(),
-                start: d.range.start,
-                end: d.range.end,
-                expected: d.expected.into(),
-                hint: d.hint.into(),
-            })
-        })?;
+        Self::from_image(compile_with_payloads(source, payloads).map_err(compile_error)?)
+    }
+
+    fn from_image(image: Image) -> Result<Self, Error> {
         if !image.verify() {
             return Err(Error::Runtime("invalid_image"));
         }
@@ -152,6 +147,35 @@ impl Invocation {
         }
         run_image(root, files, self)
     }
+}
+
+fn compile_error(d: check::Diagnostic) -> Error {
+    Error::Compile(Diagnostic {
+        code: d.code.into(),
+        start: d.range.start,
+        end: d.range.end,
+        expected: d.expected.into(),
+        hint: d.hint.into(),
+    })
+}
+
+/// Check a program against one unknown imported string without opening files.
+/// The actual value must still be bound and checked after the lookup.
+#[cfg(all(feature = "deepseek", target_os = "linux"))]
+pub fn check_import(source: &str, key: &str) -> Result<(), Error> {
+    // A one-byte placeholder satisfies every current string, query and path
+    // constraint; only the returned value can establish its actual validity.
+    if !valid_payload_key(key) {
+        return Err(Error::Runtime("invalid_payloads"));
+    }
+    let (image, used) =
+        check::compile_with_payload_usage(source, [(key.to_owned(), "x".into())].into())
+            .map_err(compile_error)?;
+    if !used {
+        return Err(Error::Runtime("unused_payload"));
+    }
+    Invocation::from_image(image)?;
+    Ok(())
 }
 
 fn plain(source: &str) -> Result<Invocation, Error> {
@@ -340,6 +364,31 @@ fn run_image(root: &Path, files: Vec<String>, invocation: &Invocation) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "deepseek", target_os = "linux"))]
+    #[test]
+    fn import_preflight_checks_the_emitted_program_and_rechecks_real_values() {
+        for source in [
+            r#"{ Ok(kaji.payload("check")) }"#,
+            r#"{ fn input() -> String { kaji.payload("check") } Ok(input()) }"#,
+            r#"{ Ok(kaji.grep(kaji.payload("check")).await?) }"#,
+            r#"{ Ok(kaji.file(kaji.payload("check")).await?) }"#,
+            r#"{ Ok(kaji.ls(kaji.payload("check")).await?) }"#,
+        ] {
+            assert!(check_import(source, "check").is_ok(), "{source}");
+        }
+        for source in [
+            r#"{ Ok(true) }"#,
+            r#"{ Ok(kaji.payload("other")) }"#,
+            r#"{ fn input() -> String { kaji.payload("check") } Ok(true) }"#,
+            r#"{ let query = kaji.payload("check"); Ok(kaji.delete(query).await?) }"#,
+            r#"{ let query = kaji.payload("check"); let f = kaji.file("../private").await?; Ok(query) }"#,
+        ] {
+            assert!(check_import(source, "check").is_err(), "{source}");
+        }
+        let source = r#"{ Ok(kaji.file(kaji.payload("check")).await?) }"#;
+        assert!(Invocation::bind(source, [("check".into(), "../private".into())].into()).is_err());
+    }
 
     #[test]
     fn invalid_source_fails_before_opening_any_root_or_binding_grants() {
