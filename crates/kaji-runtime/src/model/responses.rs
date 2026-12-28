@@ -36,6 +36,7 @@ impl ResponsesStream {
                 assembly: Assembler::new(1),
                 sequence: 0,
                 response: String::new(),
+                model: None,
                 items: Vec::new(),
             },
         }
@@ -58,9 +59,8 @@ impl ResponsesStream {
     }
 
     /// Call only at clean transport EOF. Return a complete recording or no batch.
-    pub fn finish(mut self) -> Result<Response> {
-        self.framing
-            .finish(|name, data| self.state.event(name, data))?;
+    pub fn finish(self) -> Result<Response> {
+        self.framing.finish()?;
         let terminal = self.state.assembly.eof(actions::valid)?;
         Ok(Response {
             text: terminal.text,
@@ -79,6 +79,7 @@ struct State {
     assembly: Assembler,
     sequence: u64,
     response: String,
+    model: Option<String>,
     items: Vec<Item>,
 }
 
@@ -252,6 +253,14 @@ impl State {
         )?;
         self.sequence += 1;
         let response = &event["response"];
+        if let Some(model) = response.get("model") {
+            let model = id(model)?;
+            if let Some(expected) = &self.model {
+                require(expected == model)?;
+            } else {
+                self.model = Some(model.into());
+            }
+        }
         match kind {
             "response.created" | "response.in_progress" => {
                 let current = id(&response["id"])?;

@@ -41,7 +41,8 @@ new workspace.
 
 - Begin with `response.created` and consecutive sequence numbers from
   zero. A single `response.in_progress` can precede the output. An SSE
-  event name, if supplied, must match the JSON type.
+  event name, if supplied, must match the JSON type. A supplied model
+  name must remain consistent throughout that recording.
 - Supply one assistant message with one plain text part, or one to four
   function calls. Calls start in output order. Their deltas can interleave.
   Each item has its own ID. Its call ID is used for replay.

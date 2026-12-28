@@ -10,7 +10,7 @@ pub(crate) struct Framing {
     total: usize,
     record: usize,
     line: Vec<u8>,
-    after_cr: bool,
+    after_cr: Option<usize>,
     data: String,
     name: Option<String>,
     done: bool,
@@ -32,8 +32,19 @@ impl Framing {
         }
         self.total += bytes.len();
         for &byte in bytes {
-            if std::mem::take(&mut self.after_cr) && byte != b'\n' {
-                self.end_line(named, &mut event)?;
+            // CR ends the line immediately so a failure can still expose
+            // its usage. Charge an optional LF to that same record even
+            // when the CR closed it at the end of the previous chunk.
+            if let Some(length) = self.after_cr.take()
+                && byte == b'\n'
+            {
+                if length == MAX_RECORD {
+                    return Err("record_limit");
+                }
+                if self.record != 0 {
+                    self.record += 1;
+                }
+                continue;
             }
             if self.done {
                 return Err("after_done");
@@ -43,7 +54,10 @@ impl Framing {
             }
             self.record += 1;
             match byte {
-                b'\r' => self.after_cr = true,
+                b'\r' => {
+                    self.after_cr = Some(self.record);
+                    self.end_line(named, &mut event)?;
+                }
                 b'\n' => self.end_line(named, &mut event)?,
                 _ => self.line.push(byte),
             }
@@ -87,14 +101,7 @@ impl Framing {
         self.failed = true;
     }
 
-    pub(crate) fn finish(
-        mut self,
-        mut event: impl FnMut(Option<&str>, &str) -> Result<bool>,
-    ) -> Result<()> {
-        // A bare CR is a line ending. Only finish a pending blank separator.
-        if !self.failed && self.after_cr && self.line.is_empty() {
-            self.end_line(false, &mut event)?;
-        }
+    pub(crate) fn finish(self) -> Result<()> {
         if self.failed || !self.done {
             return Err("interrupted");
         }

@@ -115,13 +115,40 @@ fn cancelled_or_failed_recordings_keep_usage_but_cannot_publish() {
     assert!(stream.push(&[]).is_err());
     assert!(stream.finish().is_err());
 
+    assert!(decode(&vec![b'a'; 65537]).is_err());
+    assert!(decode(&vec![b'a'; 1024 * 1024 + 1]).is_err());
+}
+
+#[test]
+fn incomplete_usage_is_visible_for_every_sse_line_ending() {
     let mut events = calls();
     events[9]["type"] = json!("response.incomplete");
     events[9]["response"]["status"] = json!("incomplete");
+    for separator in ["\n", "\r\n", "\r"] {
+        let mut stream = ResponsesStream::new();
+        let result = stream.push(wire(&events).replace('\n', separator).as_bytes());
+        assert_eq!(stream.usage(), Some((14, 5)), "{separator:?}");
+        assert!(result.is_err());
+        assert!(stream.finish().is_err());
+    }
+}
+
+#[test]
+fn served_model_cannot_change_after_creation() {
+    let mut events = calls();
+    events[0]["response"]["model"] = json!("first");
+    events[9]["response"]["model"] = json!("second");
+    assert!(decode(wire(&events).as_bytes()).is_err());
+    events[9]["response"]["model"] = json!("first");
+    assert!(decode(wire(&events).as_bytes()).is_ok());
+}
+
+#[test]
+fn cancel_while_arguments_are_pending_closes_the_attempt() {
+    let events = calls();
     let mut stream = ResponsesStream::new();
-    assert!(stream.push(wire(&events).as_bytes()).is_err());
-    assert_eq!(stream.usage(), Some((14, 5)));
+    stream.push(wire(&events[..4]).as_bytes()).unwrap();
+    stream.cancel();
+    assert!(stream.push(wire(&events[4..]).as_bytes()).is_err());
     assert!(stream.finish().is_err());
-    assert!(decode(&vec![b'a'; 65537]).is_err());
-    assert!(decode(&vec![b'a'; 1024 * 1024 + 1]).is_err());
 }

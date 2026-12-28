@@ -197,16 +197,10 @@ impl Decoder {
     }
 
     pub(crate) fn finish(
-        mut self,
+        self,
         validate: impl Fn(&str, &str) -> bool,
     ) -> Result<Terminal, &'static str> {
-        std::mem::take(&mut self.framing).finish(|_, data| {
-            if data != "[DONE]" {
-                return Err("interrupted");
-            }
-            self.event(data, &mut |_| {})?;
-            Ok(self.done)
-        })?;
+        self.framing.finish()?;
         self.outcome.ok_or("interrupted")??;
         self.assembler.eof(validate)
     }
