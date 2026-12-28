@@ -41,20 +41,34 @@ fn crash_on_either_side_of_intent_and_reply_never_resends() {
         let mut run =
             Delivery::open(&root.join("db"), Target::Existing(id), &PROMPT, &mut peer).unwrap();
         run.submit(deadline()).unwrap();
-        let mut record = String::new();
-        BufReader::new(requests).read_line(&mut record).unwrap();
-        fs::write(root.join("received"), record).unwrap();
+        let mut requests = BufReader::new(requests).lines();
+        fs::write(root.join("prompt"), requests.next().unwrap().unwrap()).unwrap();
         replies.write_all(started(id).as_bytes()).unwrap();
+        run.observe(deadline()).unwrap();
+        run.abort(deadline()).unwrap();
+        fs::write(root.join("abort"), requests.next().unwrap().unwrap()).unwrap();
+        writeln!(
+            replies,
+            r#"{{"type":"response","command":"abort","id":"abort-{id}","success":false,"error":"too late"}}"#
+        ).unwrap();
         run.observe(deadline()).unwrap();
         panic!("did not interrupt the journal commit");
     }
 
-    for (cut, expected, first, retry) in [
-        ("before-1", Disposition::Ready, false, 1),
+    use Disposition::{Ready, Started, Unknown};
+    let idle = Cancellation::None;
+    let pending = Cancellation::Unknown;
+    let rejected = Cancellation::Rejected;
+    for (cut, prompt, cancel, received, retry) in [
+        ("before-1", Ready, idle, None, Some("prompt")),
         // The reservation survived but the write never happened. Fail closed.
-        ("after-1", Disposition::Unknown, false, 0),
-        ("before-2", Disposition::Unknown, true, 0),
-        ("after-2", Disposition::Started, true, 0),
+        ("after-1", Unknown, idle, None, None),
+        ("before-2", Unknown, idle, Some("prompt"), None),
+        ("after-2", Started, idle, Some("prompt"), Some("abort")),
+        ("before-3", Started, idle, Some("prompt"), Some("abort")),
+        ("after-3", Started, pending, Some("prompt"), None),
+        ("before-4", Started, pending, Some("abort"), None),
+        ("after-4", Started, rejected, Some("abort"), None),
     ] {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("db");
@@ -73,18 +87,48 @@ fn crash_on_either_side_of_intent_and_reply_never_resends() {
             .output()
             .unwrap();
         assert_eq!(child.status.code(), Some(71), "{cut}: {child:?}");
-        assert_eq!(root.path().join("received").exists(), first, "{cut}");
-        assert_eq!(status(&dir, id, &PROMPT).unwrap().prompt, expected, "{cut}");
+        assert_eq!(
+            root.path().join("prompt").exists(),
+            received.is_some(),
+            "{cut}"
+        );
+        assert_eq!(
+            root.path().join("abort").exists(),
+            received == Some("abort"),
+            "{cut}"
+        );
+        assert_eq!(
+            status(&dir, id, &PROMPT).unwrap(),
+            Status {
+                prompt,
+                cancel,
+                settled: None
+            },
+            "{cut}"
+        );
 
         let (mut peer, mut requests, _replies) = pipes();
         let mut run = Delivery::open(&dir, Target::Existing(id), &PROMPT, &mut peer).unwrap();
-        run.submit(deadline()).unwrap();
-        run.submit(deadline()).unwrap();
+        for _ in 0..2 {
+            run.submit(deadline()).unwrap();
+            if prompt == Disposition::Started {
+                run.abort(deadline()).unwrap();
+            }
+        }
         drop(run);
         drop(peer);
         let mut sent = String::new();
         requests.read_to_string(&mut sent).unwrap();
-        assert_eq!(sent.lines().count(), retry, "{cut}");
+        let commands: Vec<_> = sent
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(commands, retry.as_slice(), "{cut}");
     }
 }
 
@@ -169,7 +213,18 @@ fn timeout_preserves_a_partial_frame_and_settlement_does_not_acknowledge_abort()
 
 #[test]
 fn invalid_frames_cannot_grant_a_receipt_or_skip_to_a_later_record() {
+    let wide = format!(
+        "{{\"type\":\"agent_end\",\"items\":[{}0]}}\n",
+        "0,".repeat(1024)
+    );
+    let deep = format!(
+        "{{\"type\":\"agent_end\",\"items\":{}0{}}}\n",
+        "[".repeat(33),
+        "]".repeat(33)
+    );
     for frame in [
+        wide.as_bytes(),
+        deep.as_bytes(),
         b"{\"type\":\"agent_settled\",\"aborted\":false}\n".as_slice(),
         b"{\"type\":\"response\",\"command\":\"prompt\",\"success\":true,\"id\":\"wrong\",\"data\":{\"disposition\":\"handled\"}}\n",
         b"{\"type\":\"agent_end\",\"t\\u0079pe\":\"agent_start\"}\n",

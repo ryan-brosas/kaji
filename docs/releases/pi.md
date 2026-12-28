@@ -17,22 +17,15 @@ Only stdout carries RPC frames. The runtime cannot enforce permissions inside Pi
 
 ## Delivery and recovery
 
-1. Build a `pi::Prompt` from the trusted assignment.
-   The project, actor, attempt, external session, and message ID each occupy 1 to 256 bytes.
-   The program generation must be positive.
-   The text must be nonempty and fit in 4,000 bytes as a JSON string, including quotes.
-2. Give `pi::Peer::new` the child's stdin and stdout before submission.
-   Call `pi::Delivery::open(dir, Target::New, &prompt, &mut peer)` with a fresh private journal path.
-   Save `delivery.id()` against the assignment before sending anything.
-3. Call `delivery.submit(deadline)` once. Pass an absolute `std::time::Instant` to each pipe operation.
-   The deadline bounds pipe waits. A local SQLite commit can take longer.
-4. Call `delivery.observe(deadline)` until the returned status reports `is_finished()` or the call fails.
-   Each call skips progress and returns the next receipt or settlement.
-   A timeout preserves any partial frame.
-5. To detach, drop the delivery and retain the peer.
-   To resume, reopen the same directory with `Target::Existing(id)`, the original prompt, and that peer.
-   The peer retains buffered events. A different binding or replacement journal fails the check.
-   Use `pi::status(dir, id, &prompt)` for a read-only view without a peer.
+| Input or operation | Contract |
+| --- | --- |
+| `pi::Prompt` | The host supplies the project, actor, attempt, external session, and message ID. Each occupies 1 to 256 bytes. The program generation is positive. Nonempty text must fit in 4,000 bytes as a JSON string, including quotes. |
+| `pi::Peer::new(stdin, stdout)` | Takes ownership of the child's pipes before submission. The peer retains buffered events when a client drops the delivery. |
+| `pi::Delivery::open(dir, Target::New, &prompt, &mut peer)` | Opens a fresh private journal. The host saves `delivery.id()` with the assignment before the first send. |
+| `delivery.submit(deadline)` | Records intent before one write. All pipe deadlines use an absolute `std::time::Instant`. A local SQLite commit can take longer. |
+| `delivery.observe(deadline)` | Skips progress and returns the next receipt or settlement. A timeout preserves any partial frame. Observation ends when `status.is_finished()` returns true or the stream fails. |
+| `Target::Existing(id)` | Reopens a delivery with the original prompt and peer. The runtime rejects a changed binding or replacement journal. |
+| `pi::status(dir, id, &prompt)` | Reads the latest committed state without a peer. |
 
 The [journal](../../packages/kaji-runtime/src/pi.rs) stores a digest of the assignment and the state changes.
 It omits the prompt text, session locator, progress, and vendor error text.

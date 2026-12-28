@@ -193,7 +193,7 @@ The [Rust exercise](examples/external_actors.rs) feeds synthetic normalized repo
 
 ## Qualification order
 
-1. **Pi first.** The [scripted RPC peer](../../packages/kaji-runtime/tests/pi.rs) checks handled prompts, intermediate `agent_end`, late retries, abort, and exit before settlement. It reads through EOF to detect any duplicate send on reconnect. [Interruption tests](../../packages/kaji-runtime/src/pi/tests.rs) check the journal before and after each prompt commit. Installed clients, Fabric, permission mediation, and verified results remain open.
+1. **Pi first.** The [scripted RPC peer](../../packages/kaji-runtime/tests/pi.rs) checks handled prompts, intermediate `agent_end`, late retries, abort, and exit before settlement. It reads through EOF to detect any duplicate send on reconnect. [Interruption tests](../../packages/kaji-runtime/src/pi/tests.rs) check the journal before and after each prompt and cancellation commit. Installed clients, Fabric, permission mediation, and verified results remain open.
 2. **Codex and Claude Code.** Generate the installed Codex schema and replay recorded redacted notifications. Capture a bounded Claude stream with a reviewed configuration. Require a denied operation, successful result, cancellation and explicit resume case for each.
 3. **OpenCode.** Validate server version, event ordering, same-ID retry and permission isolation across two sessions. A queued message without a completed reply must leave the task open.
 4. **Core and phone.** Run one harmless interactive program and one managed bridge under Core. Detach during a turn, reconnect from the phone, rotate control and simulate program replacement. Require no stale keystrokes or task duplication.
