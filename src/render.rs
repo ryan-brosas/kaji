@@ -145,11 +145,16 @@ impl<W: Write> Renderer<W> {
                     "\nReported tokens  {} in, {} out",
                     u.input, u.output
                 ));
-                json!({
+                let mut counts = json!({
                     "input_tokens": u.input.to_string(),
                     "output_tokens": u.output.to_string(),
                     "cache": u.cache
-                })
+                });
+                if u.reviewed {
+                    counts["reviewed"] = json!(true);
+                    line.push_str("  Operator report");
+                }
+                counts
             } else {
                 line.push_str("\nUsage unknown");
                 Value::Null
@@ -270,21 +275,26 @@ impl<W: Write> Renderer<W> {
         if summary.reconciliation_required {
             line.push_str("  Reconciliation required");
         }
+        let mut detail = json!({
+            "reservations": summary.reservations,
+            "reports": summary.reports,
+            "missing_reports": summary.missing_reports,
+            "first_missing": first,
+            "input_tokens": summary.input_tokens.to_string(),
+            "output_tokens": summary.output_tokens.to_string(),
+            "cache": cache,
+            "outstanding": outstanding,
+            "reconciliation_required": summary.reconciliation_required
+        });
+        if summary.reviewed_reports != 0 {
+            line.push_str(&format!("\nOperator reports  {}", summary.reviewed_reports));
+            detail["reviewed_reports"] = json!(summary.reviewed_reports);
+        }
         self.write_record(
             "usage_summary",
             None,
             Some((summary.revision, &summary.cursor)),
-            json!({
-                "reservations": summary.reservations,
-                "reports": summary.reports,
-                "missing_reports": summary.missing_reports,
-                "first_missing": first,
-                "input_tokens": summary.input_tokens.to_string(),
-                "output_tokens": summary.output_tokens.to_string(),
-                "cache": cache,
-                "outstanding": outstanding,
-                "reconciliation_required": summary.reconciliation_required
-            }),
+            detail,
             &line,
         )?;
         self.flush()
@@ -527,6 +537,21 @@ impl<W: Write> Renderer<W> {
                 json!({"count":count}),
                 format!("Tool calls accepted  {count}"),
             ),
+            Change::LateUsage(report) => {
+                let mut payload = json!({"attempt":report.attempt.to_string(),
+                    "input":report.input,"output":report.output});
+                if let Some(cache) = report.cache {
+                    payload["cache"] = json!(cache);
+                }
+                (
+                    "late_usage",
+                    payload,
+                    format!(
+                        "Operator report for attempt {}  {} in, {} out",
+                        report.attempt, report.input, report.output
+                    ),
+                )
+            }
             Change::Usage {
                 input,
                 output,

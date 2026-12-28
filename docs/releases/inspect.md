@@ -360,6 +360,7 @@ numbers in this export.
 | --- | --- |
 | `answer`, `source` | The corresponding `tool_settled` row |
 | `branched` | The selected answer |
+| `late_usage` | The original `reserved` row, even after a replacement |
 | `promoted`, `steered`, `withdrawn`, `resumed` | The original `accepted` command |
 
 A null link means the parent falls outside the range. `blake3` is the
@@ -397,7 +398,7 @@ revision and cursor. If no reservation is open, `turn` and
 | `reserved_at`, `reserved_cursor` | Revision and cursor of the original reservation. Later events can advance the snapshot. |
 | `prepared_bytes` | Request size in bytes, or null for a reservation without a preparation record. |
 | `http_429` | Present only if Kaji recorded HTTP 429. Its `retry_after_seconds` field is a decimal string or null if the delay is unknown. |
-| `usage` | Reported token counts and [cache breakdown](#check-session-usage) for this attempt alone. Null means no report. |
+| `usage` | Reported token counts and [cache breakdown](#check-session-usage) for this attempt alone. Null means no report. `usage.reviewed` is true for an operator report. |
 | `reconciliation_required` | True when the owner recorded an uncertain outcome. False means the journal still shows a running turn. |
 
 A crash before dispatch and a lost reply can leave the same reservation.
@@ -492,7 +493,8 @@ The report excludes message text, file paths, remote IDs and tool payloads.
 | Field | Meaning |
 | --- | --- |
 | `reservations` | Attempts reserved by this session. A reservation can precede a send. |
-| `reports`, `missing_reports` | Reservations with and without validated usage. An explicit zero counts as a report. |
+| `reports`, `missing_reports` | Reservations with and without reported counts. An explicit zero counts as a report. |
+| `reviewed_reports` | Operator reports included in `reports`. Omitted when zero. |
 | `first_missing` | First attempt without a report, as a decimal string, or null. Look for that `reserved` event in the full history. |
 | `input_tokens`, `output_tokens` | Reported totals, including failures and interruptions. Decimal strings preserve large totals. |
 | `cache` | Breakdown of reported input by prompt cache status. |
@@ -519,6 +521,43 @@ A missing report leaves usage unknown. Reported totals alone cannot
 establish the bill. Compare with the provider account before committing
 more spend. A work session may also have separate editor and review
 journals. The command covers only the supplied inspection session.
+
+### Record late usage
+
+Use this command only for a standalone inspection session. Leave a report
+missing unless you can match a provider record to one prepared, uncertain
+request. Kaji cannot authenticate the record or undo an incorrect entry.
+Recording counts leaves the original outcome, budget and billing hold in
+place. It never sends a request.
+
+1. Find the original `reserved` event in [history](#page-through-a-session).
+   Copy its turn, attempt number and cursor. A replacement has its own cursor.
+2. Save one JSON object in a private file of at most 4096 bytes.
+   Use unsigned integers for `turn`, `attempt`, `input` and `output`.
+   Set `reserved_cursor` to the cursor string. Set `report_digest` to the
+   64 lowercase hexadecimal digits of the BLAKE3 hash of the provider's
+   stable report ID. Hash the exact ID bytes without a trailing newline.
+   For optional `cache` counters, include only the reported `hits`,
+   `misses` and `cached_tokens`. Omit credentials and raw provider data.
+3. Wait for the owner to close. Use the original workspace, profile, mode
+   and file grants with a fresh numeric command ID. For a scripted session,
+   repeat the original `--case`. This Zro example uses one file grant.
+
+```sh
+"$bin" session record-usage "$id" --state-dir "$state" --request "$request" \
+	--profile zro --mode direct --file src/main.rs --json < reviewed.json
+"$bin" session usage "$id" --state-dir "$state" --json
+```
+
+Save the receipt. For an interrupted write, repeat the same command ID
+and report. Kaji rejects a second report for an attempt and reuse of a
+report digest within the session. History shows `late_usage` with the
+original attempt number. Review any replacement again at the new revision.
+
+Rust hosts can call `Session::record_usage(options, id, report)` with
+`Target::Existing`. An active owner can accept `Command::RecordUsage`
+from a trusted operator while a replacement runs. Match `Change::LateUsage`
+by its attempt number. Keep the current reader for journals with this event.
 
 ## Inspect and withdraw queued input
 

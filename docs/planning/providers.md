@@ -167,6 +167,13 @@ hold the stream open after the first preview. They check cache counts,
 reported zeros and missing reports. Crash recovery still depends on
 which revision reached disk.
 
+An operator can [record late usage](../releases/inspect.md#record-late-usage)
+against the original reservation. The journal checks the session cursor,
+turn, attempt and report digest. [Replay tests](../../crates/kaji-runtime/src/journal/writer.rs)
+check the receipt and totals across a checkpoint. The digest detects
+reuse within one session. Authenticating a provider record and settling
+the charge still require independent evidence.
+
 The [inspect adapter](../../crates/kaji-runtime/src/model/deepseek.rs)
 records HTTP 429 and a single numeric delay in the
 [outstanding request](../releases/inspect.md#check-an-outstanding-request).

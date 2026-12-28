@@ -112,6 +112,8 @@ pub struct OutstandingAttempt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AttemptUsage {
+    /// True for counts supplied later by the operator.
+    pub reviewed: bool,
     pub input: u64,
     pub output: u64,
     pub cache: super::CacheSummary,
@@ -125,6 +127,8 @@ pub struct UsageSummary {
     pub cursor: Cursor,
     pub reservations: u64,
     pub reports: u64,
+    /// Subset of reports supplied later by the operator.
+    pub reviewed_reports: u64,
     pub missing_reports: u64,
     /// Earliest reserved attempt without token counts, including active work.
     pub first_missing: Option<u64>,
@@ -220,6 +224,8 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache: Option<super::CacheCounters>,
     },
+    /// Operator evidence about a specific prior reservation, not a terminal.
+    LateUsage(super::ReviewedUsage),
     GuestWaiting {
         charged: u32,
     },

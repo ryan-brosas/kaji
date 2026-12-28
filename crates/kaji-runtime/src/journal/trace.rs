@@ -97,6 +97,11 @@ impl Journal {
                 Change::Prepared { .. } => "prepared",
                 Change::CallsAccepted { .. } => "calls_accepted",
                 Change::Usage { .. } => "usage",
+                Change::LateUsage(report) => {
+                    let reservation = self.position(Some(&report.reserved_cursor))?;
+                    links.push(reservation.checked_sub(start).filter(|n| *n > 0));
+                    "late_usage"
+                }
                 Change::GuestWaiting { .. } => "guest_waiting",
                 Change::GuestSettled { .. } => "guest_settled",
                 Change::GuestComplete => "guest_complete",

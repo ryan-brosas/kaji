@@ -92,6 +92,13 @@ For example, block 0 may receive `{"path":"src/`, block 1 may then receive `{"pa
 | Complete envelope with a well-identified invalid tool argument | In [release A](read-path.md), reject the batch and dispatch zero siblings. When the protocol requires a result per slot, return a bounded validation failure and explicit skipped results |
 | Duplicate or late terminal | Keep the first accepted outcome. Attach late usage evidence once by attempt identity. Never admit another batch |
 
+The [inspect journal](../../crates/kaji-runtime/src/journal/usage.rs)
+accepts an operator report for a prepared, uncertain attempt with no usage.
+[Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)
+hold the replacement open while the original report arrives twice.
+They check that only the replacement can supply the answer. Automatic
+collection of late provider records remains open.
+
 Validate every descriptor and classify dependencies before launching anything. Start sequentially by default. Allow bounded parallel reads only when they are independent and share a stable snapshot. Treat writes, unknown effect classes and explicitly sequential actions as barriers. For `read A, read B, edit A, read A` the first two can overlap. The last read observes the verified post-edit revision. If the edit is denied, report the dependency failure or explicitly label a read of the original revision.
 
 Use `ready → awaiting approval → started → settled` for an authorized effect, skipping approval where allowed. Persist the start record before dispatch. A receipt settles one operation. Identical duplicates are harmless. Conflicting receipts require investigation. A started operation with uncertain outcome enters reconciliation. Insert model results in declared slot order only when the batch has a complete, provider-valid representation.

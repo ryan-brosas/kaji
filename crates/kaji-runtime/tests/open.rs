@@ -191,6 +191,65 @@ async fn paused_owner_recovers_an_unacknowledged_ask_and_resumes_exactly_once() 
 }
 
 #[tokio::test]
+async fn late_usage_requires_the_original_grants_and_an_exclusive_writer() {
+    let temp = fixture();
+    let dir = temp.path();
+    let lost = |target| {
+        let mut config = options(dir, target);
+        let ModelProfile::Recorded(mut responses) = config.profile else {
+            unreachable!()
+        };
+        responses[0].interrupted = true;
+        responses[0].usage = None;
+        config.profile = ModelProfile::Recorded(responses);
+        config
+    };
+    let owner = Session::open(lost(Target::New)).await.unwrap();
+    let id = owner.id();
+    let existing = Target::Existing(id);
+    let client = owner.handle();
+    let mut events = client.subscribe(None);
+    client.submit(ASK, ask()).await.unwrap();
+    while next(&mut events).await.change != Change::ReconciliationRequired {}
+    let before = client.snapshot().await.unwrap();
+    let state = dir.join("state");
+    let attempt = Session::outstanding(state.clone(), id)
+        .await
+        .unwrap()
+        .outstanding
+        .unwrap();
+    let request = CommandId(80);
+    let report = ReviewedUsage {
+        turn: attempt.turn,
+        attempt: attempt.attempt,
+        reserved_cursor: attempt.reserved_cursor,
+        report_digest: "c".repeat(64),
+        input: 8,
+        output: 2,
+        cache: None,
+    };
+    assert_eq!(
+        Session::record_usage(lost(existing), request, report.clone()).await,
+        Err(Error::Busy)
+    );
+    owner.shutdown().await.unwrap();
+    let mut changed = lost(existing);
+    changed.allowed.push("other.rs".into());
+    assert_eq!(
+        Session::record_usage(changed, request, report.clone()).await,
+        Err(Error::Denied)
+    );
+    assert_eq!(Session::inspect(state.clone(), id).await.unwrap(), before);
+    let receipt = Session::record_usage(lost(existing), request, report)
+        .await
+        .unwrap();
+    let (after, execution) = Session::reconnect(state, id).await.unwrap();
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.cursor, receipt.cursor);
+    assert_eq!(execution.unwrap().command, ASK);
+}
+
+#[tokio::test]
 async fn writer_is_exclusive_and_inspection_requires_the_original_session_id() {
     let temp = fixture();
     let dir = temp.path();

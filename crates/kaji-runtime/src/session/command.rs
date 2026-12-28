@@ -26,6 +26,22 @@ identity!(TurnId, u128, pub(crate));
 identity!(EvidenceId, u128, pub(crate));
 identity!(Revision, u64, pub(crate));
 
+/// Token counts reviewed by the session operator against an independent
+/// provider record. The digest identifies that record within this session.
+/// This evidence cannot settle billing or authorize another request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedUsage {
+    pub turn: TurnId,
+    pub attempt: u64,
+    pub reserved_cursor: Cursor,
+    /// Lowercase, 64-digit BLAKE3 digest of a stable provider report identity.
+    pub report_digest: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache: Option<super::CacheCounters>,
+}
+
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +75,9 @@ pub enum Command {
         turn: TurnId,
         expected: Revision,
     },
+    /// Attach missing counts to an uncertain request. Use the same command
+    /// ID and report when retrying after a lost acknowledgement.
+    RecordUsage(ReviewedUsage),
     /// Authorize a new attempt despite a possible charge on this exact
     /// uncertain request. The original reservation is never refunded.
     ReplaceUncertain {
