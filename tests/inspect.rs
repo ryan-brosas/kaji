@@ -391,6 +391,18 @@ fn session_trace_is_deterministic_redacted_and_cursor_bounded() {
     assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
 }
 
+fn outstanding(root: &Path, id: &str, state: &str) -> Value {
+    let out = run(
+        root,
+        &["session", "outstanding", id, "--state-dir", state, "--json"],
+    );
+    let records = rows(&out);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "outstanding_attempt");
+    assert_eq!(records[0]["session"], id);
+    records.into_iter().next().unwrap()
+}
+
 fn usage(root: &Path, id: &str, state: &str) -> Value {
     let args = ["session", "usage", id, "--state-dir", state, "--json"];
     let output = run(root, &args);
@@ -585,6 +597,22 @@ async fn failed_or_interrupted_usage_survives_reopening_and_cli_inspection() {
             serde_json::json!({"input":37,"output":5})
         );
         assert_eq!(records[3]["revision"], records[4]["revision"]);
+        let report = outstanding(&root, &id, state.to_str().unwrap());
+        let pending = &report["payload"]["outstanding"];
+        if interrupted {
+            assert_eq!(
+                pending["usage"],
+                serde_json::json!({
+                    "input_tokens":"37","output_tokens":"5",
+                    "cache":{"classified_reports":0,"disputed_reports":0,
+                        "cached_tokens":"0","uncached_tokens":"0","unclassified_tokens":"37"}
+                })
+            );
+            assert_eq!(pending["reconciliation_required"], true);
+        } else {
+            assert_eq!(report["payload"], serde_json::json!({"outstanding":null}));
+            assert!(report["turn"].is_null());
+        }
         let summary = usage(&root, &id, state.to_str().unwrap());
         assert_eq!(summary["reports"], 1);
         assert_eq!(summary["missing_reports"], 0);
@@ -651,6 +679,22 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
             &root,
             &["session", "show", id, "--state-dir", state, "--json"],
         );
+        let report = outstanding(&root, id, state);
+        let reserved = ask.iter().find(|r| r["kind"] == "reserved").unwrap();
+        let input = ask.iter().find(|r| r["kind"] == "prepared").unwrap();
+        let head = ask.last().unwrap();
+        assert_eq!(
+            report,
+            serde_json::json!({
+                "v":1,"kind":"outstanding_attempt","session":id,"turn":reserved["turn"],
+                "revision":head["revision"],"cursor":head["cursor"],
+                "payload":{"outstanding":{"attempt":"1","reserved_at":reserved["revision"],
+                    "reserved_cursor":reserved["cursor"],"prepared_bytes":input["payload"]["bytes"],
+                    "usage":null,"reconciliation_required":true}}
+            })
+        );
+        let plain = run(&root, &["session", "outstanding", id, "--state-dir", state]);
+        assert!(plain.contains("Uncertain") && plain.contains("Do not resend"));
         let summary = usage(&root, id, state);
         assert_eq!(
             summary,
@@ -662,6 +706,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
         );
         let resume = attempt("resume", id);
         assert_eq!(resume, rows(&before));
+        assert_eq!(outstanding(&root, id, state), report);
         assert_eq!(
             run(
                 &root,

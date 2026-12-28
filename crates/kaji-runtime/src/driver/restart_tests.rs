@@ -158,6 +158,17 @@ async fn recover(root: &Path, committed: usize) {
         match committed {
             2 | 6 => {
                 assert_eq!(recovered.status, Status::Uncertain(turn));
+                // A cut before dispatch and a lost reply look alike on disk.
+                // Attempt 2 must not inherit the first response's usage.
+                let view = Session::outstanding(root.join("state"), session.id())
+                    .await
+                    .unwrap();
+                assert_eq!(view.cursor, recovered.cursor);
+                let pending = view.outstanding.unwrap();
+                assert_eq!(pending.turn, turn);
+                assert_eq!(pending.attempt, if committed == 2 { 1 } else { 2 });
+                assert_eq!(pending.reserved_at, Revision(committed as u64));
+                assert!(pending.reconciliation_required && pending.usage.is_none());
                 assert_eq!(
                     client.submit(CommandId(18), resume).await,
                     Err(Error::Conflict)
