@@ -93,6 +93,14 @@ struct Record<'a> {
     id: String,
 }
 
+impl Drop for Record<'_> {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the file open until exec. Release the
+        // lock when this invocation ends so an immediate replay can read it.
+        let _ = self.file.unlock();
+    }
+}
+
 impl<'a> RunFile<'a> {
     fn open(
         self,
@@ -196,4 +204,26 @@ impl Record<'_> {
         self.file.sync_all().map_err(|_| UNCERTAIN)?;
         Ok(query.to_owned())
     }
+}
+
+#[test]
+fn completed_record_releases_the_lock_even_if_a_child_inherited_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let private = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = private.path().join("run");
+    let open = || RunFile::Resume(&path).open(root.path(), "scope", "image", &[], "binding");
+    let mut writer = RunFile::Record(&path)
+        .open(root.path(), "scope", "image", &[], "binding")
+        .unwrap();
+    // A fork retains the same open file description until exec.
+    let inherited = writer.file.try_clone().unwrap();
+    writer.finish("needle").unwrap();
+    assert!(matches!(open(), Err(UNCERTAIN)));
+    drop(writer);
+    let reader = open().unwrap();
+    assert_eq!(reader.read().unwrap(), "needle");
+    drop(inherited);
 }
