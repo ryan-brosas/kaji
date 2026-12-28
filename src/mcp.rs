@@ -1,5 +1,7 @@
 //! One connection owns its operator-selected bindings.
 mod profile;
+#[cfg(feature = "profiles")]
+mod skills;
 #[cfg(feature = "fix")]
 mod team;
 mod workflow;
@@ -126,6 +128,8 @@ enum Bindings {
     Single(Option<Binding>),
     Review(Option<workflow::RunGrant>),
     Registered(Option<Profile>),
+    #[cfg(feature = "profiles")]
+    Skills(skills::Prompts),
     #[cfg(feature = "fix")]
     Team(Option<Observer>),
     #[cfg(feature = "fix")]
@@ -225,6 +229,8 @@ impl Server {
                 self.phase = Phase::Negotiated;
                 let capabilities = match self.bindings {
                     Bindings::Registered(_) => json!({"tools":{}, "prompts":{}}),
+                    #[cfg(feature = "profiles")]
+                    Bindings::Skills(_) => json!({"prompts":{}}),
                     _ => json!({"tools":{}}),
                 };
                 Ok(json!({
@@ -245,6 +251,10 @@ impl Server {
     }
 
     fn access(&mut self, method: &str, params: &Value) -> Result<Value, Fault> {
+        #[cfg(feature = "profiles")]
+        if let Bindings::Skills(skills) = &self.bindings {
+            return skills.access(method, params);
+        }
         let prompts = method.starts_with("prompts/");
         if prompts && !matches!(self.bindings, Bindings::Registered(_)) {
             return Err((-32601, "Method not found"));
@@ -326,6 +336,8 @@ impl Server {
             };
         }
         let result = match &mut self.bindings {
+            #[cfg(feature = "profiles")]
+            Bindings::Skills(_) => return Err((-32601, "Method not found")),
             #[cfg(feature = "fix")]
             Bindings::Team(reader) => return team::call(reader, name, params),
             #[cfg(feature = "fix")]
@@ -410,6 +422,16 @@ fn parse(args: &[OsString]) -> Option<(&Path, Vec<String>)> {
 }
 
 pub(super) fn run(args: &[OsString]) -> ExitCode {
+    #[cfg(feature = "profiles")]
+    if let [op, roots @ ..] = args
+        && op == "skills"
+    {
+        let Some(prompts) = skills::Prompts::open(roots) else {
+            eprintln!("Cannot bind the skill catalog.");
+            return ExitCode::FAILURE;
+        };
+        return serve(Bindings::Skills(prompts));
+    }
     #[cfg(feature = "fix")]
     if let [op, path] = args
         && op == "team"
@@ -462,6 +484,8 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     }
     let Some((path, files)) = parse(args) else {
         eprintln!("{USAGE}");
+        #[cfg(feature = "profiles")]
+        eprintln!("       kaji mcp skills --root LABEL ABS_DIR ...");
         #[cfg(feature = "fix")]
         eprintln!(
             "       kaji mcp team ABSOLUTE_BINDING\n       kaji mcp message ABSOLUTE_BINDING --to MEMBER --key KEY --at REVISION --until UNIX_SECONDS"

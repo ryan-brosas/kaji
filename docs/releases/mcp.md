@@ -88,6 +88,10 @@ They exercise concurrent bindings, rejected handle reuse, revocation and
 limits. The wider [gateway plan](../planning/gateway.md) covers remote
 authorization, durable workflows and qualification of individual clients.
 
+With `profiles` and `inspect`, the separate
+[skill server](skills.md#share-eligible-prompts-over-mcp) exposes prompts
+only. It pins reviewed instructions for the connection.
+
 ## Register a group of programs and prompts
 
 Use `kaji mcp profile ABSOLUTE_MANIFEST --file lib.rs` with the same inspect

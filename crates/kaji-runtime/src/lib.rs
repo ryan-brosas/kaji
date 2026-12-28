@@ -15,6 +15,9 @@ mod json;
 #[cfg(feature = "profiles")]
 pub mod profile;
 
+#[cfg(all(feature = "profiles", target_os = "linux"))]
+pub mod skills;
+
 #[cfg(feature = "local")]
 pub mod session;
 

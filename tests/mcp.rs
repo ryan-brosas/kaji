@@ -10,6 +10,10 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[cfg(feature = "profiles")]
+#[path = "mcp/skills.rs"]
+mod skills;
+
 const SOURCE: &str = r#"{
     let hit = kaji.grep("target").await?;
     Ok(kaji.read(hit, 1).await?)

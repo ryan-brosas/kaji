@@ -135,6 +135,64 @@ fn citations(snapshot: &Snapshot, reads: usize) {
     assert_eq!(&issued, cites);
 }
 
+#[cfg(feature = "profiles")]
+#[tokio::test]
+async fn a_hundred_user_only_skills_add_no_bytes_to_the_recorded_model_request() {
+    use crate::skills::{Catalog, Invoker};
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = [("local", dir.path())];
+    let prompt = || {
+        Catalog::discover(&roots)
+            .unwrap()
+            .view(Invoker::Model)
+            .prompt(2048)
+            .unwrap()
+    };
+    let capture = |context: String| async move {
+        let (_, _, sent) = run(
+            &[("tests/cli.rs", CLI)],
+            &format!("{context}{QUESTION}"),
+            vec![response("done", &[])],
+        )
+        .await;
+        assert_eq!(sent.len(), 1);
+        sent
+    };
+    let empty = capture(prompt()).await;
+    for n in 0..100 {
+        let name = format!("guide-{n}");
+        let path = dir.path().join(&name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("SKILL.md"), format!(
+            "---\nname: {name}\ndescription: {MARKER}\ndisable-model-invocation: true\n---\n{MARKER}"
+        )).unwrap();
+    }
+    assert_eq!(
+        Catalog::discover(&roots)
+            .unwrap()
+            .view(Invoker::Operator)
+            .entries()
+            .count(),
+        100
+    );
+    let private = prompt();
+    assert!(private.is_empty());
+    assert_eq!(capture(private).await, empty);
+    fs::write(
+        dir.path().join("guide-0/SKILL.md"),
+        "---\nname: guide-0\ndescription: Public guide\n---\nBody",
+    )
+    .unwrap();
+    let visible = capture(prompt()).await;
+    assert!(
+        str::from_utf8(&visible[0])
+            .unwrap()
+            .contains("local/guide-0")
+    );
+    assert!(visible[0].len() > empty[0].len());
+}
+
 #[tokio::test]
 async fn dependent_read_uses_three_bounded_requests_and_two_operations() {
     let source = format!("{CLI}\n// {MARKER}\n");

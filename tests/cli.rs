@@ -33,6 +33,7 @@ fn shows_usage_by_default() {
     for (name, enabled) in [
         ("run", true),
         ("profile", cfg!(feature = "profiles")),
+        ("skills", linux && cfg!(feature = "profiles")),
         ("ask", inspect),
         ("doctor", inspect),
         ("session", inspect),
