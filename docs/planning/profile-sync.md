@@ -172,7 +172,14 @@ OpenCode uses its [V2 guide](https://github.com/anomalyco/opencode/blob/781a52df
 The Claude Code and Codex formats are local fixtures. No installed
 client has been qualified. Version detection, complete scope resolution,
 trust and approval checks, skills, agents and hooks remain open.
-[Single-resource updates](examples/profile_sync.rs) are still a simulation.
+The [read-only preview](../releases/profiles.md#preview-a-project-change)
+implements the three-way decision for a supplied project `kaji` entry.
+[CLI tests](../../tests/profile.rs) cover conflicting consumers, prospective
+user-scope collisions, unowned entries, local edits and deletion, and clean
+changes. No client settings are written. The caller supplies the base and
+consumer set. [Enrollment and approval decisions](examples/profile_sync.rs)
+remain simulated. The preview cannot verify ownership, authorize installation,
+publish a revision or confirm activation.
 
 1. **Read-only inventory.** Test versioned fixtures for all four clients with multiple scopes, conflicting names, disabled servers, malformed input and seeded private values. Require zero changes and no private content in previews, logs or reports.
 2. **Managed sandbox.** Generate isolated profiles and launch each qualified build. Verify exact tool availability, one discoverable skill, correct role constraints and optional hook behavior. Repeat apply and require zero file writes.
