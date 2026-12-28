@@ -102,6 +102,72 @@ fn normalized_names_collide_according_to_the_selected_client() {
     }
 }
 
+fn assert_resolve(input: Value, source: &str, declaration: Option<&str>, conflict: bool) {
+    let expected = json!({"dialect":input["dialect"],"source":source,
+        "declaration":declaration,"name_conflict":conflict});
+    assert_eq!(report("resolve", input), expected);
+}
+
+#[test]
+fn resolve_distinguishes_omitted_scopes_from_empty_or_conflicting_documents() {
+    let local =
+        r#"{"mcpServers":{"kaji":{"command":"/bin/sh","args":["-c","touch SECRET_MARKER"]}}}"#;
+    for key in ["user", "project"] {
+        assert_resolve(
+            json!({"dialect":"claude-code-v1",(key):local}),
+            "incomplete",
+            None,
+            false,
+        );
+    }
+    let codex = "[mcp_servers.kaji]\ncommand='SECRET_MARKER'\nenabled=false";
+    let remote = r#"{"mcp":{"servers":{"kaji":{"type":"remote","url":"https://example.invalid/SECRET_MARKER"}}}}"#;
+    let collision = r#"{"mcpServers":{"a-b":{"command":"a"},"a_b":{"command":"b"}}}"#;
+    for (dialect, user, project, source, declaration, conflict) in [
+        ("pi-v1", "{}", collision, "absent", None, true),
+        ("codex-v1", codex, "", "user", Some("disabled"), false),
+        (
+            "opencode-v2",
+            "{}",
+            remote,
+            "project",
+            Some("declared"),
+            false,
+        ),
+        ("claude-code-v1", local, local, "ambiguous", None, true),
+        ("codex-v1", codex, codex, "ambiguous", None, true),
+        ("opencode-v2", remote, remote, "ambiguous", None, true),
+    ] {
+        let input = json!({"dialect":dialect,"user":user,"project":project});
+        assert_resolve(input, source, declaration, conflict);
+    }
+}
+
+#[test]
+fn resolve_pi_inherits_enablement_only_for_partial_overrides() {
+    let disabled = r#"{"mcpServers":{"kaji":{"command":"SECRET_MARKER","enabled":false}}}"#;
+    let full = r#"{"mcpServers":{"kaji":{"command":"replacement"}}}"#;
+    let partial = r#"{"mcpServers":{"kaji":{"exposure":"hidden","toolExposure":{"read*":"direct","SECRET_MARKER":"codemode-deferred"}}}}"#;
+    let enable = r#"{"mcpServers":{"kaji":{"enabled":true}}}"#;
+    let disable = r#"{"mcpServers":{"kaji":{"enabled":false}}}"#;
+    let pi = |user: &str, project: &str| json!({"dialect":"pi-v1","user":user,"project":project});
+    assert_resolve(pi("{}", partial), "missing_base", None, false);
+    assert_resolve(
+        pi(disabled, full),
+        "project_replaces_user",
+        Some("declared"),
+        true,
+    );
+    for (user, project, state) in [
+        (disabled, partial, "disabled"),
+        (full, partial, "declared"),
+        (disabled, enable, "declared"),
+        (full, disable, "disabled"),
+    ] {
+        assert_resolve(pi(user, project), "user_with_override", Some(state), true);
+    }
+}
+
 fn assert_preview(input: Value, action: &str) {
     let expected = json!({"dialect":input["dialect"],"action":action});
     assert_eq!(report("preview", input), expected);
@@ -194,6 +260,12 @@ fn malformed_or_duplicate_snapshots_never_produce_a_partial_report() {
             r#"{"mcpServers":{"foo":{"command":"SECRET_MARKER","\u0063ommand":"also"}}}"#,
         ),
         ("pi-v1", r#"{"mcpServers":{"foo":{"enabled":"false"}}}"#),
+        ("pi-v1", r#"{"mcpServers":{"kaji":{"exposure":"private"}}}"#),
+        ("pi-v1", r#"{"mcpServers":{"kaji":{"toolExposure":[]}}}"#),
+        (
+            "pi-v1",
+            r#"{"mcpServers":{"kaji":{"command":"kaji","toolExposure":{"SECRET_MARKER":false}}}}"#,
+        ),
         (
             "claude-code-v1",
             r#"{"mcpServers":{ /* SECRET_MARKER */ }}"#,
@@ -224,6 +296,7 @@ fn malformed_or_duplicate_snapshots_never_produce_a_partial_report() {
         };
         let mut input = json!({"dialect":dialect,"user":user,"project":raw});
         assert_rejected("inventory", input.to_string().as_bytes());
+        assert_rejected("resolve", input.to_string().as_bytes());
         input["base"] = Value::Null;
         input["desired"] = json!([]);
         assert_rejected("preview", input.to_string().as_bytes());
@@ -232,7 +305,10 @@ fn malformed_or_duplicate_snapshots_never_produce_a_partial_report() {
 
 #[test]
 fn inventory_rejects_invalid_envelopes_and_excessive_nesting() {
-    let reject = |raw: &[u8]| assert_rejected("inventory", raw);
+    let reject = |raw: &[u8]| {
+        assert_rejected("inventory", raw);
+        assert_rejected("resolve", raw);
+    };
     reject(br#"{"dialect":"pi-v1","user":"{}","user":"SECRET_MARKER"}"#);
     reject(br#"{"dialect":"pi-v1"}"#);
     reject(br#"{"dialect":"pi-v1","user":null}"#);
@@ -292,6 +368,31 @@ fn preview_requires_both_scopes_explicit_ownership_and_complete_consumers() {
     assert!(run("preview", &large).status.success());
     large.push(b' ');
     reject(&large);
+}
+
+#[test]
+fn preview_refuses_order_sensitive_pi_patterns_in_any_compared_entry() {
+    // Pi exposes read_file differently depending on which pattern comes first.
+    let project = r#"{"mcpServers":{"kaji":{"command":"kaji","toolExposure":{"read*":"direct","*":"hidden"}}}}"#;
+    let entry = json!({"command":"kaji","toolExposure":{"*":"hidden","read*":"direct"}});
+    let input = json!({"dialect":"pi-v1","user":"{}","project":project});
+    assert_resolve(input, "project", Some("declared"), false);
+    for (current, base, desired) in [
+        (project, &entry, json!([entry])),
+        (project, &Value::Null, json!([])),
+        ("{}", &entry, json!([])),
+        ("{}", &Value::Null, json!([entry])),
+    ] {
+        let input =
+            json!({"dialect":"pi-v1","user":"{}","project":current,"base":base,"desired":desired});
+        assert_rejected("preview", input.to_string().as_bytes());
+    }
+    let exact = json!({"command":"kaji","toolExposure":{"*":"hidden","read_file":"direct"}});
+    assert_preview(
+        json!({"dialect":"pi-v1","user":"{}","project":"{}",
+                          "base":null,"desired":[exact]}),
+        "install",
+    );
 }
 
 #[test]
