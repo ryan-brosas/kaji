@@ -13,6 +13,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) fn supported_name(markdown: &str) -> Option<String> {
+    let header = header::parse(markdown)?;
+    header.supported().then_some(header.name)
+}
+
 /// The host determines this from the command source. Never decode it from a request.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -242,7 +242,8 @@ The [offline parser](../../packages/kaji-runtime/src/profile.rs) inventories
 supplied MCP declarations. The [four-format tests](../../apps/cli/tests/profile.rs)
 run both with the isolated `profiles` feature and in the combined suite.
 The [Linux sandbox](../releases/profiles.md#stage-an-isolated-project)
-uses BLAKE3 to check generated settings and their history. The
+uses BLAKE3 to check generated settings, an [optional skill](../releases/profiles.md#include-one-skill)
+and their history. The
 [sandbox tests](../../apps/cli/tests/profile/sandbox.rs) cover recovery and rollback.
 The Linux [skill preview](../releases/profiles.md#preview-a-skill-shared-by-codex-and-pi)
 compares the staged copies requested by Codex and Pi. It leaves client

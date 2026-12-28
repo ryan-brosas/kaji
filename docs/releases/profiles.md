@@ -325,7 +325,8 @@ command. File grants refer to the server's working directory. Check that
 directory, the executable, and the manifest before any separate launch.
 Keep workspace files out of the managed tree.
 
-Supply all four fields in one JSON object of at most 256 KiB. Use absolute
+Supply these four required fields and any [optional skill](#include-one-skill)
+in one JSON object of at most 256 KiB. Use absolute
 paths for the executable and manifest and 1 to 32 distinct relative file
 paths. Each path allows up to 4,095 ASCII letters, digits, slashes, dots,
 underscores, and hyphens. Omit empty components, `.`, and `..`. File grants
@@ -344,6 +345,46 @@ target/debug/kaji profile sandbox rollback "$root" 2 1
 Generation 3 contains the bytes of generation 1. Earlier generations
 remain in place. An unchanged request leaves the files untouched. A root
 holds up to 64 generations. Start a new sandbox when you reach the limit.
+
+### Include one skill
+
+Add a `skill` string to the apply request. Supply the full text of one
+reviewed [SKILL.md](skill-format.md), up to 8 KiB. Kaji takes the directory
+name from the header. Paths, scripts and companion files are unsupported.
+Review what the instructions ask a client to do before using the project.
+
+With the Linux `profiles` build on your PATH, try a new private sandbox.
+The last command checks discovery with Kaji's [local catalog](skills.md).
+
+```sh
+private=$(mktemp -d)
+root="$private/review"
+kaji profile sandbox apply "$root" 0 <<'JSON'
+{
+  "dialect": "pi-v1",
+  "executable": "/opt/kaji",
+  "manifest": "/private/catalog.json",
+  "files": ["src/lib.rs"],
+  "skill": "---\nname: kaji-review\ndescription: Check a proposed patch.\ndisable-model-invocation: true\n---\nSummarize the evidence and missing tests.\n"
+}
+JSON
+kaji skills list --root review "$root/1/project/.agents/skills"
+```
+
+The catalog lists `review/kaji-review`. Codex and Pi use
+`.agents/skills` in the staged project. Claude Code uses `.claude/skills`
+and OpenCode V2 uses `.opencode/skills`. Only Kaji has read this project.
+Check discovery, trust and invocation rules in each client separately.
+
+The sandbox report adds `skill_digest` for the exact Markdown bytes.
+The configuration `digest` remains separate. For selection, use the
+catalog digest, which also covers the root and label.
+
+Changing just the skill publishes a new generation. Omitting `skill`
+leaves it out of the next project. Rollback restores both settings and
+the earlier skill, if present. A matching retry leaves the files unchanged.
+Use a skill-aware Kaji build to read any history containing a skill,
+even if a later generation omits it.
 
 ### Recover an interrupted change
 

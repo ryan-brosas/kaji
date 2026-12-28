@@ -1,7 +1,34 @@
-//! Render one isolated project declaration from bounded, explicit inputs.
+//! Render a project declaration and optional instructions from explicit inputs.
 use super::{Declaration, Dialect, MAX_INPUT, dialect, envelope, scope};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Project {
+    pub config: Vec<u8>,
+    pub skill: Option<Skill>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Skill {
+    pub name: String,
+    pub markdown: String,
+}
+
+impl Skill {
+    pub(super) fn parse(markdown: String) -> Option<Self> {
+        let name = crate::skills::supported_name(&markdown)?;
+        Some(Self { name, markdown })
+    }
+}
+
+pub(super) fn skill_root(client: Dialect) -> &'static str {
+    match client {
+        Dialect::ClaudeCodeV1 => ".claude",
+        Dialect::CodexV1 | Dialect::PiV1 => ".agents",
+        Dialect::OpencodeV2 => ".opencode",
+    }
+}
 
 pub(super) fn location(client: Dialect) -> &'static str {
     match client {
@@ -37,10 +64,14 @@ fn path(value: &str, absolute: bool) -> bool {
     })
 }
 
-pub(super) fn render(request: &[u8]) -> Option<(Dialect, Vec<u8>)> {
+pub(super) fn render(request: &[u8]) -> Option<(Dialect, Project)> {
     let input = envelope(request)?;
     let fields = input.as_object()?;
-    if fields.len() != 4 {
+    let skill = match fields.get("skill") {
+        None => None,
+        Some(text) => Some(Skill::parse(text.as_str()?.to_owned())?),
+    };
+    if fields.len() != 4 + usize::from(skill.is_some()) {
         return None;
     }
     let client = dialect(&input)?;
@@ -86,7 +117,13 @@ pub(super) fn render(request: &[u8]) -> Option<(Dialect, Vec<u8>)> {
     if bytes.len() > MAX_INPUT || declaration(client, &bytes)? != entry {
         return None;
     }
-    Some((client, bytes))
+    Some((
+        client,
+        Project {
+            config: bytes,
+            skill,
+        },
+    ))
 }
 
 pub(super) fn declaration(client: Dialect, bytes: &[u8]) -> Option<Value> {
@@ -123,7 +160,7 @@ mod tests {
         })
     }
 
-    fn render_value(input: &Value) -> Option<(Dialect, Vec<u8>)> {
+    fn render_value(input: &Value) -> Option<(Dialect, Project)> {
         render(&serde_json::to_vec(input).unwrap())
     }
 
@@ -138,8 +175,9 @@ mod tests {
             let input = request(name);
             let (client, output) = render_value(&input).unwrap();
             assert_eq!(location(client), expected_location);
-            assert_eq!(render_value(&input).unwrap().1, output);
-            let parsed = document(client, std::str::from_utf8(&output).unwrap()).unwrap();
+            assert!(output.skill.is_none());
+            assert_eq!(render_value(&input).unwrap().1.config, output.config);
+            let parsed = document(client, std::str::from_utf8(&output.config).unwrap()).unwrap();
             let args = json!([
                 "mcp",
                 "profile",
@@ -161,6 +199,26 @@ mod tests {
                 _ => json!({"mcpServers":{"kaji":{"command":"/opt/kaji", "args":args}}}),
             };
             assert_eq!(parsed, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn skill_requires_supported_inline_instructions() {
+        let mut input = request("pi-v1");
+        for invalid in [
+            Value::Null,
+            json!({"path":"SKILL.md"}),
+            json!("SKILL.md"),
+            json!("---\nname: ../escape\ndescription: Test\n---\nRead."),
+            json!("---\nname: review\ndescription: Test\nkernel: future\n---\nRead."),
+            json!("---\nname: review\ndescription: Test\nhook: launch\n---\nRead."),
+            json!(format!(
+                "---\nname: review\ndescription: Test\n---\n{}",
+                "x".repeat(8192)
+            )),
+        ] {
+            input["skill"] = invalid;
+            assert!(render_value(&input).is_none());
         }
     }
 
