@@ -187,7 +187,7 @@ Use [structured diagnostics](guest-diagnostics.md) with the budget owner, resour
 After [fetching the native guest dependencies](native-code-mode.md#run-the-comparison), run the focused suite from the repository root.
 
 ```sh
-cargo +stable test --locked --offline \
+forge test --no-llvm-fallback --locked --offline \
   --manifest-path docs/planning/examples/native-guest/Cargo.toml \
   --target-dir target/native-guest --test bytecode unified::resources -- --nocapture
 ```

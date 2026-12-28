@@ -172,7 +172,7 @@ The following pinned sources are engineering references. Follow the [reuse and l
 
 ```sh
 mkdir -p target/evals
-rustc +stable --edition 2024 --test -D warnings docs/planning/examples/environments.rs -o target/evals/environments
+rustc --edition 2024 --test -D warnings docs/planning/examples/environments.rs -o target/evals/environments
 target/evals/environments
 ```
 

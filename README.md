@@ -34,13 +34,27 @@ See [delivery progress](docs/planning/PROGRESS.md) for current limits and the
 
 ## Run locally
 
-Use stable Rust with Cargo, rustfmt, and Clippy.
+Use [Prism Forge](https://github.com/0xtlt/forge) v0.2.4 with Rust 1.101.0.
+On Linux x86-64 with glibc, install rustup, a C toolchain, curl and tar.
+From the checkout, run the [installer](tools/setup-forge.sh) once. It checks
+the release archive, CLI and compiler plugin against pinned SHA-256 values.
 
 ```sh
-cargo run --locked -- --help
-cargo run --locked -- --version
-cargo run --locked -- run examples/members.json Cargo.toml
+tools/setup-forge.sh
+export PATH="$HOME/.forge/bin:$PATH"
+export FORGE_NO_LLVM_FALLBACK=1
+forge doctor
+forge run --locked -- --help
+forge run --locked -- --version
+forge run --locked -- run examples/members.json Cargo.toml
 ```
+
+Keep the exports in your shell for later builds. To isolate Forge from
+another installation, set `FORGE_HOME` before setup and put
+`$FORGE_HOME/bin` first on your PATH. Use the matching [upstream release](https://github.com/0xtlt/forge/releases/tag/v0.2.4)
+on other supported hosts. Kaji's release checks target Linux x86-64.
+Forge uses Cargo to resolve the workspace and lockfile. The [build guide](docs/planning/verification.md#prism-forge)
+explains how to check the compiler and local cache.
 
 The example finds lines containing `members =` and takes the first match.
 It prints `members = ["apps/cli", "packages/kaji-runtime"]`. To count matches instead, replace
@@ -124,8 +138,8 @@ or subreaper that collects [detached workers](docs/releases/job.md).
 offline evaluations and checks the release binary sizes.
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --locked
-KAJI_REQUIRE_SANDBOX=1 cargo test --workspace --locked --all-features
+forge fmt --all --check
+forge clippy --workspace --all-targets --all-features --locked -- -D warnings
+forge test --workspace --locked --no-llvm-fallback
+KAJI_REQUIRE_SANDBOX=1 forge test --workspace --locked --all-features --no-llvm-fallback
 ```

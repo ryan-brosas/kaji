@@ -18,7 +18,7 @@ outside the checkout. Keep the socket and state directories separate.
 The full socket path must fit in 107 bytes.
 
 ```bash
-cargo +stable build --locked --offline --release -p kaji --features daemon
+forge build --no-llvm-fallback --locked --offline --release -p kaji --features daemon
 bin="$PWD/target/release/kaji"
 trial=$(mktemp -d "$HOME/kaji-owner.XXXXXXXX")
 cp -R tests/fixtures/inspect/repo "$trial/repo"

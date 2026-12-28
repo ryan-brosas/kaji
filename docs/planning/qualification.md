@@ -13,15 +13,16 @@ set -euo pipefail
 revision=$(git rev-parse HEAD)
 mkdir -p target
 out=$(mktemp -d "$PWD/target/replay-qualification-XXXXXX")
-git archive "$revision" Cargo.toml Cargo.lock apps packages tests examples | tar -x -C "$out"
+git archive "$revision" Cargo.toml Cargo.lock rust-toolchain.toml apps packages tests examples | tar -x -C "$out"
 (
   cd "$out"
-  rustc +stable -vV
-  host=$(rustc +stable -vV | sed -n 's/^host: //p')
+  forge doctor
+  rustc -vV
+  host=$(rustc -vV | sed -n 's/^host: //p')
   test -n "$host"
-  cargo +stable build --release --locked --offline -p kaji --no-default-features \
+  forge build --no-llvm-fallback --release --locked --offline -p kaji --no-default-features \
     --target "$host" --target-dir "$out/target"
-  cargo +stable tree --locked --offline -p kaji --target "$host" --no-default-features -e normal,build \
+  forge tree --locked --offline -p kaji --target "$host" --no-default-features -e normal,build \
     --prefix none --format '{p}' | sed 's/ (\*)$//' | sort -u >packages.txt
   wc -l packages.txt
   bin="$out/target/$host/release/kaji"
@@ -53,7 +54,7 @@ At the planning baseline the optimized replay control built on `x86_64-unknown-l
 
 Cache dependencies by target, compiler and lockfile. Populate the cache with explicit locked fetches for the root and independent experiment manifests before testing offline. Never restore one job's writable cache into a different trust domain. Test the baseline and candidate from separate directories. A successful Cargo `--offline` invocation only constrains Cargo. Deny external egress separately for scripted tests, preserving local fixture endpoints. A missing network control leaves that isolation check open.
 
-Build the opt-in candidate with `cargo +stable build --locked --offline --release -p kaji --features inspect`. Record the resolved stable version and repeat with that exact toolchain before promotion. Use a separate target directory for replay to prevent copying the last binary over the intended artifact. Run the saved binary outside the repository in an operator-owned, disposable fixture. The interactive artifact must function without the Rust toolchain, Node, Bun, Python, an MCP server or a background daemon. Python remains a dependency of the planning suite.
+Build the opt-in candidate with `forge build --no-llvm-fallback --locked --offline --release -p kaji --features inspect`. Record `forge --version`, `forge doctor`, the compiler version and the lockfile digest for the candidate. Use a separate target directory for replay to prevent copying the last binary over the intended artifact. Run the saved binary outside the repository in an operator-owned, disposable fixture. The interactive artifact must function without the Rust toolchain, Node, Bun, Python, an MCP server or a background daemon. Python remains a dependency of the planning suite.
 
 ## A8 to A9 handoff
 

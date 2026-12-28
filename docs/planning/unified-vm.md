@@ -159,8 +159,8 @@ From the repository root, use stable Rust and a C compiler for the bundled SQLit
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable test --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test bytecode unified -- --nocapture
+forge fetch --locked --manifest-path "$manifest"
+forge test --no-llvm-fallback --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test bytecode unified -- --nocapture
 ```
 
 The unified tests cover [source diagnostics and repair](guest-diagnostics.md#run-the-experiment), both existing source shapes, a mixed IR program, ownership failures at merges, invalid loop targets and query pairs, stale database revisions and a subprocess crash matrix.

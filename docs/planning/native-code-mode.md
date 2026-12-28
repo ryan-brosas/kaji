@@ -75,15 +75,15 @@ From the repository root, fetch the locked dependencies once. The default execut
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable run --locked --offline --manifest-path "$manifest" --target-dir target/native-guest
-cargo +stable test --locked --offline --manifest-path "$manifest" --target-dir target/native-guest
+forge fetch --locked --manifest-path "$manifest"
+forge run --no-llvm-fallback --locked --offline --manifest-path "$manifest" --target-dir target/native-guest
+forge test --no-llvm-fallback --locked --offline --manifest-path "$manifest" --target-dir target/native-guest
 ```
 
-For the full comparison install the Wasm standard library for the stable toolchain and run the [comparison script](examples/native-guest/compare.sh).
+For the full comparison install the Wasm standard library for the pinned toolchain from the repository root, then run the [comparison script](examples/native-guest/compare.sh).
 
 ```sh
-rustup target add --toolchain stable wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown
 bash docs/planning/examples/native-guest/compare.sh
 ```
 

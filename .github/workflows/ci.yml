@@ -19,11 +19,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Record the Linux toolchain and populate the job-local Cargo cache
+      - name: Verify Prism Forge and fetch locked dependencies
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustc +stable -vV
-          cargo +stable -V
+          export FORGE_HOME="$RUNNER_TEMP/forge"
+          export PATH="$FORGE_HOME/bin:$PATH"
+          tools/setup-forge.sh
+          echo "$FORGE_HOME/bin" >> "$GITHUB_PATH"
           cc --version
           if command -v cmake >/dev/null; then cmake --version; fi
           if [[ ! -x /usr/bin/bwrap ]]; then
@@ -32,9 +33,9 @@ jobs:
           fi
           git rev-parse HEAD
           sha256sum Cargo.lock
-          cargo +stable fetch --locked
+          forge fetch --target x86_64-unknown-linux-gnu --locked
           for example in native-guest rust-guest harness providers code-mode plugins tui replay protocol herdr workspace-open; do
-            cargo +stable fetch --locked --manifest-path "docs/planning/examples/$example/Cargo.toml"
+            forge fetch --target x86_64-unknown-linux-gnu --locked --manifest-path "docs/planning/examples/$example/Cargo.toml"
           done
       - name: Check isolated profiles and release binaries with loopback only
         shell: bash
@@ -44,39 +45,41 @@ jobs:
           sudo unshare --net bash -eu -c '
             ip link set lo up
             exec runuser -u "$SUDO_USER" -- env PATH="$1" RUSTUP_HOME="$2" TMPDIR="$3" \
+              FORGE_HOME="$3/forge" FORGE_NO_LLVM_FALLBACK=1 FORGE_OFFLINE=1 \
               CARGO_NET_OFFLINE=true CARGO_PROFILE_TEST_DEBUG=0 bash -euo pipefail -c "$(cat)"
           ' -- "$PATH" "$(rustup show home)" "$RUNNER_TEMP" <<'OFFLINE'
+          forge doctor
           echo "::group::Workspace"
-          cargo +stable fmt --all --check
-          cargo +stable clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
-          cargo +stable test --workspace --locked --offline
-          cargo +stable test --locked --offline -p kaji --no-default-features
-          cargo +stable test --locked --offline -p kaji-runtime --no-default-features
+          forge fmt --all --check
+          forge clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
+          forge test --workspace --locked --offline
+          forge test --locked --offline -p kaji --no-default-features
+          forge test --locked --offline -p kaji-runtime --no-default-features
           echo "::endgroup::"
-          cargo +stable test --locked --offline -p kaji --features profiles --test cli --test profile
+          forge test --locked --offline -p kaji --features profiles --test cli --test profile
           # Exercise the fixed SSH helper over pipes and a fake client transport.
-          cargo +stable test --locked --offline -p kaji --features remote
+          forge test --locked --offline -p kaji --features remote
           for profile in local guest deepseek guest,deepseek; do
             echo "::group::Runtime $profile"
-            cargo +stable test --locked --offline -p kaji-runtime --no-default-features --features "$profile"
+            forge test --locked --offline -p kaji-runtime --no-default-features --features "$profile"
             echo "::endgroup::"
           done
-          cargo +stable test --locked --offline -p kaji --features inspect
+          forge test --locked --offline -p kaji --features inspect
           echo "::group::Reviewed local fixes"
-          KAJI_REQUIRE_SANDBOX=1 cargo +stable test --workspace --locked --offline --features fix
+          KAJI_REQUIRE_SANDBOX=1 forge test --workspace --locked --offline --features fix
           # SSH workers and peer bindings must also work without the provider stack.
-          KAJI_REQUIRE_SANDBOX=1 cargo +stable test --locked --offline -p kaji --features remote,fix --test peer --test remote_job
+          KAJI_REQUIRE_SANDBOX=1 forge test --locked --offline -p kaji --features remote,fix --test peer --test remote_job
           # Author must work without inspect. Also cover every combined workflow.
-          cargo +stable test --locked --offline -p kaji --features author --test cli
+          forge test --locked --offline -p kaji --features author --test cli
           work=$(mktemp -d)
-          KAJI_REQUIRE_SANDBOX=1 cargo +stable test --workspace --locked --offline --all-features \
+          KAJI_REQUIRE_SANDBOX=1 forge test --workspace --locked --offline --all-features \
             | tee "$work/workspace.log"
           echo "::endgroup::"
 
           echo "::group::Replay dependency isolation"
-          host=$(rustc +stable -vV | sed -n 's/^host: //p')
+          host=$(rustc -vV | sed -n 's/^host: //p')
           test "$host" = x86_64-unknown-linux-gnu
-          cargo +stable tree --locked --offline -p kaji --target "$host" \
+          forge tree --locked --offline -p kaji --target "$host" \
             -e normal,build --prefix none --format '{p}' | awk '{print $1, $2}' | LC_ALL=C sort -u | tee "$work/packages"
           # Serde derive already uses syn 3. A guest parser edge brings in syn 2.
           awk '$1 == "syn" && $2 !~ /^v3\./ { exit 1 }' "$work/packages"
@@ -89,9 +92,9 @@ jobs:
             echo "::group::Clean Linux release $profile"
             features=()
             if [[ $profile == inspect ]]; then features+=(--features inspect); fi
-            cargo +stable metadata --locked --offline --format-version 1 "${features[@]}" \
+            forge metadata --locked --offline --format-version 1 "${features[@]}" \
               --filter-platform "$host" > "$work/$profile.meta"
-            cargo +stable build --locked --offline --release -p kaji "${features[@]}" \
+            forge build --locked --offline --release -p kaji "${features[@]}" \
               --target "$host" --target-dir "$work/$profile" --message-format=json-render-diagnostics \
               | python3 -B .github/release_ledger.py "$work/$profile.meta"
             bin="$work/$profile/$host/release/kaji"
@@ -126,6 +129,7 @@ jobs:
           python3 -B docs/planning/examples/evals/inspect_latency.py --verify "$work/inspect/$host/release/kaji"
           echo "::endgroup::"
           KAJI_WORKSPACE_LOG="$work/workspace.log" bash docs/planning/examples/regressions.sh
+          forge doctor
           OFFLINE
 
   inspect-latency:
@@ -142,9 +146,12 @@ jobs:
         run: |
           baseline=da30424943c90f517978eb4d8b2e17e214b13050
           host=x86_64-unknown-linux-gnu
-          rustup toolchain install stable --profile minimal
-          rustc +stable -vV
-          cargo +stable -V
+          export FORGE_HOME="$RUNNER_TEMP/forge"
+          export PATH="$FORGE_HOME/bin:$PATH"
+          tools/setup-forge.sh
+          # The frozen source asks for a floating toolchain. Pin both builds to this checkout.
+          export RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | cut -d' ' -f1)"
+          export FORGE_NO_LLVM_FALLBACK=1
           for revision in "$baseline" "$GITHUB_SHA"; do
             dir="$RUNNER_TEMP/$revision"
             mkdir "$dir"
@@ -156,8 +163,8 @@ jobs:
               cd "$dir"
               echo "$revision"
               sha256sum Cargo.lock
-              cargo +stable fetch --locked
-              cargo +stable build -p kaji --features inspect --release --locked --offline --target "$host"
+              forge fetch --target x86_64-unknown-linux-gnu --locked
+              forge build -p kaji --features inspect --release --locked --offline --target "$host"
               install "target/$host/release/kaji" "$RUNNER_TEMP/$revision.bin"
             )
           done

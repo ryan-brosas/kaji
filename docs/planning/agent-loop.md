@@ -175,8 +175,8 @@ Port behavior through trace comparisons first. The example contains original Rus
 From the repository root, run the [six scheduling tests](examples/harness/tests/agent_loop.rs) alongside the [provider stream tests](examples/providers/src/lib.rs).
 
 ```sh
-cargo +stable test --locked --manifest-path docs/planning/examples/harness/Cargo.toml --target-dir target/harness --test agent_loop
-cargo +stable test --locked --manifest-path docs/planning/examples/providers/Cargo.toml --target-dir target/providers
+forge test --no-llvm-fallback --locked --manifest-path docs/planning/examples/harness/Cargo.toml --target-dir target/harness --test agent_loop
+forge test --no-llvm-fallback --locked --manifest-path docs/planning/examples/providers/Cargo.toml --target-dir target/providers
 ```
 
 The scheduling model uses explicit event order and JSON round trips. It exercises stale preparation, complete-looking partial arguments, reversed receipt order, steering before follow-up, four stop boundaries and uncertain effects after restart. It assumes validated commands and trusted receipts. The provider fixture separately tests block assembly. Neither fixture runs Tokio, contacts a provider or simulates real process failure.

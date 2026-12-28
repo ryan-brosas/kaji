@@ -134,7 +134,7 @@ decoder progress. Empty streams, unfinished records, malformed events and
 model mismatches cannot qualify as expected interruptions.
 
 ```sh
-cargo test --locked --offline -p kaji-runtime --all-features --lib \
+forge test --no-llvm-fallback --locked --offline -p kaji-runtime --all-features --lib \
   model::deepseek::tests::replay::reviewed_response -- --exact --ignored \
   < "$REVIEWED_RESPONSE"
 ```

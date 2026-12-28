@@ -27,7 +27,7 @@ In the single-file [loop example](complete-loop.md#a-question-that-exposes-the-d
 Run the [workspace open tests](examples/workspace-open/src/lib.rs) on a Linux host with `openat2` available.
 
 ```sh
-cargo +stable test --locked --offline --manifest-path docs/planning/examples/workspace-open/Cargo.toml \
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/workspace-open/Cargo.toml \
   --target-dir target/workspace-open -- --nocapture
 ```
 
@@ -88,7 +88,7 @@ For a qualified chat-completions profile that ends with `[DONE]`, decode bounded
 Run this [offline experiment](examples/providers/tests/stream_boundary.rs) with the existing provider workspace.
 
 ```sh
-cargo +stable test --locked --offline --manifest-path docs/planning/examples/providers/Cargo.toml \
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/providers/Cargo.toml \
   --target-dir target/providers --test stream_boundary
 ```
 

@@ -321,7 +321,7 @@ reinserted fails the exact replay check.
 Run the existing [unified tests](examples/native-guest/tests/bytecode/unified.rs) separately from the [two-operation checker](examples/native-guest/src/lib.rs).
 
 ```sh
-cargo +stable test --locked --offline --manifest-path docs/planning/examples/native-guest/Cargo.toml \
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/native-guest/Cargo.toml \
   --target-dir target/native-guest --test bytecode unified
 ```
 

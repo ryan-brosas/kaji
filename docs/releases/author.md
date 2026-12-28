@@ -1,6 +1,6 @@
 # Ask a model for one reviewed change
 
-Build on Linux with `cargo build --release --locked --features author`.
+Build on Linux with `forge build --no-llvm-fallback --release --locked --features author`.
 This adds model proposals to the [fix workflow](fix.md). Replay remains the
 default. The author profile does not enable inspect.
 

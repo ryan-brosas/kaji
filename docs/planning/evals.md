@@ -12,7 +12,7 @@ From the repository root use Bash, stable Rust through rustup, Python 3.10+, Git
 
 ```sh
 for name in providers code-mode plugins tui replay protocol herdr; do
-  cargo +stable fetch --locked --manifest-path "docs/planning/examples/$name/Cargo.toml"
+  forge fetch --locked --manifest-path "docs/planning/examples/$name/Cargo.toml"
 done
 bash docs/planning/examples/regressions.sh
 ```

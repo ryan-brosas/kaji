@@ -153,8 +153,8 @@ From the repository root, use stable Rust with the locked dependencies.
 
 ```sh
 manifest=docs/planning/examples/harness/Cargo.toml
-cargo +stable run --locked --manifest-path "$manifest" --target-dir target/harness
-cargo +stable test --locked --manifest-path "$manifest" --target-dir target/harness
+forge run --no-llvm-fallback --locked --manifest-path "$manifest" --target-dir target/harness
+forge test --no-llvm-fallback --locked --manifest-path "$manifest" --target-dir target/harness
 ```
 
 The [driver](examples/harness/src/main.rs) serializes the event list to JSON bytes and reconstructs state on every step. Six tests cover resume after one read, duplicate receipts, revoked access, context overflow, unresolved inference and stop racing completion. Change the second request budget or the read permission in the tests to observe which transition is refused.

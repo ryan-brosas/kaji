@@ -120,8 +120,8 @@ From the repository root with stable Rust, fetch locked dependencies once and ru
 
 ```sh
 manifest=docs/planning/examples/native-guest/Cargo.toml
-cargo +stable fetch --locked --manifest-path "$manifest"
-cargo +stable test --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test interpreter
+forge fetch --locked --manifest-path "$manifest"
+forge test --no-llvm-fallback --locked --offline --manifest-path "$manifest" --target-dir target/native-guest --test interpreter
 ```
 
 The fixture compiles the reviewed guest with Rust as a reference and checks the same block with `syn`. The interpreter uses a single-threaded Tokio runtime, spawned host tasks and one-shot replies. It serializes a frame to JSON and restores it while each request is outstanding. Eight tests cover SDK parity, whole-block rejection, stale and mistyped receipts, cancellation, budget and source identity, revocation, duplicate dispatch and error propagation.

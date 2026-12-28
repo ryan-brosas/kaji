@@ -116,7 +116,7 @@ A read may have run just before the process died. Repeating a proven immutable r
 From the repository root, with the locked dependencies cached, run
 
 ```sh
-cargo +stable test --offline --locked --manifest-path docs/planning/examples/harness/Cargo.toml \
+forge test --no-llvm-fallback --offline --locked --manifest-path docs/planning/examples/harness/Cargo.toml \
   --target-dir target/harness recovery::
 ```
 

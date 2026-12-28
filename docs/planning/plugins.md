@@ -25,8 +25,8 @@ A **plugin** is the unit of distribution and upgrade. An **extension** is one co
 From the repo root, with stable Rust and dependencies available locally or via Cargo, run
 
 ```sh
-cargo run --locked --manifest-path docs/planning/examples/plugins/Cargo.toml --target-dir target/plugins
-cargo test --locked --manifest-path docs/planning/examples/plugins/Cargo.toml --target-dir target/plugins
+forge run --no-llvm-fallback --locked --manifest-path docs/planning/examples/plugins/Cargo.toml --target-dir target/plugins
+forge test --no-llvm-fallback --locked --manifest-path docs/planning/examples/plugins/Cargo.toml --target-dir target/plugins
 ```
 
 Read the [manifest](examples/plugins/plugin.json), [skill](examples/plugins/skills/check-replay/SKILL.md) and [host](examples/plugins/src/main.rs) together. The fixture simulates an operator starting `example.replay.inspector` on trace T9. Its compiled handler counts distinct repeated event IDs in `[41, 42, 42, 43]`. The panel prints `[task.evidence] T9 | repeated IDs (1) | [42]`. This establishes repeated delivery. Determining whether the application applied the same change twice requires separate evidence.

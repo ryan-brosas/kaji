@@ -1,6 +1,6 @@
 # Run prearranged work on an existing SSH host
 
-The opt-in Linux build (`cargo build --release --locked --features remote`)
+The opt-in Linux build (`forge build --no-llvm-fallback --release --locked --features remote`)
 can request one prearranged [named review](review.md). Both ends need a
 compatible build. This feature includes local program and review commands
 without the inspect provider stack. The client uses `/usr/bin/ssh`. Kaji never provisions a
@@ -84,7 +84,7 @@ and host behavior separately before deployment.
 
 ## Verify a prepared fix on an existing host
 
-Build both ends with `cargo build --release --locked --features remote,fix`.
+Build both ends with `forge build --no-llvm-fallback --release --locked --features remote,fix`.
 Use a separate unprivileged SSH account restricted to the forced command
 `/usr/local/bin/kaji remote job-helper`. Apply the same login directory,
 forwarding and key restrictions as above. The host must support the

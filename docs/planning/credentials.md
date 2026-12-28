@@ -103,7 +103,7 @@ Run the [Rust grant model](examples/credential_grants.rs) from the repository ro
 
 ```sh
 mkdir -p target/evals
-rustc +stable --edition 2024 --test -D warnings docs/planning/examples/credential_grants.rs -o target/evals/credential_grants
+rustc --edition 2024 --test -D warnings docs/planning/examples/credential_grants.rs -o target/evals/credential_grants
 target/evals/credential_grants
 ```
 

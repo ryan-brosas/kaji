@@ -181,7 +181,7 @@ Follow the [upstream notice and import process](upstream.md). No Pi or Fabric im
 The [isolated Cargo fixture](examples/code-mode/src/lib.rs) embeds QuickJS via `rquickjs` and executes fixed JavaScript snippets against a synchronous Rust bridge. It exercises a computed reference, a typed input, a two-call cap, a mock MCP-shaped result, retained receipts and fresh globals. The [core tools fixture](core-tools.md#run-the-example) also runs a fixed Bash check in a temporary workspace. Run from the repo root on Linux with Bash installed.
 
 ```sh
-cargo test --locked --manifest-path docs/planning/examples/code-mode/Cargo.toml --target-dir target/code-mode
+forge test --no-llvm-fallback --locked --manifest-path docs/planning/examples/code-mode/Cargo.toml --target-dir target/code-mode
 ```
 
 This fixture is intentionally outside the main workspace. It is **not safe for untrusted programs**. It has no OS sandbox, compiler, real MCP transport, concurrent host operations or durable journal. The interrupt hook and memory limits are configured but not certified by these tests. Do not add user-supplied input to this in-process experiment.

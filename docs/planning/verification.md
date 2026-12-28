@@ -1,8 +1,8 @@
-# Policy verification and Rust build experiments
+# Rust builds and policy verification
 
-Proposal · [Code mode](code-mode.md) · [Planning index](README.md)
+[Code mode](code-mode.md) · [Planning index](README.md)
 
-Use GDP Wired to check small policy decisions. Use Bend 2 for an independent specification where the additional review is worth the cost. Evaluate Prism Forge as a developer build option alongside stable Cargo. None of the three tools is required to build the current Kaji CLI.
+Use [Prism Forge](#prism-forge) for Kaji builds and tests. GDP Wired and Bend 2 remain experiments for checking policy decisions.
 
 ## One decision, two checks
 
@@ -29,7 +29,7 @@ Fabric's [verification notes](https://github.com/fabric-runtime/pi-fabric/blob/d
 ### Reproduce from the repository root
 
 ```sh
-cargo run --locked --manifest-path docs/planning/examples/policy/Cargo.toml --target-dir target/policy
+forge run --no-llvm-fallback --locked --manifest-path docs/planning/examples/policy/Cargo.toml --target-dir target/policy
 bend docs/planning/examples/policy/admission.bend --verdict
 ```
 
@@ -37,18 +37,54 @@ The isolated Cargo workspace pins [GDP Wired](https://github.com/monotykamary/gd
 
 ## Prism Forge
 
-[Prism Forge](https://forge.prismsdk.dev/) provides a Rust codegen backend and build cache. Test it first on local development and repeatable worker builds. Keep a normal Cargo lane for portability, linting and release comparison. The proof checks above are independent of compiler choice.
+Use [Prism Forge v0.2.4](https://github.com/0xtlt/forge/releases/tag/v0.2.4)
+with [Rust 1.101.0](../../rust-toolchain.toml). The [Linux setup](../../README.md#run-locally)
+installs a matching code generation plugin. The early QuickJS experiment
+showed cache reuse but left the compiler unpinned. The current
+[installer](../../tools/setup-forge.sh) verifies the archive before extraction,
+checks both installed binaries and runs `forge doctor`.
 
-The planning experiment used [Forge v0.2.4](https://github.com/0xtlt/forge/releases/tag/v0.2.4), Rust 1.101.0 and Linux x86-64. The prebuilt Forge archive matched the release digest. The root CLI tests passed. The QuickJS fixture also passed on both toolchains, including a native C dependency. A second build of the initial five-test fixture into a fresh target directory raised the isolated store's reuse count from zero to 30. The later six-test fixture passed on both toolchains. This is compatibility and cache evidence only. It does not measure a speedup or establish that every dependency used the Forge backend.
+Forge runs Cargo internally. Keep each manifest and lockfile. Use
+`FORGE_NO_LLVM_FALLBACK=1` so a missing or incompatible backend fails
+verification. Check the plugin line and any compiler warnings. Native
+dependencies, build scripts, linting and standalone Rust fixtures use
+their own tools. A passing workspace does not identify the backend for
+every dependency.
 
 ```sh
+export FORGE_NO_LLVM_FALLBACK=1
 forge doctor
-CARGO_TARGET_DIR=target/forge forge test --workspace --locked
-CARGO_TARGET_DIR=target/forge forge test --locked --manifest-path docs/planning/examples/code-mode/Cargo.toml
-CARGO_TARGET_DIR=target/forge-restored forge test --locked --manifest-path docs/planning/examples/code-mode/Cargo.toml
+forge test --workspace --locked
+forge test --locked --manifest-path docs/planning/examples/code-mode/Cargo.toml
 forge doctor
 ```
 
-The temporary installation warned about an unpinned default toolchain and missing plugin marker. Before adopting Forge in CI, pair a supported compiler and plugin explicitly, inspect fallback reports, verify release archives and compare the same locked sources under both builders. Measure clean, unchanged, one-file edit and empty-target warm-cache builds separately. Report wall time, peak memory, cache reuse and test parity. Do not share writable caches across trust boundaries. Start with local caching. Remote cache publishing and release signing require separate authorization.
+[CI](../../.github/workflows/ci.yml) uses a job-local installation and
+store. It fetches locked sources before isolating the network. The offline
+checks cover the feature matrix, replay dependency list, release artifacts,
+six scripted cases and planning fixtures. The manual latency job uses
+the same pinned compiler for both revisions. Keep writable stores private
+to the same trust domain. Remote cache publication and signing still
+require separate approval.
 
-**Adoption criterion.** Keep Forge optional until it improves measured iteration times without changing behavior on supported targets. Keep GDP Wired focused on rules that production actually uses. Retain a second Bend specification only for decisions with enough independent review value to justify maintaining two representations.
+### Linux comparison
+
+At `5476e6f6`, Forge passed the same 848 all-feature tests as the earlier
+Cargo run. Both skipped the host-sensitive recovery benchmark and the
+reviewed provider recording. The Forge replay and inspect releases
+measured 453,520 and 12,464,968 stripped bytes. Both met their existing
+limits. All six recorded direct and guest cases passed.
+
+The following single-host observations used `forge build --locked --offline -p kaji`
+with a fresh local store, debug symbols and incremental compilation disabled,
+and a populated dependency cache. Every run replayed the same member list.
+
+| Build | Wall time | Peak child RSS | Store reuses added |
+| --- | ---: | ---: | ---: |
+| Empty target and store | 5.806 s | 290,616 KiB | 0 |
+| Unchanged | 0.069 s | 43,964 KiB | 0 |
+| Comment added to the CLI entry point | 0.187 s | 189,008 KiB | 0 |
+| Original source, new target, warm store | 0.193 s | 132,056 KiB | 21 |
+
+These samples demonstrate local cache reuse. They establish no speed
+comparison with another compiler or performance threshold for CI.

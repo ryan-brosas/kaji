@@ -194,8 +194,8 @@ Run the [stdio example](examples/protocol/src/main.rs) from the repository root 
 
 ```sh
 dir=docs/planning/examples/protocol
-cargo run --locked --manifest-path "$dir/Cargo.toml" --target-dir target/protocol < "$dir/demo.jsonl"
-cargo test --locked --manifest-path "$dir/Cargo.toml" --target-dir target/protocol
+forge run --no-llvm-fallback --locked --manifest-path "$dir/Cargo.toml" --target-dir target/protocol < "$dir/demo.jsonl"
+forge test --no-llvm-fallback --locked --manifest-path "$dir/Cargo.toml" --target-dir target/protocol
 ```
 
 The [input](examples/protocol/demo.jsonl) sends hello, two identical steering commands with distinct transport IDs, then a changes request. Replies 2 and 3 both return `accepted: 1`. Reply 4 contains exactly one `steer_queued` event. Edit only the second text to see `id_conflict`.

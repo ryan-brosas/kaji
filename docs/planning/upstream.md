@@ -62,9 +62,9 @@ For the [disposable dependency resolution](rust-architecture.md#what-the-depende
 | reqwest, futures-util and Rustls | Approved streaming client. No HTTP server in A | First two offer MIT or Apache-2.0. Rustls also offers ISC. Resolved aws-lc-rs reports `ISC AND (Apache-2.0 OR ISC)`. Inspect the native dependency's notices separately |
 | Axum | Optional [worker gateway](guest-gateway.md) after local recovery and enrollment | Review the exact lock and transport stack when promoting the gateway. No dependency in the local provider adapter |
 
-Run `cargo +stable metadata --locked --offline --format-version 1` and the [package-specific trees](rust-architecture.md#what-the-dependency-experiment-established). Join resolved name, version and source against the selected build graph. Inspect crate archives, native sources, generated files and notices separately. The planning snapshot has no repository license file or declared Cargo license for either Kaji package. Keep both private. Record an owner-approved redistribution policy before distributing a binary or publishing packages. The planning work grants no license on behalf of the owner.
+Run `forge metadata --locked --offline --format-version 1` and the [package-specific trees](rust-architecture.md#what-the-dependency-experiment-established). Join resolved name, version and source against the selected build graph. Inspect crate archives, native sources, generated files and notices separately. The planning snapshot has no repository license file or declared Cargo license for either Kaji package. Keep both private. Record an owner-approved redistribution policy before distributing a binary or publishing packages. The planning work grants no license on behalf of the owner.
 
-[GDP Wired at the fixture pin](https://github.com/monotykamary/gdp-wired/blob/d20fc421f06f7c01ec36cd91836726f3267f150e/LICENSE) carries an MIT license. Keep its three admission laws and deliberately wrong mutation in the [policy experiment](verification.md#reproduce-from-the-repository-root). Bend 2 remains a second specification. Its redistribution terms must be checked before bundling. The Forge archive inspected for the [build comparison](verification.md#prism-forge) includes MIT and Apache license files. Keep stable Cargo as the shipping reference until performance, parity and compiler provenance are established.
+[GDP Wired at the fixture pin](https://github.com/monotykamary/gdp-wired/blob/d20fc421f06f7c01ec36cd91836726f3267f150e/LICENSE) carries an MIT license. Keep its three admission laws and deliberately wrong mutation in the [policy experiment](verification.md#reproduce-from-the-repository-root). Bend 2 remains a second specification. Its redistribution terms must be checked before bundling. The Forge archive inspected for the [build comparison](verification.md#prism-forge) includes MIT and Apache license files. The Linux [installer](../../tools/setup-forge.sh) checks the archive, CLI and compiler plugin against pinned SHA-256 values. Review all three when changing versions.
 
 ### Selected Linux builds
 
@@ -78,7 +78,7 @@ reports shared libraries separately. A build input need not ship in the binary.
 
 At `bcf7b95` with Rust and Cargo 1.101.0 on `x86_64-unknown-linux-gnu`,
 the lock contained 195 packages. For each profile the compiled set matched
-`cargo +stable tree --locked --offline -p kaji --target x86_64-unknown-linux-gnu -e normal,build`
+`forge tree --locked --offline -p kaji --target x86_64-unknown-linux-gnu -e normal,build`
 with the same features. Fresh and cached builds produced identical rows.
 Separately, SHA-256 of every selected registry archive matched the lock.
 

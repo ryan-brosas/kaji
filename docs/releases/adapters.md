@@ -84,7 +84,7 @@ execution of small local JavaScript bundles, run
 
 ```sh
 KAJI_TEST_NODE=/opt/tools/node KAJI_REQUIRE_SANDBOX=1 \
-  cargo test --offline --locked -p kaji --features fix --test adapter
+  forge test --no-llvm-fallback --offline --locked -p kaji --features fix --test adapter
 ```
 
 The upstream packages still need separate qualification. Confirm that

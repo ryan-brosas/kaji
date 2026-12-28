@@ -16,6 +16,10 @@ Count the main session against the host concurrency limit. Reuse an idle role fo
 
 ## Implementation and verification
 
+Use [Prism Forge](README.md#run-locally) for Rust builds, tests and checks.
+Run `forge doctor` first and set `FORGE_NO_LLVM_FALLBACK=1` for verification.
+If the plugin or compiler does not match, fix the installation before building.
+
 Avoid overengineering. Start with the smallest change that satisfies the request. Prefer native Codex capabilities and existing project tools. Before adding a script, dependency, service or abstraction, name the concrete gap it fills. Ask “Is this script really necessary?” Remove unnecessary scripts you introduced. Skip speculative infrastructure and duplicate workflows. Apply KISS, YAGNI and DRY. Fix root causes and preserve user changes.
 
 For a write or retry, verify the resulting state before claiming success. For interrupted fleet work, compare the last evidence with the current revision before resuming.
