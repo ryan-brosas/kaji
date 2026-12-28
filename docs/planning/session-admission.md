@@ -80,6 +80,16 @@ Map unsupported input to usage 2, admission denial to failure 1, unresolved work
 
 ## Offline evidence
 
+The Linux [owner test](../../crates/kaji-runtime/src/driver/hosting_tests.rs)
+`backup_with_a_blocked_writer_preserves_only_confirmed_receipts` holds a
+second SQLite write transaction while a model attempt is reserved. It fills
+ordinary admissions, submits the same stop twice and waits for the owner to
+take it. Both callers get `Unconfirmed`. No queued command gets a receipt.
+The published snapshot, diagnostic backup and live journal agree on the last
+confirmed cursor. Reopening returns the original ask receipt and keeps the
+attempt uncertain. This exercises lock contention. Disk exhaustion and
+power loss need separate checks.
+
 Run `python3 -B docs/planning/examples/session_receipts_test.py -v`. The [SQLite fixture](examples/session_receipts_test.py) uses one synthetic project and a single branch per session. In the smaller trace, a resume at revision 3 appends events 4 and 5 at revision 4. Querying after **cursor 4** must return the second row. An identical retry returns receipt `(4, 5)` even after reopening the file. A changed payload conflicts. Two concurrent distinct resumes produce one winner, whereas two concurrent identical requests share one receipt.
 
 The fake provider models a reservation as already uncertain before the external call. It records exactly one submission through a lost reply, a retry and a reconnect. The fixture uses numeric positions, preauthorized callers and threads in one process. It cannot prove opaque cursor validation, lock behavior between independent processes, actual provider delivery or power-loss durability. Pair it with the [child-process crash matrix](local-recovery.md#run-the-restart-experiment).

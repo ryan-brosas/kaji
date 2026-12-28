@@ -213,6 +213,13 @@ advances to 152. After the original is removed the copy still verifies at
 exit immediately before publication and after directory sync. Only the
 published generation verifies. The [CLI check](../../tests/inspect.rs)
 compares the saved receipt without the checkout or original session.
+The [blocked writer case](session-admission.md#offline-evidence) checks a
+failed stop against the live journal and the copy. In a separate local
+stress run at `2ff74b0`, a scripted writer completed 100 turns and advanced
+during each of 20 backup calls. All 20 copies verified independently after
+moving the original. This exercise does not pinpoint commits within SQLite's
+copy step or simulate power loss.
+
 The [migration tests](../../crates/kaji-runtime/src/journal/sqlite/tests.rs)
 exercise an older schema separately. Artifact verification, independent
 encrypted storage, clean-machine restore, external fencing, reconciliation
