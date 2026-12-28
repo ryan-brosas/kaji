@@ -153,8 +153,12 @@ async fn open(root: &Path, mixed: bool, guest: Option<&str>) -> Session {
 }
 
 async fn terminal(client: &Client) -> Change {
+    terminal_after(client, None).await
+}
+
+async fn terminal_after(client: &Client, after: Option<Cursor>) -> Change {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let mut feed = client.subscribe(None);
+        let mut feed = client.subscribe(after);
         loop {
             let event = feed.next().await.unwrap().unwrap();
             if matches!(
@@ -605,6 +609,15 @@ async fn helper_returns_cannot_skip_pending_lanes() {
 }
 
 #[tokio::test]
+async fn missing_file_input_rejects_the_program_before_the_first_lookup() {
+    let source = r#"{
+        let files = kaji.find("**/*.rs").await?;
+        Ok(kaji.file(kaji.payload("target")).await?)
+    }"#;
+    rejected_before_find(source, "T010", r#"kaji.payload("target")"#).await;
+}
+
+#[tokio::test]
 async fn computed_tool_names_are_rejected_before_any_read() {
     let source =
         r#"{ let f=kaji.find("**/*.rs").await?; let name="shell"; Ok(kaji.call(name).await?) }"#;
@@ -697,6 +710,48 @@ async fn resume_after_miss(program: &str, source: &str) {
     assert_eq!(pages[2].items[0].path, "src/main.rs");
     assert_eq!(pages[3].items[0].path, "src/main.rs");
     assert!(pages[3].text.as_ref().unwrap().starts_with("fn replay("));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_fresh_ask_resets_the_guest_repeat_limit_and_warning() {
+    let dir = fixture();
+    let source = r#"{ Ok(kaji.grep("fn rejects_extra_arguments").await?) }"#;
+    let args = json!({"source":source}).to_string();
+    let mut script = Vec::new();
+    for id in ["first", "second", "third"] {
+        script.push(batch(vec![(id.into(), "fabric_exec".into(), args.clone())]));
+    }
+    script.push(Response {
+        text: "Found the test.".into(),
+        ..batch(vec![])
+    });
+    let session = Session::recorded(
+        dir.path().join("repo"),
+        vec!["tests/cli.rs".into()],
+        script,
+        Some(dir.path().join("repeats")),
+    )
+    .await
+    .unwrap();
+    let client = &session.client;
+    for id in [CommandId(1), CommandId(2)] {
+        streaming_tests::SENT.set(Some(vec![]));
+        let receipt = client.submit(id, ask(false)).await.unwrap();
+        let answer = terminal_after(client, Some(receipt.cursor)).await;
+        assert!(matches!(answer, Change::Answer { .. }), "{answer:?}");
+        assert_eq!(operations(client), 3);
+        let sent = streaming_tests::SENT.take().unwrap();
+        let warnings: Vec<_> = sent
+            .iter()
+            .map(|input| {
+                str::from_utf8(input)
+                    .unwrap()
+                    .contains("The sixth identical call")
+            })
+            .collect();
+        assert_eq!(warnings, [false, false, false, true]);
+    }
     session.shutdown().await.unwrap();
 }
 
