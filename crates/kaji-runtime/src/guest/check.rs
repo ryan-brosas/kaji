@@ -364,6 +364,8 @@ struct Builder<'a> {
     items: items::Items<'a>,
     payloads: super::Payloads,
     used_payload: bool,
+    // Only a saved program with an explicit host binding may consume this.
+    query_alias: Option<&'a str>,
     calls: Vec<functions::Call>,
     expansions: usize,
     expr_depth: usize,
@@ -396,6 +398,14 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
 pub(crate) fn compile_with_payload_usage(
     source: &str,
     payloads: super::Payloads,
+) -> Result<(Image, bool)> {
+    compile_bound(source, payloads, None)
+}
+
+pub(crate) fn compile_bound(
+    source: &str,
+    payloads: super::Payloads,
+    query_alias: Option<&str>,
 ) -> Result<(Image, bool)> {
     if source.len() > 8192 {
         return Err(error("L001", 0..source.len()));
@@ -439,13 +449,19 @@ pub(crate) fn compile_with_payload_usage(
     let declarations: Vec<_> = block.stmts.drain(..count).collect();
     let mut b = Builder {
         items: items::Items::parse(&declarations)?,
+        query_alias,
         payloads,
         origin: block.span().byte_range(),
         ..Builder::default()
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(|op| matches!(op, Op::Compare(..))) {
+    if query_alias.is_some() {
+        if b.query_alias.is_some() {
+            return Err(b.err("S001"));
+        }
+        b.profile = ir::Profile::ImportQueryV1;
+    } else if b.code.iter().any(|op| matches!(op, Op::Compare(..))) {
         b.profile = ir::Profile::OrderedV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {
         b.profile = ir::Profile::BorrowedV1;

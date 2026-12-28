@@ -6,6 +6,58 @@ use rustix::{
 use serde_json::Value;
 use std::{fs::File, io::Read, os::unix::fs::MetadataExt, path::Path};
 
+/// Labels are shared by registrations, wire names and guest aliases.
+pub fn valid_label(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
+/// A saved program that can request one preselected query. The operator's
+/// argument and the host callback are never visible in guest code.
+pub struct QueryProgram(super::Invocation);
+
+impl QueryProgram {
+    /// Check every path and require exactly one static import of this alias.
+    pub fn compile(source: &str, alias: &str) -> Result<Self, super::Error> {
+        if !alias
+            .split_once('.')
+            .is_some_and(|(id, name)| valid_label(id) && valid_label(name))
+        {
+            return Err(super::Error::Runtime("invalid_alias"));
+        }
+        let (image, _) = super::check::compile_bound(source, Default::default(), Some(alias))
+            .map_err(super::compile_error)?;
+        super::Invocation::from_image(image).map(Self)
+    }
+
+    pub fn requirements(&self) -> super::Requirements {
+        self.0.requirements()
+    }
+
+    /// Consume this instance even if the branch skips its lookup or fails.
+    pub fn run_pinned(
+        self,
+        root: &Path,
+        expected: &[(String, String)],
+        lookup: impl FnOnce() -> Result<String, &'static str>,
+    ) -> Result<super::Report, super::Error> {
+        self.0
+            .run_pinned_with(root, expected, Some(Box::new(lookup)))
+    }
+}
+
+/// Bind a program receipt to its untrusted lookup response. Unlike a payload,
+/// the value arrives at runtime and is therefore absent from the image ID.
+pub fn query_receipt(binding: &str, query: &str) -> String {
+    let mut digest = blake3::Hasher::new_derive_key("kaji MCP guest query v1");
+    digest.update(&(binding.len() as u64).to_le_bytes());
+    digest.update(binding.as_bytes());
+    digest.update(query.as_bytes());
+    digest.finalize().to_hex().to_string()
+}
+
 /// Bind the selected wire descriptor to the registration and handshake.
 pub fn descriptor(registration: &str, handshake: &Value, tool: &Value) -> Option<String> {
     let mut digest = blake3::Hasher::new_derive_key("kaji MCP descriptor v1");

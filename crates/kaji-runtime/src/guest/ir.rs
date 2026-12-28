@@ -91,6 +91,7 @@ pub(crate) enum Transform {
 pub(crate) enum Op {
     Text(Reg, String),
     Payload(Reg, String),
+    ImportQuery(Reg),
     Int(Reg, u64),
     Bool(Reg, bool),
     Unit(Reg),
@@ -182,6 +183,7 @@ pub enum Profile {
     IndexedV1,
     BorrowedV1,
     OrderedV1,
+    ImportQueryV1,
 }
 
 impl Profile {
@@ -226,7 +228,15 @@ impl Profile {
     }
 
     fn indexed(self) -> bool {
-        matches!(self, Self::IndexedV1 | Self::BorrowedV1 | Self::OrderedV1)
+        self == Self::IndexedV1 || self.borrowed()
+    }
+
+    fn borrowed(self) -> bool {
+        self == Self::BorrowedV1 || self.ordered()
+    }
+
+    fn ordered(self) -> bool {
+        matches!(self, Self::OrderedV1 | Self::ImportQueryV1)
     }
 }
 
@@ -300,6 +310,7 @@ impl Image {
             Profile::IndexedV1 => "kaji-rust/1 indexed-v1 compiler 13 image 13",
             Profile::BorrowedV1 => "kaji-rust/1 borrowed-v1 compiler 14 image 14",
             Profile::OrderedV1 => "kaji-rust/1 ordered-v1 compiler 15 image 15",
+            Profile::ImportQueryV1 => "kaji-rust/1 import-query-v1 compiler 16 image 16",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -337,6 +348,17 @@ impl Image {
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
             && match self.profile {
+                Profile::ImportQueryV1 => {
+                    cost.children >= 1
+                        && cost.parallel >= 1
+                        && self.payloads.is_empty()
+                        && self
+                            .code
+                            .iter()
+                            .filter(|op| matches!(op, Op::ImportQuery(_)))
+                            .count()
+                            == 1
+                }
                 Profile::OrderedV1 => self.code.iter().any(|op| matches!(op, Op::Compare(..))),
                 Profile::BorrowedV1 => self.code.iter().any(|op| matches!(op, Op::Peek { .. })),
                 Profile::IndexedV1 => self.code.iter().any(|op| matches!(op, Op::Index { .. })),
@@ -391,6 +413,8 @@ impl Op {
     pub(super) fn constant_bytes(&self, payloads: &super::Payloads) -> usize {
         match self {
             Self::Payload(_, name) => payloads.get(name).map_or(0, String::len),
+            // Reserve the largest permitted search string before dispatch.
+            Self::ImportQuery(_) => 128,
             Self::Text(_, s) | Self::Wrap(_, Tag::Variant(s) | Tag::UnitVariant(s), _) => s.len(),
             Self::Record(_, fields) => fields.iter().map(|(name, _)| name.len()).sum(),
             Self::Call(_, requests) => requests
@@ -417,6 +441,13 @@ impl Op {
         match *self {
             Text(d, ref s) => d < n && s.len() <= 8192,
             Payload(d, ref name) => d < n && payloads.contains_key(name),
+            ImportQuery(d) => {
+                profile == Profile::ImportQueryV1
+                    && d < n
+                    && !code[pc + 1..]
+                        .iter()
+                        .any(|op| matches!(op, Jump(t) if *t <= pc))
+            }
             Int(d, v) => {
                 d < n
                     && ((1..=65535).contains(&v)
@@ -435,12 +466,9 @@ impl Op {
             Line(d, r) | IsEmpty(d, r) => profile.shared() && d < n && r < n,
             Measure { dst, src, .. } => profile.lengths() && dst < n && src < n,
             Compare(d, a, _, b) => {
-                profile == Profile::OrderedV1
-                    && d < n
-                    && a.is_none_or(|r| r < n)
-                    && b.is_none_or(|r| r < n)
+                profile.ordered() && d < n && a.is_none_or(|r| r < n) && b.is_none_or(|r| r < n)
             }
-            Peek { .. } if !matches!(profile, Profile::BorrowedV1 | Profile::OrderedV1) => false,
+            Peek { .. } if !profile.borrowed() => false,
             Peek { dst, src, index }
             | Index {
                 dst, src, index, ..
@@ -700,6 +728,41 @@ mod tests {
         }
         invalid.digest = invalid.checksum().unwrap();
         assert!(!invalid.verify());
+    }
+
+    #[test]
+    fn imported_queries_are_host_only_and_consume_a_call() {
+        use crate::guest::check::{compile, compile_bound};
+        let source = r#"{let q=kaji.import_query("docs.lookup").await?; Ok(q.len()>0)}"#;
+        let bound = |s: &str| compile_bound(s, Default::default(), Some("docs.lookup"));
+        assert!(compile(source).is_err());
+        assert!(bound("{Ok(true)}").is_err());
+        let (image, _) = bound(source).unwrap();
+        assert_eq!(image.profile, Profile::ImportQueryV1);
+        assert!(image.verify());
+        assert_eq!(image.cost.children, 1);
+        assert_eq!(image.cost.constant_bytes, 128);
+        let mut old = image.clone();
+        old.profile = Profile::OrderedV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+        let mut free = image;
+        free.cost.children = 0;
+        free.cost.parallel = 0;
+        free.digest = free.checksum().unwrap();
+        assert!(!free.verify());
+
+        let repeated = |count| {
+            format!(
+                r#"{{
+            for v in [{}] {{ let p=kaji.grep("a").await?; }}
+            Ok(kaji.import_query("docs.lookup").await?)
+        }}"#,
+                "1,".repeat(count)
+            )
+        };
+        assert_eq!(bound(&repeated(31)).unwrap().0.cost.children, 32);
+        assert_eq!(bound(&repeated(32)).unwrap_err().code, "T008");
     }
 
     #[test]

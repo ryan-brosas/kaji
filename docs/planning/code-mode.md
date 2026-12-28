@@ -30,8 +30,16 @@ supports one approved lookup that returns one name as text. The
 and reads only the matching granted line. The host chooses the tool
 before guest execution. Kaji checks the program and its input key before
 the lookup. It checks the program again with the actual result before
-reading any granted files. Guest-initiated MCP, a
-structured list of checks and multi-server dispatch remain open.
+reading any granted files.
+
+A [conditional import](../releases/import.md#request-a-search-term-during-execution)
+lets a saved Rust program decide whether to request a search term.
+The operator pins the read-only alias, descriptor and argument. The
+[process tests](../../tests/import.rs) cover a local search before
+dispatch, a skipped lookup, subsequent local reads and withheld results
+on failure. This covers part of gate 3. Discovery inside model sessions,
+structured lists of checks, active cancellation, durable recovery and
+multi-server dispatch remain open.
 
 ### How a turn executes
 

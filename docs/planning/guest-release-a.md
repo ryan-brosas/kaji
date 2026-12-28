@@ -449,3 +449,18 @@ mismatched profiles and invalid operand registers. The
 search and compares the borrowed and owned line numbers. The
 [CLI tests](../../tests/program.rs) check the call bound, which hits
 incur reads and which expressions fail before a grant opens.
+
+## ImportQueryV1
+
+Compiler and image 16 apply only to a [saved query program](../releases/import.md#request-a-search-term-during-execution).
+The [runtime](../../crates/kaji-runtime/src/program/import.rs) accepts
+one operator-bound callback. The normal model and saved-program compilers
+reject the operation. Older programs keep their image versions.
+
+The [image checks](../../crates/kaji-runtime/src/guest/ir.rs) require
+one import instruction outside loops. The compiler counts the call
+toward the 32-child limit and reserves 128 bytes for its result.
+The [VM](../../crates/kaji-runtime/src/guest/vm.rs) checks the returned
+search term before execution continues. File receipts stay separate.
+Only an in-memory continuation can use the imported value. Restoring
+this image's frame from disk fails before replay.

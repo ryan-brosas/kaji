@@ -4,7 +4,9 @@ mod stdio;
 
 use kaji_runtime::program::{
     self, decode_object,
-    import::{binding_receipt, descriptor, snapshot},
+    import::{
+        QueryProgram, binding_receipt, descriptor, query_receipt, snapshot, valid_label as label,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -22,7 +24,7 @@ const HELP: &str = "Usage: kaji import register /trusted/PROFILE.json
        kaji import list /trusted/PROFILE.json REGISTRATION
        kaji import call /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [TEXT]
        kaji import run /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [--text TEXT]
-                       --bind KEY PROGRAM --file RELATIVE [--file RELATIVE ...]
+                       (--bind KEY | --guest) PROGRAM --file RELATIVE [--file RELATIVE ...]
 
 Registration fingerprints a private profile and its sibling server without
 launching it. Review both before listing and approve the listed tool digest
@@ -57,12 +59,6 @@ pub fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn label(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-}
-
 fn only(value: &Value, fields: &[&str]) -> bool {
     value
         .as_object()
@@ -95,9 +91,10 @@ struct Profile {
     path: PathBuf,
     registration: String,
     id: String,
-    allowed: HashSet<String>,
+    allowed: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Call {
     alias: String,
     digest: String,
@@ -138,20 +135,8 @@ impl Call {
     }
 }
 
-fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value> {
-    let ["--bind", key, file, grants @ ..] = args else {
-        return Err("usage");
-    };
-    if !program::valid_payload_key(key) || grants.len() > 64 {
-        return Err("usage");
-    }
-    let files = super::program::files(&grants.iter().map(OsString::from).collect::<Vec<_>>())
-        .ok_or("usage")?;
-    let source_path = Path::new(file);
-    let (source, fingerprint) = program::source(source_path).map_err(|_| "invalid_program")?;
-    program::check_import(&source, key).map_err(|_| "invalid_program")?;
-    let argument = call.text.clone();
-    let response = exchange(path, Some(pin), Some(call))?;
+fn lookup(path: &str, pin: &str, call: &Call) -> Result<String> {
+    let response = exchange(path, Some(pin), Some(call.clone()))?;
     if response["isError"] != false {
         return Err("tool_error");
     }
@@ -162,11 +147,24 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
     if text.trim().is_empty() {
         return Err("expected_one_text");
     }
-    // Bind the result as one string. No response bytes enter the source,
-    // the command line, the list of grants or the choice of server.
-    let invocation = program::Invocation::bind(&source, [((*key).into(), text.clone())].into())
-        .map_err(|_| "invalid_program")?;
-    let image = invocation.requirements().image;
+    Ok(text.clone())
+}
+
+fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value> {
+    let (key, file, grants) = match args {
+        ["--bind", key, file, rest @ ..] if program::valid_payload_key(key) => {
+            (Some(*key), file, rest)
+        }
+        ["--guest", file, rest @ ..] => (None, file, rest),
+        _ => return Err("usage"),
+    };
+    if grants.len() > 64 {
+        return Err("usage");
+    }
+    let files = super::program::files(&grants.iter().map(OsString::from).collect::<Vec<_>>())
+        .ok_or("usage")?;
+    let source_path = Path::new(file);
+    let (source, fingerprint) = program::source(source_path).map_err(|_| "invalid_program")?;
     let check_source = || {
         if program::source(source_path).is_ok_and(|(_, id)| id == fingerprint) {
             Ok(())
@@ -174,55 +172,103 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
             Err("program_changed")
         }
     };
-    check_source()?;
     let root = Path::new(".");
-    let revisions = program::revisions(root, files).map_err(|_| "invalid_grants")?;
-    let report = invocation
-        .run_pinned(root, &revisions)
-        .map_err(|_| "program_failed")?;
+    let mut query = None;
+    let (image, revisions, report) = if let Some(key) = key {
+        program::check_import(&source, key).map_err(|_| "invalid_program")?;
+        let text = lookup(path, pin, &call)?;
+        let invocation = program::Invocation::bind(&source, [(key.into(), text)].into())
+            .map_err(|_| "invalid_program")?;
+        check_source()?;
+        let revisions = program::revisions(root, files).map_err(|_| "invalid_grants")?;
+        let report = invocation
+            .run_pinned(root, &revisions)
+            .map_err(|_| "program_failed")?;
+        (invocation.requirements().image, revisions, report)
+    } else {
+        let program = QueryProgram::compile(&source, &call.alias).map_err(|_| "invalid_program")?;
+        // Reject an unapproved alias even when the guest skips the lookup.
+        let (profile, _) = registered(path)?;
+        if profile.registration != pin {
+            return Err("registration_changed");
+        }
+        if !profile
+            .allowed
+            .iter()
+            .any(|name| format!("{}.{name}", profile.id) == call.alias)
+            || call.digest.len() != 64
+            || !call.digest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("stale_descriptor");
+        }
+        let image = program.requirements().image;
+        let revisions = program::revisions(root, files).map_err(|_| "invalid_grants")?;
+        let report = program
+            .run_pinned(root, &revisions, || {
+                check_source()?;
+                let text = lookup(path, pin, &call)?;
+                query = Some(text.clone());
+                Ok(text)
+            })
+            .map_err(|err| match err {
+                program::Error::Runtime(code) => code,
+                _ => "program_failed",
+            })?;
+        (image, revisions, report)
+    };
     check_source()?;
     current(Path::new(path), pin)?;
-    let alias = response["alias"].as_str().ok_or("invalid_result")?;
-    let digest = response["digest"].as_str().ok_or("invalid_result")?;
-    let receipt = binding_receipt(
-        pin,
-        alias,
-        digest,
-        argument.as_deref(),
-        &fingerprint,
-        &image,
-        &revisions,
-    )
-    .ok_or("invalid_result")?;
+    let called = key.is_some() || query.is_some();
+    let receipt = if called {
+        let binding = binding_receipt(
+            pin,
+            &call.alias,
+            &call.digest,
+            call.text.as_deref(),
+            &fingerprint,
+            &image,
+            &revisions,
+        )
+        .ok_or("invalid_result")?;
+        Some(match query {
+            Some(text) => query_receipt(&binding, &text),
+            None => binding,
+        })
+    } else {
+        None
+    };
+    let mut import = json!({"registration":pin,"alias":call.alias,"digest":call.digest,
+        "calls":usize::from(called),"receipt":receipt});
+    if let Some(key) = key {
+        import["key"] = json!(key);
+    }
     Ok(json!({
-        "import":{"registration":pin,"alias":alias,"digest":digest,"key":key,"calls":1,"receipt":receipt},
+        "import":import,
         "image":image, "result":report.result, "isError": report.result.is_err(),
         "evidence":report.evidence,"calls":report.calls,"bytes_read":report.bytes_read,
     }))
 }
 
-fn exchange(path: &str, pin: Option<&str>, call: Option<Call>) -> Result<Value> {
+fn registered(path: &str) -> Result<(Profile, Vec<u8>)> {
     let (profile, image, registration) = snapshot(Path::new(path)).ok_or("invalid_registration")?;
     let id = profile["id"]
         .as_str()
         .filter(|s| label(s))
         .ok_or("invalid_profile")?;
     let names = profile["read_only"].as_array().ok_or("invalid_profile")?;
-    let mut allowed = HashSet::new();
-    if !only(&profile, &["id", "read_only"])
-        || !(1..=16).contains(&names.len())
-        || !names.iter().all(|v| {
-            v.as_str()
-                .is_some_and(|name| label(name) && allowed.insert(name.to_owned()))
-        })
-    {
+    if !only(&profile, &["id", "read_only"]) || !(1..=16).contains(&names.len()) {
         return Err("invalid_profile");
     }
-    let Some(pin) = pin else {
-        return Ok(json!({"id":id,"read_only":names,"registration":registration}));
-    };
-    if pin != registration {
-        return Err("registration_changed");
+    let mut allowed = Vec::new();
+    for value in names {
+        let name = value
+            .as_str()
+            .filter(|s| label(s))
+            .ok_or("invalid_profile")?;
+        if allowed.iter().any(|prior| prior == name) {
+            return Err("invalid_profile");
+        }
+        allowed.push(name.to_owned());
     }
     let profile = Profile {
         path: path.into(),
@@ -230,6 +276,19 @@ fn exchange(path: &str, pin: Option<&str>, call: Option<Call>) -> Result<Value> 
         id: id.into(),
         allowed,
     };
+    Ok((profile, image))
+}
+
+fn exchange(path: &str, pin: Option<&str>, call: Option<Call>) -> Result<Value> {
+    let (profile, image) = registered(path)?;
+    let Some(pin) = pin else {
+        return Ok(
+            json!({"id":profile.id,"read_only":profile.allowed,"registration":profile.registration}),
+        );
+    };
+    if pin != profile.registration {
+        return Err("registration_changed");
+    }
     let parent = Path::new(path).parent().ok_or("invalid_registration")?;
     let output = stdio::session(parent, image, move |peer| profile.dispatch(peer, call))?;
     // A server may take time to close after sending its final frame.
@@ -309,7 +368,7 @@ impl Profile {
                 if !seen.insert(name.to_owned()) || seen.len() > 32 {
                     return Err("invalid_catalog");
                 }
-                if !self.allowed.contains(name) {
+                if !self.allowed.iter().any(|allowed| allowed == name) {
                     continue;
                 }
                 if !only(

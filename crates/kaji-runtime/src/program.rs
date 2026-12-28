@@ -145,7 +145,7 @@ impl Invocation {
         if expected.is_some_and(|id| id != self.image.id()) {
             return Err(Error::Runtime("image_mismatch"));
         }
-        run_image(root, files, self)
+        run_image(root, files, self, None)
     }
 }
 
@@ -207,6 +207,9 @@ pub fn requirements(source: &str) -> Result<Requirements, Error> {
 fn requirements_for(image: &Image) -> Requirements {
     let mut operations = Vec::new();
     for op in &image.code {
+        if matches!(op, Op::ImportQuery(_)) {
+            operations.push("import_query");
+        }
         if let Op::Call(_, requests) = op {
             operations.extend(requests.iter().map(|request| match request {
                 Request::Find(_) => "find",
@@ -297,12 +300,21 @@ pub fn run_pinned(
 impl Invocation {
     /// Recheck the pinned revisions at entry, on every receipt and at exit.
     pub fn run_pinned(&self, root: &Path, expected: &[(String, String)]) -> Result<Report, Error> {
+        self.run_pinned_with(root, expected, None)
+    }
+
+    fn run_pinned_with(
+        &self,
+        root: &Path,
+        expected: &[(String, String)],
+        query: execute::Query<'_>,
+    ) -> Result<Report, Error> {
         let files: Vec<_> = expected.iter().map(|(p, _)| p.clone()).collect();
         let changed = || Error::Workspace(Fault::Stale);
         if revisions(root, files.clone())? != expected {
             return Err(changed());
         }
-        let report = self.run(root, files.clone(), None)?;
+        let report = run_image(root, files.clone(), self, query)?;
         if revisions(root, files)? != expected
             || report.evidence.iter().flat_map(|p| &p.items).any(|s| {
                 !expected
@@ -333,16 +345,27 @@ pub fn run_checked(
     plain(source)?.run(root, files, Some(expected))
 }
 
-fn run_image(root: &Path, files: Vec<String>, invocation: &Invocation) -> Result<Report, Error> {
+fn run_image(
+    root: &Path,
+    files: Vec<String>,
+    invocation: &Invocation,
+    mut query: execute::Query<'_>,
+) -> Result<Report, Error> {
     let (mut inspector, scope) = open_files(root, files)?;
     let Invocation { image, raw } = invocation;
     let mut prior = None;
     // Each request group suspends once for admission and once for settlement.
     // Both lanes settle in one advance. Only the final frame is needed locally.
     for _ in 0..=2 * image.cost.children {
-        let mut changes =
-            execute::advance(&mut inspector, raw, &scope, prior.as_ref(), Some(image))
-                .map_err(Error::Runtime)?;
+        let mut changes = execute::advance_with_query(
+            &mut inspector,
+            raw,
+            &scope,
+            prior.as_ref(),
+            Some(image),
+            &mut query,
+        )
+        .map_err(Error::Runtime)?;
         let (change, _) = changes.pop().ok_or(Error::Runtime("missing_guest_step"))?;
         match change {
             execute::Advance::Suspend(progress) => prior = Some(progress),

@@ -76,6 +76,42 @@ impl Builder<'_> {
     }
 
     pub(super) fn awaited(&mut self, expr: &Expr) -> Result<Reg> {
+        if let Expr::MethodCall(call) = expr
+            && call.method == "import_query"
+        {
+            let bad = || error("S001", call.span().byte_range());
+            let Some(Expr::Lit(lit)) = call.args.first() else {
+                return Err(bad());
+            };
+            let Lit::Str(alias) = &lit.lit else {
+                return Err(bad());
+            };
+            if simple(&call.receiver).as_deref() != Some("kaji")
+                || call.turbofish.is_some()
+                || call.args.len() != 1
+                || !alias.suffix().is_empty()
+                || !self.loops.is_empty()
+                || self.callback_first.is_some()
+                || self.query_alias.take() != Some(alias.value().as_str())
+            {
+                return Err(bad());
+            }
+            self.cost = self
+                .cost
+                .add(Cost {
+                    children: 1,
+                    parallel: 1,
+                    ..Cost::default()
+                })
+                .ok_or_else(|| self.err("T008"))?;
+            let query = Ty::Text {
+                find: false,
+                grep: true,
+            };
+            let dst = self.reg(Ty::Result(query.into()));
+            self.emit(Op::ImportQuery(dst));
+            return Ok(dst);
+        }
         let (requests, ty) = if let Expr::MethodCall(join) = expr
             && join.method == "join2"
         {
@@ -88,10 +124,12 @@ impl Builder<'_> {
             let start = self.code.len();
             let (a, ta) = self.request(&join.args[0])?;
             let (b, tb) = self.request(&join.args[1])?;
-            if self.code[start..]
-                .iter()
-                .any(|op| matches!(op, Op::Call(..) | Op::Push(..) | Op::Collector(..)))
-            {
+            if self.code[start..].iter().any(|op| {
+                matches!(
+                    op,
+                    Op::Call(..) | Op::ImportQuery(_) | Op::Push(..) | Op::Collector(..)
+                )
+            }) {
                 return Err(self.err("S001"));
             }
             let item = ta

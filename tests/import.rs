@@ -207,6 +207,23 @@ impl Fixture {
         }));
         output
     }
+    fn run_guest(&self, root: &Path, pin: &str, digest: &str, answer: &str) -> Output {
+        self.run_in(
+            root,
+            "run",
+            &[
+                pin,
+                "docs.lookup",
+                digest,
+                "--text",
+                answer,
+                "--guest",
+                "ci.kaji",
+                "--file",
+                "cli.rs",
+            ],
+        )
+    }
     fn ok(&self, op: &str, args: &[&str]) -> Value {
         let out = self.run(op, args);
         assert!(
@@ -504,6 +521,198 @@ fn imported_check_name_drives_only_the_granted_program_read() {
             String::from_utf8_lossy(&out.stderr).contains(reason),
             "{out:?}"
         );
+    }
+}
+
+#[test]
+fn guest_import_is_lazy_and_counts_only_local_inspection_calls() {
+    let f = Fixture::new();
+    // Reject any attempt to send data obtained by the guest as the argument.
+    f.file(
+        "server",
+        &SERVER.replace(
+            "text=arg[\"query\"]",
+            "assert arg[\"query\"] in (\"rejects_extra_arguments\", \"disconnect\")\n        text=arg[\"query\"]",
+        ),
+        0o700,
+    );
+    if !f.ready() {
+        return;
+    }
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(
+        root.join("ci.kaji"),
+        r#"{
+        let guards = kaji.grep_all("LOCAL_ONLY_GATE").await?;
+        if guards.is_empty() {
+            Ok(None)
+        } else {
+            let q = kaji.import_query("docs.lookup").await?;
+            let hit = kaji.grep(q).await?;
+            Ok(Some(kaji.read(hit, 1).await?))
+        }
+    }"#,
+    )
+    .unwrap();
+    let run = |answer: &str| f.run_guest(root, &pin, digest, answer);
+    let excerpt = "fn rejects_extra_arguments() {}\n";
+    fs::write(
+        root.join("cli.rs"),
+        format!("// LOCAL_ONLY_GATE\n{excerpt}"),
+    )
+    .unwrap();
+    let out = run("rejects_extra_arguments");
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let receipt = result["import"]["receipt"].as_str().unwrap();
+    assert!(receipt.len() == 64 && receipt.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(
+        result["import"],
+        json!({"registration":pin,"alias":"docs.lookup","digest":digest,
+            "calls":1,"receipt":receipt})
+    );
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["result"]["Ok"]["text"], excerpt);
+    assert_eq!(result["result"]["Ok"], result["evidence"][2]);
+    assert_eq!(result["calls"], 3);
+    assert_eq!(result["image"].as_str().unwrap().len(), 64);
+    assert!(result["bytes_read"].as_u64().is_some_and(|n| n > 0));
+
+    // A call with this argument disconnects the fixture, so success proves the
+    // local guard was evaluated before attempting the imported request.
+    fs::write(root.join("cli.rs"), excerpt).unwrap();
+    let out = run("disconnect");
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let skipped: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        skipped["import"],
+        json!({"registration":pin,"alias":"docs.lookup","digest":digest,
+            "calls":0,"receipt":null})
+    );
+    assert_eq!(skipped["result"], json!({"Ok":null}));
+    assert_eq!(skipped["calls"], 1);
+
+    fs::write(
+        root.join("ci.kaji"),
+        r#"{
+        if false {
+            let q = kaji.import_query("docs.lookup").await?;
+            Ok(Some(q))
+        } else { Ok(None) }
+    }"#,
+    )
+    .unwrap();
+    let out = run("disconnect");
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let skipped: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(skipped["import"]["calls"], 0);
+    assert_eq!(skipped["import"]["receipt"], Value::Null);
+    assert_eq!(skipped["calls"], 0);
+}
+
+#[test]
+fn guest_import_rejects_invalid_programs_before_starting_the_server() {
+    let f = Fixture::new();
+    f.file(
+        "server",
+        "#!/usr/bin/python3 -IBS\nimport sys\nsys.exit(0)\n",
+        0o700,
+    );
+    let pin = f.register();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("cli.rs"), "fixture\n").unwrap();
+    let run = |source: &str| {
+        fs::write(root.join("ci.kaji"), source).unwrap();
+        f.run_guest(root, &pin, &"0".repeat(64), "fixture")
+    };
+    for source in [
+        r#"{ let = ; }"#,
+        r#"{ let q = kaji.import_query("docs.status").await?; Ok(q) }"#,
+        r#"{ let alias = "docs.lookup"; let q = kaji.import_query(alias).await?; Ok(q) }"#,
+        r#"{ let q = kaji.import_query("docs.lookup", "extra").await?; Ok(q) }"#,
+        r#"{ let a = kaji.import_query("docs.lookup").await?; let b = kaji.import_query("docs.lookup").await?; Ok((a, b)) }"#,
+        r#"{ for ignored in ["once"] { let q = kaji.import_query("docs.lookup").await?; } Ok(true) }"#,
+        r#"{ if false { Ok(true) } else { let q = kaji.import_query("docs.lookup").await?; Ok(q) } }"#,
+    ] {
+        let out = run(source);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && String::from_utf8_lossy(&out.stderr).contains("invalid_program"),
+            "{source}: {out:?}"
+        );
+    }
+    let out = run(
+        r#"{ if false { Ok(Some(kaji.import_query("docs.lookup").await?)) } else { Ok(None) } }"#,
+    );
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let skipped: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(skipped["import"]["calls"], 0);
+    assert_eq!(skipped["import"]["receipt"], Value::Null);
+
+    let out = run(r#"{ let q = kaji.import_query("docs.lookup").await?; Ok(q) }"#);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    assert!(
+        err.contains("disconnected")
+            || (std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none()
+                && err.contains("sandbox_unavailable")),
+        "{err}"
+    );
+}
+
+#[test]
+fn guest_import_failures_withhold_prior_local_evidence() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let lookup = list["tools"][1]["digest"].as_str().unwrap();
+    let status = list["tools"][0]["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("cli.rs"), "LOCAL_ONLY_GATE\n").unwrap();
+    fs::write(
+        root.join("ci.kaji"),
+        r#"{
+        let guards = kaji.grep_all("LOCAL_ONLY_GATE").await?;
+        let q = kaji.import_query("docs.lookup").await?;
+        let hit = kaji.grep(q).await?;
+        Ok(kaji.read(hit, 1).await?)
+    }"#,
+    )
+    .unwrap();
+    let run = |digest: &str, answer: &str| f.run_guest(root, &pin, digest, answer);
+    for (digest, answer, reason) in [
+        (status, "fixture", "stale_descriptor"),
+        (lookup, "fail", "tool_error"),
+        (lookup, "limit", "result_limit"),
+        (lookup, "structured", "unsupported_content"),
+    ] {
+        let out = run(digest, answer);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && err.contains(reason)
+                && !err.contains("PRIVATE")
+                && !err.contains("LOCAL_ONLY_GATE"),
+            "{answer}: {out:?}"
+        );
+    }
+    let long = "LEAK_SENTINEL".repeat(11);
+    for answer in ["LEAK_FIRST\nLEAK_LAST", long.as_str()] {
+        let out = run(lookup, answer);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("LEAK_") && !err.contains("LOCAL_ONLY_GATE"));
     }
 }
 

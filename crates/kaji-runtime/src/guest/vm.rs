@@ -28,6 +28,7 @@ pub(crate) struct Intent {
 pub(crate) enum Step {
     Yield,
     Waiting(Vec<Intent>),
+    ImportQuery,
     Complete(Output),
 }
 
@@ -213,6 +214,11 @@ impl Vm {
         frame: &[u8],
         mut cancelled: impl FnMut() -> bool,
     ) -> Check<Self> {
+        // Imported text is scoped to one in-process run. It has no durable
+        // receipt from which a new process could reconstruct the query.
+        if image.profile() == super::ir::Profile::ImportQueryV1 {
+            return Err("import_not_replayable");
+        }
         if !(32..=MAX_FRAME + 32).contains(&frame.len()) {
             return Err("frame_limit");
         }
@@ -347,6 +353,21 @@ impl Vm {
         self.step(image)
     }
 
+    pub(super) fn accept_query(&mut self, image: &Image, query: String) -> Check<()> {
+        let Some(Op::ImportQuery(dst)) = image.code.get(self.pc) else {
+            return Err("unexpected_import");
+        };
+        if query.len() > 128
+            || query.trim().is_empty()
+            || !crate::actions::valid("grep", &serde_json::json!({"query":query}).to_string())
+        {
+            return Err("invalid_import_query");
+        }
+        self.put(*dst, Value::wrap(Tag::Ok, Value::Text(query)))?;
+        self.pc += 1;
+        Ok(())
+    }
+
     fn step(&mut self, image: &Image) -> Check<Step> {
         if let Some(output) = &self.terminal {
             return Ok(Step::Complete(output.clone()));
@@ -401,6 +422,7 @@ impl Vm {
             let mut next = self.pc + 1;
             let (dst, value) = match *op {
                 Text(dst, ref text) => (dst, Value::Text(text.clone())),
+                ImportQuery(_) => return Ok(Step::ImportQuery),
                 Payload(dst, ref name) => {
                     let value = image.payloads.get(name).ok_or("missing_payload")?;
                     (dst, Value::Text(value.clone()))

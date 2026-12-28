@@ -2,9 +2,10 @@
 
 The Linux [inspect build](inspect.md) includes a one-shot MCP stdio client.
 An operator can list and call explicitly approved read-only tools.
-A [saved program](#use-a-lookup-as-program-input) can consume one result.
-The guest cannot invoke imported tools. They stay outside model prompts
-and the [outward-facing MCP server](mcp.md). There is no HTTP transport,
+You can [bind a result before execution](#use-a-lookup-as-program-input)
+or let a saved program [request a search term](#request-a-search-term-during-execution).
+Imported tools stay outside model prompts and the
+[outward-facing MCP server](mcp.md). There is no HTTP transport,
 credential forwarding, automatic reconnection or install step.
 
 ## Prepare a private registration
@@ -95,6 +96,53 @@ A tool error, ambiguous response or timeout yields no program output.
 A completed guest error returns JSON with `isError: true` and exits 1.
 Treat evidence and result text as private, untrusted data. The program
 can return the input itself or use it to select a granted file.
+
+## Request a search term during execution
+
+Use `--guest` when a local check determines whether a lookup is necessary.
+For example, save this program as `conditional.kaji`. It asks the approved
+CI tool for a failing check only if the granted files mention the test suite.
+
+```rust
+{
+	let guards = kaji.grep_all("mod tests").await?;
+	if guards.is_empty() {
+		Ok(None)
+	} else {
+		let query = kaji.import_query("ci.lookup").await?;
+		let hit = kaji.grep(query).await?;
+		Ok(Some(kaji.read(hit, 1).await?))
+	}
+}
+```
+
+Supply the same reviewed registration and digest as above.
+
+```sh
+kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
+	--guest conditional.kaji --file src/lib.rs
+```
+
+The program must contain exactly one `import_query` with the literal alias
+you approved. The call can occur in a branch. Loops, helpers, callbacks and
+parallel calls cannot contain it. The guest cannot supply the argument.
+The server receives only the operator's input. Whether the server receives a
+request can reveal the outcome of the branch. Use only a trusted server.
+
+Kaji checks the program, registration, alias and file snapshot before
+execution. If the branch skips the call, Kaji starts no server, reports
+`import.calls` as zero and returns a null receipt. It cannot check a live
+descriptor on that path. When the call runs, Kaji checks the descriptor
+again before dispatch. The response must be one nonblank text block of at
+most 128 UTF-8 bytes with no carriage return or newline. It can supply a
+literal search term. It cannot supply a file grant or glob.
+
+The static limit of 32 calls includes the query. The report counts local
+calls and evidence separately. The image covers the program and alias.
+The receipt also covers the returned text. Treat any program output as
+private. A tool failure stops execution and withholds earlier evidence.
+The lookup can finish even if the program later fails. Kaji never retries
+it automatically. The run cannot resume after a process restart.
 
 ## Results and limits
 
