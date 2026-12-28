@@ -17,6 +17,29 @@ pub struct Response {
     pub interrupted: bool,
 }
 
+impl Response {
+    /// Normalize only a complete batch. Recorded mode selects one tool
+    /// catalog for the whole recording, so a mixed batch cannot be replayed.
+    pub(super) fn assembled(assembly: Assembler) -> Result<Self, &'static str> {
+        let terminal = assembly.eof(actions::valid)?;
+        if terminal.calls.iter().any(|call| call.name == "fabric_exec")
+            && terminal.calls.iter().any(|call| call.name != "fabric_exec")
+        {
+            return Err("mixed_catalogs");
+        }
+        Ok(Self {
+            text: terminal.text,
+            calls: terminal
+                .calls
+                .into_iter()
+                .map(|c| (c.wire_id, c.name, c.arguments))
+                .collect(),
+            usage: terminal.usage.map(TokenUsage::totals),
+            interrupted: false,
+        })
+    }
+}
+
 pub(crate) struct Recorded(pub Vec<Response>, pub Vec<(String, usize, String)>);
 
 // Ignore the tool catalog. Only messages can supply recorded evidence.

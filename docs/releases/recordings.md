@@ -58,3 +58,23 @@ new workspace.
 Reasoning items, annotations, images, built-in tools and mixed text and
 call outputs are outside this profile. The fixture checks token totals.
 It cannot confirm charges, live compatibility or automatic switching.
+
+## Replay Anthropic Messages
+
+For a reviewed Messages SSE body use `kaji_runtime::session::MessagesStream`
+in place of `ResponsesStream` in the example. The same limits, EOF rule,
+cancellation and tool validation apply. Each recording uses one protocol.
+The next recording can use either protocol in the same fixture.
+
+Begin with `message_start` for an empty assistant message. Send an optional
+plain text block followed by up to four tool blocks. Supply consecutive
+indexes starting at zero, including text. Start each tool with an empty
+input object and send its JSON arguments in `input_json_delta` fragments.
+Close every block before `message_delta`. End a text answer with `end_turn`
+or a tool batch with `tool_use`, then send `message_stop`. Pings are allowed
+before that terminal event. Thinking, images and server tools are unsupported.
+
+Input totals include newly processed tokens, cache reads and cache writes
+once. The cumulative output count in `message_delta` replaces the initial
+count. Check `usage()` before calling `finish` if you need to distinguish a
+stream that stopped early. The recorded response carries totals only.
