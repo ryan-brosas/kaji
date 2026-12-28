@@ -230,10 +230,12 @@ and activation separately.
 
 ## Stage an isolated project
 
-Use a dedicated directory outside your current directory, Git worktrees and
+Use an empty directory outside your current directory, Git worktrees, and
 client settings. Keep the directory and its ancestors under trusted control.
 Use an absolute path without symbolic links. You must own the parent with
-mode `0700`. Choose a new, nonhidden name for the sandbox. The filesystem
+mode `0700`. Reserve one parent per sandbox. Choose a new, nonhidden name.
+Keep the parent outside `.agents`, `.claude`, `.codex`, `.config`, `.opencode`,
+and `.pi` directories. The filesystem
 requirements for [scan](#scan-staged-files) also apply here.
 
 Run this Linux example from your checkout. The executable and manifest are
@@ -249,9 +251,9 @@ target/debug/kaji profile sandbox status "$root"
 ```
 
 The first command creates generation 1. Both reports give the dialect,
-generation and BLAKE3 digest of the configuration bytes. The field
-`restored_from` is null until a rollback creates a generation.
-`active` is always null. No command checks trust, starts a client or
+generation, and BLAKE3 digest of the configuration bytes. The field
+`restored_from` identifies the source of a rollback. Otherwise it is null.
+`active` is always null. No command checks trust, starts a client, or
 grants access. Keep the generated files private.
 
 | Dialect | File below `$root/1/project` |
@@ -265,13 +267,13 @@ Each file declares one `kaji` server. Its command runs
 [`mcp profile`](mcp.md#register-a-group-of-programs-and-prompts) with the
 manifest and one `--file` per grant. Choose an inspect build for that
 command. File grants refer to the server's working directory. Check that
-directory, the executable and the manifest before any separate launch.
+directory, the executable, and the manifest before any separate launch.
 Keep workspace files out of the managed tree.
 
 Supply all four fields in one JSON object of at most 256 KiB. Use absolute
 paths for the executable and manifest and 1 to 32 distinct relative file
 paths. Each path allows up to 4,095 ASCII letters, digits, slashes, dots,
-underscores and hyphens. Omit empty components, `.` and `..`. File grants
+underscores, and hyphens. Omit empty components, `.`, and `..`. File grants
 cannot start with a hyphen or include hidden components.
 
 For a change, pass the current generation after the root. Keep the dialect
@@ -297,7 +299,7 @@ An interruption before publication can leave a private `.kaji-stage-*`
 directory beside the root. Kaji ignores these directories. Inspect each
 one privately before you remove it while all writers are stopped.
 
-Kaji rejects missing project files, edits, links, extra entries and moved
+Kaji rejects missing project files, edits, links, extra entries, and moved
 roots. If verification fails, preserve the directory for inspection.
 Keep an independent copy of the last report. Local receipts cannot detect
 loss of the entire history or deletion of both the latest generation and

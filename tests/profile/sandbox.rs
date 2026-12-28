@@ -200,6 +200,33 @@ fn only_the_original_request_can_finish_an_interrupted_publication() {
 }
 
 #[test]
+fn a_new_sandbox_cannot_change_an_existing_generation_or_share_its_parent() {
+    let cwd = tempfile::tempdir().unwrap();
+    let parent = private_parent();
+    let root = parent.path().join("sandbox");
+    let apply = |path: &Path| {
+        sandbox(
+            cwd.path(),
+            path,
+            &["apply", "0"],
+            &request("claude-code-v1", "lib.rs"),
+        )
+    };
+    let report = success(apply(&root));
+    let original = tree(parent.path());
+    for dir in [
+        parent.path().to_owned(),
+        root.clone(),
+        root.join("1"),
+        root.join("1/project"),
+    ] {
+        refuse(apply(&dir.join("nested")));
+        assert_eq!(tree(parent.path()), original);
+    }
+    assert_eq!(success(sandbox(cwd.path(), &root, &["status"], "")), report);
+}
+
+#[test]
 fn private_parent_excludes_workspaces_and_client_settings() {
     let cwd = private_parent();
     let parent = private_parent();

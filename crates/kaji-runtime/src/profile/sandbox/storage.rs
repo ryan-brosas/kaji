@@ -19,6 +19,7 @@ use std::{
 use super::MAX_INPUT;
 
 const DIRECTORY: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY);
+const STAGE: &str = ".kaji-stage-";
 
 pub(super) fn parent(path: &Path) -> Option<File> {
     let dir = path.parent()?;
@@ -88,9 +89,21 @@ pub(super) fn create(parent: &File, name: &str) -> Option<File> {
     directory(parent, name)
 }
 
+// A new root must never add a file to another sandbox or its projects.
+// Interrupted stages are private siblings. Never open or remove them.
+pub(super) fn unused(parent: &File) -> Option<()> {
+    for name in names(parent, super::LIMIT)? {
+        let id = name.strip_prefix(STAGE)?;
+        if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+    }
+    Some(())
+}
+
 pub(super) fn stage(parent: &File) -> Option<(String, File)> {
     let id = RandomState::new().hash_one(std::process::id());
-    let name = format!(".kaji-stage-{id:016x}");
+    let name = format!("{STAGE}{id:016x}");
     let dir = create(parent, &name)?;
     Some((name, dir))
 }

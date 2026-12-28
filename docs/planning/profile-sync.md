@@ -207,13 +207,13 @@ implements the configuration part of gate 2. The
 [renderer](../../crates/kaji-runtime/src/profile/render.rs) emits one local
 MCP declaration for each supported format. The
 [publisher](../../crates/kaji-runtime/src/profile/sandbox.rs) verifies the
-history, publishes a new generation and checks its receipt before reporting
+history, publishes a new generation, and checks its receipt before reporting
 success. [Process tests](../../tests/profile/sandbox.rs) cover scans of
 generated projects, unchanged retries, stale updates, pending receipts,
-local edits and rollback. A separate offline check used the generated
+local edits, and rollback. A separate offline check used the generated
 arguments to start Kaji in a synthetic workspace and read one approved
 file through MCP. No installed client loaded these projects. Activation,
-skill discovery, role limits and hook behavior still need qualification.
+skill discovery, role limits, and hook behavior still need qualification.
 
 1. **Read-only inventory.** Test versioned fixtures for all four clients with multiple scopes, conflicting names, disabled servers, malformed input and seeded private values. Require zero changes and no private content in previews, logs or reports.
 2. **Managed sandbox.** Generate isolated profiles and launch each qualified build. Verify exact tool availability, one discoverable skill, correct role constraints and optional hook behavior. Repeat apply and require zero file writes.

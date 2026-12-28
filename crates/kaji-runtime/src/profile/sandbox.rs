@@ -226,6 +226,9 @@ pub fn sandbox(path: &Path, action: SandboxAction<'_>) -> Option<Value> {
         return None;
     }
     let next = (count + 1).to_string();
+    if existing.is_none() {
+        storage::unused(&parent)?;
+    }
     // Keep incomplete staging trees outside every published generation.
     let (temporary, staged) = storage::stage(&parent)?;
     let initial;
