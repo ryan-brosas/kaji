@@ -11,8 +11,21 @@ uses one verified report. The [host](../../apps/cli/src/inspect/terminal.rs) own
 input, restores the terminal, and checks the grant on expansion. The
 [panel](../../apps/cli/src/inspect/terminal/panel.rs) formats only the selected
 report or event. The [pseudo-terminal test](../../apps/cli/tests/inspect/terminal.py)
-covers keyboard navigation, resize, paste, and exit. The conversation
-editor, team walkthrough, and remote decisions below remain open.
+covers keyboard navigation, resize, paste and exit.
+
+## Browse a local team
+
+The [operator view](../releases/team.md#browse-the-board-in-a-terminal)
+reads a real team journal. The [panel](../../apps/cli/src/team/view.rs)
+shows task and roster snapshots. Refresh checks the board ID and revision.
+The [keyboard test](../../apps/cli/tests/fix/team_terminal.py) uses
+48, 80 and 140 columns and follows a selected task while another process
+offers it to a peer. The [journal comparison](../../apps/cli/tests/fix/team.rs)
+checks that the only change was the external offer.
+
+The conversation editor, streaming thread switches, reassignment during
+conversation, unread counts and remote decisions remain open. The preview
+below simulates those interactions independently of the operator view.
 
 ## Try the terminal preview
 

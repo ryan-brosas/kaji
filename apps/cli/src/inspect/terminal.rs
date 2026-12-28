@@ -2,55 +2,13 @@
 mod panel;
 
 use super::Result;
+use crate::screen::Screen;
 use crossterm::{
-    cursor::{Hide, MoveTo, Show},
-    event::{
-        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
-        KeyModifiers,
-    },
-    execute, queue,
-    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    terminal,
 };
 use kaji_runtime::session::InspectorGrant;
-use std::io::{self, IsTerminal, Write};
-
-struct Screen;
-
-impl Screen {
-    fn open() -> io::Result<Self> {
-        terminal::enable_raw_mode()?;
-        let screen = Self;
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            Hide,
-            EnableBracketedPaste
-        )?;
-        Ok(screen)
-    }
-
-    fn paint(&self, rows: &[String]) -> io::Result<()> {
-        let mut out = io::stdout().lock();
-        queue!(out, Clear(ClearType::All))?;
-        for (index, row) in rows.iter().enumerate() {
-            queue!(out, MoveTo(0, index as u16))?;
-            out.write_all(row.as_bytes())?;
-        }
-        out.flush()
-    }
-}
-
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let _ = execute!(
-            io::stdout(),
-            DisableBracketedPaste,
-            Show,
-            LeaveAlternateScreen
-        );
-        let _ = terminal::disable_raw_mode();
-    }
-}
+use std::io::{self, IsTerminal};
 
 // The caller prints the same plain summary on detach and on terminals without a panel.
 pub(super) async fn show(grant: &InspectorGrant) -> Result<()> {

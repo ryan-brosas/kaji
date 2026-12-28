@@ -185,6 +185,9 @@ mod render;
 #[cfg(feature = "inspect")]
 mod inspect;
 
+#[cfg(all(feature = "terminal", target_os = "linux"))]
+mod screen;
+
 #[cfg(all(feature = "fix", target_os = "linux"))]
 mod fix;
 

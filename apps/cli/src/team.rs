@@ -1,4 +1,7 @@
 //! Local commands are operator-only. The one-shot helper uses a fixed binding.
+#[cfg(feature = "terminal")]
+mod view;
+
 use kaji_runtime::fix::team;
 use std::{
     ffi::OsString,
@@ -18,11 +21,13 @@ const USAGE: &str = "Usage: kaji team create DIR REQUEST.json
        kaji team deliveries DIR MEMBER BOARD_ID
 
 Create a local team, submit a revision-bound request or inspect the board.
-Use a private directory outside the project. Output is JSON.";
+Use a private directory outside the project. Use team show for JSON.";
 
 pub fn run(args: &[OsString]) -> ExitCode {
     if args.is_empty() || matches!(args, [a] if a=="-h" || a=="--help") {
         println!("{USAGE}");
+        #[cfg(feature = "terminal")]
+        println!("       kaji team view DIR BOARD_ID    Browse a board in a terminal (read-only)");
         #[cfg(feature = "remote")]
         println!("       kaji team peer-helper /private/BINDING.json (forced SSH command)");
         return ExitCode::SUCCESS;
@@ -57,8 +62,14 @@ pub fn run(args: &[OsString]) -> ExitCode {
 }
 
 fn command(args: &[OsString]) -> io::Result<()> {
-    let mut out = io::stdout().lock();
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+    #[cfg(feature = "terminal")]
+    if let [op, dir, board] = args
+        && op == "view"
+    {
+        return view::show(Path::new(dir), board.to_str().ok_or_else(invalid)?);
+    }
+    let mut out = io::stdout().lock();
     match args {
         [op, dir, board, left, right, child, rest @ ..] if op == "integrate" => {
             let resolution = match rest {

@@ -41,6 +41,37 @@ Copy the returned `board` string exactly. A new board starts at revision
 this board. Completion pins one accepted fix per task. Dependencies
 enforce ordering. The operator chooses whether to combine completed changes.
 
+## Browse the board in a terminal
+
+Build the Linux CLI with `forge build --locked --no-llvm-fallback -p kaji --features fix,terminal`.
+Use the private directory and the `board` value from `team create` or
+`team show`. Replace `BOARD_ID` with that value.
+
+```sh
+kaji team view "$board" BOARD_ID
+```
+
+This read-only view shows the current revision and a sorted task list.
+Use a terminal at least 48 columns wide and 14 rows tall. Long labels end
+in `...`. For full identifiers or when using a pipe, use `kaji team show "$board"`.
+That JSON contains the private history.
+
+| Key | Action |
+| --- | --- |
+| Up or Down | Select a task or scroll the current page |
+| Enter | Inspect the selected task's owner, pending offer, reviewer, claim epoch and dependencies |
+| F2 | See the lead, peers and how many tasks each peer owns |
+| F3 | Return to the task list |
+| r | Reload the same board and keep the selected task |
+| Esc | Return to the task list or quit from the list |
+| Ctrl-C | Quit from any page |
+
+The view stays on one snapshot until you refresh. An offer names a peer
+who can claim the task. The owner appears only after a successful claim.
+Refresh closes the view if the directory holds a different board or the
+revision goes backwards. The panel omits message bodies, plan text, file
+paths and artifact digests. It cannot send a command or approve work.
+
 ## Integrate completed tasks
 
 For two independent changes on the same base with the same test command,
