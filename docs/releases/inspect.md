@@ -73,6 +73,9 @@ output ends early.
 A `usage` record reports validated input and output token counts. A rejected
 response can still incur charges. When the adapter reports counts with a
 failure, the journal saves them in the same revision as the decision.
+If you stop a turn or shut down the session during a DeepSeek stream,
+Kaji saves any counts it has already validated, including reported zeros.
+A process crash can still lose counts that have yet to reach the journal.
 A missing record leaves usage unknown. If a stream ends before confirmation,
 the session stays `uncertain` even when you see counts. Check the provider
 before starting another paid request.

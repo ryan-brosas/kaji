@@ -151,6 +151,14 @@ A model switch does not move a workspace. A [workspace move](continuity.md) does
 
 ## Retry and fallback policy
 
+The inspect driver retains a validated usage report when a stop or session
+shutdown interrupts a DeepSeek stream. It commits the counts and the
+reconciliation request together. The native and Zro
+[loopback cases](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+hold the stream open after the first preview. They check cache counts,
+reported zeros and missing reports. Crash recovery still depends on
+which revision reached disk.
+
 The [inspect adapter](../../crates/kaji-runtime/src/model/deepseek.rs)
 records HTTP 429 and a single numeric delay in the
 [outstanding request](../releases/inspect.md#check-an-outstanding-request).

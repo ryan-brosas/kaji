@@ -528,7 +528,7 @@ fn prepare(
 
 impl Owner {
     fn send(
-        &self,
+        &mut self,
         tasks: &mut JoinSet<Completion>,
         turn: TurnId,
         attempt: u64,
@@ -546,7 +546,9 @@ impl Owner {
             exchange: self.journal.borrow().turn.batches.len(),
             target: self.services.workspace.target().to_owned(),
             previews: self.previews.clone(),
+            observed_usage: Default::default(),
         };
+        self.observed = Some((turn, request.observed_usage.clone()));
         tasks.spawn(async move {
             #[cfg(all(test, target_os = "linux"))]
             super::restart_tests::trace(&format!("send-{}", request.attempt));
@@ -651,6 +653,10 @@ impl Owner {
         result: Option<Completion>,
         tools: bool,
     ) -> Result<Option<(String, Vec<u8>)>, Error> {
+        if result.is_some() {
+            // Normal completions carry their own usage and settlement decision.
+            self.observed = None;
+        }
         let mutation = match result {
             #[cfg(feature = "guest")]
             Some(Completion::Guest(changes)) => {
@@ -700,7 +706,7 @@ impl Owner {
                     return Ok(Some((prompt, input)));
                 }
             }
-            _ => Mutation::Recover,
+            _ => self.interrupted(),
         };
         self.commit(mutation).await?;
         Ok(None)
