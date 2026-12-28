@@ -353,19 +353,40 @@ pub fn resolve(bytes: &[u8]) -> Option<Value> {
     }))
 }
 
-fn comparable_entry(client: Dialect, entry: &Value) -> bool {
-    // Pi uses the first matching wildcard. JSON map equality loses that order.
-    if client == Dialect::PiV1
-        && let Some(tools) = entry.get("toolExposure").and_then(Value::as_object)
-        && tools
-            .keys()
-            .filter(|name| name.contains('*'))
-            .nth(1)
-            .is_some()
-    {
-        return false;
+// The validated decoder sorts JSON maps, but Pi uses the first matching
+// wildcard. Read these names from the original document for comparison.
+fn ordered_json(text: &str) -> Option<jsonc_parser::ast::Value<'_>> {
+    jsonc_parser::parse_to_ast(text, &Default::default(), &Default::default())
+        .ok()?
+        .value
+}
+
+fn pi_wildcards<'a>(entry: &'a jsonc_parser::ast::Object<'_>) -> impl Iterator<Item = &'a str> {
+    entry
+        .get_object("toolExposure")
+        .into_iter()
+        .flat_map(|tools| &tools.properties)
+        .map(|property| property.name.as_str())
+        .filter(|name| name.contains('*'))
+}
+
+#[derive(PartialEq)]
+struct ComparedEntry<'a> {
+    value: &'a Value,
+    wildcards: Vec<String>,
+}
+
+impl<'a> ComparedEntry<'a> {
+    fn new(value: &'a Value) -> Self {
+        Self {
+            value,
+            wildcards: Vec::new(),
+        }
     }
-    comparable(client, entry)
+
+    fn read_order(&mut self, entry: &jsonc_parser::ast::Object<'_>) {
+        self.wildcards = pi_wildcards(entry).map(str::to_owned).collect();
+    }
 }
 
 // Compare the entire entry, including unknown fields. Reject values that
@@ -419,12 +440,37 @@ fn compare(bytes: &[u8], show_changes: bool) -> Option<Value> {
         // Consumers and the base must supply full declarations, never
         // partial Pi overrides that depend on another scope.
         declaration(client, entry, false)?;
-        if !comparable_entry(client, entry) {
+        if !comparable(client, entry) {
             return None;
         }
     }
-    if live.is_some_and(|entry| !comparable_entry(client, entry)) {
+    if live.is_some_and(|entry| !comparable(client, entry)) {
         return None;
+    }
+    let mut base = base.map(ComparedEntry::new);
+    let mut live = live.map(ComparedEntry::new);
+    let mut consumers: Vec<_> = consumers.iter().map(ComparedEntry::new).collect();
+    if client == Dialect::PiV1 {
+        let parsed = ordered_json(str::from_utf8(bytes).ok()?)?;
+        let root = parsed.as_object()?;
+        if let Some(base) = &mut base {
+            base.read_order(root.get_object("base")?);
+        }
+        let desired = root.get_array("desired")?;
+        if desired.elements.len() != consumers.len() {
+            return None;
+        }
+        for (consumer, value) in consumers.iter_mut().zip(&desired.elements) {
+            consumer.read_order(value.as_object()?);
+        }
+        if let Some(live) = &mut live {
+            let project = ordered_json(fields.get("project")?.as_str()?)?;
+            let entry = project
+                .as_object()?
+                .get_object("mcpServers")?
+                .get_object("kaji")?;
+            live.read_order(entry);
+        }
     }
     let desired = consumers.first();
     let disagreement = consumers.iter().any(|entry| Some(entry) != desired);
@@ -432,14 +478,16 @@ fn compare(bytes: &[u8], show_changes: bool) -> Option<Value> {
         "consumer_conflict"
     } else if conflict
         || user.entry.is_some()
-        || live.is_some_and(|entry| declaration(client, entry, false).is_none())
+        || live
+            .as_ref()
+            .is_some_and(|entry| declaration(client, entry.value, false).is_none())
     {
         "name_conflict"
     } else if base.is_none() && live.is_some() {
         "unowned"
-    } else if base != live {
+    } else if base.as_ref() != live.as_ref() {
         "local_change"
-    } else if live == desired {
+    } else if live.as_ref() == desired {
         "keep"
     } else if live.is_none() {
         "install"
@@ -450,15 +498,19 @@ fn compare(bytes: &[u8], show_changes: bool) -> Option<Value> {
     };
     let mut report = json!({"dialect":client, "action":action});
     if show_changes {
-        report["local_changes"] = json!(changes(client, base, live));
+        report["local_changes"] = json!(changes(client, base.as_ref(), live.as_ref()));
         report["requested_changes"] =
-            json!((!disagreement).then(|| changes(client, live, desired)));
+            json!((!disagreement).then(|| changes(client, live.as_ref(), desired)));
     }
     Some(report)
 }
 
 // Only fixed labels can leave this comparison, including for unknown keys.
-fn changes(client: Dialect, from: Option<&Value>, to: Option<&Value>) -> BTreeSet<&'static str> {
+fn changes(
+    client: Dialect,
+    from: Option<&ComparedEntry<'_>>,
+    to: Option<&ComparedEntry<'_>>,
+) -> BTreeSet<&'static str> {
     use Dialect::{CodexV1, OpencodeV2, PiV1};
 
     let mut labels = BTreeSet::new();
@@ -466,12 +518,19 @@ fn changes(client: Dialect, from: Option<&Value>, to: Option<&Value>) -> BTreeSe
         labels.insert("presence");
     }
     let empty = serde_json::Map::new();
-    let before = from.and_then(Value::as_object).unwrap_or(&empty);
-    let after = to.and_then(Value::as_object).unwrap_or(&empty);
+    let before = from
+        .and_then(|entry| entry.value.as_object())
+        .unwrap_or(&empty);
+    let after = to
+        .and_then(|entry| entry.value.as_object())
+        .unwrap_or(&empty);
     let added = after.keys().filter(|key| !before.contains_key(*key));
     for key in before.keys().chain(added) {
         let (old, new) = (before.get(key), after.get(key));
-        if old == new {
+        let wildcard_order_changed = client == PiV1
+            && key == "toolExposure"
+            && from.map(|entry| &entry.wildcards) != to.map(|entry| &entry.wildcards);
+        if old == new && !wildcard_order_changed {
             continue;
         }
         let category = match (client, key.as_str()) {

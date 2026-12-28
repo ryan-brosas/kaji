@@ -192,13 +192,19 @@ Supply the last verified project entry as a JSON object in `base`, or
 includes the entire envelope.
 
 The preview compares all fields, including unknown settings and array order.
-It ignores comments and object key order. Entries being compared must use
-strings, booleans, signed 64-bit integers, arrays or objects. The Codex
-format reserves `$__toml_private_datetime` because the TOML decoder uses
-that key for dates. Partial Pi overrides cannot serve as the base or as a
-request. Pi uses the first matching wildcard in `toolExposure`. The preview
-cannot compare key order, so it rejects any compared entry with two or
-more wildcard keys. Inventory and resolution still accept these entries.
+It ignores comments and object key order, except the order of Pi wildcard
+entries in `toolExposure`. Pi uses the first matching wildcard. Preview and
+diff compare their original order in the project snapshot, base and every
+consumer entry. A change in wildcard order counts as a `tools` change.
+Consumers that request different wildcard orders disagree. Reordering
+exact keys has no effect. Preserve wildcard order in the JSON you submit,
+including `base` and `desired`. A serializer that sorts keys can change
+which rule matches first.
+
+Entries being compared must use strings, booleans, signed 64-bit integers,
+arrays or objects. The Codex format reserves `$__toml_private_datetime`
+because the TOML decoder uses that key for dates. Partial Pi overrides
+cannot serve as the base or as a request.
 
 The first matching rule determines the action.
 
