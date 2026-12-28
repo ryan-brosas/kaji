@@ -202,11 +202,12 @@ impl Plan {
         if team.await_approval
             && let Some((session, digest)) = proposal(events)
         {
-            let pinned = events.iter().find_map(|event| match event {
-                Event::TeamApproved { plan } => Some(*plan),
-                _ => None,
-            });
-            let active = team.approval(authorization, fix, session, digest, pinned)?;
+            let pinned = approved_plan(events);
+            let review = Review::show(fix)?;
+            let active = team.approval(authorization, fix, session, digest, pinned, &review)?;
+            if pinned.is_none() {
+                review.check_pending(fix)?;
+            }
             return match (pinned, active) {
                 (Some(prior), Some(current)) if prior == current => Ok(Admission::Ready),
                 (None, next) if matches!(events.last(), Some(Event::Proposed { .. })) => {
@@ -357,6 +358,72 @@ fn prepare_plan(
 pub fn show(dir: &Path) -> Result<Work> {
     let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
     decode(dir, id, rows)
+}
+
+/// The approval state of a recorded, gated team proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalStatus {
+    /// The original work window remains open until this Unix timestamp.
+    Waiting { expires: u64 },
+    /// The exact proposal is approved and can be handed back to `run`.
+    Ready,
+}
+
+/// Observe a recorded proposal without advancing the journals or running Git.
+/// A ready result is advisory. Only `run` can recheck the checkout and admit
+/// the next step under the writer lock.
+pub fn approval_status(dir: &Path, authorization: &str) -> Result<ApprovalStatus> {
+    approval_status_at(dir, authorization, workflow::now()?)
+}
+
+fn approved_plan(events: &[Event]) -> Option<u64> {
+    events.iter().find_map(|event| match event {
+        Event::TeamApproved { plan } => Some(*plan),
+        _ => None,
+    })
+}
+
+fn approval_status_at(dir: &Path, authorization: &str, now: u64) -> Result<ApprovalStatus> {
+    let work = show(dir)?;
+    let plan = &work.plan;
+    require(
+        authorization == work.authorization,
+        "stale work authorization",
+    )?;
+    let team = plan
+        .team
+        .as_ref()
+        .filter(|team| team.await_approval && matches!(plan.task.models, Models::Recorded { .. }))
+        .ok_or_else(|| Error::other("expected recorded work with team approval"))?;
+    require(now < plan.expires, "approval window expired")?;
+    let fix = dir.join("draft/fix");
+    let review = work
+        .fix
+        .as_ref()
+        .ok_or_else(|| Error::other("missing fix"))?;
+    require(!review.stop_requested(&fix)?, "fix stop requested")?;
+    let (session, digest) =
+        proposal(&work.events).ok_or_else(|| Error::other("missing proposal"))?;
+    let pinned = approved_plan(&work.events);
+    match (work.events.last(), pinned) {
+        (Some(Event::Proposed { .. }), None) => (),
+        (Some(Event::TeamApproved { .. }), Some(_)) => {
+            verification_decision(review, digest)?;
+        }
+        (
+            Some(Event::Verified { .. } | Event::Reviewing { .. } | Event::Reviewed { .. }),
+            Some(_),
+        ) => {
+            require(review.digest == verification(&work.events)?, "fix changed")?;
+        }
+        _ => return Err(Error::other("work is not awaiting or resuming approval")),
+    }
+    match team.approval(authorization, &fix, session, digest, pinned, review)? {
+        None => Ok(ApprovalStatus::Waiting {
+            expires: plan.expires,
+        }),
+        Some(_) => Ok(ApprovalStatus::Ready),
+    }
 }
 
 fn decode(dir: &Path, id: u128, rows: Vec<Vec<u8>>) -> Result<Work> {
@@ -636,19 +703,9 @@ pub async fn run_with_revocation(
                     proposal(&events).ok_or_else(|| Error::other("missing proposal"))?;
                 let review = Review::show(&fix)?;
                 require(review.session == session, "different fix session")?;
-                let tested = match review.steps().last() {
-                    Some(Step::Proposed { .. }) => {
-                        workflow::decide(&fix, digest, Decision::Verify)?
-                    }
-                    Some(Step::Baseline { .. } | Step::Applying) => {
-                        workflow::decide(&fix, &review.digest, Decision::Resume)?
-                    }
-                    Some(Step::Candidate { .. }) => review,
-                    _ => {
-                        return Err(Error::other(
-                            "verification incomplete or failed, inspect the fix journal",
-                        ));
-                    }
+                let tested = match verification_decision(&review, digest)? {
+                    Some(decision) => workflow::decide(&fix, &review.digest, decision)?,
+                    None => review,
                 };
                 tested.check_candidate(&fix)?;
                 Event::Verified {
@@ -742,6 +799,18 @@ pub async fn run_with_revocation(
     }
     drop(writer);
     show(dir)
+}
+
+// Do not repeat a test whose start was recorded without a settled result.
+fn verification_decision(review: &Review, proposed: &str) -> Result<Option<Decision>> {
+    match review.steps().last() {
+        Some(Step::Proposed { .. }) if review.digest == proposed => Ok(Some(Decision::Verify)),
+        Some(Step::Baseline { .. } | Step::Applying) => Ok(Some(Decision::Resume)),
+        Some(Step::Candidate { .. }) => Ok(None),
+        _ => Err(Error::other(
+            "verification incomplete or failed, inspect the fix journal",
+        )),
+    }
 }
 
 fn proposal(events: &[Event]) -> Option<(&str, &str)> {

@@ -96,8 +96,8 @@ impl Claim {
         Ok(())
     }
 
-    // An approval belongs to a single plan, not the board's latest revision.
-    // A replaced or withdrawn approval must never authorize a later stage.
+    // Match the board decision to this exact fix journal. The work runner
+    // checks the on-disk workspace separately before admitting any effect.
     pub(in crate::fix) fn approval(
         &self,
         authorization: &str,
@@ -105,18 +105,17 @@ impl Claim {
         session: &str,
         proposed: &str,
         pinned: Option<u64>,
+        review: &Review,
     ) -> Result<Option<u64>> {
         let (board, missing) = self.reservation(authorization)?;
         require(missing.is_none(), "lost team model reservation")?;
         let task = &board.tasks[&self.task];
-        let review = Review::show(fix)?;
         require(review.session == session, "different fix session")?;
         if pinned.is_none() {
             require(
                 review.digest == proposed,
                 "team proposal changed before approval",
             )?;
-            review.check_pending(fix)?;
             if task.status == Status::Claimed {
                 return Ok(None);
             }
@@ -130,7 +129,7 @@ impl Claim {
                 && plan.fix_dir == fix.canonicalize()?
                 && plan.proposal.session == session
                 && plan.proposal.digest == proposed
-                && plan.proposal.proposal_hash == proposal_hash(&review)?,
+                && plan.proposal.proposal_hash == proposal_hash(review)?,
             "different team plan or proposal",
         )?;
         if pinned.is_none() && task.status == Status::Submitted {
