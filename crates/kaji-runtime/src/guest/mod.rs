@@ -18,12 +18,15 @@ struct Program {
 pub(crate) fn valid_payloads(payloads: &Payloads) -> bool {
     payloads.len() <= 16
         && payloads.values().map(String::len).sum::<usize>() <= 8192
-        && payloads.keys().all(|key| {
-            (1..=64).contains(&key.len())
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        })
+        && payloads.keys().all(|key| valid_payload_key(key))
+}
+
+/// Check the name of an input before requesting its value.
+pub fn valid_payload_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 impl Program {

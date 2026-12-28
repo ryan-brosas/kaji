@@ -2,8 +2,9 @@
 
 The Linux [inspect build](inspect.md) includes a one-shot MCP stdio client.
 An operator can list and call explicitly approved read-only tools.
-Imported tools stay outside model prompts, guest programs and the
-[outward-facing MCP server](mcp.md). There is no HTTP transport,
+A [saved program](#use-a-lookup-as-program-input) can consume one result.
+The guest cannot invoke imported tools. They stay outside model prompts
+and the [outward-facing MCP server](mcp.md). There is no HTTP transport,
 credential forwarding, automatic reconnection or install step.
 
 ## Prepare a private registration
@@ -46,6 +47,49 @@ registration, negotiated version, capabilities, server identity and exact
 tool descriptor. A missing or changed descriptor blocks invocation. A
 changed registration requires fresh review. Output is withheld if the
 registration changes before orderly shutdown.
+
+## Use a lookup as program input
+
+Suppose the approved `ci.lookup` tool takes a revision and returns the
+name of one failing check. Save the following as `regression.kaji`.
+
+```rust
+{
+    let hit = kaji.grep(kaji.payload("check")).await?;
+    Ok(kaji.read(hit, 1).await?)
+}
+```
+
+After reviewing the registration and descriptor above, run the lookup
+and local search from your checkout. Replace the uppercase placeholders
+with the approved values. Omit `--text REVISION` for a no-argument tool.
+
+```sh
+kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
+  --bind check regression.kaji --file tests/cli.rs
+```
+
+Kaji validates the grant names and reads the program before starting the
+server. It requires exactly one nonblank text block, preserves the text
+as a string and compiles the program with that input. The local file
+snapshot is taken after the lookup. It is checked again around execution.
+The program file and registration must still match at publication.
+A lookup can therefore have run even when a later error withholds output.
+There is no automatic retry. The server never sees the program or grants.
+
+The JSON contains the usual program result and local evidence. `calls`
+and `bytes_read` count the guest execution, excluding grant snapshots.
+`import.calls` counts the single tool invocation separately from discovery.
+The `import.receipt` fingerprint binds the registration, alias, descriptor,
+optional argument, program identity, image and sorted file revisions.
+The image covers the source, key and exact text, including unused inputs.
+The fingerprint identifies the inputs for comparison. It is neither a
+signature nor a durable record of a unique invocation.
+
+A tool error, ambiguous response or timeout yields no program output.
+A completed guest error returns JSON with `isError: true` and exits 1.
+Treat evidence and result text as private, untrusted data. The program
+can return the input itself or use it to select a granted file.
 
 ## Results and limits
 
