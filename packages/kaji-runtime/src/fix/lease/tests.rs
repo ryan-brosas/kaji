@@ -199,6 +199,7 @@ fn duplicate_claim_and_interrupted_export_never_dispatch_or_release_twice() {
     );
     assert!(c.reserve(&mut cloud, Plan { epoch: 2, ..plan() }).is_err());
     assert_eq!((cloud.creates, cloud.deletes), (1, 1));
+    assert!(c.local_artifact(key).is_err());
 }
 
 #[test]
@@ -570,4 +571,182 @@ fn quarantine_keeps_the_legacy_lease_and_excludes_untrusted_labels() {
     assert_eq!(ledger.leases[key].phase, Phase::Settled);
     assert_eq!(conflicts[key], InventoryConflict::InvalidLabel);
     assert_eq!(cloud.deletes, 0);
+}
+
+#[test]
+fn local_export_recovers_on_both_sides_of_the_receipt_commit() {
+    if let Some(dir) = std::env::var_os("KAJI_LEASE_LOCAL_CUT") {
+        let dir = Path::new(&dir);
+        let ledger = show(dir).unwrap();
+        let allocation = ledger.leases[&ledger.key(&plan())]
+            .allocation
+            .clone()
+            .unwrap();
+        let mut cloud = Cloud::new();
+        cloud.observed = Inventory::Present(allocation.clone());
+        let mut c = Controller::open(dir, &ledger.id).unwrap();
+        c.clock = || Ok(100);
+        let digest = blake3::hash(PAYLOAD).to_hex();
+        c.export_local(&mut cloud, &allocation.operation, "ada", &digest, PAYLOAD)
+            .unwrap();
+        panic!("the process continued past its export receipt");
+    }
+
+    for cut in ["before-5", "after-5"] {
+        let mut cloud = Cloud::new();
+        let mut c = cloud.start();
+        let allocation = cloud.ready(&mut c);
+        let key = &allocation.operation;
+        assert!(c.claim(&mut cloud, &allocation, "ada").unwrap());
+        let id = c.ledger().id.clone();
+        let digest = blake3::hash(PAYLOAD).to_hex();
+        drop(c);
+
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fix::lease::tests::local_export_recovers_on_both_sides_of_the_receipt_commit",
+            ])
+            .env_clear()
+            .env("KAJI_LEASE_LOCAL_CUT", cloud.root.path())
+            .env("KAJI_TEST_CUT", cut)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(71), "{cut}: {out:?}");
+
+        let mut c = Controller::open(cloud.root.path(), &id).unwrap();
+        c.clock = || Ok(100);
+        let before = Store::inspect(cloud.root.path(), PROFILE).unwrap().1;
+        let lease = &c.ledger().leases[key];
+        if cut == "before-5" {
+            assert_eq!(before.len(), 4);
+            assert_eq!(lease.phase, Phase::Claimed);
+            assert!(lease.exported.is_none());
+            assert!(c.local_artifact(key).is_err());
+        } else {
+            assert_eq!(before.len(), 5);
+            assert_eq!(lease.phase, Phase::Releasing);
+            assert_eq!(lease.exported.as_deref(), Some(digest.as_str()));
+            assert_eq!(c.local_artifact(key).unwrap(), PAYLOAD);
+        }
+
+        c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+            .unwrap();
+        assert_eq!(c.ledger().leases[key].phase, Phase::Releasing);
+        assert_eq!(
+            c.ledger().leases[key].exported.as_deref(),
+            Some(digest.as_str())
+        );
+        assert_eq!(c.local_artifact(key).unwrap(), PAYLOAD);
+        let after = Store::inspect(cloud.root.path(), PROFILE).unwrap().1;
+        assert_eq!(after.len(), 5);
+        assert_eq!(&after[..before.len()], before);
+        c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+            .unwrap();
+        assert_eq!(Store::inspect(cloud.root.path(), PROFILE).unwrap().1, after);
+        assert_eq!(cloud.deletes, 0);
+        assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Releasing);
+        assert_eq!(cloud.deletes, 1);
+    }
+}
+
+#[test]
+fn local_artifacts_are_private_to_the_committed_operation() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let a = cloud.ready(&mut c);
+    let key = &a.operation;
+    assert!(c.claim(&mut cloud, &a, "ada").unwrap());
+    let digest = blake3::hash(PAYLOAD).to_hex();
+    let foreign = Cloud::new();
+    let other = foreign.start();
+    assert!(
+        c.export_local(&mut cloud, key, "bob", &digest, PAYLOAD)
+            .is_err()
+    );
+    assert!(
+        c.export_local(&mut cloud, key, "ada", &digest, &PAYLOAD[..3])
+            .is_err()
+    );
+    let large = vec![0; crate::fix::MAX_PATCH + 1];
+    let oversize = blake3::hash(&large).to_hex();
+    assert!(
+        c.export_local(&mut cloud, key, "ada", &oversize, &large)
+            .is_err()
+    );
+    let path = cloud.root.path().join(artifact::name(key));
+    c.clock = || Ok(180);
+    assert!(
+        c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+            .is_err()
+    );
+    c.clock = || Ok(100);
+    assert!(!path.exists());
+    c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+        .unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(c.local_artifact(key).unwrap(), PAYLOAD);
+    assert!(other.local_artifact(key).is_err());
+    assert!(c.local_artifact(&digest).is_err());
+    assert!(
+        !serde_json::to_string(c.ledger())
+            .unwrap()
+            .contains("verified job report")
+    );
+
+    let alias = cloud.root.path().join("alias");
+    fs::hard_link(&path, &alias).unwrap();
+    assert!(c.local_artifact(key).is_err());
+    fs::remove_file(&path).unwrap();
+    symlink(&alias, &path).unwrap();
+    assert!(c.local_artifact(key).is_err());
+    fs::remove_file(&path).unwrap();
+    assert!(
+        c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+            .is_err()
+    );
+    fs::write(&path, b"corrupt").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(c.local_artifact(key).is_err());
+    assert!(
+        c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+            .is_err()
+    );
+    assert_eq!(fs::read(path).unwrap(), b"corrupt");
+}
+
+#[test]
+fn only_identical_local_bytes_can_finish_an_unacknowledged_export() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let a = cloud.ready(&mut c);
+    let key = &a.operation;
+    assert!(c.claim(&mut cloud, &a, "ada").unwrap());
+    let bytes = vec![0x81; crate::fix::MAX_PATCH];
+    let digest = blake3::hash(&bytes).to_hex();
+    cloud.unreachable = Some(key.clone());
+    assert!(
+        c.export_local(&mut cloud, key, "ada", &digest, &bytes)
+            .is_err()
+    );
+    let mut c = cloud.reopen(c);
+    assert!(c.local_artifact(key).is_err());
+    cloud.unreachable = None;
+    let changed = blake3::hash(PAYLOAD).to_hex();
+    assert!(
+        c.export_local(&mut cloud, key, "ada", &changed, PAYLOAD)
+            .is_err()
+    );
+    assert!(c.local_artifact(key).is_err());
+    c.export_local(&mut cloud, key, "ada", &digest, &bytes)
+        .unwrap();
+    cloud.confirm(key, Some(10));
+    assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Settled);
+    assert_eq!(cloud.reopen(c).local_artifact(key).unwrap(), bytes);
 }

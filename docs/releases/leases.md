@@ -1,8 +1,8 @@
 # Supervise disposable verification workers
 
 The Linux `fix` feature exposes `kaji_runtime::fix::lease`. A trusted Rust
-host supplies a provider adapter, authenticates workers and owns the artifact
-store. Keep the controller on a separate, persistent machine. The
+host supplies a provider adapter, authenticates workers and chooses where
+to store each result. Keep the controller on a separate, persistent machine. The
 [SSH review](remote.md) and [local job](job.md) commands use existing hosts
 and never enroll them for deletion.
 
@@ -69,18 +69,44 @@ Do not start a fresh ledger to bypass a hold.
    `Ok(true)`. The `Claimed` phase confirms assignment. A duplicate claim
    returns `Ok(false)`. Recover by the original key after a lost reply. If dispatch is uncertain,
    reconcile the worker before taking another action.
-5. Verify the job, input and provenance in the returned manifest. Durably
-   store the artifact at the supervisor. Call
+5. Verify the job, input and provenance in the returned manifest. Choose
+   [one local file](#keep-one-local-artifact) or persist the artifact in
+   your own store. For your own store, call
    `export(&mut provider, &key, worker_id, digest, bytes)` with the expected
    BLAKE3 digest and the bytes read back from storage. The journal records
    the verified digest. A partial or late upload cannot complete the job.
-   Keep the artifact separately and retain any [patch approval](fix.md)
-   requirements.
+   Both routes retain the [patch approval](fix.md) requirements.
 
 If an allocation reappears while its invoice is pending, the supervisor
 quarantines the attempt. That blocks new placements, worker claims and
 artifact admission for later attempts of the same task, including after
 restart. Reconcile every earlier allocation before continuing.
+
+## Keep one local artifact
+
+Use `controller.export_local(&mut provider, &key, worker_id, digest, bytes)`
+for one nonempty result up to `fix::MAX_PATCH` (256 KiB). Pass the expected
+BLAKE3 digest from the checked manifest. Use a private ledger per project.
+This route needs a local Linux filesystem that supports unnamed temporary
+files, hard links and directory sync, plus access to `/proc/self/fd`.
+
+Kaji syncs the bytes before linking the file into the locked ledger directory.
+It never replaces an existing file. It syncs the directory, verifies the
+published contents, checks the export window and commits the digest. The
+lease then enters `Releasing`. Continue reconciliation through billing.
+
+After a lost reply, reopen the same ledger. Call `controller.local_artifact(&key)`
+to verify and read the bytes. A digest alone cannot select an artifact.
+The journal and `kaji job leases` omit the contents. If the receipt is
+missing and the lease is still eligible, repeat the local export with the
+same bytes. A conflicting file blocks the retry. A missing or damaged file
+after acknowledgment requires operator recovery.
+
+Reserve the `.kaji-export-` prefix inside the private ledger. A crash
+between publication and commit can leave a complete file without a receipt.
+Keep the ledger and its files together, including after settlement. At most
+32 attempts can publish one file each, or 8 MiB of payloads per ledger.
+There is no automatic collection, replication or recovery of lost files.
 
 ## Cleanup and provider obligations
 

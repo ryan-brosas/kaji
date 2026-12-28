@@ -266,6 +266,12 @@ impl Store {
         self.incarnation
     }
 
+    /// Borrow the pinned project directory while its writer is held.
+    #[cfg(all(feature = "fix", target_os = "linux"))]
+    pub(crate) fn directory(&self) -> &File {
+        &self._lock.dir
+    }
+
     pub(crate) fn load(&self) -> Result<Vec<Vec<u8>>, Error> {
         let tx = self.db.unchecked_transaction()?;
         read_rows(&tx, 2)
