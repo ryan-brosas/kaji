@@ -438,15 +438,17 @@ impl DeepSeek {
             }
             let bytes = result.map_err(|_| UNCERTAIN)?;
             let before = decoder.progress();
-            decoder
-                .push(&bytes, |piece| {
-                    let _ = request.previews.send(Preview {
-                        turn: request.turn,
-                        attempt: request.attempt,
-                        text: piece.into(),
-                    });
-                })
-                .map_err(|_| UNCERTAIN)?;
+            let decoded = decoder.push(&bytes, |piece| {
+                let _ = request.previews.send(Preview {
+                    turn: request.turn,
+                    attempt: request.attempt,
+                    text: piece.into(),
+                });
+            });
+            if let Some(usage) = decoder.usage() {
+                let _ = request.observed_usage.set(usage);
+            }
+            decoded.map_err(|_| UNCERTAIN)?;
             if decoder.progress() != before {
                 deadline = Instant::now() + IDLE;
             }

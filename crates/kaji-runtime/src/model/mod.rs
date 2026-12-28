@@ -2,6 +2,9 @@ use crate::session::{Preview, TurnId};
 use std::{future::Future, pin::Pin};
 use tokio::sync::broadcast;
 
+/// A validated report can precede stream completion and survive task cancellation.
+pub(crate) type ObservedUsage = std::sync::Arc<std::sync::OnceLock<stream::TokenUsage>>;
+
 pub(crate) struct Request {
     pub turn: TurnId,
     pub attempt: u64,
@@ -10,6 +13,7 @@ pub(crate) struct Request {
     pub exchange: usize,
     pub target: String,
     pub previews: broadcast::Sender<Preview>,
+    pub observed_usage: ObservedUsage,
 }
 
 /// Keep response text and credentials out of the failure record.

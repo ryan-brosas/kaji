@@ -112,6 +112,7 @@ impl Session {
             admissions,
             stops,
             previews,
+            observed: None,
             cancel: cancel.clone(),
         };
         Ok(Self {
@@ -291,9 +292,20 @@ struct Owner {
     admissions: mpsc::Receiver<Admission>,
     stops: mpsc::Receiver<Admission>,
     previews: broadcast::Sender<Preview>,
+    observed: Option<(crate::session::TurnId, crate::model::ObservedUsage)>,
     cancel: CancellationToken,
 }
 impl Owner {
+    // Only read after the active task has been joined or drained.
+    fn interrupted(&mut self) -> Mutation {
+        if let Some((turn, report)) = self.observed.take()
+            && let Some(usage) = report.get()
+        {
+            return Mutation::ModelFailure(turn, "interrupted".into(), *usage);
+        }
+        Mutation::Recover
+    }
+
     async fn commit(&mut self, mutation: Mutation) -> Result<Option<Receipt>, Error> {
         // The private reducer may advance while SQLite is writing. Its
         // projection is never observable until the transaction commits.
@@ -349,7 +361,8 @@ impl Owner {
         tasks.shutdown().await;
         result?;
         if self.journal.borrow().needs_hold() {
-            self.commit(Mutation::Recover).await?;
+            let recovery = self.interrupted();
+            self.commit(recovery).await?;
         }
         Ok(())
     }

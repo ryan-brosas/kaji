@@ -34,6 +34,7 @@ fn request(attempt: u64) -> Request {
         exchange: 0,
         target: "memory".into(),
         previews: tokio::sync::broadcast::channel(4).0,
+        observed_usage: Default::default(),
     }
 }
 
@@ -361,11 +362,11 @@ impl DeepSeek {
     }
 }
 
-async fn run_owner(model: DeepSeek) -> Vec<Change> {
+async fn loopback_owner(model: DeepSeek) -> crate::session::Session {
     use crate::{
         actions::{Inspector, Repository},
         composition::Profile,
-        session::{Command, CommandId, Feed, Session, SessionHandle},
+        session::Session,
     };
     use std::sync::{Arc, Mutex};
     struct Loopback(DeepSeek);
@@ -387,12 +388,17 @@ async fn run_owner(model: DeepSeek) -> Vec<Change> {
         }
     }
     let workspace = Inspector::simulated();
-    let owner = Session::start(Profile::new(
+    Session::start(Profile::new(
         Arc::new(Repository(Mutex::new(workspace))),
         Arc::new(Loopback(model)),
     ))
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn run_owner(model: DeepSeek) -> Vec<Change> {
+    use crate::session::{Command, CommandId, Feed, SessionHandle};
+    let owner = loopback_owner(model).await;
     let handle = owner.handle();
     let mut feed = handle.subscribe(None);
     handle
@@ -423,6 +429,92 @@ async fn run_owner(model: DeepSeek) -> Vec<Change> {
     owner.shutdown().await.unwrap();
     assert!(!serde_json::to_string(&changes).unwrap().contains(MARKER));
     changes
+}
+
+#[tokio::test]
+async fn stop_and_shutdown_preserve_observed_usage_without_settling_the_request() {
+    use crate::session::{CacheCounters, Command, CommandId, Feed, SessionHandle, Status};
+    for route in [Route::Native, Route::Zro] {
+        for stop in [true, false] {
+            for counts in [Some((10, 3, 4)), Some((0, 0, 0)), None] {
+                let (model, listener) = local(route);
+                let mut frame = json!({"model":model.options.revision,"id":"one",
+                    "choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}]});
+                if let Some((input, output, hits)) = counts {
+                    frame["usage"] = json!({"prompt_tokens":input,"completion_tokens":output,
+                        "prompt_cache_hit_tokens":hits});
+                }
+                let server = serve(&listener, move |mut socket, _| {
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {frame}\n\n").unwrap();
+                    // Withhold [DONE] and EOF until the owner cancels the request.
+                    assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+                });
+                let owner = loopback_owner(model).await;
+                let handle = owner.handle();
+                let mut previews = handle.previews();
+                let ask = Command::Ask {
+                    text: "lookup".into(),
+                };
+                let turn = handle
+                    .submit(CommandId(1), ask)
+                    .await
+                    .unwrap()
+                    .turn
+                    .unwrap();
+                timeout(Duration::from_secs(5), async {
+                    // The preview confirms that the same frame's usage was decoded.
+                    assert_eq!(previews.next().await.unwrap().unwrap().text, "partial");
+                    if stop {
+                        let receipt = handle
+                            .submit(CommandId(2), Command::Stop { turn })
+                            .await
+                            .unwrap();
+                        let mut feed = handle.subscribe(Some(receipt.cursor));
+                        feed.next().await.unwrap().unwrap();
+                    }
+                    owner.shutdown().await.unwrap();
+                })
+                .await
+                .unwrap();
+                tokio::task::spawn_blocking(move || server.join().unwrap())
+                    .await
+                    .unwrap();
+                no_more(listener);
+                let state = handle.snapshot().await.unwrap();
+                assert_eq!(state.status, Status::Uncertain(turn));
+                for event in &state.recent {
+                    if matches!(event.change, Change::Usage { .. }) {
+                        assert_eq!(event.revision, state.revision);
+                    }
+                }
+                let mut expected = Vec::new();
+                if stop {
+                    expected.extend([Change::Accepted(CommandId(2)), Change::StopRequested]);
+                }
+                if let Some((input, output, hits)) = counts {
+                    expected.push(Change::Usage {
+                        input,
+                        output,
+                        cache: Some(CacheCounters {
+                            hits: Some(hits),
+                            ..Default::default()
+                        }),
+                    });
+                }
+                expected.push(Change::ReconciliationRequired);
+                let changes: Vec<_> = state.recent.into_iter().map(|e| e.change).collect();
+                assert!(matches!(
+                    &changes[..3],
+                    [
+                        Change::Accepted(_),
+                        Change::Reserved(1),
+                        Change::Prepared { .. }
+                    ]
+                ));
+                assert_eq!(&changes[3..], expected, "stop={stop} counts={counts:?}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

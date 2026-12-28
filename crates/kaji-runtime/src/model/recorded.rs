@@ -217,6 +217,7 @@ mod tests {
                 input: vec![],
                 exchange: 0,
                 previews,
+                observed_usage: Default::default(),
             });
             tokio::select! {
                 biased;
