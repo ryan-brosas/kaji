@@ -208,7 +208,12 @@ are outside this admission check.
 These checks use synthetic costs and recorded replies.
 
 The [local inbox reviewer](../releases/review.md#review-one-inbox-message)
-binds an operator-selected direct message to a named guest program.
+binds a direct message to a named guest program. The operator can name
+a message or use `start-next` to pin the oldest visible stored message
+at a specific board revision. Competing assignments can select the same
+message. Only one can reserve it at run time. The other keeps its original
+selection. An admitted message need not wait for acknowledgment before
+the operator selects the next one.
 [Crash tests](../../crates/kaji-runtime/src/fix/team/tests.rs) stop before
 and after the board reservation and before and after the review report.
 The [operator delivery view](../releases/team.md#read-an-inbox-after-restarting)

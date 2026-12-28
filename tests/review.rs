@@ -408,6 +408,128 @@ mod inbox {
     }
 
     #[test]
+    fn start_next_skips_withdrawn_mail_without_acknowledging_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let board = prepare(root);
+        let dir = root.join("board");
+        let actions = [
+            team::Action::Message {
+                to: "lint".into(),
+                text: "PRIVATE_NEW".into(),
+            },
+            team::Action::WithdrawMessage { message: 2 },
+        ];
+        for (expected, action) in (2..).zip(actions) {
+            team::send(
+                &dir,
+                team::Request {
+                    board: board.board.clone(),
+                    actor: "lead".into(),
+                    expected,
+                    id: format!("request-{expected}"),
+                    action,
+                },
+            )
+            .unwrap();
+        }
+        let args = [
+            "../catalog",
+            "lint",
+            "../board",
+            &board.board,
+            "4",
+            "--file",
+            "b",
+        ];
+        let ready = invoke(root, "start-next", &root.join("next"), &args, true);
+        assert_eq!(
+            ready["view"]["assignment"]["delivery"]["message"]["revision"],
+            3
+        );
+        assert!(!ready.to_string().contains("PRIVATE_"));
+        assert_eq!(team::show(&dir).unwrap().revision, 4);
+    }
+
+    #[test]
+    fn start_next_pins_the_oldest_stored_message_until_explicit_admission() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let board = prepare(root);
+        let dir = root.join("board");
+        let board_id = board.board.as_str();
+        let stage = |state: &Path, member: &str, id: &str, rev: &str, ok| {
+            let args = ["../catalog", member, "../board", id, rev, "--file", "b"];
+            invoke(root, "start-next", state, &args, ok)
+        };
+        let first = root.join("first");
+        for (member, id, revision) in [
+            ("other", board_id, "2"),
+            ("lint", "0", "2"),
+            ("lint", board_id, "1"),
+        ] {
+            stage(&first, member, id, revision, false);
+            assert!(!first.exists());
+        }
+        assert_eq!(team::show(&dir).unwrap().log, board.log);
+
+        for (expected, to) in [(2, "other"), (3, "lint")] {
+            team::send(
+                &dir,
+                team::Request {
+                    board: board.board.clone(),
+                    actor: "lead".into(),
+                    expected,
+                    id: format!("later-{to}"),
+                    action: team::Action::Message {
+                        to: to.into(),
+                        text: format!("PRIVATE_{to}"),
+                    },
+                },
+            )
+            .unwrap();
+        }
+        let stored = team::show(&dir).unwrap().log;
+        let second = root.join("second");
+        let ready = stage(&first, "lint", board_id, "4", true);
+        let rival = stage(&second, "lint", board_id, "4", true);
+        for preview in [&ready, &rival] {
+            let view = &preview["view"];
+            assert_eq!(view["outcome"]["status"], "ready");
+            assert_eq!(view["assignment"]["delivery"]["message"]["revision"], 2);
+            assert!(!preview.to_string().contains("PRIVATE_"));
+        }
+        assert_ne!(ready["view"]["session"], rival["view"]["session"]);
+        assert_eq!(team::show(&dir).unwrap().log, stored);
+
+        let digest = ready["digest"].as_str().unwrap();
+        let report = invoke(root, "run", &first, &[digest], true);
+        assert_eq!(
+            report["view"]["outcome"]["result"]["Ok"],
+            json!(["lead", "PRIVATE_INPUT"])
+        );
+        let admitted = team::show(&dir).unwrap().log;
+        let (claim, earlier) = admitted.split_last().unwrap();
+        assert_eq!(earlier, stored);
+        assert_eq!(
+            claim.request.action,
+            team::Action::AdmitReview {
+                message: 2,
+                session: ready["view"]["session"].as_str().unwrap().into(),
+            }
+        );
+        assert_eq!(invoke(root, "run", &first, &[digest], true), report);
+        let loser = rival["digest"].as_str().unwrap();
+        invoke(root, "run", &second, &[loser], false);
+        assert_eq!(invoke(root, "show", &second, &[], true), rival);
+
+        let next = stage(&root.join("third"), "lint", board_id, "5", true);
+        let delivery = &next["view"]["assignment"]["delivery"];
+        assert_eq!(delivery["message"]["revision"], 4);
+        assert_eq!(team::show(&dir).unwrap().log, admitted);
+    }
+
+    #[test]
     fn inbox_payload_is_local_even_with_the_correct_assignment_digest() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
