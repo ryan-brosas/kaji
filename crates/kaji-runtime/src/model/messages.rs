@@ -77,24 +77,24 @@ const INPUT_FIELDS: [&str; 3] = [
 ];
 
 struct Usage {
-    input: [u64; 3],
+    input: [Option<u64>; 3],
     output: u64,
 }
 
 impl Usage {
     fn read(value: &Value, prior: Option<&Self>) -> Result<Self> {
-        let mut input = [0; 3];
+        let mut input = [None; 3];
         for (i, field) in INPUT_FIELDS.iter().enumerate() {
-            let earlier = prior.map(|u| u.input[i]);
+            let earlier = prior.and_then(|u| u.input[i]);
             input[i] = match value.get(field) {
-                Some(n) => n.as_u64().ok_or("invalid_usage")?,
-                None if i == 0 => earlier.ok_or("invalid_usage")?,
-                None => earlier.unwrap_or(0),
+                Some(n) => Some(n.as_u64().ok_or("invalid_usage")?),
+                None => earlier,
             };
-            if earlier.is_some_and(|n| n != input[i]) {
+            if earlier.is_some() && earlier != input[i] {
                 return Err("changed_input_usage");
             }
         }
+        input[0].ok_or("invalid_usage")?;
         let output = value["output_tokens"].as_u64().ok_or("invalid_usage")?;
         if prior.is_some_and(|u| output < u.output) {
             return Err("decreasing_output_usage");
@@ -107,8 +107,8 @@ impl Usage {
     fn totals(&self) -> Result<(u64, u64)> {
         let input = self
             .input
-            .iter()
-            .copied()
+            .into_iter()
+            .flatten()
             .try_fold(0u64, u64::checked_add)
             .ok_or("invalid_usage")?;
         input.checked_add(self.output).ok_or("invalid_usage")?;
@@ -157,6 +157,7 @@ impl State {
                 || message["role"] != "assistant"
                 || !message["content"].as_array().is_some_and(Vec::is_empty)
                 || !message["stop_reason"].is_null()
+                || !message["stop_sequence"].is_null()
             {
                 return Err("invalid_message_start");
             }
@@ -179,7 +180,9 @@ impl State {
             self.assembly
                 .push(1, Frame::Usage(TokenUsage(input, output, None)))?;
             let reason = field(&event["delta"], "stop_reason")?;
-            if !matches!((self.calls, reason), (0, "end_turn") | (1.., "tool_use")) {
+            if !event["delta"]["stop_sequence"].is_null()
+                || !matches!((self.calls, reason), (0, "end_turn") | (1.., "tool_use"))
+            {
                 return Err("unsupported_stop");
             }
             self.stopped = true;

@@ -71,7 +71,12 @@ fn replay<const N: usize>(item: Value, updates: [(&str, Value); N]) -> Response 
         emit(kind, data);
     }
     emit("output_item.done", json!({"output_index":0,"item":item}));
-    let usage = json!({"input_tokens":12,"output_tokens":4});
+    let input = match item["name"].as_str() {
+        Some("grep") => 10,
+        Some(_) => 12,
+        None => 14,
+    };
+    let usage = json!({"input_tokens":input,"output_tokens":4});
     let done = json!({"id":id,"status":"completed","output":[item],"usage":usage});
     emit("completed", json!({"response":done}));
     receive(body)
@@ -131,9 +136,14 @@ fn messages(tool: Option<&str>, content: &str) -> Response {
             stream.push(byte).unwrap();
         }
     };
+    let input = match tool {
+        Some("grep") => 21,
+        Some(_) => 23,
+        None => 25,
+    };
     let message = json!({"type":"message","id":format!("msg_{}",tool.unwrap_or("answer")),
         "role":"assistant","model":"fixture","content":[],"stop_reason":null,
-        "usage":{"input_tokens":12,"output_tokens":1}});
+        "usage":{"input_tokens":input,"output_tokens":1}});
     emit("message_start", json!({"message":message}));
     emit(
         "content_block_start",
@@ -141,14 +151,14 @@ fn messages(tool: Option<&str>, content: &str) -> Response {
     );
     emit("content_block_delta", json!({"index":0,"delta":delta}));
     emit("content_block_stop", json!({"index":0}));
-    let end = json!({"delta":{"stop_reason":stop},"usage":{"output_tokens":4}});
+    let end = json!({"delta":{"stop_reason":stop},"usage":{"output_tokens":5}});
     emit("message_delta", end);
     emit("message_stop", json!({}));
     stream.finish().unwrap()
 }
 
 async fn run(responses: Vec<Response>) {
-    let attempts = responses.len();
+    let expected: Vec<_> = responses.iter().map(|r| r.usage.unwrap()).collect();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     fs::create_dir(&root).unwrap();
@@ -194,7 +204,7 @@ async fn run(responses: Vec<Response>) {
             _ => {}
         }
     }
-    assert_eq!(usage, vec![(12, 4); attempts]);
+    assert_eq!(usage, expected);
     owner.shutdown().await.unwrap();
 }
 

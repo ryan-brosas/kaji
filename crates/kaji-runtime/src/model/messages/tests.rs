@@ -98,3 +98,26 @@ fn cancellation_and_length_stops_retain_only_observed_usage() {
     assert_eq!(failed.usage(), Some((20, 7)));
     assert!(failed.finish().is_err());
 }
+
+#[test]
+fn cache_fields_may_arrive_late_but_reported_values_are_final() {
+    let mut events = batch();
+    events[0]["message"]["usage"] = json!({"input_tokens":10, "output_tokens":1});
+    events[9]["usage"] =
+        json!({"output_tokens":7, "cache_read_input_tokens":8, "cache_creation_input_tokens":2});
+    assert_eq!(
+        decode(wire(&events).as_bytes()).unwrap().usage,
+        Some((20, 7))
+    );
+    events[0]["message"]["usage"]["cache_creation_input_tokens"] = json!(0);
+    assert!(decode(wire(&events).as_bytes()).is_err());
+}
+
+#[test]
+fn a_sequence_stop_cannot_accompany_a_tool_batch() {
+    for (index, key) in [(9, "delta"), (0, "message")] {
+        let mut events = batch();
+        events[index][key]["stop_sequence"] = json!("END");
+        assert!(decode(wire(&events).as_bytes()).is_err(), "{index}");
+    }
+}

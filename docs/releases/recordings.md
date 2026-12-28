@@ -71,10 +71,12 @@ plain text block followed by up to four tool blocks. Supply consecutive
 indexes starting at zero, including text. Start each tool with an empty
 input object and send its JSON arguments in `input_json_delta` fragments.
 Close every block before `message_delta`. End a text answer with `end_turn`
-or a tool batch with `tool_use`, then send `message_stop`. Pings are allowed
+or a tool batch with `tool_use`, then send `message_stop`. Omit
+`stop_sequence` or set it to null throughout. Pings are allowed
 before that terminal event. Thinking, images and server tools are unsupported.
 
 Input totals include newly processed tokens, cache reads and cache writes
-once. The cumulative output count in `message_delta` replaces the initial
+once. A missing cache counter can first appear in the final update. A
+reported input counter must stay unchanged. The cumulative output count in `message_delta` replaces the initial
 count. Check `usage()` before calling `finish` if you need to distinguish a
 stream that stopped early. The recorded response carries totals only.
