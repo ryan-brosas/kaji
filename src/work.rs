@@ -15,6 +15,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work run DIR AUTHORIZATION
   kaji work cancel DIR AUTHORIZATION
   kaji work show DIR
+  kaji work usage DIR
   kaji work accept DIR REVIEW_DIGEST
   kaji work discard DIR REVIEW_DIGEST
   kaji work patch DIR
@@ -85,6 +86,15 @@ fn command(args: &[&str]) -> io::Result<()> {
             .build()?
             .block_on(work::run(Path::new(dir), authorization))?,
         ["show", dir] => work::show(Path::new(dir))?,
+        ["usage", dir] => {
+            let usage = tokio::runtime::Builder::new_current_thread()
+                .build()?
+                .block_on(work::usage(Path::new(dir)))
+                .map_err(|_| io::Error::other("cannot verify work usage"))?;
+            let mut out = io::stdout().lock();
+            serde_json::to_writer(&mut out, &usage)?;
+            return writeln!(out);
+        }
         ["cancel", dir, authorization] => work::cancel(Path::new(dir), authorization)?,
         ["accept", dir, digest] => work::accept(Path::new(dir), digest)?,
         ["discard", dir, digest] => work::discard(Path::new(dir), digest)?,

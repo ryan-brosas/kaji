@@ -233,6 +233,14 @@ async fn restart_work(mode: EditScope) {
     {
         cut(stage, None);
         assert_eq!(show(&dir).unwrap().events.len(), i);
+        // The cut is before the parent commit, after any child effects.
+        let observed = usage(&dir).await.unwrap();
+        assert_eq!(
+            observed.total.reservations,
+            [0, 2, 2, 3, 3, 3, 5][i],
+            "{stage}"
+        );
+        assert_eq!(observed.total.outstanding, 0);
         if mode == EditScope::Files {
             let current = team::show(&board).unwrap();
             assert_eq!(current.revision, 4);
@@ -244,6 +252,7 @@ async fn restart_work(mode: EditScope) {
     assert_eq!(reviewed.events.len(), 7);
     cut("accepted", Some(digest));
     let pending = show(&dir).unwrap();
+    assert_eq!(usage(&dir).await.unwrap().total.reservations, 5);
     assert!(pending.accepted_patch().is_err());
     assert!(pending.fix.unwrap().accepted_patch().is_ok());
     let accepted = accept(&dir, digest).unwrap();

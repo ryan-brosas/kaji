@@ -421,9 +421,23 @@ impl Draft {
 
     pub(super) fn usage(&self) -> Option<(u64, u64)> {
         match &self.outcome {
-            State::Received { usage, .. } => *usage,
-            _ => None,
+            State::Received { usage, .. }
+            | State::Rejected { usage, .. }
+            | State::Unconfirmed { usage } => *usage,
+            State::Ready | State::Cancelled => None,
         }
+    }
+
+    pub(super) fn received(&self) -> bool {
+        matches!(self.outcome, State::Received { .. })
+    }
+
+    pub(super) fn reserved(&self) -> bool {
+        !matches!(self.outcome, State::Ready | State::Cancelled)
+    }
+
+    pub(super) fn unconfirmed(&self) -> bool {
+        matches!(self.outcome, State::Unconfirmed { .. })
     }
 }
 

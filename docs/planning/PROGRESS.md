@@ -177,6 +177,13 @@ after removing the checkout and reopen interruptions with and without
 reported counts. The [checkpoint test](../../crates/kaji-runtime/src/journal/writer.rs)
 counts 50 reservations across 150 commits. This is local evidence only.
 
+For a [delegated task](../releases/work.md#check-work-usage), the
+[CLI cases](../../tests/work.rs) cover both inspection modes, absent
+reports, interruption, rejected edits and replaced journals. The
+[recovery matrix](../../crates/kaji-runtime/src/fix/work/tests.rs) counts
+reservations at eight cuts for each of three edit scopes. Reported tokens
+and reserved bounds still need provider reconciliation.
+
 When a provider reports token counts before a response fails validation,
 the owner records the verified counts and the failure or reconciliation
 decision in one revision. A length stop or content filter can still have

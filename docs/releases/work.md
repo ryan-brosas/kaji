@@ -150,6 +150,23 @@ with the provider. An interrupted test with no result cannot resume
 automatically. A committed failing baseline can resume without running
 that test again. A completed task reopens without another model request.
 
+## Check work usage
+
+`kaji work usage "$state"` reads the parent and its pinned child journals
+without a checkout, credentials or a model request. It returns counts for
+the lead, editor, reviewer and their sum. A null role has no pinned journal
+yet. A missing or different pinned journal fails the read. If the parent
+advances during the read, run the command again. Each role reflects its own
+committed position. Repeat after the workers stop for a settled view.
+
+`missing_reports` counts reservations without token counts. `outstanding`
+counts unresolved attempts, even if some usage arrived. An unconfirmed
+edit also counts toward `reconciliation_required` until its outcome is
+recorded. Token totals and `reserved_microusd` are decimal strings. The
+latter multiplies the observed reservations by the configured request
+bound, or gives zero for recorded replies. It does not determine the
+invoice or refund the team's whole-plan reservation.
+
 ## Accept or discard
 
 Review the actual diff, test results and reviewer evidence in `work show`.

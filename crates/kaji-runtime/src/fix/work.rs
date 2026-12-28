@@ -2,6 +2,8 @@
 //! inspection, draft and fix journals remain authoritative for their effects.
 mod child;
 mod models;
+mod usage;
+pub use usage::{Counts, Usage, usage};
 #[cfg(test)]
 mod tests;
 use super::{Decision, Review, Step, author, git, team::budget::Claim, workflow};

@@ -438,6 +438,11 @@ fn delegated_multi_file_review_requires_fresh_evidence_for_every_file_in_both_mo
     for guest in [false, true] {
         let repo = Repo::new();
         let auth = repo.plan_as("plan-files", multi_task(guest));
+        let empty = repo.ok("usage", &[]);
+        assert_eq!(empty["total"]["reservations"], 0);
+        assert!(
+            empty["lead"].is_null() && empty["editor"].is_null() && empty["reviewer"].is_null()
+        );
         let result = repo.ok("run", &[&auth]);
         assert_eq!(result, repo.ok("run", &[&auth]));
         let events = &result["events"];
@@ -445,8 +450,40 @@ fn delegated_multi_file_review_requires_fresh_evidence_for_every_file_in_both_mo
         assert_eq!(events[3]["lines"], json!([2, 2]));
         assert_eq!(events[3]["additional_lines"], json!([[1, 1]]));
         assert_eq!(events[6]["reviewer"]["paths"], json!(["README.md", FILE]));
+        let usage = repo.ok("usage", &[]);
+        let (slots, input, output) = if guest {
+            (2, "420", "120")
+        } else {
+            (3, "560", "180")
+        };
+        for role in ["lead", "reviewer"] {
+            assert_eq!(usage[role]["reservations"], slots);
+            assert_eq!(usage[role]["missing_reports"], 0);
+        }
+        assert_eq!(usage["editor"]["missing_reports"], 1);
+        assert_eq!(
+            usage["total"],
+            json!({
+                "reservations":slots*2+1,"missing_reports":1,"input_tokens":input,"output_tokens":output,
+                "outstanding":0,"reconciliation_required":0
+            })
+        );
+        assert_eq!(usage["recorded"], true);
+        assert_eq!(usage["reserved_microusd"], "0");
+        for private in [
+            "equality",
+            "README",
+            "points",
+            "authorization",
+            "session",
+            "digest",
+            FILE,
+        ] {
+            assert!(!usage.to_string().contains(private), "{usage}");
+        }
         assert!(!repo.call("patch", &[]).status.success());
         repo.ok("accept", &[result["digest"].as_str().unwrap()]);
+        assert_eq!(repo.ok("usage", &[]), usage);
         let patch = repo.call("patch", &[]);
         assert!(patch.status.success());
         assert_eq!(
@@ -628,4 +665,58 @@ mod team_budget {
         refused(&next, &auth, "model budget exhausted");
         assert_eq!(team::show(&dir).unwrap().revision, 6);
     }
+}
+
+#[test]
+fn work_usage_retains_an_interrupted_child_and_refuses_a_different_journal() {
+    let mut t = task(true);
+    t["models"]["lead"][0]["interrupted"] = true.into();
+    let a = Repo::new();
+    let b = Repo::new();
+    for repo in [&a, &b] {
+        let auth = repo.plan(t.clone());
+        assert!(!repo.call("run", &[&auth]).status.success());
+        let usage = repo.ok("usage", &[]);
+        assert_eq!(usage["total"], usage["lead"]);
+        assert_eq!(usage["total"]["reservations"], 1);
+        assert_eq!(usage["total"]["input_tokens"], "80");
+        assert_eq!(usage["total"]["outstanding"], 1);
+        assert_eq!(usage["total"]["reconciliation_required"], 1);
+        assert!(usage["editor"].is_null() && usage["reviewer"].is_null());
+        assert_eq!(usage, repo.ok("usage", &[]));
+    }
+    let src = a.home.path().join("state/lead");
+    fs::rename(&src, a.home.path().join("original")).unwrap();
+    for replace in [false, true] {
+        if replace {
+            fs::rename(b.home.path().join("state/lead"), &src).unwrap();
+        }
+        let output = a.call("usage", &[]);
+        assert!(!output.status.success() && output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn work_usage_includes_an_editor_rejection_before_proposal() {
+    let repo = Repo::new();
+    let mut t = task(true);
+    t["models"]["edit"] = "invalid synthetic edit".into();
+    let auth = repo.plan(t);
+    assert!(!repo.call("run", &[&auth]).status.success());
+    let usage = repo.ok("usage", &[]);
+    assert_eq!(usage["lead"]["reservations"], 2);
+    assert_eq!(usage["editor"]["reservations"], 1);
+    assert_eq!(usage["editor"]["missing_reports"], 1);
+    assert_eq!(usage["editor"]["outstanding"], 0);
+    assert_eq!(usage["total"]["reservations"], 3);
+    assert!(usage["reviewer"].is_null());
+
+    let other = Repo::new();
+    let auth = other.plan(task(true));
+    other.ok("run", &[&auth]);
+    let draft = repo.home.path().join("state/draft");
+    fs::rename(&draft, repo.home.path().join("original")).unwrap();
+    fs::rename(other.home.path().join("state/draft"), &draft).unwrap();
+    let output = repo.call("usage", &[]);
+    assert!(!output.status.success() && output.stdout.is_empty());
 }

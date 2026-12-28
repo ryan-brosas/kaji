@@ -176,8 +176,10 @@ The local [usage summary](../releases/inspect.md#check-session-usage)
 reduces reservations and reports from the retained event feed at one
 cursor. [Journal tests](../../crates/kaji-runtime/src/journal/tests.rs)
 distinguish missing usage, explicit zero and totals wider than 64 bits.
-This view covers one inspection session. Account-wide invoices, cross-host
-correlation and export remain outside its scope.
+[Work usage](../releases/work.md#check-work-usage) reads the three pinned
+roles in one task. The [recovery matrix](../../crates/kaji-runtime/src/fix/work/tests.rs)
+checks counts before the parent records each child result. Account-wide
+invoices, cross-host correlation and export remain open.
 
 1. Replay the same journal from zero and from every checkpoint. Compare projections at each cursor. Test forked branches, expired evidence, schema upgrades, missing history and duplicate notifications.
 2. Feed the [provider fixture](examples/providers/src/lib.rs) through scripted attempts and the [code-mode fixture](examples/code-mode/src/lib.rs) through recorded results. Inject a mismatched call and prove the driver stops before any live adapter can run.
