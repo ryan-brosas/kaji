@@ -8,7 +8,8 @@ These documents describe proposed behavior. The [repository README](../../README
 
 Start with [delivery coverage](PROGRESS.md#delivery-coverage) for the commands
 available in releases A–F and the evidence still missing. The
-[harness checks](PROGRESS.md#harness-verification) link each local workflow
+[required offline checks](PROGRESS.md#offline-release-checks) identify one
+CI regression for each release stage. The [harness checks](PROGRESS.md#harness-verification) link each local workflow
 to its tests. Replay remains the default and `inspect` needs explicit
 opt-in pending operator review. See [qualification](qualification.md) for
 the build and rollback procedure.

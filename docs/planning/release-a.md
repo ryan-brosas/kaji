@@ -2,7 +2,7 @@
 
 [Planning index](README.md) · [Rust crate architecture](rust-architecture.md) · [Delivery milestones](delivery.md#first-milestone--ask-a-repository-question) · [End-to-end trace](complete-loop.md)
 
-**Release A adds read-only repository questions to the existing replay binary.** A developer can ask where the CLI rejects extra arguments, see the supporting lines and test, interrupt the process, and continue the same session. Rust callers and the two CLI renderers use the same owner. Each change below lands on `main` with its own evidence. All boxes start open.
+**Release A adds read-only repository questions to the existing replay binary.** A developer can ask where the CLI rejects extra arguments, see the supporting lines and test, interrupt the process, and continue the same session. Rust callers and the two CLI renderers use the same owner. Each change below lands on `main` with its own evidence. The [required offline checks](PROGRESS.md#offline-release-checks) track one regression per stage. Open boxes still need the stated evidence.
 
 ## Landing order and dependencies
 

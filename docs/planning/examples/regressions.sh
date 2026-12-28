@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../../.."
 # Check the links from release gates to their evidence before compiling fixtures.
 python3 -B - <<'PY'
 from pathlib import Path
+import os
 import re
 n = 0
 for page in Path("docs/planning").rglob("*.md"):
@@ -22,6 +23,25 @@ for page in Path("docs/planning").rglob("*.md"):
                 raise SystemExit(f"{page} links to a missing heading {ref}")
         n += 1
 print(n, "relative links resolved")
+
+progress = Path("docs/planning/PROGRESS.md")
+rows = re.findall(r"^\| (A[1-9]|[B-F]) \| \[`([a-z0-9_:]+)`\]\(([^)]+)\) \|", progress.read_text(), re.M)
+expected = [f"A{i}" for i in range(1, 10)] + list("BCDEF")
+if [gate for gate, _, _ in rows] != expected:
+    raise SystemExit("Expected one offline release check for each of A1–A9 and B–F in PROGRESS.md")
+
+# Only the all-features product run can satisfy a gate. An ignored test,
+# a planning example or another profile's pass does not count.
+log = os.environ.get("KAJI_WORKSPACE_LOG")
+passed = set(Path(log).read_text().splitlines()) if log else None
+for gate, test, source in rows:
+    path = progress.parent / source
+    name = test.split("::")[-1]
+    if path.suffix != ".rs" or not re.search(rf"^\s*(async )?fn {name}\(", path.read_text(), re.M):
+        raise SystemExit(f"{gate} test {name} missing from {source}")
+    if passed is not None and f"test {test} ... ok" not in passed:
+        raise SystemExit(f"{gate} test {test} did not pass in the all-features workspace run")
+print(len(rows), "offline release checks matched", "source and test results" if log else "source only")
 PY
 
 examples=docs/planning/examples

@@ -23,7 +23,7 @@ review. The host fixes the test command and the allowed files.
 | [TypeScript][ts] and [Python][py] programs | **Unsupported.** [Saved programs](../../tests/program.rs) use the bounded [Rust language](guest-release-a.md). Both compatibility kernels are deferred. | The [typed path example][typed-path] uses a named input for one Pi read. The [Rust translation of the file lookup](../../crates/kaji-runtime/src/guest/execute.rs) checks the returned text and records two operations, an exact find and a read. Missing keys fail before dispatch. The upstream expectations come from source. |
 | [Type checking][type] before effects | **Match** for rejecting invalid source before dispatch. [Driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) reject recursion and invalid loop bounds before the first read. | A wrong read count in the second `join2` lane highlights that argument. The driver checks zero operations and no evidence, including the earlier searches in the block. Compare the upstream diagnostic separately. |
 | [Model-authored tool calls][tools] | **Match** for independent composition. The [Zro runs](PROGRESS.md#model-authored-zro-evaluation) checked submitted source against the compiled image and compared the changed line across both modes. [Corrections](../../crates/kaji-runtime/src/driver/streaming_tests.rs) require a new model response. | Compare return values on larger repositories with multiple independent defects. |
-| [File tools][pi] | **Different.** [Three actions](../../crates/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) compare pages. Guest [`ls`](guest-release-a.md#listingv1) derives names from complete Find receipts under exact file grants. Directory traversal outside those grants, image reads and hashline anchors remain unsupported. | See the [line comparison](#line-comparison) and [duplicate comment test](../../tests/program.rs). [Bounded match lists](guest-release-a.md#matchesv1) agree with direct Kaji dispatch for three hits and refuse incomplete pages. Compare pagination against the pinned upstream separately. |
+| [File tools][pi] | **Different.** [Three actions](../../crates/kaji-runtime/src/actions/mod.rs) cover find, literal grep and read under grants. [Direct and guest evidence tests](../../crates/kaji-runtime/src/driver/guest_tests.rs) compare pages. Guest [`ls`](guest-release-a.md#listingv1) derives names from complete Find receipts under exact file grants. Directory traversal outside those grants, image reads and hashline anchors remain unsupported. | See the [directory comparison](#directory-comparison), [line comparison](#line-comparison) and [duplicate comment test](../../tests/program.rs). [Bounded match lists](guest-release-a.md#matchesv1) agree with direct Kaji dispatch for three hits and refuse incomplete pages. Compare pagination against the pinned upstream separately. |
 | [Parallel calls][pair] and [fan-out][fan] | **Match** for two results in input order after reverse completion. [VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs) exercise `join2` across restart. Arbitrary fan-out is unsupported. | [Cancellation after the right result](../../crates/kaji-runtime/src/actions/dispatch/tests.rs) retains its page, charges both calls and clears the reservation. Compare upstream cancellation accounting separately. |
 | [Durable execution][journal] | **Different.** Fabric replays QuickJS calls. [Kaji](../../crates/kaji-runtime/src/guest/execute.rs) restores checked frames and revalidates evidence. [Uncertain model requests](../../tests/inspect.rs) cannot resend. | [Ten recovery decisions](#recovery-comparison) matched. Compare long-running handles separately. |
 | [Output limits][budget] and [compaction][fold] | **Different.** [Projection](../../crates/kaji-runtime/src/context/project.rs) omits whole earlier exchanges. [Expansion](../../crates/kaji-runtime/tests/context.rs) rechecks grants. No guest memory or compaction provider. | [Projection tests](../../crates/kaji-runtime/src/context/project.rs) require a warning when a fold hides a rejected batch or guest error. Error text stays out of the warning. The expansion test withholds revoked excerpts. Tracking whether a later action resolves each error is still open. |
@@ -42,6 +42,32 @@ review. The host fixes the test command and the allowed files.
 | [Provider discovery][discovery] and [dynamic types][dynamic] | **Unsupported** in guest code. [MCP import](../../tests/import.rs) is an explicit local CLI operation. The [stdio server](../../tests/mcp.rs) publishes saved programs and prompts. | Remove a provider and compare discovery, declarations and dispatch under an existing binding. |
 | [Nested programs and extensions][extensions] | **Different.** The host selects [saved programs](../releases/program.md) and [review skills](../releases/review.md). General extension loading and nested guest runs are unsupported. | [Replacement during a call](../../src/mcp/profile.rs) withholds the result. [Discovery tests](../../tests/mcp.rs) check that restoring a missing file cannot revive the same connection. Compare nested execution separately. |
 | [Optional Fovea and Contour adapters](upstream.md#first-imports-to-evaluate) | **Unverified** against the installed upstream tools. [Adapter tests](../../tests/adapter.rs) use fixtures on verified candidates. | Check real pinned tools against the same candidate and withhold reports after drift. |
+
+## Directory comparison
+
+A local experiment compared [Pi ls at 8af3093][pi-ls] with the Kaji
+inspect guest at `811739d`. Node 24.22.3 ran Pi's tool definition with
+its filesystem, path and truncation helpers. The harness omitted schema
+construction, the renderer and the agent wrapper. It used the default
+filesystem operations, the en-US locale and eight synthetic trees. Kaji
+ran each `ls` as a saved program with explicit file grants. Compare the
+names in Pi's text lines with the strings returned by the Rust block.
+
+| Case | Pi | Kaji |
+| --- | --- | --- |
+| Root with one file and two directories | `alpha`, `src/`, `src2/` | Same |
+| Nested directory with two files in one subdirectory | `main`, `nested/` | Same |
+| 32 granted files | `file-00` through `file-31` | Same |
+| Mixed case | `a`, `dir/`, `Z` | `Z`, `a`, `dir/` in byte order |
+| One ungranted sibling | `private`, `public` | `public` |
+| Missing directory | Path error | Empty list |
+| Empty directory | Text notice | Empty list |
+| Requested dotfile | Includes `.txt` | Workspace denies the grant before execution |
+
+The [Rust tests](../../tests/program.rs) enforce grant filtering and the
+32-file bound. An empty projected list says nothing about ungranted files.
+This comparison covers the local tools only. The full Pi client, larger
+listings and alternate locales remain untested.
 
 ## Line comparison
 
@@ -112,4 +138,5 @@ launches to detect duplicates.
 [dynamic]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/src/runtime/dynamic-guest-types.ts#L209-L252
 [extensions]: https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/architecture.md#L13-L29
 
+[pi-ls]: https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/src/core/tools/ls.ts#L52-L175
 [pi-read]: https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/src/core/tools/read.ts#L132-L230

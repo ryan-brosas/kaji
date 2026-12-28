@@ -22,6 +22,39 @@ simulated provider or transport.
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [lease recovery](../releases/leases.md) across unsettled jobs, with separate reporting for missing exports, unconfirmed cleanup and pending invoices | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
 | F · Extend | [Saved programs](../releases/program.md), [read-only team MCP](../releases/mcp.md#observe-one-team-peer), [one-message grants and receipts](../releases/mcp.md#authorize-one-local-message), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [local MCP imports](../releases/import.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
 
+## Offline release checks
+
+The [release A checklist](release-a.md) and [delivery gates](ROADMAP.md#delivery-gate-evidence)
+define the full acceptance criteria. This table selects one required
+regression per stage. [CI](../../.github/workflows/ci.yml) checks each name
+against the linked Rust source and the all-features test output. Update
+the evidence when moving a test. Planning fixtures run separately and
+cannot satisfy these checks.
+
+| Gate | Required offline test | Evidence boundary |
+| --- | --- | --- |
+| A1 | [`replay_preserves_identity_and_distinguishes_positions`](../../crates/kaji-runtime/tests/session_contract.rs) | Separate command identity, revisions and cursors on replay. |
+| A2 | [`composition::tests::cancellation_unwinds_pending_setup_and_its_dependency`](../../crates/kaji-runtime/src/composition.rs) | Unwind the fixed factory pair. General plugin graphs remain an experiment. |
+| A3 | [`journal::restart_tests::second_process_can_inspect_but_cannot_write`](../../crates/kaji-runtime/src/journal/restart_tests.rs) | Allow an observer while fencing a second writer. |
+| A4 | [`actions::workspace_tests::linux::shuffled_git_tree_scopes_hits_and_rejects_drift`](../../crates/kaji-runtime/src/actions/workspace_tests.rs) | Check grants and source drift in a real local Git tree. |
+| A5 | [`driver::streaming_tests::rejected_turns_never_dispatch_even_a_valid_sibling`](../../crates/kaji-runtime/src/driver/streaming_tests.rs) | Reject the entire scripted response before dispatch. |
+| A6 | [`guest::vm::tests::mixed_reverse_join_restores_only_the_missing_lane`](../../crates/kaji-runtime/src/guest/vm/tests.rs) | Recover only outstanding guest work after reverse completion. |
+| A7 | [`model::deepseek::sse::tests::tool_usage_every_split_and_strict_prefix`](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs) | Synthetic SSE only. Captured frame replay and usage reconciliation remain open. |
+| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../tests/inspect.rs) | Reopen scripted sessions across CLI processes. Full qualification depends on A7. |
+| A9 | [`paired_recordings_preserve_evidence_and_charges`](../../tests/inspect.rs) | Check recorded answers and charges. Keep inspect opt-in pending operator acceptance and candidate qualification. |
+| B | [`one_task_investigates_edits_tests_and_delegates_before_acceptance`](../../tests/work.rs) | Connect investigation, proposal, isolated test and delegated review with recorded replies. |
+| C | [`steering_and_replayed_delivery_produce_one_attributed_report`](../../tests/review.rs) | Narrow one local review and recover the report. VPS qualification is deferred. |
+| D | [`fix::team::tests::durable_claim_retries_fence_stale_owners_and_preserve_the_global_budget`](../../crates/kaji-runtime/src/fix/team/tests.rs) | Fence stale local owners. Cross-host scheduling remains open. |
+| E | [`fix::lease::tests::expiry_fences_late_workers_and_replacement_needs_a_new_epoch`](../../crates/kaji-runtime/src/fix/lease/tests.rs) | Simulate expiry and replacement. Live teardown and billing remain unqualified. |
+| F | [`replacement_publishes_prompts_and_tools_as_one_generation`](../../tests/mcp.rs) | Replace the local catalog as one generation. External client and fleet qualification remain open. |
+
+All 14 tests passed in [the hosted run for PR 67](https://github.com/ryan-brosas/kaji/actions/runs/52191128998/job/161390868964).
+That run passed 484 all-features tests, the six scripted question and mode
+pairs, dependency isolation and both binary size limits. One manual timing
+test was ignored. The [hosted latency comparison](#a9-hosted-comparison-at-35fae22)
+and [live Zro evaluation](#model-authored-zro-evaluation) cover their own
+revisions only. Neither result transfers to a later candidate.
+
 ## Harness verification
 
 [Local work sessions](../releases/work.md) connect a model investigation,
