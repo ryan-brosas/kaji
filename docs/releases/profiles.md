@@ -85,8 +85,10 @@ includes the entire envelope.
 
 The preview compares all fields, including unknown settings and array order.
 It ignores comments and object key order. Entries being compared must use
-strings, booleans, signed 64-bit integers, arrays or objects. Partial Pi
-overrides cannot serve as the base or as a request.
+strings, booleans, signed 64-bit integers, arrays or objects. The Codex
+format reserves `$__toml_private_datetime` because the TOML decoder uses
+that key for dates. Partial Pi overrides cannot serve as the base or as a
+request.
 
 The first matching rule determines the action.
 

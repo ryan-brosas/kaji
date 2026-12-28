@@ -295,6 +295,21 @@ fn preview_requires_both_scopes_explicit_ownership_and_complete_consumers() {
 }
 
 #[test]
+fn preview_compares_json_extensions_and_preserves_array_order() {
+    let mut entry = json!({"command":"x", "$__toml_private_datetime":PRIVATE,
+                           "limits":[i64::MIN, i64::MAX]});
+    let project = json!({"mcpServers":{"kaji":entry}}).to_string();
+    let mut input = json!({"dialect":"pi-v1","user":"{}","project":project,
+                           "base":entry,"desired":[entry]});
+    assert_preview(input.clone(), "keep");
+    entry["limits"] = json!([i64::MAX, i64::MIN]);
+    input["desired"][0] = entry;
+    assert_preview(input.clone(), "replace");
+    input["desired"][0]["limits"][0] = json!(i64::MAX as u64 + 1);
+    assert_rejected("preview", input.to_string().as_bytes());
+}
+
+#[test]
 fn preview_rejects_lossy_toml_fields_in_the_live_entry() {
     for value in ["2026-04-01", "nan", "inf", "1.25"] {
         let project = format!("[mcp_servers.kaji]\ncommand='SECRET_MARKER'\nextra={value}");

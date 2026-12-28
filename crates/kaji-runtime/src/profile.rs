@@ -219,12 +219,13 @@ pub fn inventory(bytes: &[u8]) -> Option<Value> {
 
 // Compare the entire entry, including unknown fields. Reject values that
 // can collapse during conversion to JSON (rounded numbers and TOML dates).
-fn comparable(value: &Value) -> bool {
+fn comparable(client: Dialect, value: &Value) -> bool {
     match value {
         Value::Object(fields) => {
-            !fields.contains_key("$__toml_private_datetime") && fields.values().all(comparable)
+            (client != Dialect::CodexV1 || !fields.contains_key("$__toml_private_datetime"))
+                && fields.values().all(|v| comparable(client, v))
         }
-        Value::Array(items) => items.iter().all(comparable),
+        Value::Array(items) => items.iter().all(|v| comparable(client, v)),
         Value::String(_) | Value::Bool(_) => true,
         Value::Number(n) => n.is_i64(),
         Value::Null => false,
@@ -271,11 +272,11 @@ pub fn preview(bytes: &[u8]) -> Option<Value> {
         // Consumers and the base must supply full declarations, never
         // partial Pi overrides that depend on another scope.
         declaration(client, entry, false)?;
-        if !comparable(entry) {
+        if !comparable(client, entry) {
             return None;
         }
     }
-    if live.is_some_and(|entry| !comparable(entry)) {
+    if live.is_some_and(|entry| !comparable(client, entry)) {
         return None;
     }
     let desired = consumers.first();
