@@ -46,7 +46,6 @@ impl Advance {
         waiting.is_empty()
             && (1..=2).contains(&next.waiting.len())
             && next.charged <= 32
-            && next.charged.checked_sub(charged) == Some(next.waiting.len() as u32)
             && next
                 .waiting
                 .iter()

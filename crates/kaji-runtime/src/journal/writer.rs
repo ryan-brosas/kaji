@@ -571,7 +571,7 @@ mod tests {
         progress.settled = Some(ordinal);
         second.events[0].change = Change::GuestSettled { ordinal };
         *last = serde_json::to_vec(&second).unwrap();
-        assert_eq!(verify(id, &rows), Err(Error::Conflict));
+        assert!(matches!(verify(id, &rows), Err(Error::Conflict)));
 
         // A pending lane also rules out restarting the group or closing it
         // through either the guest or the direct tool path.
