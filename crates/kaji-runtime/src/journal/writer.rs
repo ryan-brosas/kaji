@@ -18,7 +18,15 @@ pub(crate) enum Mutation {
     Submit(CommandId, Command),
     Reserve(TurnId, u64),
     Settle(TurnId, Result<String, String>),
-    Prepared(TurnId, u64, usize, String, Ledger),
+    Prepared(
+        TurnId,
+        u64,
+        usize,
+        String,
+        Ledger,
+        // Legacy records cite every read. Only a fold extends the tuple.
+        #[serde(default, skip_serializing_if = "Option::is_none")] Option<usize>,
+    ),
     Terminal(TurnId, Terminal),
     Feedback(TurnId, Terminal, Option<crate::session::Diagnostic>),
     ModelFailure(TurnId, String, (u64, u64)),
@@ -93,9 +101,14 @@ impl Mutation {
             Self::Submit(id, cmd) => return j.submit(*id, cmd.clone()).map(Some),
             Self::Reserve(turn, attempt) => j.reserve(*turn, *attempt)?,
             Self::Settle(turn, result) => j.settle(*turn, result.clone()),
-            Self::Prepared(turn, attempt, bytes, digest, ledger) => {
-                j.prepared(*turn, *attempt, *bytes, digest.clone(), ledger.clone())?
-            }
+            Self::Prepared(turn, attempt, bytes, digest, ledger, omitted) => j.prepared(
+                *turn,
+                *attempt,
+                *bytes,
+                digest.clone(),
+                ledger.clone(),
+                *omitted,
+            )?,
             Self::ModelFailure(turn, code, usage) => j.model_failure(*turn, code, *usage)?,
             Self::RejectBatch(turn, usage, diagnostic) => {
                 j.reject_batch(*turn, *usage, diagnostic.clone())?
@@ -330,6 +343,37 @@ mod tests {
     }
 
     #[test]
+    fn unfolded_preparations_keep_the_legacy_tuple_and_reject_invalid_cuts() {
+        let mut journal = Journal::persistent(SessionId(4));
+        let turn = journal
+            .submit(
+                CommandId(1),
+                Command::Ask {
+                    text: "read".into(),
+                },
+            )
+            .unwrap()
+            .turn
+            .unwrap();
+        let prepared = |cut| Mutation::Prepared(turn, 1, 5, "input".into(), Ledger::default(), cut);
+        let saved = serde_json::to_value(prepared(None)).unwrap();
+        assert_eq!(saved["Prepared"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            serde_json::from_value::<Mutation>(saved).unwrap(),
+            prepared(None)
+        );
+        for invalid in [0, 1, usize::MAX] {
+            assert_eq!(
+                prepared(Some(invalid)).apply(&mut journal),
+                Err(Error::Conflict)
+            );
+        }
+        assert_eq!(journal.attempt, 0);
+        prepared(None).apply(&mut journal).unwrap();
+        assert_eq!(journal.attempt, 1);
+    }
+
+    #[test]
     fn correction_replays_without_materializing_a_call_or_refunding_the_budget() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
@@ -350,7 +394,7 @@ mod tests {
         };
         for i in 1..=2 {
             let mutations = [
-                Mutation::Prepared(turn, i, 5, "input".into(), Ledger::default()),
+                Mutation::Prepared(turn, i, 5, "input".into(), Ledger::default(), None),
                 Mutation::Feedback(turn, reply.clone(), None),
             ];
             for mutation in mutations {

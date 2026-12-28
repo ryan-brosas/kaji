@@ -318,6 +318,14 @@ When there is room, the system message also includes a short fold ID and
 counts. It quotes no tool or file text. Rebuilding starts from the original
 journal entries every time.
 
+New answers cite reads from the exchanges retained for the final request.
+Earlier reads remain in the private journal. Expanding the context later
+cannot change the citations. An inspection citation records a read within
+an exchange. A guest program may transform its result. [Delegated
+tasks](work.md) additionally require the full page in the tool output.
+Older journals retain their original citations, including reads that may
+have been folded. Use the current reader for new folded requests.
+
 For a stored session, call `Session::context` with fresh host-owned
 `OpenOptions` using `Target::Existing(id)`, the original profile, root and
 grants. The result is the current turn's JSON projection before optional

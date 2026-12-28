@@ -168,6 +168,14 @@ keeps its staged, unstaged and untracked changes.
 
 **A1–A6 and A8 scripted checks passed after review. The Zro live fixture passed in both modes. A9 remains opt-in pending operator review.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. Both modes default to two files. Repeated `--file RELATIVE` arguments replace that grant list. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### Citations after a context fold
+
+The [driver](../../crates/kaji-runtime/src/driver/effects.rs) records the
+number of omitted exchanges when preparing a request. [Journal replay](../../crates/kaji-runtime/src/journal/turn.rs)
+uses that boundary for citations. The [context checks](context.md#evidence-and-release-gates)
+cover branch isolation and replay after a fold. Historical records retain
+their original behavior. New folded requests need the current reader.
+
 ### Failure accounting in A5 and A7
 
 [Session usage](../releases/inspect.md#check-session-usage) totals validated

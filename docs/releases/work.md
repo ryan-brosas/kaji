@@ -10,6 +10,11 @@ question. The reviewer gets the candidate and the question in a fresh
 session. Both sessions must return source excerpts. The reviewer must
 cover the changed lines. A verdict alone cannot release a patch.
 
+Keep the required excerpts in the final request for each role. If later
+tool results push those exchanges out of context, Kaji refuses the
+assignment or review. Check the child history and start a new plan with
+a narrower scope if needed. Expanding the journal cannot change the verdict.
+
 ## Plan the task
 
 Start in the root of a Git checkout. Use a trusted task file outside it.

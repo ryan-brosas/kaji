@@ -17,6 +17,9 @@ pub(crate) struct Turn {
     pub guest: Option<crate::guest::execute::Progress>,
     pub ledger: Ledger,
     pub attempts: usize,
+    /// Complete exchanges absent from the latest prepared request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted: Option<usize>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Batch {
@@ -114,6 +117,7 @@ impl Turn {
     pub fn citations(&self) -> Vec<EvidenceId> {
         self.batches
             .iter()
+            .skip(self.omitted.unwrap_or_default())
             .flat_map(|b| &b.results)
             .flat_map(|result| {
                 result
@@ -172,13 +176,18 @@ impl Journal {
         bytes: usize,
         digest: String,
         ledger: Ledger,
+        omitted: Option<usize>,
     ) -> Result<(), Error> {
-        if self.turn.attempts >= Turn::MAX_ATTEMPTS || self.turn.pending().is_some() {
+        if self.turn.attempts >= Turn::MAX_ATTEMPTS
+            || self.turn.pending().is_some()
+            || omitted.is_some_and(|n| n == 0 || n >= self.turn.batches.len())
+        {
             return Err(Error::Conflict);
         }
         self.reserve(turn, attempt)?;
         let state = self.turn_mut();
         state.attempts += 1;
+        state.omitted = omitted;
         state.ledger = ledger;
         self.append(self.head(), Some(turn), Change::Prepared { bytes, digest });
         Ok(())

@@ -187,6 +187,19 @@ These are reference implementations and fixture candidates. The initial Rust ser
 
 ## Evidence and release gates
 
+The [recorded A test](../../crates/kaji-runtime/tests/context.rs) reopens a
+branch, forces two exchanges out of the final request and compares its
+bytes with the committed preparation digest. Neither the sibling nor the
+irrelevant tool marker survives. The answer cites exactly the final line
+and byte range. Expansion restores only the active branch's folded data.
+An earlier implementation cited all three reads.
+
+The [work tests](../../tests/work.rs) exercise guest assignments and reviews
+where a later read hides the only target excerpt. Both decisions fail
+again after restart without a fourth request. The correction and joined
+read cases exercise parts of B independently. A combined long-running
+workflow and the C–E comparisons remain open.
+
 Run the [standalone projection fixture](examples/context.rs) from the repo root.
 
 ```sh

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 pub(super) enum Completion {
     #[cfg(feature = "guest")]
     Guest(Vec<(crate::guest::execute::Advance, Ledger)>),
-    Prepared(Vec<u8>, Ledger),
+    Prepared(ContextProjection, Ledger),
     Tool(Page, Ledger),
     Failure(String, Ledger),
     Model(Result<Terminal, Failure>),
@@ -311,17 +311,16 @@ fn prepare(
     } else {
         limit
     };
-    let input = for_turn(owner, turn, prompt, model.guest(), limit, None).map(|view| view.input);
+    let input = for_turn(owner, turn, prompt, model.guest(), limit, None);
     #[cfg(feature = "deepseek")]
-    let input = input.and_then(|bytes| {
+    let input = input.and_then(|mut view| {
         if model.rust_outline() && !turn.batches.is_empty() {
-            crate::context::outline::annotate(inspector, bytes, prompt)
-        } else {
-            Ok(bytes)
+            view.input = crate::context::outline::annotate(inspector, view.input, prompt)?;
         }
+        Ok(view)
     });
     match input {
-        Ok(bytes) => Completion::Prepared(bytes, inspector.ledger()),
+        Ok(view) => Completion::Prepared(view, inspector.ledger()),
         Err(code) => Completion::Failure(code.into(), inspector.ledger()),
     }
 }
@@ -466,13 +465,13 @@ impl Owner {
             },
             Some(Completion::Tool(page, ledger)) => Mutation::Tool(turn, page, ledger),
             Some(Completion::Failure(code, ledger)) => Mutation::Failed(turn, code, ledger),
-            Some(Completion::Prepared(input, ledger)) if !self.journal.borrow().is_stopping() => {
+            Some(Completion::Prepared(view, ledger)) if !self.journal.borrow().is_stopping() => {
                 if self.journal.borrow().steering_pending() {
                     Mutation::Steer(turn, ledger)
                 } else {
                     let (_, prompt) = self.journal.borrow().running().ok_or(Error::Conflict)?;
                     let attempt = self.journal.borrow().attempt + 1;
-                    let input = match self.services.model.prepare(attempt, input) {
+                    let input = match self.services.model.prepare(attempt, view.input) {
                         Ok(bytes) => bytes,
                         Err(reason) => {
                             self.commit(Mutation::Failed(turn, reason.into(), ledger))
@@ -487,6 +486,7 @@ impl Owner {
                         input.len(),
                         digest,
                         ledger,
+                        view.fold.map(|fold| fold.exchanges),
                     ))
                     .await?;
                     return Ok(Some((prompt, input)));
