@@ -116,7 +116,12 @@ fn snapshot_preserves_two_citations_then_answer_and_reports_high_water() {
 
 #[test]
 fn rejected_completions_expose_only_their_public_reason() {
-    for code in ["length_stop", "refusal"] {
+    for code in [
+        "length_stop",
+        "refusal",
+        "guest_intent_mismatch",
+        "guest_ledger_mismatch",
+    ] {
         let failure = event("c1", Change::Failed { code: code.into() });
         let json = render(true, |r| r.event(&failure).unwrap());
         assert_eq!(records(&json)[0]["payload"]["code"], code);

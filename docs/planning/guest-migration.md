@@ -6,6 +6,26 @@
 
 This is a proposed production protocol. The [Rust experiment](examples/native-guest/tests/bytecode/unified/migration.rs) sends a real suspended join to a second process over loopback. The source, destination and coordinator each have their own SQLite database. It tests two recovery paths and the ownership decision. The [transport fixture](guest-transport.md#run-the-experiment) enrolls the child and transfers the checkpoint over mutual TLS. A deployed worker gateway and durable artifact service remain integration work.
 
+## Local recovery today
+
+The [local owner test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+stops a process after either read in a pair records its receipt. One
+session holds the journal. A competing opener gets `Busy`. After shutdown,
+the old handle cannot submit a new command. The next owner rejects a stale
+revision and resumes the missing read on an explicit command.
+
+The [guest loader](../../crates/kaji-runtime/src/guest/execute.rs) compares
+the pending requests, receipt ordinal, and remaining call budget with the
+restored frame and dispatcher. Before the first receipt, the VM has charged
+both reads and the dispatcher has charged neither in the saved journal.
+After one receipt, the dispatcher has charged both and reserved the other
+request. A missing or mismatched reservation stops recovery before any
+file checks. The [dispatcher](../../crates/kaji-runtime/src/actions/dispatch.rs)
+still counts physical bytes read during a valid resume.
+
+This covers one state directory. The [integration gates](#integration-gates)
+remain open for a worker on another machine.
+
 ## Follow one move
 
 The laptop has just admitted two searches in the [collection program](examples/native-guest/collection-guest.rs). The developer wants to close it, keep the current turn running on a VPS and follow it from a phone. Lane 1 already has a result. Lane 0 has a started attempt and no committed receipt.

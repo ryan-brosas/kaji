@@ -467,6 +467,8 @@ fn public_failure(code: &str) -> &str {
         | "invalid_evidence"
         | "evidence_revoked"
         | "guest_evidence_revoked"
+        | "guest_intent_mismatch"
+        | "guest_ledger_mismatch"
         | "guest_budget"
         | "invalid_frame"
         | "stale_frame"

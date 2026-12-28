@@ -12,6 +12,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const BYTES: usize = 16 * 1024 * 1024;
+const CALLS: usize = 32;
 
 pub(super) trait Files: Send + Sync {
     fn files(&self, cancel: &CancellationToken) -> Result<(Vec<String>, bool), Fault>;
@@ -206,7 +207,7 @@ impl Inspector {
 
     pub(crate) fn restore(&mut self, ledger: Ledger) -> Result<(), Fault> {
         // At most 32 file hits and one continuation per attempted operation.
-        if ledger.calls > 32
+        if ledger.calls > CALLS
             || ledger.pages.len() > ledger.calls
             || ledger.refs.len() > ledger.calls * 33
             || ledger.remaining > BYTES
@@ -449,7 +450,7 @@ impl Inspector {
         if self.has_reservation() {
             return Err(Fault::Denied);
         }
-        if self.ledger.calls >= 32 {
+        if self.ledger.calls >= CALLS {
             return Err(Fault::Limit);
         }
         self.ledger.calls += 1;
@@ -780,6 +781,15 @@ impl Inspector {
         self.ledger.has_reservation()
     }
 
+    pub(crate) fn remaining_calls(&self) -> u32 {
+        (CALLS - self.calls()) as u32
+    }
+
+    pub(crate) fn matches_reservation(&self, lane: Option<(&str, &str)>) -> bool {
+        self.ledger.reserved_lane == lane.map(lane_key)
+            && lane.is_none_or(|(name, raw)| self.ledger.validate(name, raw).is_ok())
+    }
+
     pub(crate) fn resume_lane(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
         if self.ledger.reserved_lane != Some(lane_key((name, raw))) {
             return Err(Fault::Denied);
@@ -793,7 +803,7 @@ impl Inspector {
         if self.has_reservation() {
             return Err(Fault::Denied);
         }
-        if self.ledger.calls > 30 {
+        if self.ledger.calls > CALLS - 2 {
             return Err(Fault::Limit);
         }
         self.ledger.calls += 2;

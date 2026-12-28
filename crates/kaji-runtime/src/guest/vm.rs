@@ -143,6 +143,25 @@ impl Vm {
             .filter(|i| self.receipts[i.ordinal as usize].is_none())
     }
 
+    /// The VM charges at intent creation. The dispatcher charges the entire
+    /// group at launch, so its first receipt also pays for the missing lane.
+    pub(super) fn dispatch_state(&self, settled: Option<u32>) -> Check<(u32, Option<&Intent>)> {
+        let remaining = self.limit - self.charged();
+        match settled {
+            None if !self.pending.is_empty() && self.unsettled().count() == self.pending.len() => {
+                Ok((remaining + self.pending.len() as u32, None))
+            }
+            Some(ordinal)
+                if self.pending.iter().any(|i| {
+                    i.ordinal == ordinal && self.receipts[i.ordinal as usize].is_some()
+                }) =>
+            {
+                Ok((remaining, self.unsettled().next()))
+            }
+            _ => Err("guest_intent_mismatch"),
+        }
+    }
+
     pub(crate) fn pages(&self) -> impl Iterator<Item = &Page> {
         self.receipts
             .iter()
