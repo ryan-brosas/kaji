@@ -107,14 +107,25 @@ fn fingerprint(image: &Image) -> Check<[u8; 32]> {
 
 impl Vm {
     pub(crate) fn new(image: &Image, scope: &str, remaining: u32) -> Check<Self> {
-        Self::start(image, scope, remaining, fingerprint(image)?)
+        Self::start(image, scope, remaining, fingerprint(image)?, 2)
     }
 
-    fn start(image: &Image, scope: &str, remaining: u32, digest: [u8; 32]) -> Check<Self> {
+    fn start(
+        image: &Image,
+        scope: &str,
+        remaining: u32,
+        digest: [u8; 32],
+        version: u8,
+    ) -> Check<Self> {
         if scope.is_empty() || scope.len() > 1024 {
             return Err("invalid_image");
         }
-        let drops = image.register_drops().ok_or("invalid_image")?;
+        // V1 replay must reproduce every register, even after its last use.
+        let drops = match version {
+            1 if image.verify() => Vec::new(),
+            2 => image.register_drops().ok_or("invalid_image")?,
+            _ => return Err("invalid_image"),
+        };
         if remaining > 32
             || image.cost.children > remaining as usize
             || image.cost.parallel > 2
@@ -123,7 +134,7 @@ impl Vm {
             return Err("guest_budget");
         }
         Ok(Self {
-            version: 2,
+            version,
             drops: drops.into(),
             image: digest,
             scope: scope.to_owned(),
@@ -200,9 +211,7 @@ impl Vm {
         }
         // The image stays immutably borrowed throughout this replay. Its
         // fingerprint was checked above, including all bytecode and origins.
-        let mut vm = Self::start(image, scope, saved.limit, saved.image)?;
-        // V1 replay must reproduce every register, even after its last use.
-        vm.version = saved.version;
+        let mut vm = Self::start(image, scope, saved.limit, saved.image, saved.version)?;
         saved.drops = vm.drops.clone();
         loop {
             if cancelled() {

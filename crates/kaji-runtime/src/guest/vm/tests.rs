@@ -327,8 +327,9 @@ fn suspension_drops_a_conditional_owner_on_either_edge() {
 #[test]
 fn a_wait_inside_a_branch_keeps_only_the_selected_owner() {
     for (flag, expected) in [(true, "left"), (false, "right")] {
-        // Place both values beyond the first 64 registers and cross a yield.
-        let padding = "1;".repeat(65);
+        // Each discarded literal takes two instructions. End the third
+        // quantum at Unless and place both owners beyond register 64.
+        let padding = "1;".repeat((3 * QUANTUM - 4) / 2);
         let source = format!(
             r#"{{
             {padding}
@@ -346,8 +347,13 @@ fn a_wait_inside_a_branch_keeps_only_the_selected_owner() {
         );
         let image = compile(&source).unwrap();
         let mut vm = Vm::new(&image, "fixture", 1).unwrap();
-        assert_eq!(vm.run(&image).unwrap(), Step::Yield);
-        vm = restore(&vm, &image);
+        assert!(matches!(image.code[3 * QUANTUM - 1], Op::Unless(..)));
+        for _ in 0..3 {
+            assert_eq!(vm.run(&image).unwrap(), Step::Yield);
+            vm = restore(&vm, &image);
+        }
+        let yielded: Vec<_> = vm.registers.iter().flatten().collect();
+        assert_eq!(yielded, [&Value::Text(expected.into())]);
         let calls = waiting(&mut vm, &image);
         assert_eq!(
             calls[0].arguments,
@@ -365,8 +371,7 @@ fn a_wait_inside_a_branch_keeps_only_the_selected_owner() {
 fn old_frames_keep_their_original_registers_after_one_lane_settles() {
     let source = MIXED.replacen('{', r#"{ let extra = "old"; if false { extra; }"#, 1);
     let image = compile(&source).unwrap();
-    let mut vm = Vm::new(&image, "fixture", 4).unwrap();
-    vm.version = 1;
+    let mut vm = Vm::start(&image, "fixture", 4, fingerprint(&image).unwrap(), 1).unwrap();
     for (ordinal, handle) in [(0, "a"), (1, "b")] {
         waiting(&mut vm, &image);
         vm.settle(ordinal, Ok(page(handle, None))).unwrap();
@@ -388,6 +393,7 @@ fn old_frames_keep_their_original_registers_after_one_lane_settles() {
         resumed.run(&image).unwrap(),
         Step::Complete(Ok(json!([left, right])))
     );
+    assert_eq!(resumed.registers[0], Some(Value::Text("old".into())));
 }
 
 #[test]
