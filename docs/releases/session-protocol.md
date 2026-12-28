@@ -17,6 +17,9 @@ no model and commits no events. SQLite may use shared memory and log
 files while the owner runs. Closing the pipe ends the reader. The owner
 continues independently. Each new connection starts with `hello`.
 
+The [local daemon](daemon.md) can also accept commands on its private
+Unix socket. The stdio reader stays read-only in both builds.
+
 ## Exchange records
 
 Write a UTF-8 JSON object followed by LF. CRLF also works. The limit of

@@ -19,6 +19,7 @@ Run `kaji --help` to see the commands in your build.
 | --- | --- |
 | `profiles` | [Compare MCP settings](docs/releases/profiles.md), [stage isolated projects](docs/releases/profiles.md#stage-an-isolated-project), and [select skills by digest](docs/releases/skills.md) on Linux |
 | `inspect` | [Ask a question](docs/releases/inspect.md), [run a saved program](docs/releases/program.md), [review with a named program or skill](docs/releases/review.md), [publish programs and prompts](docs/releases/mcp.md), [call a registered MCP tool](docs/releases/import.md) |
+| `daemon` | [Keep one scripted session running](docs/releases/daemon.md) on a private Linux socket. Includes `inspect`. |
 | `hub` | [Watch one session in a browser](docs/releases/hub.md) behind an authenticated HTTPS gateway. Includes `inspect`. |
 | `terminal` | [Open a read-only Inspector panel](docs/releases/inspect.md#inspect-repeated-events-in-the-terminal) on a saved delivery list. Includes `inspect`. |
 | `inspect,fix` | [Read a peer's assignments and inbox over local MCP](docs/releases/mcp.md#observe-one-team-peer) or [authorize one board message](docs/releases/mcp.md#authorize-one-local-message) |
@@ -105,7 +106,7 @@ time when you enable `hub`.
 
 | Where to work | What lives there |
 | --- | --- |
-| [apps/cli](apps/cli) | Command parsing, terminal output, the Hub host, and [CLI tests](apps/cli/tests) |
+| [apps/cli](apps/cli) | Command parsing, terminal output, the [local daemon](apps/cli/src/inspect/daemon.rs), the Hub host and [CLI tests](apps/cli/tests) |
 | [apps/hub](apps/hub) | Browser timeline and Inspector panel. Rebuild the CLI after editing these files |
 | [packages/kaji-runtime](packages/kaji-runtime) | Embeddable Rust library, session journal, providers, guest programs, and team coordination |
 | [tests/fixtures](tests/fixtures) | Shared inputs for the runtime, CLI, and recorded evaluations |
