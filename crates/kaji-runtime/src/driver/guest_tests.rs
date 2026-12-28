@@ -594,6 +594,26 @@ async fn a_bad_second_lane_reports_its_argument_before_either_search_runs() {
 }
 
 #[tokio::test]
+async fn loop_carried_read_bounds_are_checked_before_any_search() {
+    let source = r#"{
+        let mut c=kaji.collector(3)?;
+        c.push(1)?;
+        for take in [false,true] {
+            if take {
+                if let Some(n)=c.into_iter().nth(1) {
+                    let h=kaji.grep("x").await?;
+                    let _=kaji.read(h,n).await?;
+                }
+                break;
+            }
+            c.push(65)?;
+        }
+        Ok(true)
+    }"#;
+    rejected_before_find(source, "T012", "65").await;
+}
+
+#[tokio::test]
 async fn discarded_join_is_rejected_before_either_lane_runs() {
     let source = r#"{ let _ = kaji.join2(kaji.grep("x"), kaji.grep("y")).await?; Ok(true) }"#;
     rejected_before_find(source, "T003", "_").await;

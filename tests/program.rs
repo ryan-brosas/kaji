@@ -464,6 +464,49 @@ fn bounded_match_lists_keep_direct_hit_order_and_read_each_granted_line() {
 }
 
 #[test]
+fn indexed_matches_read_only_the_second_granted_hit_when_present() {
+    use kaji_runtime::actions::Inspector;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("hidden"), "target UNGRANTED").unwrap();
+    let source = r#"{
+        let hits = kaji.grep_all("target").await?;
+        if let Some(hit) = hits.into_iter().nth(1) {
+            Ok(Some(kaji.read(hit, 1).await?))
+        } else { Ok(None) }
+    }"#;
+    fs::write(root.join("second.kaji"), source).unwrap();
+    let check = report(root, &["check", "second.kaji"], 0);
+    assert_eq!(check["profile"], "IndexedV1");
+    assert_eq!(check["bounds"]["calls"], 2);
+    let args = ["run", "second.kaji", "--file", "a"];
+    for text in ["no matches", "first target\n"] {
+        fs::write(root.join("a"), text).unwrap();
+        let run = report(root, &args, 0);
+        assert_eq!(run["result"], json!({"Ok": null}));
+        assert_eq!(run["calls"], 1);
+    }
+
+    fs::write(
+        root.join("a"),
+        "first target\ngap\nsecond target\nlast target\n",
+    )
+    .unwrap();
+    let mut direct = Inspector::open(root, vec!["a".into()]).unwrap();
+    let hits = direct.execute("grep", r#"{"query":"target"}"#).unwrap();
+    let read = json!({"handle":hits.items[1].handle,"count":1});
+    let page = direct.execute("read", &read.to_string()).unwrap();
+    let run = report(root, &args, 0);
+    let selected = &run["result"]["Ok"];
+    assert_eq!(selected, &run["evidence"][1]);
+    assert_eq!(selected["text"], page.text.unwrap());
+    assert_eq!(selected["items"][0]["line"], page.items[0].line);
+    assert_eq!(run["calls"], direct.calls());
+}
+
+#[test]
 fn scoped_match_lists_distinguish_empty_ambiguous_and_incomplete_searches() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

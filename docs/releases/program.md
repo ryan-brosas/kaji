@@ -105,6 +105,33 @@ oversized result returns `match_limit`. A paged or partial search returns
 `incomplete_search`. Neither returns a shortened list. Use `grep` or
 `lookup` when more than one hit should fail.
 
+## Read one match by position
+
+Use a zero-based position when order matters. This block reads the second
+match. If the complete search finds zero or one match, it returns
+`Ok(None)` and spends only the search call.
+
+```rust
+{
+    let hits = kaji.grep_all("target").await?;
+    if let Some(hit) = hits.into_iter().nth(1) {
+        Ok(Some(kaji.read(hit, 1).await?))
+    } else {
+        Ok(None)
+    }
+}
+```
+
+The iterator consumes the list. Use `.rev().nth(0)` after `.into_iter()`
+for the last item. Search errors still propagate through `?`. A partial
+listing only establishes positions in the returned page.
+
+For a local collection of numbers or booleans, `values.get(i).copied()`
+returns an optional scalar and leaves the collection available. Use an
+integer expression such as `offsets.len()` or a literal from 0 through
+65,535. Bracket indexing and storing borrowed elements are unsupported.
+Both operations require an [IndexedV1 reader](../planning/guest-release-a.md#indexedv1).
+
 ## Read a known location
 
 When a function name also appears in comments, select its file and line
@@ -158,7 +185,7 @@ Each continuation reserves one read and 8,192 page bytes. A final page
 returns `Err("no_continuation")` without another call. In `join2`, this
 is an outer error and neither lane runs. Return the pages you want the
 model to see. A saved program's local evidence includes all completed
-reads. Continuing requires the `ContinuationsV1` image profile.
+reads. Continuing requires `ContinuationsV1` or a later image profile.
 
 ## Named strings in a guest request
 

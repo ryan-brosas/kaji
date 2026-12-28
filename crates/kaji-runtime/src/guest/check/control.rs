@@ -161,8 +161,83 @@ impl Builder<'_> {
         Ok(self.reg(Ty::Never))
     }
 
-    // For-loops and folds evaluate the collection
-    // once, then lower the chain in source order with an upper bound per step.
+    // Copy a scalar in place or consume the iterator. Neither form creates
+    // a reference that could survive a later suspension.
+    pub(super) fn index(&mut self, call: &syn::ExprMethodCall, copy: bool) -> Result<Reg> {
+        if call.args.len() != 1 || call.turbofish.is_some() {
+            return Err(self.err("S001"));
+        }
+        let (src, item) = if copy {
+            let src = self
+                .local_place(&call.receiver)?
+                .ok_or_else(|| error("T005", call.receiver.span().byte_range()))?
+                .reg;
+            let (mut item, _) = self.sequence(src)?;
+            if !item.copyable() {
+                return Err(error("T011", call.method.span().byte_range()));
+            }
+            // Later iterations may see larger values or zero in the collector.
+            if self.ty(src) == &Ty::Collector && matches!(item, Ty::Int(_)) {
+                item = Ty::Length;
+            }
+            (src, item)
+        } else {
+            if !matches!(*call.receiver, Expr::MethodCall(_)) {
+                return Err(self.err("S001"));
+            }
+            let (src, item, bound) = self.iterable(&call.receiver)?;
+            if item.may_hide_result() {
+                return Err(self.err("T003"));
+            }
+            self.cost.fuel = self
+                .cost
+                .fuel
+                .checked_add(bound)
+                .ok_or_else(|| self.err("T008"))?;
+            (src, item)
+        };
+        let arg = &call.args[0];
+        let index = if let Expr::Lit(syn::ExprLit {
+            lit: Lit::Int(i), ..
+        }) = arg
+            && i.suffix().is_empty()
+            && i.base10_digits() == "0"
+        {
+            // Ordinary integer literals still prove a positive request bound.
+            let zero = self.reg(Ty::Length);
+            self.emit(Op::Int(zero, 0));
+            zero
+        } else {
+            self.expr(arg)?
+        };
+        if !matches!(self.ty(index), Ty::Int(_) | Ty::Length) {
+            return Err(error("T002", arg.span().byte_range()));
+        }
+        let dst = self.reg(Ty::Option(item.into()));
+        self.emit(Op::Index {
+            dst,
+            src,
+            index,
+            copy,
+        });
+        Ok(dst)
+    }
+
+    fn sequence(&self, src: Reg) -> Result<(Ty, usize)> {
+        match self.ty(src) {
+            Ty::List(item, n) => Ok(((**item).clone(), *n)),
+            Ty::Collector => {
+                let (cap, item) = self.collector.as_ref().ok_or_else(|| self.err("T001"))?;
+                if !item.concrete() {
+                    return Err(self.err("T001"));
+                }
+                Ok((item.clone(), *cap))
+            }
+            _ => Err(self.err("T002")),
+        }
+    }
+
+    // Evaluate the collection once and lower the chain in source order.
     fn iterable(&mut self, expr: &Expr) -> Result<(Reg, Ty, usize)> {
         let mut steps = Vec::new();
         let mut source = expr;
@@ -213,18 +288,15 @@ impl Builder<'_> {
             }
         }
         let mut list = self.expr(source)?;
-        let (mut item, mut n) = match self.ty(list).clone() {
-            Ty::List(item, n) => (*item, n),
-            Ty::Collector => {
-                self.profile = ir::Profile::CollectionsV1;
-                let (cap, item) = self.collector.as_ref().ok_or_else(|| self.err("T001"))?;
-                if !item.concrete() {
-                    return Err(self.err("T001"));
-                }
-                (item.clone(), *cap)
+        if self.ty(list) == &Ty::Collector {
+            self.profile = ir::Profile::CollectionsV1;
+            // A later push can reach this use through any enclosing loop.
+            // Its type must still satisfy the bounds used to lower this body.
+            if let Some(outer) = self.loops.first_mut() {
+                outer.consumed_collector = true;
             }
-            _ => return Err(self.err("T002")),
-        };
+        }
+        let (mut item, mut n) = self.sequence(list)?;
         for (step, span) in steps.into_iter().rev() {
             self.origin = span;
             if !matches!(step, Adapter::Window(Transform::Reverse)) && item.may_hide_result() {
@@ -423,6 +495,7 @@ impl Builder<'_> {
             header,
             first,
             pending_results: self.ty(first).contains_result(self.collector_results()),
+            consumed_collector: false,
             breaks: vec![],
         });
         let names = self.names.clone();

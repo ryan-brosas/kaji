@@ -739,6 +739,82 @@ fn terminal_errors_can_propagate_with_a_second_join_pending() {
 }
 
 #[test]
+fn indexed_reads_require_owned_items_or_copyable_scalars_and_settled_lanes() {
+    for (expr, method) in [
+        ("xs.get(0)", "get"),
+        ("xs.get(0)?", "get"),
+        ("xs.get(0).copied()?", "copied"),
+        ("xs.into_iter().nth(0)?", "nth"),
+    ] {
+        let source = format!("{{ let xs=[1,2]; Ok({expr}) }}");
+        let advice = compile(&source).unwrap_err();
+        assert_eq!(advice.code, "T011");
+        assert_eq!(&source[advice.range], method);
+        assert!(advice.hint.contains("Match the Option"));
+    }
+    for (source, code) in [
+        ("{ let x=[1]; Ok(x.nth(0)) }", "S001"),
+        (
+            "{ fn f(xs:&[u64])->Option<u64> {xs.into_iter().nth(0)} Ok(true) }",
+            "T005",
+        ),
+        ("{ let x=[1]; Ok(x.get(true).copied()) }", "T002"),
+        ("{ let x=[1]; Ok(x.into_iter().nth(65536)) }", "T008"),
+        ("{ let x=[1]; Ok(x.into_iter().nth(0u64)) }", "S001"),
+        (
+            "{ let x=[1]; let y=x.into_iter().nth(0); Ok(x.len()) }",
+            "T004",
+        ),
+        (
+            r#"{ let x=kaji.grep_all("a").await?; Ok(x.get(0).copied()) }"#,
+            "T011",
+        ),
+        (
+            r#"{ let x=kaji.join2(kaji.grep("a"),kaji.grep("b")).await?;
+            Ok(x.into_iter().nth(0)) }"#,
+            "T003",
+        ),
+        (
+            r#"{ let x=kaji.join2(kaji.grep("a"),kaji.grep("b")).await?;
+            Ok([Some(x)].into_iter().nth(9)) }"#,
+            "T003",
+        ),
+        (
+            r#"{ let numbers=[1,65]; let h=kaji.grep("x").await?;
+            if let Some(n)=numbers.get(0).copied() { Ok(Some(kaji.read(h,n).await?)) }
+            else { Ok(None) } }"#,
+            "T002",
+        ),
+    ] {
+        assert_eq!(compile(source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
+fn loop_carried_collectors_keep_nested_element_bounds() {
+    for consume in ["let _=c.into_iter().nth(0);", "for row in c {}"] {
+        let source = format!(
+            r#"{{
+            let mut c=kaji.collector(3)?;
+            c.push([2])?;
+            for take in [false,true] {{
+                if take {{ {consume} break; }}
+                c.push([1])?;
+            }}
+            Ok(true)
+        }}"#
+        );
+        compile(&source).unwrap();
+        for larger in ["[65]", "[1,2]"] {
+            let wider = source.replace("[1]", larger);
+            let diagnostic = compile(&wider).unwrap_err();
+            assert_eq!(diagnostic.code, "T012");
+            assert_eq!(&wider[diagnostic.range], larger);
+        }
+    }
+}
+
+#[test]
 fn sequence_lengths_preserve_ownership_and_positive_read_bounds() {
     for (source, code) in [
         (r#"{ let xs=[1,2]; let moved=xs; Ok(xs.len()) }"#, "T004"),
