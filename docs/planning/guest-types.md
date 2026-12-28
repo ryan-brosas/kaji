@@ -252,6 +252,6 @@ The [Rust fixture](examples/guest_types.rs) uses hand-built constraints. It chec
 
 ```sh
 mkdir -p target/evals
-rustc +stable --edition 2024 --test -D warnings docs/planning/examples/guest_types.rs -o target/evals/guest_types
+rustc --edition 2024 --test -D warnings docs/planning/examples/guest_types.rs -o target/evals/guest_types
 target/evals/guest_types
 ```

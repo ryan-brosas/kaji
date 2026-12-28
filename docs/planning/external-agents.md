@@ -183,9 +183,9 @@ Selecting Reviewer opens the task, available evidence and permitted operations. 
 ```sh
 mkdir -p target/evals
 src=docs/planning/examples/external_actors.rs
-rustc +stable --edition 2024 -D warnings "$src" -o target/evals/team-demo
+rustc --edition 2024 -D warnings "$src" -o target/evals/team-demo
 target/evals/team-demo
-rustc +stable --edition 2024 --test -D warnings "$src" -o target/evals/external_actors
+rustc --edition 2024 --test -D warnings "$src" -o target/evals/external_actors
 target/evals/external_actors
 ```
 

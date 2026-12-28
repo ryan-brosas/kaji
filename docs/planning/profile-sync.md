@@ -154,7 +154,7 @@ Run the [Rust planner tests](examples/profile_sync.rs) from the repository root.
 
 ```sh
 mkdir -p target/evals
-rustc +stable --edition 2024 --test -D warnings docs/planning/examples/profile_sync.rs -o target/evals/profile_sync
+rustc --edition 2024 --test -D warnings docs/planning/examples/profile_sync.rs -o target/evals/profile_sync
 target/evals/profile_sync
 ```
 
