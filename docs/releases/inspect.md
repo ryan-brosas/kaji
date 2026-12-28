@@ -313,7 +313,8 @@ and all its replies with a 4 KiB limit.
 The `context_exchange` record identifies the turn and `payload.exchange`.
 Its `payload.messages` array contains one assistant message followed by
 every tool reply in call order. Treat the messages as private, untrusted
-data. `payload.bytes` counts the compact JSON array, including escapes.
+data. `payload.bytes` counts the compact JSON array, including JSON escapes,
+before Kaji wraps the record and escapes terminal controls.
 If it exceeds the limit, Kaji returns no messages. Kaji checks the grants
 and evidence for the whole turn even when you select one group.
 
@@ -458,7 +459,7 @@ if let Some(link) = view.fold {
 ```
 
 To retrieve only the first omitted exchange, pass the link to
-`Session::context_exchange(options(), None, link, 4096).await?`.
+`Session::context_exchange(options(), None, link, 1, 4096).await?`.
 The result contains the JSON message array as UTF-8 bytes. Use
 `Some(answer_cursor)` for an earlier answer.
 

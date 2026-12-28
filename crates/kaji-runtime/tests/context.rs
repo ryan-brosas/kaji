@@ -651,6 +651,10 @@ async fn selecting_the_answer_before_a_promotion_uses_only_its_original_evidence
         .unwrap();
     let fold = original.fold.unwrap();
     assert_eq!(fold.turn, turn);
+    // The next turn reads the same files but cannot use the first turn's link.
+    let first = |at| Session::context_exchange(existing(), Some(at), fold.clone(), 1, 6912);
+    assert_eq!(first(later.cursor.clone()).await, Err(Error::Conflict));
+    first(answer.cursor.clone()).await.unwrap();
     let full = Session::context_at(existing(), answer.cursor.clone(), 32768, Some(fold.clone()))
         .await
         .unwrap();
