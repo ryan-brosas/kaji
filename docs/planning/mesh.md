@@ -200,9 +200,18 @@ checks stale offers, reassignment and filtering across helper processes.
 model spend under a shared ceiling. [Competing claims](../../crates/kaji-runtime/src/fix/team/tests.rs)
 race for the remaining allowance. [Restart tests](../../crates/kaji-runtime/src/fix/work/tests.rs)
 reuse a committed reservation after interruption before the lead is pinned.
-These checks use synthetic costs and recorded replies. Native
-submission, automatic wakeups and live worker migration remain separate
-gates.
+These checks use synthetic costs and recorded replies.
+
+The [local inbox reviewer](../releases/review.md#review-one-inbox-message)
+binds an operator-selected direct message to a named guest program.
+[Crash tests](../../crates/kaji-runtime/src/fix/team/tests.rs) stop before
+and after the board reservation and before and after the review report.
+A competing session fails. Restart uses the same reservation even after
+another message arrives. Only the operator can release the private result.
+[CLI tests](../../tests/review.rs) check processing before dispatch,
+changed inputs, replaced boards and refusal over both adapters. This
+covers local read-only submission in gate 1. Automatic wakeups, delivery
+to external actors, mixed adapters and live migration remain open.
 
 1. Port the transaction cases to the Rust storage layer. Race claims, exhaust a shared budget and inject a crash between inbox admission and native submission. Verify every admitted item has a recoverable next action.
 2. Use scripted adapters with different delivery semantics. Simulate lost acknowledgments, cycles, expiry, partial tool batches, pending takeover and a reused terminal address. Assert no duplicate model wake or unauthorized input.

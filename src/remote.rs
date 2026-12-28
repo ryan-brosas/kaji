@@ -77,6 +77,9 @@ fn helper(req: &Value) -> Option<Value> {
     // The dedicated account starts in its operator-controlled login directory.
     let dir = Path::new(ASSIGNMENT);
     let current = review::show(dir).ok()?;
+    if current.view.assignment.is_inbox_review() {
+        return None;
+    }
     let digest = match &current.view.outcome {
         Outcome::Ready => &current.digest,
         Outcome::Reported { request, .. } => request,

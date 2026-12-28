@@ -128,3 +128,51 @@ input can invalidate a pending review. Cancel it and inspect the new
 package before starting again. A committed report remains readable after
 removal. The digest identifies the reviewed package locally and gives no
 assurance about its publisher.
+
+## Review one inbox message
+
+On Linux build with `--features inspect,fix` or `--features remote,fix`.
+This is a local operator command. Choose a trusted catalog program whose
+name matches the direct recipient. For example, this `lint.kaji` uses a
+message as a search term and attributes the result to its sender.
+
+```rust
+{
+    let hit = kaji.grep(kaji.payload("message")).await?;
+    Ok((kaji.payload("sender"), kaji.read(hit, 1).await?))
+}
+```
+
+Select the board ID and the message's own revision from the
+[recipient's inbox](team.md#read-an-inbox-after-restarting). Keep the
+board, catalog and a fresh review directory outside the checkout.
+
+```sh
+kaji review start-message "$dir" "$catalog" lint "$board_dir" "$board_id" "$message_revision" --file lib.rs
+kaji review show "$dir"
+```
+
+Review the assignment, sender, program and file grants. Use the current
+assignment digest to run or cancel. Steering may only narrow the grants.
+
+```sh
+kaji review run "$dir" "$digest"
+```
+
+The message and sender are [named inputs](program.md#bind-named-inputs-to-a-saved-program).
+Message text cannot grant files, change the code or authorize a model
+request. Program output may include private inputs. This assignment
+cannot be served through the MCP or SSH reviewer.
+
+The first authorized run reserves the message for this session before
+program execution. Competing sessions cannot use the reservation. A crash
+before the report commits can repeat local reads. Repeat the run in the
+same directory with the same digest. A committed report reopens even if
+the board is offline. A processed message, a replaced board or stale
+inputs block fresh execution.
+
+After inspecting the report, the recipient can separately acknowledge
+processing or send a reply through the board. If recovery is impossible,
+cancel the pending review. A committed reservation stays with that
+session. A new assignment needs a new message. There is no automatic
+wake, reply or task approval.

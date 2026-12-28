@@ -273,3 +273,160 @@ fn rejects_additional_files_links_traversal_and_workspace_skills() {
     select(root, &internal, preview["digest"].as_str().unwrap(), false);
     assert!(!root.join("state").exists());
 }
+
+#[cfg(feature = "fix")]
+mod inbox {
+    use super::*;
+    use kaji_runtime::fix::team;
+    use serde_json::json;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn prepare(root: &Path) -> team::Board {
+        setup(root);
+        let dir = root.join("board");
+        let board = team::create(
+            &dir,
+            serde_json::from_value(json!({
+                "id":"team","peers":["lint","other"],"lead":"lead","attempts":1,
+                "tasks":[{"id":"task","requires":[]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        team::send(
+            &dir,
+            team::Request {
+                board: board.board,
+                actor: "lead".into(),
+                expected: 1,
+                id: "question".into(),
+                action: team::Action::Message {
+                    to: "lint".into(),
+                    text: "PRIVATE_INPUT".into(),
+                },
+            },
+        )
+        .unwrap();
+        let source = r#"{Ok((kaji.payload("sender"),kaji.payload("message")))}"#;
+        for name in ["lint", "other"] {
+            fs::write(root.join(format!("catalog/{name}.kaji")), source).unwrap();
+        }
+        team::show(&dir).unwrap()
+    }
+
+    fn start(root: &Path, board: &str, name: &str, revision: &str, ok: bool) -> Value {
+        invoke(
+            root,
+            "start-message",
+            &root.join(".kaji-remote-review"),
+            &[
+                "../catalog",
+                name,
+                "../board",
+                board,
+                revision,
+                "--file",
+                "b",
+            ],
+            ok,
+        )
+    }
+
+    #[test]
+    fn inbox_payload_is_local_even_with_the_correct_assignment_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let board = prepare(root);
+        start(root, &board.board, "other", "2", false);
+        start(root, &board.board, "lint", "1", false);
+        start(root, "0", "lint", "2", false);
+        let prepared = start(root, &board.board, "lint", "2", true);
+        assert!(!prepared.to_string().contains("PRIVATE_INPUT"));
+        let state = root.join(".kaji-remote-review");
+        let digest = prepared["digest"].as_str().unwrap();
+        for ready in [true, false] {
+            let until = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 120;
+            let result = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .env_clear()
+                .args(["mcp", "review"])
+                .arg(&state)
+                .args([digest, "--until", &until.to_string()])
+                .output()
+                .unwrap();
+            assert!(!result.status.success() && result.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("cannot bind the review"));
+            #[cfg(feature = "remote")]
+            for action in ["show", "review"] {
+                let path = root.join("request");
+                let request = json!({"action":action,"protocol":"kaji-ssh-review/1","runtime":kaji_runtime::VERSION,
+                    "arch":std::env::consts::ARCH,"os":"linux","digest":digest,"reviewer":"lint"});
+                fs::write(&path, request.to_string()).unwrap();
+                let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                    .env_clear()
+                    .current_dir(root)
+                    .args(["remote", "helper"])
+                    .stdin(fs::File::open(path).unwrap())
+                    .output()
+                    .unwrap();
+                assert!(!output.status.success() && output.stdout.is_empty());
+                assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE_INPUT"));
+            }
+            let before = team::show(&root.join("board")).unwrap();
+            assert_eq!(before.revision, if ready { 2 } else { 3 });
+            let report = invoke(root, "run", &state, &[digest], true);
+            assert_eq!(
+                report["view"]["outcome"]["result"]["Ok"],
+                json!(["lead", "PRIVATE_INPUT"])
+            );
+        }
+    }
+
+    #[test]
+    fn stale_inputs_and_processing_before_admission_block_the_review() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let board = prepare(root);
+        let info = start(root, &board.board, "lint", "2", true);
+        let state = root.join(".kaji-remote-review");
+        let digest = info["digest"].as_str().unwrap();
+        let file = root.join("repo/b");
+        fs::write(&file, "changed").unwrap();
+        invoke(root, "run", &state, &[digest], false);
+        fs::write(&file, "target included").unwrap();
+        let dir = root.join("board");
+        assert_eq!(team::show(&dir).unwrap().revision, 2);
+        // Plan again against the restored file so that only the board changes.
+        fs::rename(&state, root.join("stale")).unwrap();
+        let current = start(root, &board.board, "lint", "2", true);
+        let digest = current["digest"].as_str().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        prepare(elsewhere.path());
+        let old = root.join("original-board");
+        let replacement = elsewhere.path().join("board");
+        fs::rename(&dir, &old).unwrap();
+        fs::rename(&replacement, &dir).unwrap();
+        invoke(root, "run", &state, &[digest], false);
+        assert_eq!(team::show(&dir).unwrap().revision, 2);
+        fs::rename(&dir, &replacement).unwrap();
+        fs::rename(&old, &dir).unwrap();
+        team::send(
+            &dir,
+            team::Request {
+                board: board.board,
+                actor: "lint".into(),
+                expected: 2,
+                id: "ack".into(),
+                action: team::Action::Processed { message: 2 },
+            },
+        )
+        .unwrap();
+        invoke(root, "run", &state, &[digest], false);
+        assert_eq!(team::show(&dir).unwrap().revision, 3);
+        let cancelled = invoke(root, "cancel", &state, &[digest], true);
+        assert_eq!(cancelled["view"]["outcome"]["status"], "cancelled");
+    }
+}

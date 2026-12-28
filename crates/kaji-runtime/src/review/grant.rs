@@ -46,21 +46,15 @@ impl RunGrant {
 
     fn validate(&self, review: Review) -> Result<Review> {
         self.active()?;
+        if review.view.assignment.is_inbox_review() {
+            return Err(denied("local inbox review"));
+        }
         match &review.view.outcome {
             Outcome::Reported { request, .. } if request == &self.digest => (),
             Outcome::Ready if review.digest == self.digest => {
                 let assignment = &review.view.assignment;
                 assignment.current()?;
-                let files = assignment
-                    .files
-                    .iter()
-                    .map(|(path, _)| path.clone())
-                    .collect();
-                if program::revisions(&assignment.root, files).map_err(Error::other)?
-                    != assignment.files
-                {
-                    return Err(denied("review inputs changed"));
-                }
+                assignment.check_files()?;
             }
             _ => return Err(denied("review grant no longer current")),
         }
