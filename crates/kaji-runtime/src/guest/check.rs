@@ -110,7 +110,7 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize, type_group: bo
     let mut types = type_group;
     let mut enum_body = false;
     let mut operand = false;
-    let mut after_dash = false;
+    let mut previous_punct = None;
     let mut pipes = 0;
     while let Some(token) = stream.next() {
         let span = token.span();
@@ -130,13 +130,16 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize, type_group: bo
                     types = true;
                     enum_body = true;
                 }
-                "fn" | "struct" | "type" | "as" | "impl" | "trait" | "union" | "where" => {
-                    types = true
-                }
+                "union" if matches!(stream.peek(), Some(TokenTree::Ident(_))) => types = true,
+                "fn" | "struct" | "type" | "as" | "impl" | "trait" | "where" => types = true,
                 _ => {}
             }
         }
         if let TokenTree::Punct(p) = &token {
+            let mut joint = |ch| {
+                p.spacing() == proc_macro2::Spacing::Joint
+                    && matches!(stream.peek(), Some(TokenTree::Punct(next)) if next.as_char() == ch)
+            };
             match p.as_char() {
                 // Each adapter takes a single closure in its own group.
                 // Bound recursive closure syntax before syn handles commas.
@@ -145,12 +148,11 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize, type_group: bo
                     angles = 0;
                     types = type_group;
                 }
-                ':' | '-' => types = true,
-                '<' if p.spacing() == proc_macro2::Spacing::Joint
-                    && matches!(stream.peek(), Some(TokenTree::Punct(next)) if next.as_char() == '=') =>
-                    {}
+                ':' if previous_punct != Some(':') && !joint(':') => types = true,
+                '-' => types = true,
+                '<' if joint('=') => {}
                 '<' if types || angles != 0 || !operand => angles += 1,
-                '>' if !after_dash => angles = angles.saturating_sub(1),
+                '>' if previous_punct != Some('-') => angles = angles.saturating_sub(1),
                 _ => {}
             }
         }
@@ -158,8 +160,11 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize, type_group: bo
             return Err(error("L001", span.byte_range()));
         }
         *left -= 1;
-        after_dash = matches!(&token, TokenTree::Punct(p) if p.as_char() == '-');
-        operand = !matches!(&token, TokenTree::Punct(p) if p.as_char() != '?');
+        previous_punct = match &token {
+            TokenTree::Punct(p) => Some(p.as_char()),
+            _ => None,
+        };
+        operand = matches!(previous_punct, None | Some('?'));
         match token {
             TokenTree::Group(g) => {
                 let block = g.delimiter() == proc_macro2::Delimiter::Brace;

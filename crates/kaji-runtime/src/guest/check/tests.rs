@@ -428,6 +428,15 @@ fn independent_comparisons_do_not_nest_like_type_arguments() {
         );
         assert!(compile(&array).unwrap().verify(), "{op}");
     }
+    for source in [
+        format!(
+            "{{ enum E {{ A }} match E::A {{ E::A => Ok([{}]) }} }}",
+            "1<2,".repeat(32)
+        ),
+        format!("{{ let union = 1; Ok([{}]) }}", "union<2,".repeat(32)),
+    ] {
+        assert!(compile(&source).unwrap().verify(), "{source}");
+    }
 }
 
 #[test]
