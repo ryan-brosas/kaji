@@ -20,6 +20,12 @@ The [synchronous block](examples/native-guest/guest.rs) and
 [single-line bytecode fixture](examples/native-guest/bytecode-guest.rs)
 use prototype APIs. The CLI rejects them with `A001` and `S001` respectively.
 
+The [named string cases](../../tests/program.rs) use the same checked
+image in the saved-program CLI and the guest interpreter. They reject
+duplicate keys, oversized inputs and a changed unused key. Passing Rust
+source as a string makes zero tool calls. The input fixture can select a
+path but cannot grant it.
+
 ## CollectionsV1
 
 Guest programs can select a bounded subset of files and skip a complete

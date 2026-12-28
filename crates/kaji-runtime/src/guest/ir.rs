@@ -194,6 +194,10 @@ impl Image {
         self.profile
     }
 
+    pub(crate) fn arguments(&self) -> String {
+        serde_json::json!({"source":self.source,"payloads":self.payloads}).to_string()
+    }
+
     pub(crate) fn id(&self) -> String {
         blake3::Hash::from_bytes(self.digest).to_hex().to_string()
     }

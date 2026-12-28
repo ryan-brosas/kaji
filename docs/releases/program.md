@@ -187,8 +187,39 @@ of payloads because the journal retains the request.
 A nonempty map selects the `InputsV1` profile and pins every key and
 value, including unused ones. Changing any of them prevents resuming
 the saved program. Reordering keys has no effect. Omitting `payloads`
-and supplying `{}` are equivalent. The saved-program CLI accepts source
-only, so it cannot supply named strings.
+and supplying `{}` are equivalent. For saved programs use the same map on stdin.
+
+## Bind named inputs to a saved program
+
+Use `--payloads-stdin` immediately after the source file for both
+`check` and `run`. Supply one JSON object of strings. The flag accepts
+the map itself, without a `payloads` wrapper. Standard input and the
+combined encoded request each have a 65,536-byte limit.
+
+```sh
+cat > path.kaji <<'PROGRAM'
+{
+    let f = kaji.file(kaji.payload("file")).await?;
+    Ok(kaji.read_at(f, 1, 1).await?)
+}
+PROGRAM
+printf '%s\n' '{"file":"lib.rs"}' > inputs.json
+kaji program check path.kaji --payloads-stdin < inputs.json
+```
+
+After reviewing the program and map, set `reviewed_id` to the reported
+image ID and grant the file separately.
+
+```sh
+kaji program run path.kaji --payloads-stdin --expect-image "$reviewed_id" --file lib.rs < inputs.json
+```
+
+The checker reports requirements without echoing the strings. The program
+can return its inputs, so keep them and its output private. Changing any
+value invalidates the reviewed ID. Selecting a file through a payload
+still requires a grant. In Rust, `program::Invocation::bind(source, map)`
+takes a `BTreeMap<String, String>`. Use `requirements()`, `run()` or
+`run_pinned()` on the returned invocation. Each run checks fresh grants.
 
 ## File access and output
 

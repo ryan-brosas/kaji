@@ -15,7 +15,7 @@ struct Program {
     payloads: Payloads,
 }
 
-fn valid_payloads(payloads: &Payloads) -> bool {
+pub(crate) fn valid_payloads(payloads: &Payloads) -> bool {
     payloads.len() <= 16
         && payloads.values().map(String::len).sum::<usize>() <= 8192
         && payloads.keys().all(|key| {

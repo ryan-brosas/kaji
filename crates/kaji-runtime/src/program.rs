@@ -6,14 +6,15 @@ pub use crate::model::stream::decode_object;
 use crate::{
     actions::{Fault, Inspector, Page},
     guest::{
-        check::compile,
+        check::compile_with_payloads,
         execute,
         ir::{Image, Op, Request},
+        valid_payloads,
     },
     session::Diagnostic,
 };
 use serde::Serialize;
-use std::{fmt, path::Path};
+use std::{collections::BTreeMap, fmt, path::Path};
 
 #[cfg(all(feature = "deepseek", target_os = "linux"))]
 pub mod import;
@@ -103,25 +104,62 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn checked_image(source: &str) -> Result<Image, Error> {
-    let image = compile(source).map_err(|d| {
-        Error::Compile(Diagnostic {
-            code: d.code.into(),
-            start: d.range.start,
-            end: d.range.end,
-            expected: d.expected.into(),
-            hint: d.hint.into(),
-        })
-    })?;
-    if !image.verify() {
-        return Err(Error::Runtime("invalid_image"));
+/// One verified program with all its named strings. Contains no file grants.
+pub struct Invocation {
+    image: Image,
+    raw: String,
+}
+
+impl Invocation {
+    /// Bind data before compilation. No payload is parsed as source.
+    pub fn bind(source: &str, payloads: BTreeMap<String, String>) -> Result<Self, Error> {
+        if !valid_payloads(&payloads) {
+            return Err(Error::Runtime("invalid_payloads"));
+        }
+        let image = compile_with_payloads(source, payloads).map_err(|d| {
+            Error::Compile(Diagnostic {
+                code: d.code.into(),
+                start: d.range.start,
+                end: d.range.end,
+                expected: d.expected.into(),
+                hint: d.hint.into(),
+            })
+        })?;
+        if !image.verify() {
+            return Err(Error::Runtime("invalid_image"));
+        }
+        let raw = image.arguments();
+        if raw.len() > 65536 {
+            return Err(Error::Runtime("invalid_payloads"));
+        }
+        Ok(Self { image, raw })
     }
-    Ok(image)
+
+    pub fn requirements(&self) -> Requirements {
+        requirements_for(&self.image)
+    }
+
+    /// Check an optional reviewed ID before opening any files.
+    pub fn run(
+        &self,
+        root: &Path,
+        files: Vec<String>,
+        expected: Option<&str>,
+    ) -> Result<Report, Error> {
+        if expected.is_some_and(|id| id != self.image.id()) {
+            return Err(Error::Runtime("image_mismatch"));
+        }
+        run_image(root, files, self)
+    }
+}
+
+fn plain(source: &str) -> Result<Invocation, Error> {
+    Invocation::bind(source, BTreeMap::new())
 }
 
 /// Check the entire program without opening a workspace or granting access.
 pub fn check(source: &str) -> Result<Bounds, Error> {
-    Ok(bounds(&checked_image(source)?))
+    Ok(bounds(&plain(source)?.image))
 }
 
 fn bounds(image: &Image) -> Bounds {
@@ -138,7 +176,10 @@ fn bounds(image: &Image) -> Bounds {
 /// Inspect the verified image without opening a workspace. Literal text,
 /// paths and operation arguments stay out of this report.
 pub fn requirements(source: &str) -> Result<Requirements, Error> {
-    let image = checked_image(source)?;
+    Ok(plain(source)?.requirements())
+}
+
+fn requirements_for(image: &Image) -> Requirements {
     let mut operations = Vec::new();
     for op in &image.code {
         if let Op::Call(_, requests) = op {
@@ -159,12 +200,12 @@ pub fn requirements(source: &str) -> Result<Requirements, Error> {
     }
     operations.sort_unstable();
     operations.dedup();
-    Ok(Requirements {
+    Requirements {
         profile: image.profile(),
         operations,
         image: image.id(),
-        bounds: bounds(&image),
-    })
+        bounds: bounds(image),
+    }
 }
 
 /// Check the shape of an explicit file list without touching the filesystem.
@@ -224,29 +265,35 @@ pub fn run_pinned(
     expected: &[(String, String)],
     source: &str,
 ) -> Result<Report, Error> {
-    let image = checked_image(source)?;
-    let files: Vec<_> = expected.iter().map(|(p, _)| p.clone()).collect();
-    let changed = || Error::Workspace(Fault::Stale);
-    if revisions(root, files.clone())? != expected {
-        return Err(changed());
+    plain(source)?.run_pinned(root, expected)
+}
+
+impl Invocation {
+    /// Recheck the pinned revisions at entry, on every receipt and at exit.
+    pub fn run_pinned(&self, root: &Path, expected: &[(String, String)]) -> Result<Report, Error> {
+        let files: Vec<_> = expected.iter().map(|(p, _)| p.clone()).collect();
+        let changed = || Error::Workspace(Fault::Stale);
+        if revisions(root, files.clone())? != expected {
+            return Err(changed());
+        }
+        let report = self.run(root, files.clone(), None)?;
+        if revisions(root, files)? != expected
+            || report.evidence.iter().flat_map(|p| &p.items).any(|s| {
+                !expected
+                    .iter()
+                    .any(|(path, rev)| path == &s.path && rev == &s.revision)
+            })
+        {
+            return Err(changed());
+        }
+        Ok(report)
     }
-    let report = run_image(root, files.clone(), source, image)?;
-    if revisions(root, files)? != expected
-        || report.evidence.iter().flat_map(|p| &p.items).any(|s| {
-            !expected
-                .iter()
-                .any(|(path, rev)| path == &s.path && rev == &s.revision)
-        })
-    {
-        return Err(changed());
-    }
-    Ok(report)
 }
 
 /// Compile before opening the root. Run synchronously with file-only access
 /// and fresh handles, budgets and evidence. Use a blocking worker in async hosts.
 pub fn run(root: &Path, files: Vec<String>, source: &str) -> Result<Report, Error> {
-    run_image(root, files, source, checked_image(source)?)
+    plain(source)?.run(root, files, None)
 }
 
 /// Recompile the supplied source and require the reviewed image ID before
@@ -257,22 +304,18 @@ pub fn run_checked(
     source: &str,
     expected: &str,
 ) -> Result<Report, Error> {
-    let image = checked_image(source)?;
-    if image.id() != expected {
-        return Err(Error::Runtime("image_mismatch"));
-    }
-    run_image(root, files, source, image)
+    plain(source)?.run(root, files, Some(expected))
 }
 
-fn run_image(root: &Path, files: Vec<String>, source: &str, image: Image) -> Result<Report, Error> {
+fn run_image(root: &Path, files: Vec<String>, invocation: &Invocation) -> Result<Report, Error> {
     let (mut inspector, scope) = open_files(root, files)?;
-    let raw = serde_json::json!({"source": source}).to_string();
+    let Invocation { image, raw } = invocation;
     let mut prior = None;
     // Each request group suspends once for admission and once for settlement.
     // Both lanes settle in one advance. Only the final frame is needed locally.
     for _ in 0..=2 * image.cost.children {
         let mut changes =
-            execute::advance(&mut inspector, &raw, &scope, prior.as_ref(), Some(&image))
+            execute::advance(&mut inspector, raw, &scope, prior.as_ref(), Some(image))
                 .map_err(Error::Runtime)?;
         let (change, _) = changes.pop().ok_or(Error::Runtime("missing_guest_step"))?;
         match change {

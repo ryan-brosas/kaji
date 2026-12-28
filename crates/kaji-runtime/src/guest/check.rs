@@ -326,11 +326,12 @@ struct Builder<'a> {
     collector: Option<(usize, Ty)>,
 }
 
+#[cfg(test)]
 pub(crate) fn compile(source: &str) -> Result<Image> {
     compile_with_payloads(source, super::Payloads::new())
 }
 
-pub(super) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> Result<Image> {
+pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> Result<Image> {
     if source.len() > 8192 {
         return Err(error("L001", 0..source.len()));
     }
