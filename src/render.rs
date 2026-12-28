@@ -146,6 +146,30 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn recall(&mut self, page: kaji_runtime::session::RecallPage) -> io::Result<()> {
+        let hits: Vec<_> = page
+            .hits
+            .into_iter()
+            .map(|hit| {
+                json!({
+                    "evidence":hit.evidence.to_string(), "path":hit.path, "revision":hit.revision,
+                    "first":hit.first, "start":hit.start, "end":hit.end, "text":hit.text,
+                    "truncated":hit.truncated, "complete":hit.complete, "link":hit.link,
+                })
+            })
+            .collect();
+        self.write_record(
+            "recall",
+            None,
+            None,
+            json!({
+                "scanned":page.scanned, "hits":hits, "next":page.next
+            }),
+            "",
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn context(
         &mut self,
         view: kaji_runtime::session::ContextProjection,

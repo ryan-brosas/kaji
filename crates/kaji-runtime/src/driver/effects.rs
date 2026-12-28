@@ -6,7 +6,8 @@ use crate::{
     context::for_turn,
     model::{Failure, recorded::Recorded, stream::Terminal},
     session::{
-        Change, ContextFold, ContextProjection, ModelProfile, OpenOptions, Response, Target, TurnId,
+        Change, ContextFold, ContextProjection, ModelProfile, OpenOptions, Recall, RecallPage,
+        Response, Target, TurnId,
     },
 };
 use std::path::PathBuf;
@@ -159,12 +160,50 @@ impl Session {
         max_bytes: usize,
         expand: Option<ContextFold>,
     ) -> Result<ContextProjection, Error> {
-        let Target::Existing(id) = options.target else {
-            return Err(Error::Denied);
-        };
         if !(1..=256 * 1024).contains(&max_bytes) {
             return Err(Error::Denied);
         }
+        Self::read_context(options, answer, move |journal, owner, prompt, guest| {
+            for_turn(
+                owner,
+                &journal.input_turn(),
+                prompt,
+                guest,
+                max_bytes,
+                expand.as_ref(),
+            )
+            .map_err(|_| Error::Conflict)
+        })
+        .await
+    }
+
+    /// Search returned file reads from the active turn, even those omitted
+    /// from the model request. Match a nonblank literal up to 128 UTF-8 bytes.
+    /// Each page or follow reopens the original binding and validates the
+    /// entire turn. An old link fails after the head or query changes.
+    pub async fn recall(
+        options: OpenOptions,
+        query: &str,
+        action: Recall,
+    ) -> Result<RecallPage, Error> {
+        action.validate(query)?;
+        let query = query.to_owned();
+        Self::read_context(options, None, move |journal, owner, _, _| {
+            action.read(owner, journal, &query)
+        })
+        .await
+    }
+
+    async fn read_context<T: Send + 'static>(
+        options: OpenOptions,
+        answer: Option<Cursor>,
+        read: impl FnOnce(&Journal, (SessionId, TurnId), &str, bool) -> Result<T, Error>
+        + Send
+        + 'static,
+    ) -> Result<T, Error> {
+        let Target::Existing(id) = options.target else {
+            return Err(Error::Denied);
+        };
         let (mut inspector, binding, model) = Self::bind(
             options.root,
             options.allowed,
@@ -187,15 +226,7 @@ impl Session {
                 inspector
                     .revalidate(journal.turn.pages())
                     .map_err(|_| Error::Denied)?;
-                for_turn(
-                    (id, turn),
-                    &journal.input_turn(),
-                    prompt,
-                    guest,
-                    max_bytes,
-                    expand.as_ref(),
-                )
-                .map_err(|_| Error::Conflict)
+                read(journal, (id, turn), prompt, guest)
             },
         )
         .await

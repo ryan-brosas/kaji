@@ -125,6 +125,17 @@ Unused space may remain empty. Required content can borrow from optional allocat
 
 ## Recall, expansion and compaction
 
+The [local recall command](../releases/inspect.md#recall-a-file-read-from-the-active-turn)
+and Rust API scan the active turn's returned file reads, including folded
+exchanges. Every lookup rebuilds the view from the journal. The
+[runtime checks](../../crates/kaji-runtime/tests/context.rs) recover a
+seven-byte read when the full fold exceeds 6,912 bytes, paginate five
+joined reads, reject a sibling link and stop after source removal.
+The [guest test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+keeps an intermediate read out of both search and the model request.
+This covers local retrieval in E. Search across turns, guest memory,
+remote reconnect and switching model windows remain open.
+
 **Search in stages.** Start with SQLite metadata indexes and optional full-text search over authorized retained extracts. A query like “why did retries change?” first resolves the task, changed files and exact failure IDs. Return a few short excerpts with provenance, version bindings, match reasons, coverage and an opaque continuation. No hit in a partial index means unknown. Never disclose hidden titles, hit counts or snippets through ranking or coverage.
 
 Proposed guest interface, independent of the final guest language.

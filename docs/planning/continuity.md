@@ -123,6 +123,14 @@ Compare the original handoff working tree W0, returned tree W1 and current lapto
 
 ## Evidence and implementation order
 
+The [local inspection tests](../../tests/inspect.rs) reconnect through
+fresh CLI processes in direct and guest modes. A reader can
+[recover one excerpt](../releases/inspect.md#recall-a-file-read-from-the-active-turn)
+under a smaller byte budget without resuming the owner. Changing the
+source outside the excerpt also invalidates the link. This evidence
+covers local reads only. Transfer of the writer, pending commands,
+provider state and workspace still needs the steps below.
+
 [Pi sessions](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/src/core/session-manager.ts) reconstruct an active branch with compaction. [Pi Durable](https://github.com/earendil-works/pi/tree/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/durable) separates read-only observation from recovery. [Fabric handoff](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/docs/agents.md#trajectory-preserving-handoff) waits for a finalized program and forks a worker in the same workspace. Kaji adds cross-machine workspace verification and a single continuing session identity.
 
 Run `python3 docs/planning/examples/handoff_test.py -v` from the repository root with Git installed. This standalone specification uses temporary Git repositories and a single-session SQLite model. It checks the two-layer fixture, destination and checkpoint matching, a competing request after a lost reply, stale writer rejection, an uncertain job, inbox deduplication and three-way return with and without conflicts. It uses trusted fixture paths and simulated readiness. It is neither production transfer code nor a distributed crash test.
