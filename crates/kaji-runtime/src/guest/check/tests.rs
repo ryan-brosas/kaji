@@ -740,9 +740,16 @@ fn terminal_errors_can_propagate_with_a_second_join_pending() {
 
 #[test]
 fn indexed_reads_require_owned_items_or_copyable_scalars_and_settled_lanes() {
+    let raw = "{ let xs=[1,2]; Ok(xs.get(0)) }";
+    let advice = compile(raw).unwrap_err();
+    assert_eq!(&raw[advice.range], "get");
+    assert!(advice.hint.contains(".get(i).copied()"));
     for (source, code) in [
         ("{ let x=[1]; Ok(x.nth(0)) }", "S001"),
-        ("{ let x=[1]; Ok(x.get(0)) }", "A001"),
+        (
+            "{ fn f(xs:&[u64])->Option<u64> {xs.into_iter().nth(0)} Ok(true) }",
+            "T005",
+        ),
         ("{ let x=[1]; Ok(x.get(true).copied()) }", "T002"),
         ("{ let x=[1]; Ok(x.into_iter().nth(65536)) }", "T008"),
         ("{ let x=[1]; Ok(x.into_iter().nth(0u64)) }", "S001"),
@@ -752,7 +759,7 @@ fn indexed_reads_require_owned_items_or_copyable_scalars_and_settled_lanes() {
         ),
         (
             r#"{ let x=kaji.grep_all("a").await?; Ok(x.get(0).copied()) }"#,
-            "T005",
+            "T011",
         ),
         (
             r#"{ let x=kaji.join2(kaji.grep("a"),kaji.grep("b")).await?;
@@ -772,6 +779,30 @@ fn indexed_reads_require_owned_items_or_copyable_scalars_and_settled_lanes() {
         ),
     ] {
         assert_eq!(compile(source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
+fn loop_carried_collectors_keep_nested_element_bounds() {
+    for consume in ["let _=c.into_iter().nth(0);", "for row in c {}"] {
+        let source = format!(
+            r#"{{
+            let mut c=kaji.collector(3)?;
+            c.push([2])?;
+            for take in [false,true] {{
+                if take {{ {consume} break; }}
+                c.push([1])?;
+            }}
+            Ok(true)
+        }}"#
+        );
+        compile(&source).unwrap();
+        for larger in ["[65]", "[1,2]"] {
+            let wider = source.replace("[1]", larger);
+            let diagnostic = compile(&wider).unwrap_err();
+            assert_eq!(diagnostic.code, "T012");
+            assert_eq!(&wider[diagnostic.range], larger);
+        }
     }
 }
 

@@ -6,7 +6,7 @@
 
 ## Implemented profile limits
 
-The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
+The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. An [element position](#indexedv1) can also use zero. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
 
 ### Saved program evidence
 
@@ -378,7 +378,15 @@ lowers `.into_iter().nth(i)` after any bounded adapters and charges for
 consuming the resulting collection. It rejects an element type that could
 hide an unhandled result. A zero index is valid even though a read count
 must be positive. `.get(i).copied()` reads a boolean or number from a local
-collection without moving it. The copy never authorizes a second file handle.
+collection without moving it. A number copied
+from a mutable collector cannot establish a positive read bound.
+
+If a loop consumes a collector on one path, a later push on another path
+must preserve all bounds used at the point of consumption. The checker
+reports `T012` on the widening value. The [owner regression](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+tries to append 65 after the exit path has already used the inferred count
+of 1. Admission fails with no searches or reads. The same rule applies to
+nested values and ordinary iteration.
 
 The [CLI test](../../tests/program.rs) compares a selected match with a
 direct read under the same grants. The [VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs)

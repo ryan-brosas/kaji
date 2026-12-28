@@ -43,6 +43,9 @@ impl Builder<'_> {
                     return Err(self.err("T002"));
                 }
                 let ty = old.unify(self.ty(item)).ok_or_else(|| self.err("T002"))?;
+                if ty != *old && self.loops.first().is_some_and(|l| l.consumed_collector) {
+                    return Err(error("T012", call.args[0].span().byte_range()));
+                }
                 self.collector = Some((*cap, ty));
                 self.cost.pushes = self
                     .cost

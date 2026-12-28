@@ -78,6 +78,14 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
             "named string payload",
             "Use kaji.payload with one literal name present in payloads.",
         ),
+        "T011" => (
+            "optional element",
+            "Use .get(i).copied() for booleans and numbers or .into_iter().nth(i) to consume the list.",
+        ),
+        "T012" => (
+            "stable collector bounds",
+            "Finish pushing items before consuming the collector or preserve its element bounds across iterations.",
+        ),
         "V001" => (
             "valid instruction",
             "The emitted program could not be verified.",
@@ -299,6 +307,7 @@ struct Loop {
     header: usize,
     first: Reg,
     pending_results: bool,
+    consumed_collector: bool,
     breaks: Vec<usize>,
 }
 
@@ -850,6 +859,9 @@ impl Builder<'_> {
                     && get.method == "get" =>
             {
                 self.index(get, true)
+            }
+            Expr::MethodCall(c) if c.method == "get" || c.method == "copied" => {
+                Err(error("T011", c.method.span().byte_range()))
             }
             Expr::MethodCall(_) => Err(self.err("A001")),
             Expr::If(i) => self.conditional(i),

@@ -910,6 +910,11 @@ fn sequence_lengths_count_utf8_bytes_and_items_without_consuming_them() {
 fn indexed_scalars_preserve_the_list_and_owned_selection_respects_adapter_order() {
     for (src, expected) in [
         (
+            "{ fn first(xs:&[u64])->Option<u64> { xs.get(0).copied() }
+               let xs=[3,4]; Ok((first(&xs),xs.into_iter().nth(1))) }",
+            json!([3, 4]),
+        ),
+        (
             "{ let x=[2,3]; Ok((x.get(0).copied(),x.get(x.len()).copied())) }",
             json!([2, null]),
         ),

@@ -174,7 +174,7 @@ impl Builder<'_> {
                 .reg;
             let (mut item, _) = self.sequence(src)?;
             if !item.copyable() {
-                return Err(self.err("T005"));
+                return Err(error("T011", call.method.span().byte_range()));
             }
             // Later iterations may see larger values or zero in the collector.
             if self.ty(src) == &Ty::Collector && matches!(item, Ty::Int(_)) {
@@ -290,6 +290,11 @@ impl Builder<'_> {
         let mut list = self.expr(source)?;
         if self.ty(list) == &Ty::Collector {
             self.profile = ir::Profile::CollectionsV1;
+            // A later push can reach this use through any enclosing loop.
+            // Its type must still satisfy the bounds used to lower this body.
+            if let Some(outer) = self.loops.first_mut() {
+                outer.consumed_collector = true;
+            }
         }
         let (mut item, mut n) = self.sequence(list)?;
         for (step, span) in steps.into_iter().rev() {
@@ -490,6 +495,7 @@ impl Builder<'_> {
             header,
             first,
             pending_results: self.ty(first).contains_result(self.collector_results()),
+            consumed_collector: false,
             breaks: vec![],
         });
         let names = self.names.clone();
