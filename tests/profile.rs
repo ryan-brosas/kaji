@@ -3,25 +3,35 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    path::Path,
     process::{Command, Output, Stdio},
 };
+
+#[cfg(target_os = "linux")]
+#[path = "profile/scan.rs"]
+mod scan;
 
 const PRIVATE: &str = "SECRET_MARKER";
 
 fn run(command: &str, raw: &[u8]) -> Output {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("snapshot");
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_kaji"));
+    let result = invoke(dir.path(), cli.args(["profile", command]), raw);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    result
+}
+
+fn invoke(dir: &Path, cli: &mut Command, raw: &[u8]) -> Output {
+    let file = dir.join("snapshot");
     fs::write(&file, raw).unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_kaji"))
+    let result = cli
         .env_clear()
-        .env("HOME", dir.path())
-        .current_dir(dir.path())
-        .args(["profile", command])
+        .env("HOME", dir)
+        .current_dir(dir)
         .stdin(Stdio::from(fs::File::open(&file).unwrap()))
         .output()
         .unwrap();
     assert_eq!(fs::read(&file).unwrap(), raw);
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     for output in [&result.stdout, &result.stderr] {
         assert!(!String::from_utf8_lossy(output).contains(PRIVATE));
     }
@@ -29,7 +39,10 @@ fn run(command: &str, raw: &[u8]) -> Output {
 }
 
 fn report(command: &str, input: Value) -> Value {
-    let result = run(command, input.to_string().as_bytes());
+    success(run(command, input.to_string().as_bytes()))
+}
+
+fn success(result: Output) -> Value {
     assert!(
         result.status.success() && result.stderr.is_empty(),
         "{result:?}"
@@ -246,7 +259,10 @@ fn preview_checks_consumer_agreement_before_name_conflicts_and_ownership() {
 }
 
 fn assert_rejected(command: &str, raw: &[u8]) {
-    let out = run(command, raw);
+    rejected(run(command, raw));
+}
+
+fn rejected(out: Output) {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(out.stdout.is_empty());
     assert_eq!(out.stderr, b"Invalid or unsupported profile snapshot.\n");

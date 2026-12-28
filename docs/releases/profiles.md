@@ -1,9 +1,10 @@
 # Inventory MCP declarations and preview changes
 
-Build with `cargo build --locked --features profiles`. This standalone
-command group reads private snapshots from stdin. It never discovers clients,
-opens a configuration path, expands variables, writes a profile or starts
-a server. Keep snapshots private and remove credentials before use.
+Build with `cargo build --locked --features profiles`. The `inventory`,
+`resolve` and `preview` commands read snapshots from stdin. On Linux,
+`scan` reads files you name. None of these commands looks for installed
+clients, expands variables, writes settings or starts a server. Keep
+snapshots private and remove credentials before use.
 
 ## Example
 
@@ -45,9 +46,36 @@ The first three rows return `declared` or `disabled` in `declaration`.
 The rest return null. Pi must trust a project before reading its settings.
 This command cannot tell whether a client trusts or uses either snapshot.
 
+## Scan staged files
+
+On Linux, change to a private directory containing copies of the settings
+you want to inspect. Run the binary by its absolute path or put it on
+your PATH. Review the request yourself. Anyone who controls it can ask
+for a report about files accessible beneath this directory.
+
+```sh
+kaji profile scan <<'JSON'
+{"dialect":"pi-v1","user_path":"user.json","project_path":".pi/mcp.json"}
+JSON
+```
+
+Supply one or both paths. Use distinct regular files with one hard link
+each. Paths must be relative and cannot contain control characters,
+empty components, `.` or `..`. Kaji rejects symbolic links and mount
+crossings. It needs `openat2`, procfs and an ext, XFS, Btrfs or overlay
+filesystem. The request and the combined UTF-8 file contents each have
+a 256 KiB limit.
+
+The report combines the `inventory` and `resolve` fields. An omitted
+scope gives `incomplete`. An unreadable or invalid file fails the whole
+scan. Kaji rechecks each file and its path after parsing. Keep the copies
+unchanged during the scan because these checks cannot guarantee an
+atomic snapshot of both files.
+
 ## Input
 
-Supply one UTF-8 JSON object of up to 256 KiB including framing. Include
+For `inventory` and `resolve`, supply one UTF-8 JSON object of up to
+256 KiB including framing. Include
 `dialect` and at least one of `user` and `project`. Each supplied scope is
 a string containing one configuration document. The dialects name Kaji's
 supported snapshot formats. They do not certify an installed version.
