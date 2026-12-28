@@ -116,6 +116,11 @@ Resume may repeat that computation from the last saved frame. It
 revalidates the recorded evidence before continuing. A scheduling
 pause does not itself create a checkpoint or reset a tool budget.
 
+New guest invocations save [version 2 frames](../planning/guest-release-a.md#frame-compatibility)
+that omit values the program can no longer read. This build also resumes
+version 1 frames under their original rules. Keep a version 2 reader
+available for suspended work before rolling back to an older binary.
+
 A forced exit can leave a pending request. Enter the session
 number printed after `Session` when prompted below.
 

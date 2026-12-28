@@ -471,7 +471,7 @@ impl Builder<'_> {
 
     fn verify_moves(&self) -> Result<Vec<bool>> {
         if self.code.len() > 4096
-            || self.types.len() > 1024
+            || self.types.len() > ir::MAX_REGISTERS
             || self.cost.children > 32
             || self.cost.fuel > 100_000
         {

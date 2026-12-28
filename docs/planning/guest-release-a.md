@@ -302,6 +302,20 @@ All production paths below are relative to `crates/kaji-runtime/src/`. Each new 
 
 **Rollback.** Withdraw the guest declaration for new sessions, preserve existing frame versions and make suspended sessions inspectable. Direct mode is an explicit new selection. It cannot silently replace an in-flight guest.
 
+### Frame compatibility
+
+New invocations use [frame version 2](../../crates/kaji-runtime/src/guest/vm.rs).
+The VM clears dead registers on entry to the selected instruction, before
+saving a yield and at completion. The cleanup map is derived from the
+verified image and shared by live snapshots. It never enters the saved
+frame. Program IDs, instruction offsets, fuel and receipt charges stay
+unchanged. Dropping a value cannot refund a reservation.
+
+The [VM regressions](../../crates/kaji-runtime/src/guest/vm/tests.rs) pin
+the version 1 frame digest after one paired read settles. Replay keeps the
+old register rules for that invocation. A version 2 frame with a dead value
+reinserted fails the exact replay check.
+
 ## Evidence and expansion
 
 Run the existing [unified tests](examples/native-guest/tests/bytecode/unified.rs) separately from the [two-operation checker](examples/native-guest/src/lib.rs).

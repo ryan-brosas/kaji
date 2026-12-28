@@ -91,7 +91,17 @@ This listing folds local moves. The executable version gives aliases fresh regis
 
 At a merge, intersect definitely owned registers and union possibly owned registers. Reads require definite ownership. Definitions require absence on every incoming path. A move kills its source and a Boolean copy preserves it. Repeat to a fixed point across back edges. If one arm moves `fallback` into `page`, reading `fallback` after the merge fails even when the fixture condition usually selects the other arm.
 
-The fixture clears iteration-local Boolean scratch slots at the continue target, including slots skipped by a branch. It requires owned temporaries to be consumed on repeated paths. Production should compute live-out sets and insert edge-specific drops for all dead owners. Split critical edges before placing cleanup. Resolve cycles in parallel moves with a typed scratch slot. Reverify decoded words after allocation.
+The fixture clears iteration-local Boolean scratch slots at the continue target, including slots skipped by a branch. It requires owned temporaries to be consumed on repeated paths.
+
+The production [verifier](../../crates/kaji-runtime/src/guest/ir/verify.rs)
+records reads, definitions and reachable predecessors during the ownership
+check. It propagates live inputs backwards through loops until stable. Each
+destination clears registers that could arrive from a predecessor and have
+no further use before redefinition. Clearing a vacant register is harmless,
+so both incoming paths can share the cleanup without rewriting jumps.
+The [frame tests](../../crates/kaji-runtime/src/guest/vm/tests.rs) check
+both sides of a branch, a wait after the merge and historical replay.
+General parallel move scheduling with typed scratch slots remains planned.
 
 Compute upper bounds on the typed graph before allocation. Add sequential costs, take the maximum of exclusive paths per resource and multiply body cost by the proven trip bound. Include the final exhaustion check and count each join lane as a host operation. In the example the maximum is three requests, two simultaneously pending lanes and two pushes. Two sequential copies of the loop allow four pushes. A third needs a larger collector or explicit overflow handling. Use checked arithmetic and reject unknown bounds. Runtime quotas still apply after admission.
 
