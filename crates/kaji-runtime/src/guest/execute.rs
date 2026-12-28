@@ -83,6 +83,15 @@ pub(crate) fn advance_with_query(
     // The accepted outer call pins one image for the entire invocation.
     // Legacy calls without it remain inspectable, but cannot start or resume.
     let image = image.ok_or("missing_guest_image")?;
+    if image.profile() == super::ir::Profile::InspectorV1 {
+        let trace = inspector
+            .grant
+            .as_ref()
+            .and_then(|grant| grant.trace().ok());
+        if trace.is_none() || trace != image.code.iter().find_map(super::ir::Op::inspector_handle) {
+            return Err("guest_inspector_denied");
+        }
+    }
     if image.source != program.source {
         return Err("guest_source_mismatch");
     }
@@ -156,6 +165,21 @@ pub(crate) fn advance_with_query(
             charged: vm.charged(),
             waiting: intents,
             settled: None,
+        };
+        return Ok(vec![(Advance::Suspend(frame), inspector.ledger())]);
+    }
+    if let [one] = intents.as_slice()
+        && one.name == "duplicates"
+    {
+        let report = inspector
+            .duplicates(&one.arguments)
+            .map_err(|_| "guest_inspector_denied")?;
+        vm.settle_duplicates(one.ordinal, report)?;
+        let frame = Progress {
+            frame: vm.snapshot()?,
+            charged: vm.charged(),
+            waiting: vec![],
+            settled: Some(one.ordinal),
         };
         return Ok(vec![(Advance::Suspend(frame), inspector.ledger())]);
     }

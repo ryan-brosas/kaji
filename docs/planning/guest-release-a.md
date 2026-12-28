@@ -464,3 +464,17 @@ The [VM](../../crates/kaji-runtime/src/guest/vm.rs) checks the returned
 search term before execution continues. File receipts stay separate.
 Only an in-memory continuation can use the imported value. Restoring
 this image's frame from disk fails before replay.
+
+## InspectorV1
+
+Compiler and image 17 apply only when a session grants the
+[Inspector tool](../releases/inspect.md#grant-one-report-to-a-rust-session)
+and the program uses it. The checker requires one literal trace handle
+and checks it against the installed generation. Calls can share a program
+with file reads. Each Inspector call runs alone. Its opaque result cannot
+supply a file handle.
+
+The [VM](../../crates/kaji-runtime/src/guest/vm.rs) records a separate
+receipt for each call. Recovery validates the result against its pending
+intent before the program continues. File receipts retain their original
+encoding. Saved programs and imports have no Inspector grant.

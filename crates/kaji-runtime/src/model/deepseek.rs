@@ -64,8 +64,13 @@ pub(crate) enum Route {
 }
 
 impl Route {
-    pub(crate) fn bind(self, options: DeepSeekOptions) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
-        let (mut binding, model) = self.connect(options)?;
+    pub(crate) fn bind(
+        self,
+        options: DeepSeekOptions,
+        grant: Option<&crate::session::InspectorGrant>,
+    ) -> Result<(Vec<u8>, Arc<dyn Model>), Error> {
+        let (mut binding, mut model) = self.connect(options)?;
+        model.grant = grant.cloned();
         // Pin the inspection contract separately from tool-free author drafts.
         binding.extend_from_slice(b"\0programs-v3");
         Ok((binding, Arc::new(model)))
@@ -100,6 +105,7 @@ impl Route {
 
 pub(crate) struct DeepSeek {
     route: Route,
+    grant: Option<crate::session::InspectorGrant>,
     options: DeepSeekOptions,
     endpoint: Url,
     client: Client,
@@ -208,6 +214,7 @@ impl DeepSeek {
             .map_err(|_| Error::Denied)?;
         Ok(Self {
             route,
+            grant: None,
             options,
             client,
             endpoint,
@@ -265,11 +272,6 @@ impl DeepSeek {
                 }
             }
         }
-        let expected: &[&str] = if self.options.guest {
-            &["fabric_exec"]
-        } else {
-            &actions::CATALOG
-        };
         // Reserve an answer when no full batch plus follow-up can fit.
         // Steering can consume the entire turn without any tool history.
         // The attempt number is session-wide, so it can exceed the turn cap.
@@ -286,13 +288,10 @@ impl DeepSeek {
         {
             return self.wire(projection.messages, None);
         }
+        let expected = crate::context::session_catalog(self.options.guest, self.grant.as_ref())?;
         if projection.catalog_version != actions::VERSION
             || projection.messages.is_empty()
-            || !projection
-                .tools
-                .iter()
-                .map(|v| v["function"]["name"].as_str())
-                .eq(expected.iter().copied().map(Some))
+            || projection.tools != expected.as_ref()
         {
             return Err("invalid_projection");
         }
@@ -336,13 +335,19 @@ impl DeepSeek {
         Ok(bytes)
     }
 
+    fn inspector_revoked(&self) -> bool {
+        self.grant
+            .as_ref()
+            .is_some_and(|grant| grant.trace().is_err())
+    }
+
     async fn submit_prepared(
         &self,
         request: Request,
         credential: impl FnOnce() -> Option<String>,
     ) -> Result<Terminal, Failure> {
         let cancel = &self.options.revocation;
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || self.inspector_revoked() {
             return Err("binding_revoked".into());
         }
         let mut request = request;
@@ -366,7 +371,7 @@ impl DeepSeek {
         .body(body)
         .build()
         .map_err(|_| "invalid_request")?;
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || self.inspector_revoked() {
             return Err("binding_revoked".into());
         }
         if self.last_send.fetch_max(request.attempt, Ordering::Relaxed) >= request.attempt {
@@ -463,7 +468,10 @@ impl DeepSeek {
     fn finish(&self, decoder: sse::Decoder, tools: bool) -> Result<Terminal, &'static str> {
         let over_budget = decoder.exceeds_cost(self.options.request_bound_microusd);
         let terminal = decoder.finish(|name, args| {
-            tools && self.options.guest == (name == "fabric_exec") && actions::valid(name, args)
+            tools
+                && self.options.guest == (name == "fabric_exec")
+                && (name != "duplicates" || self.grant.is_some())
+                && actions::valid(name, args)
         })?;
         // Only a complete stream can settle a reservation, even over budget.
         if over_budget {
@@ -495,7 +503,7 @@ impl Model for DeepSeek {
         }
     }
     fn prepare(&self, attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {
-        if self.options.revocation.is_cancelled() {
+        if self.options.revocation.is_cancelled() || self.inspector_revoked() {
             return Err("binding_revoked");
         }
         self.render(attempt, &projection)

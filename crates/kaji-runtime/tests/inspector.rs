@@ -1,0 +1,324 @@
+//! Public integration coverage for the installed Inspector.
+#![cfg(all(feature = "local", target_os = "linux"))]
+
+use kaji_runtime::session::*;
+use serde_json::{Value, json};
+use std::{fs, path::Path, time::Duration};
+
+const PRIVATE: &str = "PRIVATE_SOURCE_ANSWER";
+
+fn response(calls: Vec<(String, String, String)>) -> Response {
+    Response {
+        text: if calls.is_empty() {
+            "Done".into()
+        } else {
+            String::new()
+        },
+        calls,
+        usage: None,
+        interrupted: false,
+    }
+}
+
+fn call(id: &str, trace: &str, guest: bool) -> (String, String, String) {
+    if guest {
+        (
+            id.into(),
+            "fabric_exec".into(),
+            json!({"source":format!(r#"{{ Ok(kaji.duplicates("{trace}").await?) }}"#)}).to_string(),
+        )
+    } else {
+        (
+            id.into(),
+            "duplicates".into(),
+            json!({"trace":trace}).to_string(),
+        )
+    }
+}
+
+fn ask(text: &str) -> Command {
+    Command::Ask { text: text.into() }
+}
+
+fn routes() -> &'static [bool] {
+    if cfg!(feature = "guest") {
+        &[false, true]
+    } else {
+        &[false]
+    }
+}
+
+fn options(
+    dir: &Path,
+    name: &str,
+    target: Target,
+    script: &[Response],
+    pause: bool,
+) -> OpenOptions {
+    OpenOptions {
+        root: dir.join("repo"),
+        allowed: vec!["sibling.txt".into()],
+        allow_directories: false,
+        state_dir: dir.join(name),
+        target,
+        profile: ModelProfile::Recorded(script.to_vec()),
+        pause_after_tool: pause,
+    }
+}
+
+async fn next(feed: &mut impl Feed<Committed>) -> Committed {
+    tokio::time::timeout(Duration::from_secs(15), feed.next())
+        .await
+        .expect("session made no progress")
+        .unwrap()
+        .unwrap()
+}
+
+async fn until(feed: &mut impl Feed<Committed>, wanted: impl Fn(&Change) -> bool) -> Committed {
+    loop {
+        let event = next(feed).await;
+        if wanted(&event.change) {
+            return event;
+        }
+        assert!(
+            !matches!(
+                event.change,
+                Change::Failed { .. } | Change::Answer { .. } | Change::ReconciliationRequired
+            ),
+            "{event:?}"
+        );
+    }
+}
+
+struct Fixture {
+    temp: tempfile::TempDir,
+    package: InspectorPackage,
+    source: SessionId,
+    cursors: Vec<Cursor>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fs::create_dir(dir.join("repo")).unwrap();
+        fs::write(dir.join("repo/sibling.txt"), "sibling evidence\n").unwrap();
+        let state = dir.join("source-state");
+        let owner = Session::scripted_at(state.clone(), PRIVATE.into())
+            .await
+            .unwrap();
+        let source = owner.id();
+        let client = owner.handle();
+        let mut first = client.subscribe(None);
+        client
+            .submit(CommandId(1), ask("source question"))
+            .await
+            .unwrap();
+        let accepted = next(&mut first).await.cursor;
+        let answer = until(&mut first, |c| matches!(c, Change::Answer { .. }))
+            .await
+            .cursor;
+        owner.shutdown().await.unwrap();
+        let cursors = vec![accepted.clone(), accepted, answer.clone(), answer];
+        let mut package = InspectorPackage::default();
+        package
+            .install(state.clone(), source, cursors.clone(), |_| Ok(()))
+            .await
+            .unwrap();
+        Self {
+            temp,
+            package,
+            source,
+            cursors,
+        }
+    }
+
+    fn redacted(&self, text: &str) {
+        assert!(!text.contains(PRIVATE));
+        assert!(!text.contains(&self.source.to_string()));
+        assert!(!text.contains(self.temp.path().join("source-state").to_str().unwrap()));
+        for cursor in &self.cursors {
+            assert!(!text.contains(cursor.as_str()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn recovered_report_matches_the_prepared_request_without_file_citations() {
+    let f = Fixture::new().await;
+    for &guest in routes() {
+        let grant = f.package.grant().unwrap();
+        let trace = grant.trace().unwrap();
+        let dir = f.temp.path();
+        let name = format!("session-{guest}");
+        let script = [
+            response(vec![call("inspect-1", trace, guest)]),
+            response(vec![]),
+        ];
+        let new = options(dir, &name, Target::New, &script, true);
+        let owner = Session::open(new.with_inspector(&grant)).await.unwrap();
+        let id = owner.id();
+        let client = owner.handle();
+        let mut feed = client.subscribe(None);
+        let turn = client
+            .submit(CommandId(1), ask("Inspect deliveries"))
+            .await
+            .unwrap()
+            .turn
+            .unwrap();
+        until(&mut feed, |c| {
+            if guest {
+                matches!(c, Change::GuestSettled { ordinal: 0 })
+            } else {
+                matches!(c, Change::ToolSettled { .. })
+            }
+        })
+        .await;
+        client
+            .submit(CommandId(2), Command::Stop { turn })
+            .await
+            .unwrap();
+        until(&mut feed, |c| *c == Change::Stopped).await;
+        let held = client.snapshot().await.unwrap();
+        assert_eq!(held.status, Status::Held(turn));
+        owner.shutdown().await.unwrap();
+        let existing = || options(dir, &name, Target::Existing(id), &script, false);
+        assert!(matches!(
+            Session::open(existing()).await,
+            Err(Error::Denied)
+        ));
+        let owner = Session::open(existing().with_inspector(&grant))
+            .await
+            .unwrap();
+        let client = owner.handle();
+        let mut feed = client.subscribe(None);
+        let resume = Command::Resume {
+            turn,
+            expected: held.revision,
+        };
+        let receipt = client.submit(CommandId(3), resume.clone()).await.unwrap();
+        assert_eq!(client.submit(CommandId(3), resume).await.unwrap(), receipt);
+        let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+        assert!(matches!(answer.change,Change::Answer{cites,..} if cites.is_empty()));
+        owner.shutdown().await.unwrap();
+        let events = Session::history(dir.join(&name), id, None)
+            .await
+            .unwrap()
+            .events;
+        let settlements = events.iter().filter(|e| {
+            matches!(
+                e.change,
+                Change::ToolSettled { .. } | Change::GuestSettled { .. }
+            )
+        });
+        assert_eq!(settlements.count(), 1);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.change, Change::Source { .. }))
+        );
+        let public = serde_json::to_string(&events).unwrap();
+        f.redacted(&public);
+        assert!(!public.contains(trace));
+        let verified = Session::verify(dir.join(&name), id).await.unwrap();
+        assert_eq!(verified.commands, 3);
+        assert_eq!(verified.cursor, answer.cursor);
+        let view = Session::context(existing().with_inspector(&grant), 32768, None)
+            .await
+            .unwrap();
+        let digest = blake3::hash(&view.input).to_hex().to_string();
+        assert!(events.iter().any(
+            |e| matches!(&e.change, Change::Prepared { digest: sent, .. } if sent == &digest)
+        ));
+        f.redacted(std::str::from_utf8(&view.input).unwrap());
+        let request: Value = serde_json::from_slice(&view.input).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages[2]["tool_calls"][0]["id"], "inspect-1");
+        assert_eq!(messages[3]["tool_call_id"], "inspect-1");
+        let result: Value = serde_json::from_str(messages[3]["content"].as_str().unwrap()).unwrap();
+        let expected = json!({"trace":trace,"repeated":[1,3],"total":2,"truncated":false});
+        if guest {
+            assert_eq!(result, json!({"Ok":expected}));
+            let help = request["tools"][0]["function"]["description"]
+                .as_str()
+                .unwrap();
+            assert!(help.contains(&format!("kaji.duplicates({trace:?}).await?")));
+        } else {
+            assert_eq!(result, expected);
+            assert_eq!(
+                request["tools"][3]["function"]["parameters"],
+                json!({
+                    "type":"object","additionalProperties":false,"required":["trace"],
+                    "properties":{"trace":{"type":"string","enum":[trace]}}
+                })
+            );
+        }
+        grant.revoke();
+        assert!(matches!(
+            Session::context(existing().with_inspector(&grant), 32768, None).await,
+            Err(Error::Denied)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn wrong_or_disabled_handle_denies_the_entire_batch() {
+    let f = Fixture::new().await;
+    let grant = f.package.grant().unwrap();
+    let trace = grant.trace().unwrap();
+    let mut wrong = trace.to_owned();
+    wrong.replace_range(..1, if trace.starts_with('0') { "1" } else { "0" });
+    for &guest in routes() {
+        for disabled in [false, true] {
+            let denied = call("denied", if disabled { trace } else { &wrong }, guest);
+            let sibling = if guest {
+                ("sibling".into(), "fabric_exec".into(), json!({"source":r#"{ let h = kaji.grep("sibling").await?; Ok(kaji.read(h, 1).await?) }"#}).to_string())
+            } else {
+                (
+                    "sibling".into(),
+                    "grep".into(),
+                    json!({"query":"sibling"}).to_string(),
+                )
+            };
+            let script = vec![response(vec![sibling, denied])];
+            let name = format!("denied-{guest}-{disabled}");
+            let config = options(f.temp.path(), &name, Target::New, &script, false);
+            let owner = if disabled {
+                Session::open(config).await.unwrap()
+            } else {
+                Session::open(config.with_inspector(&grant)).await.unwrap()
+            };
+            let id = owner.id();
+            let client = owner.handle();
+            let mut feed = client.subscribe(None);
+            client
+                .submit(CommandId(1), ask("Inspect deliveries"))
+                .await
+                .unwrap();
+            let failed = until(&mut feed, |c| matches!(c, Change::Failed { .. })).await;
+            assert!(matches!(failed.change,Change::Failed{code} if code == "invalid_call"));
+            let events = client.snapshot().await.unwrap().recent;
+            assert!(!events.iter().any(|e| matches!(
+                e.change,
+                Change::CallsAccepted { .. }
+                    | Change::ToolSettled { .. }
+                    | Change::GuestWaiting { .. }
+            )));
+            if guest {
+                assert!(
+                    events
+                        .iter()
+                        .any(|e| matches!(&e.change, Change::GuestRejected(d) if d.code == "A002"))
+                );
+            }
+            owner.shutdown().await.unwrap();
+            assert_eq!(
+                Session::verify(f.temp.path().join(name), id)
+                    .await
+                    .unwrap()
+                    .commands,
+                1
+            );
+        }
+    }
+}

@@ -1,6 +1,7 @@
-use super::{Check, Intent, Receipt, Tag, Vm};
+use super::{Check, Intent, StoredReceipt, Success, Tag, Vm};
 use crate::actions::{self, Page, Span};
 use crate::guest::ir::{Literal, Request, Transform};
+use crate::inspector::Duplicates;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeSet, VecDeque};
@@ -13,6 +14,7 @@ pub(super) enum Value {
     Unit,
     Handle(Span),
     Page(Page),
+    Duplicates(Duplicates),
     Pair(Box<(Value, Value)>),
     Record(Vec<(String, Value)>),
     Tagged(Tag, Option<Box<Value>>),
@@ -121,15 +123,24 @@ impl Value {
                 Json::Array(items.into_iter().map(Self::output).collect::<Check<_>>()?)
             }
             Self::Page(page) => serde_json::to_value(page).map_err(|_| "invalid_page")?,
+            Self::Duplicates(report) => {
+                serde_json::to_value(report).map_err(|_| "invalid_receipt")?
+            }
             Self::Handle(span) => serde_json::to_value(span).map_err(|_| "invalid_span")?,
             Self::Pair(pair) => Json::Array(vec![pair.0.output()?, pair.1.output()?]),
         })
     }
 
-    pub(super) fn project(request: &Request, receipt: &Receipt) -> Self {
+    pub(super) fn project(request: &Request, receipt: &StoredReceipt) -> Self {
         let result = match receipt {
             Err(code) => Err(code.as_str()),
-            Ok(page) => Self::from_page(request, page),
+            Ok(Success::Page(page)) if !matches!(request, Request::Duplicates(_)) => {
+                Self::from_page(request, page)
+            }
+            Ok(Success::Duplicates(report)) if matches!(request, Request::Duplicates(_)) => {
+                Ok(Self::Duplicates(report.clone()))
+            }
+            Ok(_) => Err("invalid_receipt"),
         };
         match result {
             Ok(value) => Self::wrap(Tag::Ok, value),
@@ -221,6 +232,7 @@ impl Value {
 impl Vm {
     pub(super) fn intent(&mut self, ordinal: u32, request: &Request) -> Check<Option<Intent>> {
         let (name, args) = match *request {
+            Request::Duplicates(ref trace) => ("duplicates", json!({"trace":trace})),
             Request::File(ref path) => ("find", json!({"glob":path})),
             Request::Ls(ref path) => {
                 let glob = if path == "." {

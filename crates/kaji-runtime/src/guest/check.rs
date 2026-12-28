@@ -44,6 +44,10 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
             "acyclic declarations",
             "Remove recursive types and recursive helper calls.",
         ),
+        "A002" => (
+            "granted trace",
+            "Use only the trace supplied with Inspector.",
+        ),
         "A001" => ("awaited request", "Use .await before applying ?."),
         "T001" => (
             "concrete type",
@@ -249,6 +253,7 @@ enum Ty {
     File,
     Hit,
     Page,
+    Duplicates,
     Pair(Box<Ty>, Box<Ty>),
     List(Box<Ty>, usize),
     Option(Box<Ty>),
@@ -366,6 +371,8 @@ struct Builder<'a> {
     used_payload: bool,
     // Only a saved program with an explicit host binding may consume this.
     query_alias: Option<&'a str>,
+    // Only an Inspector invocation may use its active trace handle.
+    inspector_trace: Option<&'a str>,
     calls: Vec<functions::Call>,
     expansions: usize,
     expr_depth: usize,
@@ -406,6 +413,23 @@ pub(crate) fn compile_bound(
     source: &str,
     payloads: super::Payloads,
     query_alias: Option<&str>,
+) -> Result<(Image, bool)> {
+    compile_context(source, payloads, query_alias, None)
+}
+
+pub(crate) fn compile_inspector(
+    source: &str,
+    payloads: super::Payloads,
+    trace: &str,
+) -> Result<Image> {
+    compile_context(source, payloads, None, Some(trace)).map(|(image, _)| image)
+}
+
+fn compile_context<'a>(
+    source: &str,
+    payloads: super::Payloads,
+    query_alias: Option<&'a str>,
+    inspector_trace: Option<&'a str>,
 ) -> Result<(Image, bool)> {
     if source.len() > 8192 {
         return Err(error("L001", 0..source.len()));
@@ -450,6 +474,7 @@ pub(crate) fn compile_bound(
     let mut b = Builder {
         items: items::Items::parse(&declarations)?,
         query_alias,
+        inspector_trace,
         payloads,
         origin: block.span().byte_range(),
         ..Builder::default()
@@ -461,6 +486,8 @@ pub(crate) fn compile_bound(
             return Err(b.err("S001"));
         }
         b.profile = ir::Profile::ImportQueryV1;
+    } else if b.code.iter().any(|op| op.inspector_handle().is_some()) {
+        b.profile = ir::Profile::InspectorV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Compare(..))) {
         b.profile = ir::Profile::OrderedV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {

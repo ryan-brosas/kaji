@@ -403,6 +403,45 @@ confirm what a reader received or how often it applied a change.
 In Rust, collect `Committed::cursor` values from the feed. Pass them to
 `Session::deliveries(state_dir, id, cursors).await`.
 
+### Grant one report to a Rust session
+
+Use the local Rust interface only when the model may see the repeated
+positions and their count. Keep the source cursors private. The
+[session tests](../../crates/kaji-runtime/tests/inspector.rs) show how
+to run both modes with recorded replies.
+
+1. Create an `InspectorPackage` with `Default::default()`.
+2. Call `package.install(state_dir, id, cursors, review).await` with the
+   source session and up to 256 observations. Inspect each
+   `InspectorContribution` in the review function. Return `Err(Error::Denied)`
+   to reject a contribution and keep the previous installation.
+3. Call `package.grant()?` for the selected session. Keep a copy of the
+   grant in the host. Each new grant has independent revocation.
+4. Call `Session::open(options.with_inspector(&grant)).await`. Supply the
+   same grant when you rebuild context or recover the session.
+
+Direct mode offers `duplicates` with one required string field, `trace`.
+Guest mode offers `kaji.duplicates("HANDLE").await?` through `fabric_exec`.
+Use the literal handle from the tool description. A recording can get
+it from `grant.trace()?`. File handles and session IDs cannot select a
+trace. The [guest checker](../planning/guest-release-a.md#inspectorv1)
+rejects a call in `join2`.
+
+For the five observations above, the report contains the handle,
+`"repeated":[2,3]`, `"total":2`, and `"truncated":false`. All 128 possible
+repeats fit in one report. Guest programs can return the report inside
+`Ok`. Each call consumes one of the 32 operations in the turn.
+The report supplies no file citations.
+
+A successful replacement changes what new grants select. Existing
+grants keep their snapshot. To restore one after a host restart, install
+the same ordered observations from the same source under the same
+contract and issue a new grant under current policy. The host must
+retain the observations and enforce revocations across restarts.
+Call `grant.revoke()` to stop further use of that grant and its clones.
+Revocation cannot retract a result already sent to a provider.
+The CLI never enables this tool.
+
 ## Export a structural trace
 
 Use a trace to check which tool settlements an answer cited or whether a

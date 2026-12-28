@@ -1,5 +1,121 @@
 use super::*;
 
+const TRACE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+#[test]
+fn duplicates_are_bound_to_the_inspector_route_and_exact_literal() {
+    let source = format!("{{ Ok(kaji.duplicates({TRACE:?}).await?) }}");
+    let image = compile_inspector(&source, Default::default(), TRACE).unwrap();
+    assert!(image.verify());
+    assert_eq!(image.profile(), ir::Profile::InspectorV1);
+    assert_eq!(image.cost.children, 1);
+    assert_eq!(image.cost.parallel, 1);
+    assert_eq!(image.cost.page_bytes, 0);
+    assert_eq!(image.cost.constant_bytes, TRACE.len());
+    assert!(compile(&source).is_err());
+    assert!(compile_bound(&source, Default::default(), Some("docs.lookup")).is_err());
+
+    for invalid in [
+        format!("{{ let h={TRACE:?}; Ok(kaji.duplicates(h).await?) }}"),
+        format!("{{ Ok(kaji.duplicates({TRACE:?}suffix).await?) }}"),
+        format!("{{ Ok(kaji.duplicates({:?}).await?) }}", "b".repeat(64)),
+        "{ Ok(kaji.duplicates(kaji.payload(\"trace\")).await?) }".to_owned(),
+    ] {
+        assert!(
+            compile_inspector(&invalid, [("trace".into(), TRACE.into())].into(), TRACE).is_err(),
+            "{invalid}"
+        );
+    }
+    assert!(compile_inspector(&source, Default::default(), "invalid").is_err());
+    let invalid = "{ Ok(kaji.duplicates(\"invalid\").await?) }";
+    assert!(compile_inspector(invalid, Default::default(), "invalid").is_err());
+    assert!(
+        compile_inspector(
+            r#"{ Ok(kaji.import_query("docs.lookup").await?) }"#,
+            Default::default(),
+            TRACE
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn duplicates_are_single_lane_owned_and_not_file_handles() {
+    for request in [
+        format!("kaji.join2(kaji.duplicates({TRACE:?}),kaji.duplicates({TRACE:?}))"),
+        format!("kaji.join2(kaji.grep(\"x\"),kaji.duplicates({TRACE:?}))"),
+        format!("kaji.join2(kaji.duplicates({TRACE:?}),kaji.grep(\"x\"))"),
+    ] {
+        let source = format!("{{ {request}.await?; Ok(true) }}");
+        assert_eq!(
+            compile_inspector(&source, Default::default(), TRACE)
+                .unwrap_err()
+                .code,
+            "S001"
+        );
+    }
+    for (tail, code) in [
+        ("let moved=d; Ok(d)", "T004"),
+        ("Ok(kaji.read(d,1).await?)", "T002"),
+        ("Ok(kaji.grep_in(d,\"x\").await?)", "T002"),
+        ("Ok(d.line)", "T002"),
+    ] {
+        let source = format!("{{ let d=kaji.duplicates({TRACE:?}).await?; {tail} }}");
+        assert_eq!(
+            compile_inspector(&source, Default::default(), TRACE)
+                .unwrap_err()
+                .code,
+            code,
+            "{source}"
+        );
+    }
+    let source = format!(
+        "{{ let f=kaji.file(\"a\").await?; let d=kaji.duplicates({TRACE:?}).await?; Ok((f,d)) }}"
+    );
+    assert!(
+        compile_inspector(&source, Default::default(), TRACE)
+            .unwrap()
+            .verify()
+    );
+
+    let source =
+        format!("{{ match kaji.duplicates({TRACE:?}).await {{ Ok(d)=>Ok(d), Err(e)=>Err(e) }} }}");
+    assert!(
+        compile_inspector(&source, Default::default(), TRACE)
+            .unwrap()
+            .verify()
+    );
+}
+
+#[test]
+fn unused_inspector_context_preserves_images_and_loop_costs() {
+    for source in [
+        "{ Ok(true) }",
+        "{ struct Duplicates { x:u64 } Ok(Duplicates{x:1}) }",
+        "{ let xs=[1,2]; let n=xs.len(); Ok(n>0) }",
+    ] {
+        let regular = compile(source).unwrap();
+        let inspector = compile_inspector(source, Default::default(), TRACE).unwrap();
+        assert_eq!(inspector, regular);
+        assert!(inspector.verify());
+    }
+    let repeated =
+        format!("{{ for n in [1,2] {{ kaji.duplicates({TRACE:?}).await?; }} Ok(true) }}");
+    let image = compile_inspector(&repeated, Default::default(), TRACE).unwrap();
+    assert!(image.verify());
+    assert_eq!(image.cost.children, 2);
+    assert_eq!(image.cost.parallel, 1);
+    assert_eq!(image.cost.constant_bytes, TRACE.len() * 2);
+
+    let empty = format!(
+        "{{ for n in [1,2].into_iter().skip(2) {{ kaji.duplicates({TRACE:?}).await?; }} Ok(true) }}"
+    );
+    let image = compile_inspector(&empty, Default::default(), TRACE).unwrap();
+    assert!(image.verify());
+    assert_eq!(image.cost.children, 0);
+    assert_eq!(image.cost.constant_bytes, 0);
+}
+
 #[test]
 fn collection_and_dependent_reads_share_one_entry_point() {
     let collection = compile(include_str!(

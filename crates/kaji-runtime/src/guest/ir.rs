@@ -64,6 +64,7 @@ pub(crate) enum Request {
     Ls(String),
     ReadAt(Reg, Reg, Reg),
     ReadNext(Reg, Reg),
+    Duplicates(String),
 }
 
 // The dispatcher limits globs to 128 bytes. Reserve room for "/**".
@@ -184,6 +185,7 @@ pub enum Profile {
     BorrowedV1,
     OrderedV1,
     ImportQueryV1,
+    InspectorV1,
 }
 
 impl Profile {
@@ -236,7 +238,10 @@ impl Profile {
     }
 
     fn ordered(self) -> bool {
-        matches!(self, Self::OrderedV1 | Self::ImportQueryV1)
+        matches!(
+            self,
+            Self::OrderedV1 | Self::ImportQueryV1 | Self::InspectorV1
+        )
     }
 }
 
@@ -311,6 +316,7 @@ impl Image {
             Profile::BorrowedV1 => "kaji-rust/1 borrowed-v1 compiler 14 image 14",
             Profile::OrderedV1 => "kaji-rust/1 ordered-v1 compiler 15 image 15",
             Profile::ImportQueryV1 => "kaji-rust/1 import-query-v1 compiler 16 image 16",
+            Profile::InspectorV1 => "kaji-rust/1 inspector-v1 compiler 17 image 17",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -348,6 +354,12 @@ impl Image {
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
             && match self.profile {
+                Profile::InspectorV1 => {
+                    let mut handles = self.code.iter().filter_map(Op::inspector_handle);
+                    handles
+                        .next()
+                        .is_some_and(|first| handles.all(|handle| handle == first))
+                }
                 Profile::ImportQueryV1 => {
                     cost.children >= 1
                         && cost.parallel >= 1
@@ -396,6 +408,16 @@ impl Image {
 }
 
 impl Op {
+    pub(super) fn inspector_handle(&self) -> Option<&str> {
+        if let Self::Call(_, requests) = self
+            && let [Request::Duplicates(handle)] = requests.as_slice()
+        {
+            Some(handle)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn continues_read(&self) -> bool {
         matches!(self, Self::Call(_, requests) if requests.iter().any(|r| matches!(r, Request::ReadNext(..))))
     }
@@ -420,7 +442,9 @@ impl Op {
             Self::Call(_, requests) => requests
                 .iter()
                 .map(|r| match r {
-                    Request::File(path) | Request::Ls(path) => path.len(),
+                    Request::File(path) | Request::Ls(path) | Request::Duplicates(path) => {
+                        path.len()
+                    }
                     _ => 0,
                 })
                 .sum(),
@@ -551,6 +575,11 @@ impl Op {
                 d < n
                     && (1..=2).contains(&requests.len())
                     && requests.iter().all(|req| match *req {
+                        Request::Duplicates(ref handle) => {
+                            profile == Profile::InspectorV1
+                                && requests.len() == 1
+                                && crate::inspector::valid_handle(handle)
+                        }
                         Request::File(ref path) => profile.exact() && exact_path(path),
                         Request::Ls(ref path) => profile.listings() && directory(path),
                         Request::ReadNext(a, b) => profile.continuations() && a < n && b < n,
@@ -616,6 +645,62 @@ pub(super) use verify::{Mask, ownership};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_images_require_one_valid_pinned_handle_and_single_lane() {
+        let trace = "a".repeat(64);
+        let source = format!(
+            "{{ kaji.duplicates({trace:?}).await?; Ok(kaji.duplicates({trace:?}).await?) }}"
+        );
+        let image =
+            crate::guest::check::compile_inspector(&source, Default::default(), &trace).unwrap();
+        assert_eq!(image.profile, Profile::InspectorV1);
+        assert!(image.verify());
+        let wire = serde_json::to_vec(&image).unwrap();
+        assert!(serde_json::from_slice::<Image>(&wire).unwrap().verify());
+
+        let mut old = image.clone();
+        old.profile = Profile::OrderedV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+
+        let mut upgraded = crate::guest::check::compile("{ Ok(true) }").unwrap();
+        upgraded.profile = Profile::InspectorV1;
+        upgraded.digest = upgraded.checksum().unwrap();
+        assert!(!upgraded.verify());
+
+        let calls: Vec<_> = image
+            .code
+            .iter()
+            .enumerate()
+            .filter_map(|(pc, op)| op.inspector_handle().map(|_| pc))
+            .collect();
+        assert_eq!(calls.len(), 2);
+        for bad in ["a".repeat(63), "A".repeat(64), "b".repeat(64)] {
+            let mut invalid = image.clone();
+            let Op::Call(_, requests) = &mut invalid.code[calls[1]] else {
+                unreachable!()
+            };
+            requests[0] = Request::Duplicates(bad);
+            invalid.digest = invalid.checksum().unwrap();
+            assert!(!invalid.verify());
+        }
+        let mut parallel = image.clone();
+        let Op::Call(_, requests) = &mut parallel.code[calls[0]] else {
+            unreachable!()
+        };
+        requests.push(Request::Duplicates(trace));
+        parallel.digest = parallel.checksum().unwrap();
+        assert!(!parallel.verify());
+
+        assert!(!Op::ImportQuery(0).valid(
+            0,
+            &image.code,
+            image.must_handle.len(),
+            image.profile,
+            &image.payloads,
+        ));
+    }
 
     #[test]
     fn collection_instructions_require_the_bound_profile_and_valid_counts() {

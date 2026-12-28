@@ -82,8 +82,8 @@ pub(crate) const DIRECT_REJECTION: &str = r#"{"error":"No calls ran. Start with 
 const FOLDED_FAILURE: &str =
     " Earlier omitted tool results include failures. Do not treat them as evidence of absence.";
 
-fn result_failed(name: &str, raw: &str) -> Result<bool, &'static str> {
-    if raw == DIRECT_REJECTION && actions::CATALOG.contains(&name) {
+fn result_failed(name: &str, arguments: &str, raw: &str) -> Result<bool, &'static str> {
+    if raw == DIRECT_REJECTION && (name == "duplicates" || actions::CATALOG.contains(&name)) {
         return Ok(true);
     }
     #[cfg(feature = "guest")]
@@ -94,6 +94,13 @@ fn result_failed(name: &str, raw: &str) -> Result<bool, &'static str> {
         return serde_json::from_str::<Result<Value, String>>(raw)
             .map(|outcome| outcome.is_err())
             .map_err(|_| "invalid_evidence");
+    }
+    if name == "duplicates" {
+        return serde_json::from_str::<crate::inspector::Duplicates>(raw)
+            .ok()
+            .filter(|report| report.matches(arguments))
+            .map(|_| false)
+            .ok_or("invalid_evidence");
     }
     if valid_page(name, raw) {
         Ok(false)
@@ -160,7 +167,7 @@ impl Exchange {
             }
             // Removing once rejects duplicate IDs as well as missing results.
             let page = pages.remove(id).ok_or("invalid_exchange")?;
-            failed |= result_failed(name, page)?;
+            failed |= result_failed(name, raw, page)?;
             if !authorized(page) {
                 return Err("evidence_revoked");
             }
@@ -304,6 +311,26 @@ pub(crate) fn initial_catalog(guest: bool) -> Result<&'static [Value], &'static 
     }
 }
 
+pub(crate) fn session_catalog(
+    guest: bool,
+    grant: Option<&crate::session::InspectorGrant>,
+) -> Result<Cow<'static, [Value]>, &'static str> {
+    let mut catalog = Cow::Borrowed(initial_catalog(guest)?);
+    if let Some(grant) = grant {
+        grant.trace().map_err(|_| "evidence_revoked")?;
+        if guest {
+            #[cfg(feature = "guest")]
+            {
+                catalog.to_mut()[0]["function"]["description"] =
+                    json!(format!("{GUEST_HELP}\n{}", grant.help()));
+            }
+        } else {
+            catalog.to_mut().push(grant.tool().clone());
+        }
+    }
+    Ok(catalog)
+}
+
 /// All pages have been revalidated on this pass before building the view.
 /// Re-project original typed batches every time, never a previous summary.
 pub(crate) fn for_turn(
@@ -313,13 +340,14 @@ pub(crate) fn for_turn(
     guest: bool,
     limit: usize,
     expand: Option<&ContextFold>,
+    grant: Option<&crate::inspector::InspectorGrant>,
 ) -> Result<ContextProjection, &'static str> {
     if let Some(link) = expand
         && turn.fold(owner, prompt, link.exchanges)? != *link
     {
         return Err("invalid_fold");
     }
-    let catalog = initial_catalog(guest)?;
+    let catalog = session_catalog(guest, grant)?;
     let groups = turn.exchanges().map_err(|_| "invalid_exchange")?;
     let mut system = instructions(guest);
     #[cfg(feature = "guest")]
@@ -339,7 +367,7 @@ pub(crate) fn for_turn(
         );
         &[]
     } else {
-        catalog
+        catalog.as_ref()
     };
     render(
         &system,

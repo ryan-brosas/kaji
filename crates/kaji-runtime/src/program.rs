@@ -224,6 +224,7 @@ fn requirements_for(image: &Image) -> Requirements {
                 Request::Ls(_) => "ls",
                 Request::ReadAt(..) => "read_at",
                 Request::ReadNext(..) => "read_next",
+                Request::Duplicates(_) => "duplicates",
             }));
         }
     }

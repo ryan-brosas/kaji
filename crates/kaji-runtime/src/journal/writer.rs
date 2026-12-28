@@ -42,6 +42,7 @@ pub(crate) enum Mutation {
         Option<crate::session::Diagnostic>,
     ),
     Tool(TurnId, Page, Ledger),
+    Duplicates(TurnId, crate::inspector::Duplicates, Ledger),
     Steer(TurnId, Ledger),
     Failed(TurnId, String, Ledger),
     #[cfg(feature = "guest")]
@@ -129,6 +130,9 @@ impl Mutation {
                 j.feedback(*turn, terminal.clone(), error.clone())?
             }
             Self::Tool(turn, page, ledger) => j.tool(*turn, page.clone(), ledger.clone())?,
+            Self::Duplicates(turn, report, ledger) => {
+                j.duplicates(*turn, report, ledger.clone())?
+            }
             Self::Steer(turn, ledger) => {
                 j.turn_mut().ledger = ledger.clone();
                 j.apply_steering(crate::session::Revision(j.head().0 + 1), *turn);

@@ -33,7 +33,7 @@ Read the [manifest](examples/plugins/plugin.json), [skill](examples/plugins/skil
 
 Try changing the panel source to `missing`. Activation fails before publishing any tool. Restore the file before rerunning the tests. They cover failed replacements, operator-only invocation, argument and target overrides, and revocation between calls.
 
-The executable embeds one package at build time. It accepts one fixed frontmatter layout, uses an in-memory task, simulates an actor call and renders one text line. The operator flag is fixture input. A live host must derive identity from the authenticated command. Package discovery, isolation, live reload, model execution and the terminal event loop remain design work.
+The executable embeds one package at build time. It accepts one fixed frontmatter layout, uses an in-memory task, simulates an actor call and renders one text line. The operator flag is fixture input. A live host must derive identity from the authenticated command. The [local Inspector](#delivery-gates) runs through the session driver. Package discovery, isolation of third-party code, and the terminal event loop remain open.
 
 ## From author files to a running package
 
@@ -171,14 +171,19 @@ request bytes match the empty catalog. One public skill increases the size.
 This measures the local request, without provider billing or automatic
 prompt insertion.
 
-The [delivery report](../releases/inspect.md#check-repeated-event-deliveries)
-checks observations against a real journal. The
-[reconnect test](../../crates/kaji-runtime/tests/deliveries.rs) reads
-two events from one commit through overlapping subscriptions. Each event
-counts separately. The [Inspector example](examples/plugins/src/main.rs)
-still simulates activation. The report runs as an operator command.
-Tool admission, direct and guest dispatch, and replacement during a
-session remain open for gate 2. Gates 3 and 4 also remain open.
+Gate 2 works for the [built-in Inspector](../releases/inspect.md#grant-one-report-to-a-rust-session)
+in local Rust sessions. A host grants one verified list of observations.
+The [session tests](../../crates/kaji-runtime/tests/inspector.rs) compare
+direct and guest results, denied batches, and recovery. Both modes use the
+[same handler](../../crates/kaji-runtime/src/actions/dispatch.rs).
+Each repeated event has a local ID equal to its first observation number.
+The private tool result includes no raw cursor or file citation.
+
+The [installation tests](../../crates/kaji-runtime/src/inspector/tests.rs)
+reject replacement after each contribution and call the previous handler.
+Existing sessions keep their grant across replacement. The host can
+revoke that grant separately. The [example](examples/plugins/src/main.rs)
+still simulates the actor, command, and panel. Gates 3 and 4 remain open.
 
 1. **Content only.** Discover explicitly enabled skills, inspect provenance and expand by digest. Test duplicate aliases, path escapes, excessive size, unsupported kernels and invocation through a child. Measure prompt cost with 100 user-only skills installed.
 2. **Trusted package.** Run Inspector in a real session through direct and code mode. Compare schema, grant denial and journal outcome. Fail staging after each contribution and verify the old generation still serves calls.

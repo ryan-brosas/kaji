@@ -37,7 +37,7 @@ impl Models {
         let Some((route, options)) = self.live() else {
             return Ok("recorded".into());
         };
-        let (binding, _) = route.bind(options.clone()).map_err(Error::other)?;
+        let (binding, _) = route.bind(options.clone(), None).map_err(Error::other)?;
         // Direct mode needs a handle, a read and an answer. A guest can
         // acquire a handle and read in one call. Reserve one edit as well.
         let minimum = if options.guest { 5 } else { 7 };

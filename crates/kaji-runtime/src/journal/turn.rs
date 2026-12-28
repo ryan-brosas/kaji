@@ -328,9 +328,14 @@ impl Journal {
     }
     // Search hits settle too, but only a read has a citable excerpt. Keep
     // excerpt bytes and capability handles out of the public session feed.
-    fn settle_page(&mut self, turn: TurnId, revision: Revision, page: Page) -> (EvidenceId, Page) {
+    fn tool_settled(&mut self, turn: TurnId, revision: Revision) -> EvidenceId {
         let evidence = EvidenceId(self.events.len() as u128 + 1);
         self.append(revision, Some(turn), Change::ToolSettled { evidence });
+        evidence
+    }
+
+    fn settle_page(&mut self, turn: TurnId, revision: Revision, page: Page) -> (EvidenceId, Page) {
+        let evidence = self.tool_settled(turn, revision);
         if let (Some(text), [span]) = (&page.text, page.items.as_slice()) {
             self.append(
                 revision,
@@ -351,13 +356,62 @@ impl Journal {
 
     pub(super) fn tool(&mut self, turn: TurnId, page: Page, ledger: Ledger) -> Result<(), Error> {
         if self.status != Status::Running(turn)
-            || self.turn.pending().is_none_or(|c| c.name == "fabric_exec")
+            || self
+                .turn
+                .pending()
+                .is_none_or(|c| !crate::actions::CATALOG.contains(&c.name.as_str()))
         {
             return Err(Error::Conflict);
         }
         let revision = Revision(self.head().0 + 1);
         let content = serde_json::to_string(&page).map_err(|_| Error::Conflict)?;
         let settled = self.settle_page(turn, revision, page);
+        self.complete_tool(
+            turn,
+            revision,
+            ledger,
+            Outcome {
+                content,
+                pages: vec![settled],
+            },
+        )
+    }
+
+    pub(super) fn duplicates(
+        &mut self,
+        turn: TurnId,
+        report: &crate::inspector::Duplicates,
+        ledger: Ledger,
+    ) -> Result<(), Error> {
+        if self.status != Status::Running(turn)
+            || self
+                .turn
+                .pending()
+                .is_none_or(|call| call.name != "duplicates" || !report.matches(&call.arguments))
+        {
+            return Err(Error::Conflict);
+        }
+        let revision = Revision(self.head().0 + 1);
+        let content = serde_json::to_string(report).map_err(|_| Error::Conflict)?;
+        self.tool_settled(turn, revision);
+        self.complete_tool(
+            turn,
+            revision,
+            ledger,
+            Outcome {
+                content,
+                pages: vec![],
+            },
+        )
+    }
+
+    fn complete_tool(
+        &mut self,
+        turn: TurnId,
+        revision: Revision,
+        ledger: Ledger,
+        outcome: Outcome,
+    ) -> Result<(), Error> {
         let state = self.turn_mut();
         state.ledger = ledger;
         state
@@ -365,10 +419,7 @@ impl Journal {
             .last_mut()
             .ok_or(Error::Conflict)?
             .results
-            .push(Outcome {
-                content,
-                pages: vec![settled],
-            });
+            .push(outcome);
         if self.turn.pending().is_none() {
             self.apply_steering(revision, turn);
         }
