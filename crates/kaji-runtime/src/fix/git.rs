@@ -1,7 +1,8 @@
 //! The source is read through a private index and a detached, shallow HEAD.
 //! Only reference resolution runs in the original Git administration directory.
 use rustix::{
-    fs::{CWD, Mode, OFlags, ResolveFlags, fcntl_setfl, openat2},
+    fs::{AtFlags, CWD, Mode, OFlags, ResolveFlags, fcntl_setfl, openat2, statat},
+    io::Errno,
     process::{Pid, Signal, kill_process_group},
 };
 use serde::{Deserialize, Serialize};
@@ -412,12 +413,17 @@ pub(super) struct EditTarget {
     scratch: tempfile::TempDir,
     repo: Repo,
     pub base: Snapshot,
+    create_for: Option<String>,
     executable: bool,
     pub text: String,
 }
 
+fn edit_name(name: &str) -> bool {
+    safe_name(name) && !name.contains('"') && !name.contains(" b/")
+}
+
 pub(super) fn target(source: &Path, name: &str) -> Result<EditTarget> {
-    require(safe_name(name) && !name.contains('"') && !name.contains(" b/"))?;
+    require(edit_name(name))?;
     let (scratch, repo, head) = source_index(source)?;
     let base = status(&repo, head, Some(name))?;
     let files = repo.manifest("HEAD")?.0;
@@ -433,20 +439,107 @@ pub(super) fn target(source: &Path, name: &str) -> Result<EditTarget> {
         scratch,
         repo,
         base,
+        create_for: None,
         executable,
         text,
     })
 }
 
+#[cfg(any(feature = "deepseek", test))]
+pub(super) fn create_target(source: &Path, name: &str) -> Result<EditTarget> {
+    require(edit_name(name))?;
+    let (scratch, repo, head) = source_index(source)?;
+    let parent = name.rsplit_once('/').map_or(".", |(parent, _)| parent);
+    let files = repo.manifest("HEAD")?.0;
+    if parent != "." {
+        let prefix = format!("{parent}/");
+        require(files.entries.keys().any(|path| path.starts_with(&prefix)))?;
+    }
+    // A recursive blob manifest omits empty trees. Check the literal entry too.
+    require(
+        repo.run(
+            &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", name],
+            &[],
+        )?
+        .is_empty(),
+    )?;
+    let index = repo.run(&["ls-files", "-z"], &[])?;
+    for path in utf8(&index)?.split_terminator('\0') {
+        require(!Path::new(path).starts_with(name) && !Path::new(name).starts_with(path))?;
+    }
+    let base = status(&repo, head, None)?;
+    require_absent(&repo.root, name)?;
+    Ok(EditTarget {
+        scratch,
+        repo,
+        base,
+        create_for: Some(name.into()),
+        executable: false,
+        text: String::new(),
+    })
+}
+
+// Git status can omit ignored files. Only ENOENT on the final component
+// of an independently opened directory proves the target is absent.
+pub(super) fn require_absent(source: &Path, name: &str) -> Result<()> {
+    require(edit_name(name))?;
+    let (parent, leaf) = name.rsplit_once('/').unwrap_or((".", name));
+    let directory = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let root = openat2(
+        CWD,
+        source,
+        directory,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )?;
+    let dir = openat2(
+        &root,
+        parent,
+        directory,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+    )?;
+    require(matches!(
+        statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    ))
+}
+
 impl EditTarget {
+    #[cfg(any(feature = "deepseek", test))]
+    pub(super) fn create(self, name: &str, content: &str) -> Result<(Snapshot, String)> {
+        require(self.create_for.as_deref() == Some(name))?;
+        require(
+            !content.is_empty() && content.len() <= super::MAX_PATCH && !content.contains('\0'),
+        )?;
+        let lines = content.split_inclusive('\n').count();
+        let mut patch = format!(
+            "diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{lines} @@\n"
+        );
+        let suffix = if content.ends_with('\n') {
+            ""
+        } else {
+            "\n\\ No newline at end of file\n"
+        };
+        require(patch.len() + lines + content.len() + suffix.len() <= super::MAX_PATCH)?;
+        for line in content.split_inclusive('\n') {
+            patch.push('+');
+            patch.push_str(line);
+        }
+        patch.push_str(suffix);
+        Ok((self.base, patch))
+    }
+
     pub(super) fn replace(self, name: &str, edits: &[Replacement]) -> Result<(Snapshot, String)> {
         let Self {
             scratch,
             mut repo,
             base,
+            create_for,
             executable,
             text,
         } = self;
+        require(create_for.is_none())?;
         let text = text.as_str();
         let updated = edited_text(text, edits)?;
         repo.root = scratch.path().to_owned();

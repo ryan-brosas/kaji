@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Error, ErrorKind, Result},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -24,6 +25,9 @@ pub struct Proposal {
     /// Digest of the exact, operator-approved edit request, when model-authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
+    /// Model-created paths that must remain absent through acceptance.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub required_absent: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,12 +246,15 @@ impl Proposal {
     }
 
     fn verify_source(&self) -> Result<()> {
-        let m = fs::metadata(&self.source)?;
+        let m = fs::symlink_metadata(&self.source)?;
         if m.dev() != self.device
             || m.ino() != self.inode
             || git::snapshot(&self.source)? != self.base
         {
             return Err(denied("source changed since preview"));
+        }
+        for name in &self.required_absent {
+            git::require_absent(&self.source, name)?;
         }
         Ok(())
     }
@@ -515,9 +522,12 @@ pub struct Regression {
 pub(super) enum Origin {
     Patch,
     #[cfg(feature = "deepseek")]
-    Draft(String),
+    Draft {
+        digest: String,
+        create: Option<String>,
+    },
     Fork(Parent),
-    Integration(Integration),
+    Integration(Integration, BTreeSet<String>),
 }
 
 pub(super) fn prepare(
@@ -541,17 +551,20 @@ pub(super) fn prepare(
     }
     let m = source.metadata()?;
     let (base, patch) = inputs(&source)?;
-    let (parent, draft, integration) = match origin {
-        Origin::Patch => (None, None, None),
+    let (parent, draft, required_absent, integration) = match origin {
+        Origin::Patch => (None, None, BTreeSet::new(), None),
         #[cfg(feature = "deepseek")]
-        Origin::Draft(digest) => (None, Some(digest), None),
-        Origin::Fork(parent) => (Some(parent), None, None),
-        Origin::Integration(inputs) => (None, None, Some(inputs)),
+        Origin::Draft { digest, create } => {
+            (None, Some(digest), create.into_iter().collect(), None)
+        }
+        Origin::Fork(parent) => (Some(parent), None, BTreeSet::new(), None),
+        Origin::Integration(inputs, paths) => (None, None, paths, Some(inputs)),
     };
     let p = Proposal {
         parent,
         integration,
         draft,
+        required_absent,
         source,
         device: m.dev(),
         inode: m.ino(),
@@ -771,7 +784,7 @@ fn combine(
     if a.session == b.session || first == second {
         return Err(denied("expected two distinct changes"));
     }
-    let origin = Origin::Integration(Integration {
+    let integration = Integration {
         parents: [a.receipt(), b.receipt()],
         resolved: resolution.is_some(),
         regression: failure.map(|message| Regression {
@@ -779,10 +792,15 @@ fn combine(
             tree: second.to_owned(),
             expected_failure: message.to_owned(),
         }),
-    });
+    };
     let p = a.proposal();
+    let absent = &p.required_absent | &b.proposal().required_absent;
+    let origin = Origin::Integration(integration, absent);
     prepare(&p.source, child, p.argv.clone(), origin, |source| {
         p.verify_source()?;
+        if !b.proposal().required_absent.is_empty() {
+            b.proposal().verify_source()?;
+        }
         let patch = git::integrate(
             source,
             &p.base.head,
@@ -937,28 +955,35 @@ pub(super) mod tests {
         if let Some(dir) = std::env::var_os("KAJI_AUTHOR_CUT_DIR") {
             let dir = Path::new(&dir);
             let plan = author::show(dir).unwrap();
-            author::generate(
-                dir,
-                &plan.digest,
-                Provider::Recorded,
-                Some(r#"{"before":"wrong","after":"right"}"#),
-            )
-            .await
-            .unwrap();
+            let reply = std::env::var("KAJI_AUTHOR_CUT_REPLY").unwrap();
+            author::generate(dir, &plan.digest, Provider::Recorded, Some(&reply))
+                .await
+                .unwrap();
             panic!("did not interrupt generation");
         }
         let (tmp, repo) = fixture();
         // The draft journal appends the hold and reply at 2 and 3.
         // The separate fix journal starts at 1 with Preparing.
-        for cut in [2, 3, 1] {
-            let dir = tmp.path().join(format!("draft-{cut}"));
-            let argv = ["/usr/bin/grep", "-q", "right", "file"]
+        for (cut, file) in [(2, "file"), (3, "file"), (1, "file"), (3, "new")] {
+            let dir = tmp.path().join(format!("draft-{file}-{cut}"));
+            let argv = ["/usr/bin/grep", "-q", "right", file]
                 .map(String::from)
                 .into();
-            let plan = author::draft(
+            let create = file == "new";
+            let draft = if create {
+                author::draft_create
+            } else {
+                author::draft
+            };
+            let reply = if create {
+                r#"{"content":"right\n"}"#
+            } else {
+                r#"{"before":"wrong","after":"right"}"#
+            };
+            let plan = draft(
                 &repo,
                 &dir,
-                "file",
+                file,
                 "Correct the test",
                 argv,
                 Provider::Recorded,
@@ -968,9 +993,20 @@ pub(super) mod tests {
                 .args(["--exact","fix::workflow::tests::interrupted_authoring_never_resends_or_reports_an_incomplete_preview"])
                 .env_clear()
                 .env("KAJI_AUTHOR_CUT_DIR",&dir)
+                .env("KAJI_AUTHOR_CUT_REPLY",reply)
                 .env("KAJI_TEST_CUT",format!("after-{cut}")).output().unwrap();
             assert_eq!(child.status.code(), Some(71), "{child:?}");
             let evidence = serde_json::to_vec(&author::show(&dir).unwrap()).unwrap();
+            if create {
+                std::fs::write(repo.join(file), "occupied").unwrap();
+                assert!(
+                    author::generate(&dir, &plan.digest, Provider::Recorded, None)
+                        .await
+                        .is_err()
+                );
+                assert!(!dir.join("fix").exists());
+                std::fs::remove_file(repo.join(file)).unwrap();
+            }
             let retry = author::generate(
                 &dir,
                 &plan.digest,
@@ -981,6 +1017,12 @@ pub(super) mod tests {
             let fix = dir.join("fix");
             match cut {
                 2 => assert!(retry.is_err() && !fix.exists()),
+                3 if create => {
+                    let recovered = retry.unwrap();
+                    assert!(recovered.proposal().required_absent.contains(file));
+                    assert!(recovered.proposal().patch.ends_with("\n+right\n"));
+                    assert!(!repo.join(file).exists());
+                }
                 3 => assert!(
                     retry
                         .unwrap()

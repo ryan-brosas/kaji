@@ -339,6 +339,86 @@ fn snippets(dir: &TempDir, old: &str, new: &str) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn create_only_adds_the_named_regular_file_in_the_private_tree() {
+    let (src, repo) = source("--object-format=sha256");
+    let index = fs::read(repo.admin.join("index")).unwrap();
+    for (name, content) in [
+        ("new", "one line\n"),
+        (
+            "src/π file",
+            "\u{feff}first\r\n--- /dev/null\n+++ b/other\nlast",
+        ),
+    ] {
+        let target = create_target(src.path(), name).unwrap();
+        assert!(target.text.is_empty());
+        let (base, patch) = target.create(name, content).unwrap();
+        assert_eq!(base, snapshot(src.path()).unwrap());
+        let dir = tempdir().unwrap();
+        create(src.path(), &base.head, dir.path()).unwrap();
+        let tree = preview(dir.path(), &base.head, patch.as_bytes()).unwrap();
+        apply(dir.path(), &base.head, patch.as_bytes(), &tree).unwrap();
+        let copy = dir.path().join("tree").join(name);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), content);
+        assert_eq!(copy.metadata().unwrap().mode() & 0o111, 0);
+        assert!(!dir.path().join("tree/other").exists());
+        assert!(!src.path().join(name).exists());
+    }
+    assert_eq!(fs::read(repo.admin.join("index")).unwrap(), index);
+}
+
+#[test]
+fn creation_requires_the_original_name_and_bounded_nonempty_text() {
+    let (src, _) = source("--object-format=sha1");
+    let draft = || create_target(src.path(), "new").unwrap();
+    assert!(draft().create("other", "text").is_err());
+    for invalid in ["", "a\0b", &"\n".repeat(crate::fix::MAX_PATCH)] {
+        assert!(draft().create("new", invalid).is_err());
+    }
+}
+
+#[test]
+fn creation_rejects_ignored_and_dangling_entries_and_requires_a_committed_parent() {
+    let (src, _) = source("--object-format=sha1");
+    let root = src.path();
+    let base = snapshot(root).unwrap();
+    fs::write(root.join("ignored"), "private").unwrap();
+    symlink("missing", root.join("src/ignored")).unwrap();
+    assert_eq!(snapshot(root).unwrap(), base);
+    fs::create_dir(root.join("untracked")).unwrap();
+    for name in [
+        "ignored",
+        "src/ignored",
+        "untracked/new",
+        "../new",
+        ".Git/new",
+    ] {
+        assert!(create_target(root, name).is_err(), "{name}");
+    }
+    fs::rename(root.join("src"), root.join("moved")).unwrap();
+    assert!(create_target(root, "src/new").is_err());
+    symlink("moved", root.join("src")).unwrap();
+    assert!(create_target(root, "src/new").is_err());
+}
+
+#[test]
+fn creation_rejects_head_and_index_collisions_even_when_the_path_is_missing() {
+    let (src, repo) = source("--object-format=sha1");
+    let root = src.path();
+    fs::create_dir(root.join("staged")).unwrap();
+    fs::write(root.join("staged/new"), "staged").unwrap();
+    fs::write(root.join("src/added"), "staged").unwrap();
+    fs::remove_file(root.join("src/file")).unwrap();
+    repo.run(&["add", "."], &[]).unwrap();
+    fs::remove_dir_all(root.join("staged")).unwrap();
+    fs::remove_file(root.join("src/added")).unwrap();
+    for name in ["src/file", "staged", "src/added"] {
+        assert!(create_target(root, name).is_err(), "{name}");
+    }
+    fs::remove_dir(root.join("src")).unwrap();
+    assert!(create_target(root, "src").is_err());
+}
+
+#[test]
 fn literal_replacement_preserves_bytes_outside_the_match_and_executable_mode() {
     let (src, repo) = source("--object-format=sha256");
     let name = "src/π file";

@@ -115,6 +115,7 @@ fn a_batch_replays_one_patch_and_requires_one_fresh_verification() {
 #[test]
 fn batch_scope_and_collisions_fail_without_a_partial_proposal() {
     for (op, reply) in [
+        ("draft", CREATE_REPLY),
         ("draft", r#"{"edits":[{"before":"wrong","after":"right"}]}"#),
         ("draft-batch", r#"{"before":"wrong","after":"right"}"#),
         ("draft-batch", r#"{"edits":[]}"#),
@@ -262,10 +263,10 @@ fn a_dropped_edit_connection_needs_reconciliation_and_cannot_be_resent() {
     f.original();
 }
 
-fn multi_fixture() -> Fixture {
+fn with_committed_file(name: &str, contents: &str) -> Fixture {
     let f = Fixture::new();
-    fs::write(f.root.join("second"), "old\n").unwrap();
-    f.git(&["add", "second"]);
+    fs::write(f.root.join(name), contents).unwrap();
+    f.git(&["add", name]);
     f.git(&[
         "-c",
         "user.name=fixture",
@@ -273,11 +274,189 @@ fn multi_fixture() -> Fixture {
         "user.email=test@example.invalid",
         "commit",
         "-qm",
-        "add second",
+        "add fixture",
         "--",
-        "second",
+        name,
     ]);
     f
+}
+
+const CREATE: &[&str] = &[
+    "note.txt",
+    "--profile",
+    "recorded",
+    "Write the note without a trailing newline",
+    "--",
+    "/usr/bin/python3",
+    "-c",
+    r#"from pathlib import Path; assert Path('note.txt').read_bytes() == b'caf\xc3\xa9'"#,
+];
+const CREATE_REPLY: &str = r#"{"content":"café"}"#;
+
+#[test]
+fn draft_create_exports_only_the_verified_bytes_without_resending() {
+    let mut f = Fixture::new();
+    let draft = f.ok("draft-create", CREATE);
+    assert_eq!(draft["plan"]["mode"], "create");
+    assert_eq!(draft["plan"]["file"], "note.txt");
+    let request: Value =
+        serde_json::from_str(draft["plan"]["request"]["body"].as_str().unwrap()).unwrap();
+    let disclosure: Value =
+        serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        disclosure,
+        serde_json::json!({"instruction":draft["plan"]["instruction"],"file":"note.txt"})
+    );
+    let digest = draft["digest"].as_str().unwrap();
+    fs::write(&f.patch, CREATE_REPLY).unwrap();
+    let stale = f.call("generate", &["stale", "--reply", &f.patch]);
+    assert!(!stale.status.success());
+    assert_eq!(f.ok("draft-show", &[]), draft);
+    let proposal = f.ok("generate", &[digest, "--reply", &f.patch]);
+    fs::write(&f.patch, r#"{"content":"different"}"#).unwrap();
+    assert_eq!(f.ok("generate", &[digest, "--reply", &f.patch]), proposal);
+    let change = &proposal["steps"][0]["proposal"];
+    assert_eq!(change["draft"], digest);
+    assert_eq!(change["required_absent"], serde_json::json!(["note.txt"]));
+    let patch = change["patch"].as_str().unwrap();
+    assert!(patch.contains("new file mode 100644\n--- /dev/null\n+++ b/note.txt\n"));
+    assert!(patch.ends_with("+café\n\\ No newline at end of file\n"));
+    f.state.push_str("/fix");
+    let token = proposal["digest"].as_str().unwrap();
+    assert!(!f.call("verify", &[digest]).status.success());
+    let tested = f.ok("verify", &[token]);
+    assert_eq!(tested["steps"][3]["report"]["code"], 1);
+    assert_eq!(tested["steps"][6]["report"]["code"], 0);
+    let candidate = PathBuf::from(&f.state).join("tree/note.txt");
+    assert_eq!(fs::read(candidate).unwrap(), "café".as_bytes());
+    assert!(!f.call("accept", &[token]).status.success());
+    assert!(!f.call("patch", &[]).status.success());
+    f.ok("accept", &[tested["digest"].as_str().unwrap()]);
+    let exported = f.call("patch", &[]);
+    assert!(exported.status.success());
+    assert_eq!(exported.stdout, patch.as_bytes());
+    assert!(!f.root.join("note.txt").exists());
+    f.original();
+}
+
+#[test]
+fn draft_create_requires_an_absent_operator_target_and_content_only_reply() {
+    let f = Fixture::new();
+    for invalid in ["answer", "private", "../note.txt"] {
+        let mut args = CREATE.to_vec();
+        args[0] = invalid;
+        assert!(!f.call("draft-create", &args).status.success());
+        assert!(!PathBuf::from(&f.state).exists());
+    }
+    for reply in [
+        r#"{"before":"wrong","after":"right"}"#,
+        r#"{"content":"new","path":"other"}"#,
+        r#"{"content":"new","file":"other"}"#,
+        r#"{"content":""}"#,
+        r#"{"content":"a\u0000b"}"#,
+        r#"{"content":"a","content":"b"}"#,
+        r#"["new"]"#,
+    ] {
+        let f = Fixture::new();
+        let draft = f.ok("draft-create", CREATE);
+        let digest = draft["digest"].as_str().unwrap();
+        for body in [reply, CREATE_REPLY] {
+            fs::write(&f.patch, body).unwrap();
+            let result = f.call("generate", &[digest, "--reply", &f.patch]);
+            assert!(!result.status.success(), "{reply}");
+            assert!(!PathBuf::from(&f.state).join("fix").exists());
+        }
+        assert!(!f.root.join("note.txt").exists());
+        f.original();
+    }
+}
+
+#[test]
+fn draft_create_rechecks_ignored_collisions_before_generation_and_acceptance() {
+    let mut f = with_committed_file(".gitignore", "/note.txt\n");
+    let target = f.root.join("note.txt");
+    let status = f.git(&["status", "--porcelain=v2", "-z"]);
+    let draft = f.ok("draft-create", CREATE);
+    let digest = draft["digest"].as_str().unwrap();
+    fs::write(&f.patch, CREATE_REPLY).unwrap();
+    fs::write(&target, "local").unwrap();
+    assert_eq!(f.git(&["status", "--porcelain=v2", "-z"]), status);
+    let result = f.call("generate", &[digest, "--reply", &f.patch]);
+    assert!(!result.status.success());
+    assert_eq!(f.ok("draft-show", &[]), draft);
+    assert!(!PathBuf::from(&f.state).join("fix").exists());
+    assert_eq!(fs::read(&target).unwrap(), b"local");
+    fs::remove_file(&target).unwrap();
+    let proposal = f.ok("generate", &[digest, "--reply", &f.patch]);
+    f.state.push_str("/fix");
+    let tested = f.ok("verify", &[proposal["digest"].as_str().unwrap()]);
+    fs::write(&target, "later").unwrap();
+    assert_eq!(f.git(&["status", "--porcelain=v2", "-z"]), status);
+    let token = tested["digest"].as_str().unwrap();
+    assert!(!f.call("accept", &[token]).status.success());
+    assert_eq!(f.ok("show", &[]), tested);
+    assert!(!f.call("patch", &[]).status.success());
+    assert_eq!(fs::read(target).unwrap(), b"later");
+    f.original();
+}
+
+#[test]
+fn a_regression_pair_rechecks_the_new_test_path_before_acceptance() {
+    use kaji_runtime::fix::{self, Decision, Review};
+
+    let f = with_committed_file(".gitignore", "/regression.py\n");
+    let args = ["/usr/bin/python3", "-B", "regression.py"];
+    let left = f.root.with_file_name("solution");
+    let a = fix::propose(
+        &f.root,
+        &left,
+        PATCH.into(),
+        args.map(String::from).to_vec(),
+    )
+    .unwrap();
+    let draft = f.ok(
+        "draft-create",
+        &[
+            &[
+                "regression.py",
+                "--profile",
+                "recorded",
+                "Check the answer",
+                "--",
+            ][..],
+            &args,
+        ]
+        .concat(),
+    );
+    let test = "assert open('answer').read().strip() == 'right', 'expected right'\n";
+    fs::write(&f.patch, serde_json::json!({"content":test}).to_string()).unwrap();
+    let b = f.ok(
+        "generate",
+        &[draft["digest"].as_str().unwrap(), "--reply", &f.patch],
+    );
+    let right = PathBuf::from(&f.state).join("fix");
+    let pair = f.root.with_file_name("pair");
+    let plan = fix::regression(
+        (&left, &a.digest),
+        (&right, b["digest"].as_str().unwrap()),
+        &pair,
+        "AssertionError: expected right",
+    )
+    .unwrap();
+    let verified = fix::decide(&pair, &plan.digest, Decision::Verify).unwrap();
+    let path = f.root.join("regression.py");
+    fs::write(&path, "local").unwrap();
+    assert!(fix::decide(&pair, &verified.digest, Decision::Accept).is_err());
+    assert_eq!(Review::show(&pair).unwrap().digest, verified.digest);
+    fs::remove_file(&path).unwrap();
+    let accepted = fix::decide(&pair, &verified.digest, Decision::Accept).unwrap();
+    assert!(accepted.accepted_patch().unwrap().contains(test));
+    assert!(!path.exists());
+    f.original();
+}
+
+fn multi_fixture() -> Fixture {
+    with_committed_file("second", "old\n")
 }
 
 const MULTI: &[&str] = &[

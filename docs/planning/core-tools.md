@@ -43,6 +43,16 @@ For reproducible pages bind a cursor to tool version, normalized query, authoriz
 
 ## Write and edit
 
+The [standalone author](../releases/author.md#propose-a-new-file) can
+propose a new regular file. The [recorded CLI tests](../../tests/fix/author.rs)
+compare the private candidate with the exported patch and reject ignored
+collisions, including after pairing a fix with a new regression test.
+[Git tests](../../crates/kaji-runtime/src/fix/git/tests.rs)
+cover staged paths, symlinks and exact text bytes. The
+[restart test](../../crates/kaji-runtime/src/fix/workflow.rs) recovers
+the saved reply after a process exit. The operator still applies the patch.
+Guest writes and atomic publication in the source tree remain open.
+
 **Write** defaults to create-only. Require an explicit existing base to replace. Do not infer permission to create missing directories. Compute the proposed bytes, cap the preview and show the target, creation mode and any omitted diff sections. Large content should use a validated payload reference.
 
 **Edit** resolves all replacements against the original source. Require nonempty exact old text and precisely one match per edit, including overlapping candidates. For example, `aa` in `aaa` is ambiguous. Reject overlapping ranges between edits and reject the entire batch if one fails. Apply validated ranges from highest offset to lowest. Preserve untouched bytes, line endings, BOM and final newline. If a model copied normalized display text, map it back through explicit source spans or request a fresh exact excerpt. Avoid silent fuzzy replacement.
