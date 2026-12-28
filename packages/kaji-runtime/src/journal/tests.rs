@@ -316,6 +316,181 @@ fn response_trace_preserves_event_bytes_and_reservation_link() {
     assert_eq!(full, expected.as_bytes());
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn verified_trace_pages_remain_contiguous_when_the_journal_advances() {
+    use super::writer::{Mutation, Writer};
+    use crate::session::Session;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("state");
+    let (writer, mut journal) = Writer::open(dir.clone(), "trace-pages".into())
+        .await
+        .unwrap();
+    let id = journal.id();
+    let origin = journal.cursor(0);
+    let empty = Session::trace_page(dir.clone(), id, None).await.unwrap();
+    assert_eq!(empty.through, origin);
+    assert_eq!(empty.older, None);
+    assert_eq!(empty.json, journal.trace_json(None, None).unwrap());
+
+    for index in 0..306_u64 {
+        let mutation = match index % 3 {
+            0 => Mutation::Submit(
+                CommandId(index.into()),
+                Command::Ask {
+                    text: "private".into(),
+                },
+            ),
+            1 => Mutation::Reserve(journal.running().unwrap().0, index / 3 + 1),
+            _ => Mutation::Settle(journal.running().unwrap().0, Ok("private".into())),
+        };
+        writer.append(&mut journal, mutation).await.unwrap();
+    }
+
+    assert_eq!(
+        Session::trace_json(dir.clone(), id, None, None).await,
+        Err(Error::Denied)
+    );
+    let foreign = Journal::persistent(SessionId(id.0 ^ 1)).cursor(1);
+    for invalid in [foreign, "1.invalid".parse().unwrap(), journal.cursor(307)] {
+        assert_eq!(
+            Session::trace_page(dir.clone(), id, Some(invalid)).await,
+            Err(Error::ExpiredCursor)
+        );
+    }
+    let head = Session::trace_page(dir.clone(), id, None).await.unwrap();
+    assert_eq!(head.through, journal.cursor(306));
+    assert_eq!(head.older, Some(journal.cursor(50)));
+    assert!(head.json.len() <= 64 * 1024);
+    assert_eq!(
+        head.json,
+        journal
+            .trace_json(Some(&journal.cursor(50)), Some(&journal.cursor(306)))
+            .unwrap()
+    );
+    let text = std::str::from_utf8(&head.json).unwrap();
+    assert!(!text.contains("private") && !text.contains(head.through.as_str()));
+
+    writer
+        .append(
+            &mut journal,
+            Mutation::Submit(CommandId(306), Command::Ask { text: "new".into() }),
+        )
+        .await
+        .unwrap();
+    let previous = Session::trace_page(dir.clone(), id, head.older.clone())
+        .await
+        .unwrap();
+    assert_eq!(previous.through, journal.cursor(50));
+    assert_eq!(previous.older, None);
+    assert_eq!(
+        previous.json,
+        journal.trace_json(None, Some(&journal.cursor(50))).unwrap()
+    );
+    let repeated = Session::trace_page(dir.clone(), id, Some(head.through))
+        .await
+        .unwrap();
+    assert_eq!(repeated.older, head.older);
+    let decode = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    assert_eq!(
+        decode(&repeated.json)["events"],
+        decode(&head.json)["events"]
+    );
+    assert_eq!(decode(&repeated.json)["through_head"], false);
+
+    let origin_page = Session::trace_page(dir, id, Some(origin)).await.unwrap();
+    assert_eq!(origin_page.older, None);
+    assert_eq!(decode(&origin_page.json)["events"], serde_json::json!([]));
+    assert_eq!(decode(&origin_page.json)["through_head"], false);
+    writer.close().await.unwrap();
+}
+
+#[test]
+fn trace_page_hides_links_to_older_events() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    journal
+        .prepared(turn, 1, 4, "private".into(), Default::default(), None)
+        .unwrap();
+    for revision in 3..257 {
+        journal.append(Revision(revision), None, Change::GuestComplete);
+    }
+    journal.bind_response(turn, 1, [0x71; 32]).unwrap();
+    let page = journal.trace_page(None).unwrap();
+    assert_eq!(page.older, Some(journal.cursor(2)));
+    let json: serde_json::Value = serde_json::from_slice(&page.json).unwrap();
+    let rows = json["events"].as_array().unwrap();
+    assert_eq!(rows.len(), 256);
+    assert_eq!(rows.last().unwrap()["kind"], "response_bound");
+    assert_eq!(rows.last().unwrap()["links"], serde_json::json!([null]));
+}
+
+#[test]
+fn trace_page_boundary_survives_the_extra_byte_when_through_head_becomes_false() {
+    let mut journal = Journal::new(SessionId(1));
+    journal.append(
+        Revision(1),
+        None,
+        Change::Failed {
+            code: String::new(),
+        },
+    );
+    journal.append(
+        Revision(2),
+        None,
+        Change::Answer {
+            text: String::new(),
+            cites: vec![crate::session::EvidenceId(1); 13_056],
+        },
+    );
+    assert_eq!(journal.trace_json(None, None).unwrap().len(), 64 * 1024);
+    let page = journal.trace_page(None).unwrap();
+    journal.append(Revision(3), None, Change::Stopped);
+    let pinned = journal.trace_page(Some(&page.through)).unwrap();
+    assert_eq!(pinned.older, page.older);
+}
+
+#[test]
+fn trace_page_falls_back_to_the_byte_limit_without_skipping_events() {
+    let mut journal = Journal::new(SessionId(1));
+    for revision in 1..=2 {
+        journal.append(
+            Revision(revision),
+            None,
+            Change::Answer {
+                text: "private".into(),
+                cites: vec![crate::session::EvidenceId(1); 8_000],
+            },
+        );
+    }
+    assert_eq!(journal.trace_json(None, None), Err(Error::Denied));
+    let page = journal.trace_page(None).unwrap();
+    assert!(page.json.len() <= 64 * 1024);
+    assert_eq!(page.through, journal.cursor(2));
+    assert_eq!(page.older, Some(journal.cursor(1)));
+    let json: serde_json::Value = serde_json::from_slice(&page.json).unwrap();
+    assert_eq!(json["events"].as_array().unwrap().len(), 1);
+    assert_eq!(json["from_origin"], false);
+    assert_eq!(json["through_head"], true);
+    let previous = journal.trace_page(page.older.as_ref()).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&previous.json).unwrap();
+    assert_eq!(json["events"].as_array().unwrap().len(), 1);
+    assert_eq!(json["from_origin"], true);
+    assert_eq!(json["through_head"], false);
+    assert_eq!(previous.older, None);
+
+    journal.append(
+        Revision(3),
+        None,
+        Change::Answer {
+            text: String::new(),
+            cites: vec![crate::session::EvidenceId(1); 14_000],
+        },
+    );
+    assert_eq!(journal.trace_page(None), Err(Error::Denied));
+}
+
 #[test]
 fn delivery_kind_selects_the_event_at_each_cursor() {
     let mut journal = Journal::new(SessionId(1));

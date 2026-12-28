@@ -55,6 +55,20 @@ pub struct DeliveryReport {
     pub repeated: Vec<usize>,
 }
 
+/// A bounded structural trace from one verified journal snapshot.
+/// Keep the cursors private to the host. Only the JSON is for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TracePage {
+    /// Structural JSON in chronological order, with at most 256 events and
+    /// at most 64 KiB. Payloads and identifiers are omitted.
+    pub json: Vec<u8>,
+    /// Inclusive end of this page, or the origin for an empty page.
+    pub through: Cursor,
+    /// Inclusive end to request for the preceding page, if one exists.
+    pub older: Option<Cursor>,
+}
+
 /// A verified, non-runnable copy of one session journal. Keep the digest
 /// separately to distinguish generations. It does not authenticate a sender.
 #[derive(Debug, Clone, PartialEq, Eq)]

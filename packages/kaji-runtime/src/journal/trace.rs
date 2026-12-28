@@ -1,7 +1,10 @@
 //! Allowlisted structural projection. Never serialize a Committed value here.
 use super::*;
-use crate::session::DeliveryReport;
+use crate::session::{DeliveryReport, TracePage};
 use serde::Serialize;
+
+const TRACE_EVENTS_MAX: usize = 256;
+const TRACE_BYTES_MAX: usize = 64 * 1024;
 
 #[derive(Serialize)]
 struct Row {
@@ -56,6 +59,30 @@ fn event_kind(change: &Change) -> &'static str {
 }
 
 impl Journal {
+    pub(crate) fn trace_page(&self, through: Option<&Cursor>) -> Result<TracePage, Error> {
+        let end = match through {
+            Some(cursor) => self.position(Some(cursor))?,
+            None => self.events.len(),
+        };
+        let mut start = end.saturating_sub(TRACE_EVENTS_MAX);
+        // An append changes through_head from true to false. Reserve that
+        // extra byte now so a pinned page always starts at the same event.
+        let limit = TRACE_BYTES_MAX - usize::from(end == self.events.len());
+        loop {
+            match self.trace_window(start, end, limit) {
+                Ok(json) => {
+                    return Ok(TracePage {
+                        json,
+                        through: self.cursor(end),
+                        older: (start > 0).then(|| self.cursor(start)),
+                    });
+                }
+                Err(Error::Denied) if start + 1 < end => start = end - (end - start) / 2,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub(crate) fn deliveries(&self, observed: &[Cursor]) -> Result<DeliveryReport, Error> {
         let mut first = HashMap::new();
         for (index, cursor) in observed.iter().enumerate() {
@@ -101,8 +128,12 @@ impl Journal {
             Some(cursor) => self.position(Some(cursor))?,
             None => self.events.len(),
         };
+        self.trace_window(start, end, TRACE_BYTES_MAX)
+    }
+
+    fn trace_window(&self, start: usize, end: usize, limit: usize) -> Result<Vec<u8>, Error> {
         let selected = self.events.get(start..end).ok_or(Error::ExpiredCursor)?;
-        if selected.len() > 256 {
+        if selected.len() > TRACE_EVENTS_MAX {
             return Err(Error::Denied);
         }
 
@@ -178,7 +209,7 @@ impl Journal {
             blake3: blake3::hash(&rows).to_hex().to_string(),
         };
         let json = serde_json::to_vec(&trace).map_err(|_| Error::Conflict)?;
-        if json.len() > 64 * 1024 {
+        if json.len() > limit {
             return Err(Error::Denied);
         }
         Ok(json)
