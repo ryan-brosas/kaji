@@ -107,6 +107,22 @@ fn conflicting_identity_order_or_snapshots_reject_all_siblings() {
 }
 
 #[test]
+fn response_limit_retains_usage_but_never_releases_a_completed_batch() {
+    let body = wire(&calls());
+    let mut bytes = vec![b'\n'; 1024 * 1024 - body.len()];
+    bytes.extend(body.as_bytes());
+    bytes.push(b'!');
+    for split in [0, bytes.len() - 1] {
+        let mut stream = ResponsesStream::new();
+        stream.push(&bytes[..split]).unwrap();
+        assert_eq!(stream.push(&bytes[split..]), Err("response_limit"));
+        assert_eq!(stream.usage(), Some((14, 5)));
+        assert_eq!(stream.push(&[]), Err("closed_stream"));
+        assert!(stream.finish().is_err());
+    }
+}
+
+#[test]
 fn cancelled_or_failed_recordings_keep_usage_but_cannot_publish() {
     let mut stream = ResponsesStream::new();
     stream.push(wire(&calls()).as_bytes()).unwrap();
