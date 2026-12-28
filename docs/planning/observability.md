@@ -197,7 +197,18 @@ compares repeated exports, checks citation links and excludes identifying
 payloads. A [300-event test](../../packages/kaji-runtime/src/journal/writer.rs)
 selects 256 events across two checkpoints, validates the row checksum and
 compares equivalent windows at opposite ends. This covers the local
-structural part of step 4. Actor filtering, revocation, audited sharing,
+structural part of step 4. Session events do not attribute a person.
+
+For step 4 the [team trace](../releases/team.md#trace-one-member) uses
+the actor recorded by the board. The [projection](../../packages/kaji-runtime/src/fix/team/trace.rs)
+selects one current member's actions after full replay and numbers each
+page independently. [Journal tests](../../packages/kaji-runtime/src/fix/team/tests.rs)
+check a hidden invalid tail and a page boundary. [Process tests](../../apps/cli/tests/fix/team.rs)
+cover mixed authors, stable positions and revocation. The [pinned MCP reader](../releases/mcp.md#read-only-action-history)
+checks the peer binding on every read. The [stdio test](../../apps/cli/tests/mcp/team_reader.rs)
+rejects a caller-selected member and rechecks a saved page after revocation.
+This covers local attribution and structural export. Tenant isolation,
+live stream filtering, cross-epoch history, audit of downloaded copies,
 expiration and replayable bundles remain open.
 
 1. Replay the same journal from zero and from every checkpoint. Compare projections at each cursor. Test forked branches, expired evidence, schema upgrades, missing history and duplicate notifications.

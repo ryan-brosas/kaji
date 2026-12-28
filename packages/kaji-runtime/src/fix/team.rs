@@ -5,7 +5,9 @@ pub(super) mod budget;
 mod context;
 pub mod peer;
 mod state;
+mod trace;
 pub use context::context;
+pub use trace::trace;
 #[cfg(test)]
 mod tests;
 

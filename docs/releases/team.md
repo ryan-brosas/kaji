@@ -333,6 +333,45 @@ local I/O. Use a blocking worker from an async host. Update exhaustive
 Update `Work` literals for `assignment` and `Board` literals for
 `remaining_models`. Both fields are omitted from JSON when unset.
 
+## Trace one member
+
+To check which actions the board recorded for Ada without sharing her
+messages or patches, run this command as the local operator. Replace
+`BOARD_ID` with the value returned at creation.
+
+```sh
+kaji team trace "$board" ada BOARD_ID
+kaji team trace "$board" ada BOARD_ID --through CURSOR
+```
+
+The first command returns the latest 64 actions or fewer, oldest first.
+Only actions attributed to Ada appear. A message **to** Ada is absent.
+If Ada processes and replies to it on the same page, the events look like
+this.
+
+```json
+[{"kind":"processed","seq":1},{"kind":"reply","link":1,"seq":2}]
+```
+
+Use the returned `through` as `CURSOR` to repeat a page after new actions.
+Use `older` instead to read the preceding page. Stop at `null`. Each
+position belongs to one board and member. Kaji replays the whole board
+and checks current membership on each call. A revoked peer's saved
+position no longer works. Reading never acknowledges mail.
+
+The version 1 `team_trace` result contains an `events` array. Sequence
+numbers and task aliases start at one on each page. A `link` points to
+the previous event for the same message or plan on that page. A withdrawn
+message can still appear as a historical action. The trace omits names,
+paths, content, global revisions, budgets and artifact IDs. The `blake3`
+checksum covers only the compact JSON array as emitted. It cannot
+authenticate a sender or a saved file.
+
+Review activity patterns before sharing. The local operator can choose
+any current member, including the lead. For a reader restricted to a
+single peer, use the [trace-only server](mcp.md#read-only-action-history).
+The Rust entry point for local operators is `fix::team::trace`.
+
 ## Read an inbox after restarting
 
 Run `kaji team inbox DIR MEMBER BOARD_ID 0` for the first read. The

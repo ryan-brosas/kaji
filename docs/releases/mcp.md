@@ -226,6 +226,27 @@ The Rust entry point is `kaji_runtime::fix::team::peer::Observer`. The
 reassignment, replacement and restart. External client installations and
 network transports have separate qualification gates.
 
+### Read-only action history
+
+To let a client inspect one peer's recorded activity without granting
+inbox or context access, start a separate process with the same private
+binding requirements.
+
+```sh
+kaji mcp team /trusted/ada.json --trace-only
+```
+
+This process offers only `trace_read`. Call it with `{}` for the latest
+[action page](team.md#trace-one-member). Pass
+`{"through":"<saved cursor>"}` to repeat the page or use the value of
+`older` to go back. The client cannot select a different member.
+The ordinary team server does not expose this tool.
+
+Reconnect using the unchanged binding to resume. Operator exports,
+inbox reads and other bindings use different cursors. A wrong cursor
+returns invalid parameters. A changed binding or revoked peer closes
+access, including to earlier pages. The Rust method is `Observer::trace`.
+
 ## Authorize one local message
 
 With `inspect,fix`, a trusted operator can start a **separate** server

@@ -131,7 +131,7 @@ enum Bindings {
     #[cfg(feature = "profiles")]
     Skills(skills::Prompts),
     #[cfg(feature = "fix")]
-    Team(Option<Observer>),
+    Team(team::View, Option<Observer>),
     #[cfg(feature = "fix")]
     Message(Option<MessageGrant>),
 }
@@ -277,11 +277,13 @@ impl Server {
                 self.bindings = Bindings::Single(None);
             }
             #[cfg(feature = "fix")]
-            if let Bindings::Team(Some(reader)) = &self.bindings
+            if let Bindings::Team(_, slot) = &mut self.bindings
                 && !exhausted
-                && reader.assignments().is_err()
+                && slot
+                    .as_ref()
+                    .is_some_and(|reader| reader.assignments().is_err())
             {
-                self.bindings = Bindings::Team(None);
+                *slot = None;
             }
             #[cfg(feature = "fix")]
             if let Bindings::Message(Some(grant)) = &self.bindings
@@ -304,7 +306,7 @@ impl Server {
                 Bindings::Registered(Some(profile)) if !exhausted => profile.list(prompts),
                 Bindings::Review(Some(_)) if !exhausted => workflow::tools(),
                 #[cfg(feature = "fix")]
-                Bindings::Team(Some(_)) if !exhausted => team::tools(),
+                Bindings::Team(view, Some(_)) if !exhausted => team::tools(*view),
                 #[cfg(feature = "fix")]
                 Bindings::Message(Some(_)) if !exhausted => team::message_tools(),
                 _ => Vec::new(),
@@ -339,7 +341,7 @@ impl Server {
             #[cfg(feature = "profiles")]
             Bindings::Skills(_) => return Err((-32601, "Method not found")),
             #[cfg(feature = "fix")]
-            Bindings::Team(reader) => return team::call(reader, name, params),
+            Bindings::Team(view, reader) => return team::call(*view, reader, name, params),
             #[cfg(feature = "fix")]
             Bindings::Message(grant) => return team::message(grant, name, params),
             _ if !empty => return Err(PARAMS),
@@ -433,14 +435,19 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         return serve(Bindings::Skills(prompts));
     }
     #[cfg(feature = "fix")]
-    if let [op, path] = args
+    if let [op, path, flags @ ..] = args
         && op == "team"
     {
+        let view = match flags {
+            [] => team::View::Standard,
+            [flag] if flag == "--trace-only" => team::View::TraceOnly,
+            _ => return ExitCode::from(2),
+        };
         let Ok(reader) = Observer::open(Path::new(path)) else {
             eprintln!("kaji: cannot bind the team observer");
             return ExitCode::FAILURE;
         };
-        return serve(Bindings::Team(Some(reader)));
+        return serve(Bindings::Team(view, Some(reader)));
     }
     #[cfg(feature = "fix")]
     if let [
@@ -488,7 +495,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         eprintln!("       kaji mcp skills --root LABEL ABS_DIR ...");
         #[cfg(feature = "fix")]
         eprintln!(
-            "       kaji mcp team ABSOLUTE_BINDING\n       kaji mcp message ABSOLUTE_BINDING --to MEMBER --key KEY --at REVISION --until UNIX_SECONDS"
+            "       kaji mcp team ABSOLUTE_BINDING [--trace-only]\n       kaji mcp message ABSOLUTE_BINDING --to MEMBER --key KEY --at REVISION --until UNIX_SECONDS"
         );
         return if matches!(args, [flag] if flag == "-h" || flag == "--help") {
             ExitCode::SUCCESS

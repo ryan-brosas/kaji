@@ -29,6 +29,138 @@ fn ok(board: &Path, verb: &str, request: Option<&Value>) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+fn trace(dir: &Path, who: &str, id: &str, flags: &[&str]) -> (Vec<u8>, Value) {
+    let out = cli(dir, "trace", None)
+        .args([who, id])
+        .args(flags)
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let view: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        view,
+        json!({"v":1,"kind":"team_trace","through":view["through"],
+        "older":null,"events":view["events"],"blake3":view["blake3"]})
+    );
+    for key in ["through", "blake3"] {
+        let value = view[key].as_str().unwrap();
+        assert!(value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    (out.stdout, view)
+}
+
+#[test]
+fn team_trace_is_stable_scoped_and_revocation_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let other_dir = tmp.path().join("other-board");
+    let init = json!({"id":"start","lead":"lee","peers":["ada","bob"],"attempts":2,
+        "tasks":[{"id":"task","requires":[]}]});
+    let created = ok(&dir, "create", Some(&init));
+    let other = ok(&other_dir, "create", Some(&init));
+    let board = created["board"].as_str().unwrap();
+    let other_board = other["board"].as_str().unwrap();
+    assert_ne!(board, other_board);
+    let send = |actor: &str, expected: u64, action: Value| {
+        ok(
+            &dir,
+            "send",
+            Some(&json!({"id":format!("request-{expected}"),
+            "board":board,"actor":actor,"expected":expected,"action":action})),
+        )
+    };
+    let before = ok(&dir, "show", None);
+    let (empty, view) = trace(&dir, "ada", board, &[]);
+    assert_eq!(view["events"], json!([]));
+    assert_eq!(trace(&dir, "ada", board, &[]).0, empty);
+    assert_eq!(ok(&dir, "show", None), before);
+
+    send(
+        "lee",
+        1,
+        json!({"type":"message","to":"ada","text":"incoming"}),
+    );
+    send(
+        "lee",
+        2,
+        json!({"type":"assign","task":"task","peer":"ada"}),
+    );
+    assert_eq!(trace(&dir, "ada", board, &[]).0, empty);
+    send(
+        "ada",
+        3,
+        json!({"type":"message","to":"bob","text":"outgoing"}),
+    );
+    let (first, first_view) = trace(&dir, "ada", board, &[]);
+    assert_eq!(first_view["events"], json!([{"seq":1,"kind":"message"}]));
+    let through = first_view["through"].as_str().unwrap();
+    send(
+        "bob",
+        4,
+        json!({"type":"message","to":"ada","text":"other"}),
+    );
+    send("lee", 5, json!({"type":"message","to":"bob","text":"else"}));
+    assert_eq!(trace(&dir, "ada", board, &[]).0, first);
+    send("ada", 6, json!({"type":"withdraw_message","message":4}));
+    let (_, current) = trace(&dir, "ada", board, &[]);
+    assert_ne!(current["blake3"], first_view["blake3"]);
+    assert_eq!(
+        current["events"],
+        json!([
+            {"seq":1,"kind":"message"},{"seq":2,"kind":"withdraw_message","link":1}
+        ])
+    );
+    assert_eq!(trace(&dir, "ada", board, &["--through", through]).0, first);
+
+    send("ada", 7, json!({"type":"processed","message":2}));
+    send("ada", 8, json!({"type":"reply","message":2,"text":"reply"}));
+    send("ada", 9, json!({"type":"claim","task":"task"}));
+    send("ada", 10, json!({"type":"release","task":"task","epoch":1}));
+    let before = ok(&dir, "show", None);
+    let other_before = ok(&other_dir, "show", None);
+    let (_, view) = trace(&dir, "ada", board, &[]);
+    assert_eq!(
+        view["events"],
+        json!([
+            {"seq":1,"kind":"message"}, {"seq":2,"kind":"withdraw_message","link":1},
+            {"seq":3,"kind":"processed"}, {"seq":4,"kind":"reply","link":3},
+            {"seq":5,"kind":"claim","task":1}, {"seq":6,"kind":"release","task":1}
+        ])
+    );
+    assert_eq!(trace(&dir, "ada", board, &["--through", through]).0, first);
+
+    let denied = |dir: &Path, args: &[&str]| {
+        let out = cli(dir, "trace", None).args(args).output().unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{args:?} {out:?}"
+        );
+    };
+    denied(&dir, &["bob", board, "--through", through]);
+    denied(&other_dir, &["ada", other_board, "--through", through]);
+    let unknown = "0".repeat(64);
+    for args in [
+        &[][..],
+        &["ada"][..],
+        &["unknown", board][..],
+        &["ada", "0"][..],
+        &["ada", board, "--through"][..],
+        &["ada", board, "--through", "bad"][..],
+        &["ada", board, "--through", &unknown][..],
+        &["ada", board, "--unknown", through][..],
+        &["ada", board, "--through", through, "extra"][..],
+    ] {
+        denied(&dir, args);
+    }
+    assert_eq!(ok(&dir, "show", None), before);
+    assert_eq!(ok(&other_dir, "show", None), other_before);
+    send("lee", 11, json!({"type":"revoke","peer":"ada"}));
+    let after = ok(&dir, "show", None);
+    denied(&dir, &["ada", board, "--through", through]);
+    denied(&dir, &["ada", board]);
+    assert_eq!(ok(&dir, "show", None), after);
+}
+
 #[test]
 fn peer_context_stays_stable_and_forgets_revoked_senders() {
     for count in [1, 5, 20] {

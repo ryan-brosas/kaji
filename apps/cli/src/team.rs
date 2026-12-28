@@ -10,6 +10,7 @@ use std::{
 const USAGE: &str = "Usage: kaji team create DIR REQUEST.json
        kaji team send DIR REQUEST.json
        kaji team show DIR
+       kaji team trace DIR MEMBER BOARD_ID [--through CURSOR]
        kaji team evidence DIR FIX_DIR BOARD_ID TASK EPOCH PLAN REVIEWER DIGEST
        kaji team integrate DIR BOARD_ID LEFT_TASK RIGHT_TASK NEW_DIR [--resolve PATCH]
        kaji team context DIR MEMBER BOARD_ID [--search TEXT]
@@ -99,6 +100,20 @@ fn command(args: &[OsString]) -> io::Result<()> {
             serde_json::to_writer(&mut out, &evidence)?;
         }
         [op, dir] if op == "show" => serde_json::to_writer(&mut out, &team::show(Path::new(dir))?)?,
+        [op, dir, actor, id, flags @ ..] if op == "trace" => {
+            let through = match flags {
+                [] => None,
+                [flag, cursor] if flag == "--through" => Some(cursor.to_str().ok_or_else(invalid)?),
+                _ => return Err(invalid()),
+            };
+            let page = team::trace(
+                Path::new(dir),
+                actor.to_str().ok_or_else(invalid)?,
+                id.to_str().ok_or_else(invalid)?,
+                through,
+            )?;
+            serde_json::to_writer(&mut out, &page)?;
+        }
         [op, dir, actor, id, flags @ ..] if op == "context" => {
             let search = match flags {
                 [] => None,
