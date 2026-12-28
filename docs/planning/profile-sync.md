@@ -213,17 +213,22 @@ claims and the base. Gate 3 still requires discovering actual consumers,
 recording ownership and preserving existing installations through recovery.
 
 The Linux [sandbox](../releases/profiles.md#stage-an-isolated-project)
-implements the configuration part of gate 2. The
+implements project staging for gate 2. The
 [renderer](../../packages/kaji-runtime/src/profile/render.rs) emits one local
-MCP declaration for each supported format. The
+MCP declaration for each supported format. An [optional skill](../releases/profiles.md#include-one-skill)
+adds one reviewed Markdown file at the planned client path. The
+[project reader](../../packages/kaji-runtime/src/profile/sandbox/project.rs)
+checks the directory layout, private file modes and skill name. The
 [publisher](../../packages/kaji-runtime/src/profile/sandbox.rs) verifies the
 history, publishes a new generation, and checks its receipt before reporting
 success. [Process tests](../../apps/cli/tests/profile/sandbox.rs) cover scans of
 generated projects, unchanged retries, stale updates, pending receipts,
-local edits, and rollback. A separate offline check used the generated
+local edits, skill-only changes and rollback of both files. An offline
+exercise read each generated skill through Kaji's catalog and checked
+that a user-only skill stayed out of its prompt. A separate check used the generated
 arguments to start Kaji in a synthetic workspace and read one approved
 file through MCP. No installed client loaded these projects. Activation,
-skill discovery, role limits, and hook behavior still need qualification.
+native skill discovery, role limits and hook behavior still need qualification.
 
 1. **Read-only inventory.** Test versioned fixtures for all four clients with multiple scopes, conflicting names, disabled servers, malformed input and seeded private values. Require zero changes and no private content in previews, logs or reports.
 2. **Managed sandbox.** Generate isolated profiles and launch each qualified build. Verify exact tool availability, one discoverable skill, correct role constraints and optional hook behavior. Repeat apply and require zero file writes.

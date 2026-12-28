@@ -1,9 +1,13 @@
 //! Publish whole, isolated project generations. There is no mutable client
 //! file or pointer to replace. A receipt beside each generation also makes a
 //! deleted project distinguishable from a generation that never existed.
+mod project;
 mod storage;
 
-use super::{Dialect, MAX_INPUT, render};
+use super::{
+    Dialect, MAX_INPUT,
+    render::{self, Project},
+};
 use crate::confined::resolve;
 use rustix::{fs::OFlags, io::Errno};
 use serde::{Deserialize, Serialize};
@@ -31,7 +35,7 @@ struct Receipt {
 
 struct Generation {
     receipt: Receipt,
-    bytes: Vec<u8>,
+    project: Project,
 }
 
 struct History<'a> {
@@ -44,11 +48,16 @@ impl<'a> History<'a> {
     fn report(&self) -> Option<Value> {
         let last = self.items.last()?;
         (!self.pending).then(|| {
-            json!({
+            let mut report = json!({
                 "dialect": last.receipt.dialect, "generation": self.items.len(),
-                "digest": blake3::hash(&last.bytes).to_hex().as_str(),
+                "digest": blake3::hash(&last.project.config).to_hex().as_str(),
                 "restored_from": last.receipt.restored_from, "active": null
-            })
+            });
+            if let Some(skill) = &last.project.skill {
+                report["skill_digest"] =
+                    json!(blake3::hash(skill.markdown.as_bytes()).to_hex().as_str());
+            }
+            report
         })
     }
 
@@ -68,18 +77,11 @@ impl<'a> History<'a> {
         dialect: Dialect,
         restored_from: Option<u64>,
     ) -> Option<Generation> {
-        let project = directory(slot, "project")?;
-        let name = render::location(dialect);
-        let (dir, file) = match name.split_once('/') {
-            Some((child, file)) => {
-                only(&project, child)?;
-                (directory(&project, child)?, file)
-            }
-            None => (project, name),
-        };
-        only(&dir, file)?;
-        let (bytes, id) = read(&dir, file)?;
-        render::declaration(dialect, &bytes)?;
+        let project::Loaded {
+            project,
+            config_id,
+            skill_id,
+        } = project::load(slot, dialect)?;
         if self
             .items
             .last()
@@ -88,12 +90,19 @@ impl<'a> History<'a> {
             return None;
         }
         if let Some(to) = restored_from
-            && (to >= self.items.len() as u64 || self.get(to)?.bytes != bytes)
+            && (to >= self.items.len() as u64 || self.get(to)?.project != project)
         {
             return None;
         }
         let meta = root.metadata().ok()?;
-        let mut hash = blake3::Hasher::new_derive_key("kaji managed project v1");
+        // Config-only generations retain their original receipt bytes.
+        let mut hash = if let Some(skill) = &project.skill {
+            let mut hash = blake3::Hasher::new_derive_key("kaji managed project with skill v1");
+            serde_json::to_writer(&mut hash, &(skill_id?, &skill.markdown)).ok()?;
+            hash
+        } else {
+            blake3::Hasher::new_derive_key("kaji managed project v1")
+        };
         serde_json::to_writer(
             &mut hash,
             &(
@@ -101,7 +110,7 @@ impl<'a> History<'a> {
                 meta.dev(),
                 meta.ino(),
                 slot.metadata().ok()?.ino(),
-                id,
+                config_id,
                 self.items.len() + 1,
                 self.tip(),
                 dialect,
@@ -109,14 +118,14 @@ impl<'a> History<'a> {
             ),
         )
         .ok()?;
-        hash.update(&bytes);
+        hash.update(&project.config);
         let seal = hash.finalize().to_hex().to_string();
         let receipt = Receipt {
             dialect,
             restored_from,
             seal,
         };
-        Some(Generation { receipt, bytes })
+        Some(Generation { receipt, project })
     }
 
     fn load(path: &'a Path, root: &File) -> Option<Self> {
@@ -157,16 +166,6 @@ fn only(dir: &File, name: &str) -> Option<()> {
     names(dir, 1)?.contains(name).then_some(())
 }
 
-fn stage(slot: &File, dialect: Dialect, bytes: &[u8]) -> Option<()> {
-    let project = create(slot, "project")?;
-    match render::location(dialect).split_once('/') {
-        Some((child, name)) => write(&create(&project, child)?, name, bytes)?,
-        None => write(&project, render::location(dialect), bytes)?,
-    }
-    project.sync_all().ok()?;
-    slot.sync_all().ok()
-}
-
 /// Verify a managed history and publish only at its expected generation.
 /// After an interrupted publication only an identical retry can finish it.
 pub fn sandbox(path: &Path, action: SandboxAction<'_>) -> Option<Value> {
@@ -186,18 +185,18 @@ pub fn sandbox(path: &Path, action: SandboxAction<'_>) -> Option<Value> {
             pending: false,
         },
     };
-    let (expected, dialect, bytes, restored) = match action {
+    let (expected, dialect, project, restored) = match action {
         SandboxAction::Status => return history.report(),
         SandboxAction::Apply { expected, request } => {
-            let (client, bytes) = render::render(request)?;
-            (expected, client, bytes, None)
+            let (client, project) = render::render(request)?;
+            (expected, client, project, None)
         }
         SandboxAction::Rollback { expected, to } if to < expected => {
             let prior = history.get(to)?;
             (
                 expected,
                 prior.receipt.dialect,
-                prior.bytes.clone(),
+                prior.project.clone(),
                 Some(to),
             )
         }
@@ -210,10 +209,10 @@ pub fn sandbox(path: &Path, action: SandboxAction<'_>) -> Option<Value> {
         }
         let retry =
             expected.checked_add(1) == Some(count) && last.receipt.restored_from == restored;
-        if retry && history.pending && last.bytes == bytes {
+        if retry && history.pending && last.project == project {
             return finish(path, existing.as_ref()?, count, history.tip()?);
         }
-        if !history.pending && (retry || expected == count) && last.bytes == bytes {
+        if !history.pending && (retry || expected == count) && last.project == project {
             // A previous rename may have succeeded just before a sync failed.
             let root = existing.as_ref()?;
             directory(root, &count.to_string())?.sync_all().ok()?;
@@ -238,9 +237,9 @@ pub fn sandbox(path: &Path, action: SandboxAction<'_>) -> Option<Value> {
         initial = create(&staged, &next)?;
         (&staged, &initial)
     };
-    stage(slot, dialect, &bytes)?;
+    project::stage(slot, dialect, &project)?;
     let proposed = history.verify(root, slot, dialect, restored)?;
-    if proposed.bytes != bytes {
+    if proposed.project != project {
         return None;
     }
     write(slot, PENDING, &serde_json::to_vec(&proposed.receipt).ok()?)?;
@@ -270,4 +269,32 @@ fn finish(path: &Path, root: &File, generation: u64, seal: &str) -> Option<Value
     let history = History::load(path, &current)?;
     (history.tip()? == seal).then_some(())?;
     history.report()
+}
+
+#[cfg(test)]
+#[test]
+fn skill_digest_covers_the_original_markdown_without_normalizing_line_endings() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let parent = tempfile::tempdir().unwrap();
+    fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = parent.path().join("managed");
+    let text =
+        "---\r\nname: review\r\ndescription: Review this.\r\n---\r\nKeep the exact bytes.\r\n";
+    let request = json!({"dialect":"codex-v1", "executable":"/opt/kaji", "manifest":"/catalog",
+        "files":["lib.rs"], "skill":text})
+    .to_string();
+    let report = sandbox(
+        &path,
+        SandboxAction::Apply {
+            expected: 0,
+            request: request.as_bytes(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        report["skill_digest"],
+        blake3::hash(text.as_bytes()).to_hex().as_str()
+    );
+    assert_eq!(sandbox(&path, SandboxAction::Status), Some(report));
 }

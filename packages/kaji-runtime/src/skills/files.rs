@@ -147,8 +147,7 @@ pub(crate) fn staged<const N: usize>(
             return None;
         }
         let files = scan.read(path)?;
-        let header = header::parse(files.get("SKILL.md")?)?;
-        if header.name != name || !header.supported() {
+        if super::supported_name(files.get("SKILL.md")?)? != name {
             return None;
         }
         *tree = Some(Tree(files));

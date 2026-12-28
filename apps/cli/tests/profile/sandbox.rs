@@ -4,6 +4,10 @@ use std::{
     path::PathBuf,
 };
 
+const SKILL: &str =
+    "---\nname: kaji-review\ndescription: Review the patch.\n---\nReview SECRET_MARKER evidence.\n";
+const UPDATED_SKILL: &str = "---\nname: kaji-review\ndescription: Review the patch.\n---\nReview updated SECRET_MARKER evidence.\n";
+
 fn private_parent() -> tempfile::TempDir {
     tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -15,6 +19,12 @@ fn request(dialect: &str, file: &str) -> String {
     json!({"dialect": dialect, "executable": "/opt/kaji",
         "manifest": "/private/catalog.json", "files": [file]})
     .to_string()
+}
+
+fn request_with_skill(dialect: &str, skill: &str) -> String {
+    let mut input: Value = serde_json::from_str(&request(dialect, "src/lib.rs")).unwrap();
+    input["skill"] = json!(skill);
+    input.to_string()
 }
 
 fn sandbox(dir: &Path, root: &Path, args: &[&str], input: &str) -> Output {
@@ -31,13 +41,28 @@ fn check_report(value: &Value, dialect: &str, generation: u64, restored: Value) 
     assert_eq!(value["generation"], generation);
     assert_eq!(value["active"], Value::Null);
     assert_eq!(value["restored_from"], restored);
-    let digest = value["digest"].as_str().unwrap();
+    check_digest(&value["digest"]);
+}
+
+fn check_digest(value: &Value) {
+    let digest = value.as_str().unwrap();
     assert_eq!(digest.len(), 64);
     assert!(
         digest
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     );
+}
+
+fn check_skill_report(value: &Value, dialect: &str, generation: u64, restored: Value) {
+    let mut report = value.clone();
+    let digest = report
+        .as_object_mut()
+        .unwrap()
+        .remove("skill_digest")
+        .unwrap();
+    check_digest(&digest);
+    check_report(&report, dialect, generation, restored);
 }
 
 fn refuse(out: Output) {
@@ -197,6 +222,45 @@ fn only_the_original_request_can_finish_an_interrupted_publication() {
         assert_eq!(success(run(cmd, raw)), report);
         assert_eq!(success(run(&["status"], "")), report);
     }
+}
+
+#[test]
+fn pending_skill_needs_an_exact_retry_and_later_edits_block_the_history() {
+    let cwd = tempfile::tempdir().unwrap();
+    let parent = private_parent();
+    let root = parent.path().join("sandbox");
+    let run = |args: &[&str], body: &str| sandbox(cwd.path(), &root, args, body);
+    let plain = request("codex-v1", "src/lib.rs");
+    let first = request_with_skill("codex-v1", SKILL);
+    let changed = request_with_skill("codex-v1", UPDATED_SKILL);
+    let report = success(run(&["apply", "0"], &first));
+    fs::rename(root.join("1.json"), root.join("1/pending.json")).unwrap();
+    let pending = tree(parent.path());
+    refuse(run(&["apply", "0"], &plain));
+    refuse(run(&["apply", "0"], &changed));
+    assert_eq!(tree(parent.path()), pending);
+    assert_eq!(success(run(&["apply", "0"], &first)), report);
+    success(run(&["apply", "1"], &plain));
+
+    let package = root.join("1/project/.agents/skills/kaji-review");
+    let renamed = package.with_file_name("different-name");
+    fs::rename(&package, &renamed).unwrap();
+    refuse(run(&["status"], ""));
+    fs::rename(&renamed, &package).unwrap();
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o755)).unwrap();
+    refuse(run(&["status"], ""));
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o700)).unwrap();
+    success(run(&["status"], ""));
+    let extra = package.join("run.sh");
+    fs::write(&extra, PRIVATE).unwrap();
+    refuse(run(&["status"], ""));
+    fs::remove_file(extra).unwrap();
+    fs::write(package.join("SKILL.md"), UPDATED_SKILL).unwrap();
+    let edited = tree(parent.path());
+    refuse(run(&["status"], ""));
+    refuse(run(&["apply", "2"], &changed));
+    refuse(run(&["rollback", "2", "1"], ""));
+    assert_eq!(tree(parent.path()), edited);
 }
 
 #[test]
@@ -361,4 +425,102 @@ fn generated_config_scans_as_a_project_declaration_for_each_dialect() {
         assert_eq!(scan["source"], "incomplete");
         assert_eq!(tree(parent.path()), unchanged);
     }
+}
+
+#[test]
+fn skill_and_configuration_publish_together_for_each_dialect() {
+    let mut skill_digest = None;
+    for (dialect, config, skill_root) in [
+        ("codex-v1", ".codex/config.toml", ".agents/skills"),
+        ("pi-v1", ".pi/mcp.json", ".agents/skills"),
+        ("claude-code-v1", ".mcp.json", ".claude/skills"),
+        ("opencode-v2", "opencode.jsonc", ".opencode/skills"),
+    ] {
+        let cwd = tempfile::tempdir().unwrap();
+        let parent = private_parent();
+        let root = parent.path().join("SECRET_MARKER-sandbox");
+        let input = request_with_skill(dialect, SKILL);
+        let one = success(sandbox(cwd.path(), &root, &["apply", "0"], &input));
+        check_skill_report(&one, dialect, 1, Value::Null);
+        if let Some(expected) = &skill_digest {
+            assert_eq!(&one["skill_digest"], expected);
+        } else {
+            skill_digest = Some(one["skill_digest"].clone());
+        }
+        let project = root.join("1/project");
+        let skill = project.join(skill_root).join("kaji-review/SKILL.md");
+        let config = project.join(config);
+        assert_eq!(fs::read(&skill).unwrap(), SKILL.as_bytes());
+        for file in [&skill, &config] {
+            assert_eq!(
+                fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let unchanged = tree(parent.path());
+        assert_eq!(success(sandbox(cwd.path(), &root, &["status"], "")), one);
+        for expected in ["0", "1"] {
+            assert_eq!(
+                success(sandbox(cwd.path(), &root, &["apply", expected], &input)),
+                one
+            );
+            assert_eq!(tree(parent.path()), unchanged);
+        }
+    }
+}
+
+#[test]
+fn skill_only_updates_can_be_rolled_back_and_omitted() {
+    let cwd = tempfile::tempdir().unwrap();
+    let parent = private_parent();
+    let root = parent.path().join("SECRET_MARKER-sandbox");
+    let run = |args: &[&str], body: &str| sandbox(cwd.path(), &root, args, body);
+    let first = request_with_skill("pi-v1", SKILL);
+    let changed = request_with_skill("pi-v1", UPDATED_SKILL);
+    let one = success(run(&["apply", "0"], &first));
+    let two = success(run(&["apply", "1"], &changed));
+    check_skill_report(&one, "pi-v1", 1, Value::Null);
+    check_skill_report(&two, "pi-v1", 2, Value::Null);
+    assert_eq!(one["digest"], two["digest"]);
+    assert_ne!(one["skill_digest"], two["skill_digest"]);
+
+    let three = success(run(&["rollback", "2", "1"], ""));
+    check_skill_report(&three, "pi-v1", 3, json!(1));
+    assert_eq!(three["digest"], one["digest"]);
+    assert_eq!(three["skill_digest"], one["skill_digest"]);
+    let plain = request("pi-v1", "src/lib.rs");
+    let four = success(run(&["apply", "3"], &plain));
+    check_report(&four, "pi-v1", 4, Value::Null);
+    assert_eq!(four["digest"], one["digest"]);
+    assert_eq!(success(run(&["status"], "")), four);
+    assert!(!root.join("4/project/.agents/skills").exists());
+
+    let five = success(run(&["rollback", "4", "1"], ""));
+    check_skill_report(&five, "pi-v1", 5, json!(1));
+    assert_eq!(five["skill_digest"], one["skill_digest"]);
+    let six = success(run(&["rollback", "5", "4"], ""));
+    check_report(&six, "pi-v1", 6, json!(4));
+    fs::rename(root.join("6.json"), root.join("6/pending.json")).unwrap();
+    let pending = tree(parent.path());
+    // Identical output bytes cannot turn an interrupted rollback into an apply.
+    refuse(run(&["apply", "5"], &plain));
+    refuse(run(&["rollback", "5", "1"], ""));
+    assert_eq!(tree(parent.path()), pending);
+    assert_eq!(success(run(&["rollback", "5", "4"], "")), six);
+    assert_eq!(success(run(&["status"], "")), six);
+    assert!(!root.join("6/project/.agents").exists());
+
+    let config = fs::read(root.join("1/project/.pi/mcp.json")).unwrap();
+    for (generation, skill) in [(1, SKILL), (2, UPDATED_SKILL), (3, SKILL), (5, SKILL)] {
+        let project = root.join(format!("{generation}/project"));
+        assert_eq!(fs::read(project.join(".pi/mcp.json")).unwrap(), config);
+        assert_eq!(
+            fs::read(project.join(".agents/skills/kaji-review/SKILL.md")).unwrap(),
+            skill.as_bytes()
+        );
+    }
+    assert_eq!(
+        fs::read(root.join("4/project/.pi/mcp.json")).unwrap(),
+        config
+    );
 }
