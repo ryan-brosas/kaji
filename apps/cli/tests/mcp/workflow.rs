@@ -282,32 +282,18 @@ fn concurrent_review_starts_share_one_report_and_reject_expired_grants() {
     for until in [0, deadline() + 3600] {
         assert!(review::RunGrant::open(&f.dir, &f.digest, until).is_err());
     }
-    race_starts(&f, Fixture::client, "committed");
-}
-
-#[test]
-fn concurrent_queue_requests_admit_one_review_without_running_it() {
-    let f = Fixture::new();
-    race_starts(&f, Fixture::queue_client, "queued");
-    assert!(matches!(
-        review::show(&f.dir).unwrap().view.outcome,
-        Outcome::Queued { .. }
-    ));
-}
-
-fn race_starts(f: &Fixture, open: fn(&Fixture) -> Client, state: &str) {
-    let mut a = open(f);
-    let mut b = open(f);
+    let mut a = f.client();
+    let mut b = f.client();
     let start =
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workflow_start"}});
     a.send(&format!("{start}\n"));
     b.send(&format!("{start}\n"));
     let replies = [a.read(), b.read()];
-    let accepted = |v: &Value| v["result"]["structuredContent"]["state"] == state;
-    assert!(replies.iter().any(accepted), "{replies:?}");
+    let committed = |v: &Value| v["result"]["structuredContent"]["state"] == "committed";
+    assert!(replies.iter().any(committed), "{replies:?}");
     for reply in replies {
         assert!(
-            accepted(&reply) || reply["result"]["structuredContent"]["error"] == "outcome_unknown",
+            committed(&reply) || reply["result"]["structuredContent"]["error"] == "outcome_unknown",
             "{reply}"
         );
     }
@@ -318,4 +304,33 @@ fn race_starts(f: &Fixture, open: fn(&Fixture) -> Client, state: &str) {
     let history = review::history(&f.dir).unwrap();
     assert_eq!(history.len(), 2);
     assert!(review::RunGrant::open(&f.dir, &history[1].digest, deadline()).is_err());
+}
+
+#[test]
+fn concurrent_queue_requests_admit_one_review_without_running_it() {
+    let f = Fixture::new();
+    let mut a = f.queue_client();
+    let mut b = f.queue_client();
+    let start =
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workflow_start"}});
+    a.send(&format!("{start}\n"));
+    b.send(&format!("{start}\n"));
+    let replies = [a.read(), b.read()];
+    let queued = |v: &Value| v["result"]["structuredContent"]["state"] == "queued";
+    assert!(replies.iter().any(queued), "{replies:?}");
+    for reply in replies {
+        assert!(
+            queued(&reply) || reply["result"]["structuredContent"]["error"] == "outcome_unknown",
+            "{reply}"
+        );
+    }
+    for mut c in [a, b] {
+        let retry = call(&mut c, "workflow_start", json!({}));
+        assert_eq!(retry["state"], "queued");
+        assert_eq!(retry["revision"], 2);
+        c.close();
+    }
+    let history = review::history(&f.dir).unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(matches!(history[1].view.outcome, Outcome::Queued { .. }));
 }
