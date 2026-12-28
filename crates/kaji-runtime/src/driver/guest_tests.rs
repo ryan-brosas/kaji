@@ -105,6 +105,10 @@ fn batch(calls: Vec<(String, String, String)>) -> Response {
 }
 
 async fn open(root: &Path, mixed: bool, guest: Option<&str>) -> Session {
+    try_open(root, mixed, guest).await.unwrap()
+}
+
+async fn try_open(root: &Path, mixed: bool, guest: Option<&str>) -> Result<Session, Error> {
     let mut script = if let Some(source) = guest {
         vec![batch(vec![(
             "block".into(),
@@ -147,9 +151,7 @@ async fn open(root: &Path, mixed: bool, guest: Option<&str>) -> Session {
         paths.push("src/main.rs".to_owned());
     }
     let state = root.join(if guest.is_some() { "guest" } else { "direct" });
-    Session::recorded(root.join("repo"), paths, script, Some(state))
-        .await
-        .unwrap()
+    Session::recorded(root.join("repo"), paths, script, Some(state)).await
 }
 
 async fn terminal(client: &Client) -> Change {
@@ -541,6 +543,53 @@ async fn guest_restart_matrix() {
                 }
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn only_the_new_local_owner_can_resume_a_partial_join() {
+    for first in [0, 1] {
+        let dir = fixture();
+        let root = dir.path();
+        let status = child(root, true, first)
+            .env("KAJI_TEST_CUT", "after-9")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(71));
+
+        let owner = open(root, true, Some(MIXED)).await;
+        let stale = owner.handle();
+        let held = stale.snapshot().await.unwrap();
+        let Status::Held(turn) = held.status else {
+            panic!("expected a held join")
+        };
+        assert!(matches!(
+            try_open(root, true, Some(MIXED)).await,
+            Err(Error::Busy)
+        ));
+        owner.shutdown().await.unwrap();
+
+        let next = open(root, true, Some(MIXED)).await;
+        let command = Command::Resume {
+            turn,
+            expected: held.revision,
+        };
+        assert_eq!(
+            stale.submit(CommandId(2), command).await,
+            Err(Error::Closed)
+        );
+        let outdated = Command::Resume {
+            turn,
+            expected: Revision(held.revision.0 - 1),
+        };
+        assert_eq!(
+            next.client.submit(CommandId(2), outdated).await,
+            Err(Error::Conflict)
+        );
+        assert_eq!(next.client.receipt(CommandId(2)).await.unwrap(), None);
+        assert_eq!(next.client.snapshot().await.unwrap(), held);
+        resume(next, true, 9, first).await;
+        compare(root, true).await;
     }
 }
 
