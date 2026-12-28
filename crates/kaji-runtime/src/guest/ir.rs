@@ -52,7 +52,13 @@ pub(crate) enum Request {
     LookupIn(Reg, Reg),
     Read(Reg, Reg),
     File(String),
+    Ls(String),
     ReadAt(Reg, Reg, Reg),
+}
+
+// The dispatcher limits globs to 128 bytes. Reserve room for "/**".
+pub(super) fn directory(path: &str) -> bool {
+    path == "." || (path.len() <= 125 && exact_path(path))
 }
 
 // Keep the exact literal in the image so receipt projection can check it
@@ -135,6 +141,7 @@ pub enum Profile {
     InputsV1,
     LengthsV1,
     MatchesV1,
+    ListingV1,
 }
 
 impl Profile {
@@ -159,7 +166,11 @@ impl Profile {
     }
 
     fn lengths(self) -> bool {
-        matches!(self, Self::LengthsV1 | Self::MatchesV1)
+        self == Self::LengthsV1 || self.match_lists()
+    }
+
+    fn match_lists(self) -> bool {
+        matches!(self, Self::MatchesV1 | Self::ListingV1)
     }
 }
 
@@ -223,6 +234,7 @@ impl Image {
             Profile::InputsV1 => "kaji-rust/1 inputs-v1 compiler 7 image 7",
             Profile::LengthsV1 => "kaji-rust/1 lengths-v1 compiler 8 image 8",
             Profile::MatchesV1 => "kaji-rust/1 matches-v1 compiler 9 image 9",
+            Profile::ListingV1 => "kaji-rust/1 listing-v1 compiler 10 image 10",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -249,6 +261,7 @@ impl Image {
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
             && match self.profile {
+                Profile::ListingV1 => self.code.iter().any(Op::lists_directory),
                 Profile::MatchesV1 => self.code.iter().any(Op::lists_hits),
                 Profile::LengthsV1 => self.code.iter().any(|op| matches!(op, Op::Measure { .. })),
                 Profile::InputsV1 => !self.payloads.is_empty(),
@@ -281,6 +294,10 @@ impl Image {
 }
 
 impl Op {
+    pub(super) fn lists_directory(&self) -> bool {
+        matches!(self,Self::Call(_,requests) if requests.iter().any(|r|matches!(r,Request::Ls(_))))
+    }
+
     pub(super) fn lists_hits(&self) -> bool {
         matches!(self, Self::Call(_, requests) if requests.iter().any(|r| matches!(r, Request::GrepAll(_) | Request::GrepAllIn(..))))
     }
@@ -295,7 +312,7 @@ impl Op {
             Self::Call(_, requests) => requests
                 .iter()
                 .map(|r| match r {
-                    Request::File(path) => path.len(),
+                    Request::File(path) | Request::Ls(path) => path.len(),
                     _ => 0,
                 })
                 .sum(),
@@ -383,11 +400,10 @@ impl Op {
                     && (1..=2).contains(&requests.len())
                     && requests.iter().all(|req| match *req {
                         Request::File(ref path) => profile.exact() && exact_path(path),
+                        Request::Ls(ref path) => profile == Profile::ListingV1 && directory(path),
                         Request::ReadAt(a, b, c) => profile.exact() && a < n && b < n && c < n,
-                        Request::GrepAll(q) => profile == Profile::MatchesV1 && q < n,
-                        Request::GrepAllIn(file, q) => {
-                            profile == Profile::MatchesV1 && file < n && q < n
-                        }
+                        Request::GrepAll(q) => profile.match_lists() && q < n,
+                        Request::GrepAllIn(file, q) => profile.match_lists() && file < n && q < n,
                         Request::Find(a) | Request::Grep(a) | Request::Lookup(a) => a < n,
                         Request::GrepIn(a, b) | Request::LookupIn(a, b) | Request::Read(a, b) => {
                             a < n && b < n
@@ -579,6 +595,29 @@ mod tests {
                 && let Request::File(path) = &mut requests[0]
             {
                 *path = "dem*".into();
+            }
+        }
+        invalid.digest = invalid.checksum().unwrap();
+        assert!(!invalid.verify());
+    }
+
+    #[test]
+    fn listing_images_recheck_the_profile_and_directory_on_restore() {
+        let image=crate::guest::check::compile(
+            r#"{ let files=kaji.ls("src").await?; let hits=kaji.grep_all("fn").await?; Ok((files.len(),hits.len())) }"#,
+        ).unwrap();
+        assert_eq!(image.profile, Profile::ListingV1);
+        assert!(image.verify());
+        let mut old = image.clone();
+        old.profile = Profile::MatchesV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+        let mut invalid = image;
+        for op in &mut invalid.code {
+            if let Op::Call(_, reqs) = op
+                && let Request::Ls(path) = &mut reqs[0]
+            {
+                *path = "s**".into();
             }
         }
         invalid.digest = invalid.checksum().unwrap();

@@ -307,3 +307,19 @@ cargo +stable test --locked --offline --manifest-path docs/planning/examples/nat
 The [recursive fixture](examples/native-guest/tests/bytecode/unified/frontend.rs) handles a limited set of SDK shapes including paired lookups. Its `read` takes a single numeric argument. The two-operation checker accepts the dependent grep/read case. Neither compiles the new mixed program above. The A6 merge gate requires both existing examples **and** this new composition via one production entry point. The 43 passing filtered fixture tests at the planning baseline demonstrate separate properties of lowering, accounting, recovery and scheduling.
 
 Expand through separately versioned capabilities. First add richer patterns and collection transforms with deterministic memory bounds. Next admit named data types and nonrecursive functions with bounded monomorphization. Require the [type-system tests](guest-types.md) for ownership and generic inference before closures or local borrows. Keep loans out of durable frames. Larger concurrency requires measured scheduler fairness and recovery parity. [Migration](guest-migration.md) additionally requires fenced remote authority, compatible images and artifact verification. None of these expansions is required for A.
+
+## ListingV1
+
+[Directory listing](../releases/program.md#list-granted-names) projects a
+complete `find` receipt to a sorted list of at most 32 names. The bound
+matches the maximum grants and one dispatcher page. Immediate directories
+are deduplicated. A subdirectory search uses a fixed literal prefix plus
+`/**`. It cannot request a new filesystem traversal or turn a returned name
+into a handle. [CLI tests](../../tests/program.rs) cover sibling prefixes,
+multiple descendants, ungranted names, an empty result and the full grant
+limit. [VM recovery](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+replays the receipt and rejects partial or off-prefix pages.
+
+Only a program using `ls` requires this reader. [Image validation](../../crates/kaji-runtime/src/guest/ir.rs)
+checks the literal and profile before restoring a frame. Keep a compatible
+binary until those sessions finish.

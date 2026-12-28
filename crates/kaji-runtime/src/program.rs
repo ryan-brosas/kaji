@@ -152,6 +152,7 @@ pub fn requirements(source: &str) -> Result<Requirements, Error> {
                 Request::LookupIn(..) => "lookup_in",
                 Request::Read(..) => "read",
                 Request::File(_) => "file",
+                Request::Ls(_) => "ls",
                 Request::ReadAt(..) => "read_at",
             }));
         }

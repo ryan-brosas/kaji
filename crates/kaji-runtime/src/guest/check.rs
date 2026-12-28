@@ -72,7 +72,7 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         ),
         "T009" => (
             "exact relative path",
-            "Use an exact literal or named payload up to 128 bytes without globs or traversal.",
+            "Use an exact literal or named payload without globs or traversal. Limit files to 128 bytes and directories to 125.",
         ),
         "T010" => (
             "named string payload",
@@ -370,7 +370,9 @@ pub(super) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(Op::lists_hits) {
+    if b.code.iter().any(Op::lists_directory) {
+        b.profile = ir::Profile::ListingV1;
+    } else if b.code.iter().any(Op::lists_hits) {
         b.profile = ir::Profile::MatchesV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Measure { .. })) {
         b.profile = ir::Profile::LengthsV1;

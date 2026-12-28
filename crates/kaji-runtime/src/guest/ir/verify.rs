@@ -104,7 +104,7 @@ impl Slots {
             Call(d, ref requests) => {
                 for request in requests {
                     match *request {
-                        Request::File(_) => (),
+                        Request::File(_) | Request::Ls(_) => (),
                         Request::ReadAt(file, line, count) => {
                             self.take(file)?;
                             self.take(line)?;
