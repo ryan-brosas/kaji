@@ -251,7 +251,11 @@ unresolved, including when the reported cost exceeds its bound.
 
 [Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
 exercise both wire formats with malformed siblings, empty answers, length
-stops and refusals. The [CLI regression](../../tests/inspect.rs) reopens
+stops and refusals. In both Zro modes,
+`zro_followups_correct_denied_batches_but_stop_on_malformed_arguments`
+checks the three request digests and usage receipts across a successful
+lookup, a rejected pair and a malformed pair. Only the lookup settles.
+The [CLI regression](../../tests/inspect.rs) reopens
 a recorded session and checks the saved counts and status in a separate
 process. These checks use synthetic data. Earlier sessions keep their
 recorded history, including missing usage. Four unknown charges from the

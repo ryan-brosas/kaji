@@ -334,6 +334,9 @@ async fn run_owner(model: DeepSeek) -> Vec<Change> {
         fn guest(&self) -> bool {
             self.0.guest()
         }
+        fn allows_correction(&self, next: usize) -> bool {
+            self.0.allows_correction(next)
+        }
         fn prepare(&self, attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {
             self.0.prepare(attempt, projection)
         }
@@ -427,9 +430,12 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
     );
 }
 
-fn zro_reply(mut socket: TcpStream, id: &str, delta: Value, reason: &str) {
+fn zro_reply(mut socket: TcpStream, attempt: u64, delta: Value, reason: &str) {
+    let id = format!("response-{attempt}");
+    // Different trailers expose stale or duplicated receipts across retries.
+    let (input, output, cached) = (149 + attempt, 29 + attempt, 4 + attempt);
     let chunk = json!({"model":ZRO_MODEL,"id":id,"choices":[{"index":0,"delta":delta,"finish_reason":reason}],"usage":null});
-    let usage = json!({"model":ZRO_MODEL,"id":id,"choices":[],"usage":{"prompt_tokens":150,"completion_tokens":30,"total_tokens":180,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":0}}});
+    let usage = json!({"model":ZRO_MODEL,"id":id,"choices":[],"usage":{"prompt_tokens":input,"completion_tokens":output,"total_tokens":input+output,"prompt_tokens_details":{"cached_tokens":cached},"completion_tokens_details":{"reasoning_tokens":0}}});
     let body = format!("data: {chunk}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
     write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
 }
@@ -453,7 +459,7 @@ async fn rejected_responses_keep_usage_and_never_dispatch_a_sibling() {
             let (model, listener) = local(route);
             let server = serve(&listener, move |mut socket, _| {
                 if route == Route::Zro {
-                    return zro_reply(socket, "one", delta, reason);
+                    return zro_reply(socket, 1, delta, reason);
                 }
                 let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":delta,"finish_reason":reason}],
                     "usage":{"prompt_tokens":150,"completion_tokens":30}});
@@ -513,6 +519,160 @@ async fn reported_cost_cannot_settle_a_truncated_zro_stream() {
     }
 }
 
+fn zro_find(guest: bool, id: &str) -> Value {
+    let (name, args) = if guest {
+        (
+            "fabric_exec",
+            json!({"source":r#"{ Ok(kaji.find("**/*.rs").await?) }"#}),
+        )
+    } else {
+        ("find", json!({"glob":"**/*.rs"}))
+    };
+    json!({"index":0,"type":"function","id":id,"function":{"name":name,"arguments":args.to_string()}})
+}
+
+fn assert_zro_receipts(changes: &[Change], bodies: [String; 3]) {
+    use Change::{Prepared, Reserved, Usage};
+    let receipts = changes
+        .iter()
+        .filter(|c| matches!(c, Reserved(_) | Prepared { .. } | Usage { .. }));
+    let expected = (1..).zip(bodies).flat_map(|(attempt, body)| {
+        [
+            Reserved(attempt),
+            Prepared {
+                bytes: body.len(),
+                digest: blake3::hash(body.as_bytes()).to_hex().to_string(),
+            },
+            Usage {
+                input: 149 + attempt,
+                output: 29 + attempt,
+                cache: Some(crate::session::CacheCounters {
+                    hits: None,
+                    misses: None,
+                    cached_tokens: Some(4 + attempt),
+                }),
+            },
+        ]
+    });
+    assert_eq!(
+        receipts.cloned().collect::<Vec<_>>(),
+        expected.collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn zro_followups_correct_denied_batches_but_stop_on_malformed_arguments() {
+    use Change::*;
+
+    for guest in [false, true]
+        .into_iter()
+        .filter(|g| !g || cfg!(feature = "guest"))
+    {
+        let (mut model, listener) = local(Route::Zro);
+        model.options.guest = guest;
+        // Leave a fourth request funded so the limit cannot mask an extra send.
+        model.options.max_cost_microusd = 4 * model.options.request_bound_microusd;
+        let next = listener.try_clone().unwrap();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let server = serve(&listener, move |socket, first| {
+            zro_reply(
+                socket,
+                1,
+                json!({"tool_calls":[zro_find(guest, "listed")]}),
+                "tool_calls",
+            );
+            let (socket, second) = read_post(&next);
+            let wire: Value = serde_json::from_str(&second).unwrap();
+            let (name, args) = if guest {
+                let bad = r#"{ let f = kaji.file("tests/cli.rs").await?; Ok(vec![kaji.read_at(f, 1, 2).await?]) }"#;
+                ("fabric_exec", json!({"source":bad}))
+            } else {
+                ("read", json!({"handle":"unissued","count":1}))
+            };
+            let pair = |valid, invalid, arguments: &str| {
+                json!({"tool_calls":[
+                    zro_find(guest, valid),
+                    {"index":1,"id":invalid,"type":"function","function":{"name":name,"arguments":arguments}}
+                ]})
+            };
+            let mut denied = pair("sibling", "denied", &args.to_string());
+            zro_reply(socket, 2, denied.clone(), "tool_calls");
+            let (socket, third) = read_post(&next);
+            let retry: Value = serde_json::from_str(&third).unwrap();
+            assert_eq!(retry["tools"], wire["tools"]);
+            assert_eq!(
+                retry["tools"].as_array().unwrap().len(),
+                if guest { 1 } else { 3 }
+            );
+            let messages = retry["messages"].as_array().unwrap();
+            // Only the newest result batch carries optional Rust outlines.
+            assert_eq!(messages[2], wire["messages"][2]);
+            for body in [&wire, &retry] {
+                let result = &body["messages"][3];
+                assert_eq!(result["role"], "tool");
+                assert_eq!(result["tool_call_id"], "listed");
+                assert!(result["content"].as_str().unwrap().contains("tests/cli.rs"));
+            }
+            assert_eq!(messages.len(), 7);
+            denied["role"] = json!("assistant");
+            for (i, call) in denied["tool_calls"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                call.as_object_mut().unwrap().remove("index");
+                assert_eq!(messages[5 + i]["role"], "tool");
+                assert_eq!(messages[5 + i]["tool_call_id"], call["id"]);
+                assert!(
+                    messages[5 + i]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("No calls ran.")
+                );
+            }
+            assert_eq!(messages[4], denied);
+            tx.send([first, second, third]).unwrap();
+            zro_reply(socket, 3, pair("unused", "malformed", "{"), "tool_calls");
+        });
+        let changes = run_owner(model).await;
+        assert!(
+            matches!(changes.last(), Some(Failed { code }) if code == "invalid_call"),
+            "{changes:?}"
+        );
+        assert_zro_receipts(&changes, rx.try_recv().expect("three requests"));
+        server.join().unwrap();
+        no_more(listener);
+
+        let mut effects = changes.iter().filter(|c| {
+            !matches!(
+                c,
+                Accepted(_)
+                    | Reserved(_)
+                    | Prepared { .. }
+                    | Usage { .. }
+                    | GuestWaiting { .. }
+                    | GuestSettled { .. }
+            )
+        });
+        assert_eq!(effects.next(), Some(&CallsAccepted { count: 1 }));
+        assert!(matches!(effects.next(), Some(ToolSettled { .. })));
+        if guest {
+            assert_eq!(effects.next(), Some(&GuestComplete));
+            assert!(matches!(effects.next(), Some(GuestRejected(_))));
+        }
+        assert_eq!(
+            effects.next(),
+            Some(&BatchRejected {
+                count: 2,
+                remaining: 1
+            })
+        );
+        assert!(matches!(effects.next(), Some(Failed { .. })));
+        assert!(effects.next().is_none());
+    }
+}
+
 #[tokio::test]
 async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
     for guest in [false, true]
@@ -525,20 +685,10 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
         let second = listener.try_clone().unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let server = serve(&listener, move |socket, first| {
-            let (name, args) = if guest {
-                (
-                    "fabric_exec",
-                    json!({"source":r#"{ Ok(kaji.find("**/*.rs").await?) }"#}),
-                )
-            } else {
-                ("find", json!({"glob":"**/*.rs"}))
-            };
-            let function = json!({"name":name,"arguments":args.to_string()});
-            let call =
-                json!({"index":0,"type":"function","id":"provider-call","function":function});
+            let call = zro_find(guest, "provider-call");
             zro_reply(
                 socket,
-                "one",
+                1,
                 json!({"role":"assistant","content":null,"tool_calls":[call]}),
                 "tool_calls",
             );
@@ -551,7 +701,7 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
             let messages = wire["messages"].as_array().unwrap();
             assert_eq!(
                 messages[2],
-                json!({"role":"assistant","tool_calls":[{"type":"function","id":"provider-call","function":function}]})
+                json!({"role":"assistant","tool_calls":[{"type":"function","id":"provider-call","function":call["function"]}]})
             );
             assert_eq!(messages[3]["role"], "tool");
             assert_eq!(messages[3]["tool_call_id"], "provider-call");
@@ -591,7 +741,7 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
             };
             let function = json!({"name":name,"arguments":args.to_string()});
             let read = json!({"index":0,"type":"function","id":"page-call","function":function});
-            zro_reply(socket, "two", json!({"tool_calls":[read]}), "tool_calls");
+            zro_reply(socket, 2, json!({"tool_calls":[read]}), "tool_calls");
             let (socket, final_body) = read_post(&second);
             let last: Value = serde_json::from_str(&final_body).unwrap();
             // Reading a page does not force an answer. The model may still need more evidence.
@@ -607,7 +757,7 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
             tx.send([first, followup, final_body]).unwrap();
             zro_reply(
                 socket,
-                "three",
+                3,
                 json!({"content":"Found in tests/cli.rs"}),
                 "stop",
             );
@@ -620,29 +770,7 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
         server.join().unwrap();
         no_more(listener);
         assert_eq!(changes.contains(&Change::GuestComplete), guest);
-        for body in rx.await.unwrap() {
-            assert!(changes.contains(&Change::Prepared {
-                bytes: body.len(),
-                digest: blake3::hash(body.as_bytes()).to_hex().to_string()
-            }));
-        }
-        assert_eq!(
-            changes
-                .iter()
-                .filter(|c| matches!(
-                    c,
-                    Change::Usage {
-                        input: 150,
-                        output: 30,
-                        cache: Some(crate::session::CacheCounters {
-                            cached_tokens: Some(5),
-                            ..
-                        })
-                    }
-                ))
-                .count(),
-            3
-        );
+        assert_zro_receipts(&changes, rx.await.unwrap());
     }
 }
 
@@ -713,7 +841,7 @@ async fn edit_wire_is_tool_free_budgeted_and_submitted_exactly_once() {
         );
         zro_reply(
             socket,
-            "edit",
+            1,
             json!({"content":r#"{"before":"wrong","after":"right"}"#}),
             "stop",
         );
