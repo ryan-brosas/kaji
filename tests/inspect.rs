@@ -1845,3 +1845,120 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
     );
     unchanged(&root);
 }
+
+#[test]
+fn doctor_explains_the_initial_catalog_without_opening_a_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    checkout(root);
+    for (name, mode, exposure, entry) in [
+        ("pi.grep", "direct", "declared", Some("grep")),
+        ("find", "direct", "declared", Some("find")),
+        ("pi.read", "guest", "guest", Some("fabric_exec")),
+        ("pi.grep", "guest", "guest", Some("fabric_exec")),
+        ("fabric_exec", "guest", "declared", Some("fabric_exec")),
+        ("fabric_exec", "direct", "disabled", None),
+    ] {
+        let output = run(
+            root,
+            &["doctor", "--explain", name, "--mode", mode, "--json"],
+        );
+        let row: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(row["kind"], "tool_explanation");
+        assert_eq!(row["profile"], "scripted");
+        assert_eq!(row["tool"], name.trim_start_matches("pi."));
+        assert_eq!(row["mode"], mode);
+        assert_eq!(row["exposure"], exposure);
+        assert_eq!(row["model_tool"], serde_json::json!(entry));
+        assert_eq!(row["grant_count"], 2);
+        assert_eq!(row["grant_source"], "defaults");
+        assert!(row.get("session").is_none());
+    }
+    let plain = run(root, &["doctor", "--explain", "pi.grep"]);
+    assert!(plain.contains("direct") && plain.contains("Model tool grep"));
+    for (args, code) in [
+        (&["--explain", "pi.grep", "--file", "src"][..], 1),
+        (&["--explain", "pi.grep", "--file", "../outside"], 2),
+        (&["--explain", "private-name"], 2),
+        (&["--explain", "grep", "--explain", "grep"], 2),
+        (&["--explain", "read", "--state-dir", "private-name"], 2),
+        (&["--explain", "read", "--pause-after-tool"], 2),
+        (&["--explain", "read", "--mode", "unknown"], 2),
+        (&[], 2),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .current_dir(root)
+            .arg("doctor")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private-name"));
+    }
+    unchanged(root);
+}
+
+#[test]
+fn doctor_checks_the_provider_binding_without_a_key_or_private_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    checkout(root);
+    for (name, revision, mode) in [
+        ("deepseek", "deepseek-fixture-20260228", "direct"),
+        ("zro", "deepseek-v4.1-flash-1214", "guest"),
+    ] {
+        let config = serde_json::json!({
+            "revision":revision, "account":"PRIVATE_ACCOUNT", "max_cost_microusd":32000,
+            "request_bound_microusd":4000, "guest": mode=="guest",
+            "approved_non_thinking_tools":true
+        });
+        let origin = format!("KAJI_{}_PROFILE", name.to_uppercase());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        command
+            .current_dir(root)
+            .env_clear()
+            .env(&origin, config.to_string())
+            .args([
+                "doctor",
+                "--explain",
+                "grep",
+                "--profile",
+                name,
+                "--mode",
+                mode,
+                "--file",
+                "notes/unrelated.txt",
+                "--json",
+            ]);
+        let out = command.output().unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        for secret in ["PRIVATE_ACCOUNT", revision, "unrelated.txt", MARKER.trim()] {
+            assert!(!text.contains(secret));
+        }
+        let row: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(row["origin"], origin);
+        assert_eq!(row["profile"], name);
+        assert_eq!(row["grant_count"], 1);
+        assert_eq!(row["grant_source"], "--file");
+        assert_eq!(
+            row["model_tool"],
+            if mode == "guest" {
+                "fabric_exec"
+            } else {
+                "grep"
+            }
+        );
+        for field in ["guest", "approved_non_thinking_tools"] {
+            let mut invalid = config.clone();
+            invalid[field] = serde_json::json!(!config[field].as_bool().unwrap());
+            let err = command.env(&origin, invalid.to_string()).output().unwrap();
+            assert_eq!(err.status.code(), Some(1));
+            assert!(err.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&err.stderr).contains("PRIVATE_ACCOUNT"));
+        }
+    }
+    unchanged(root);
+}

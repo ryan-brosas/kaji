@@ -34,6 +34,37 @@ The installed binary needs the host loader and compatible shared libraries.
 It runs without Cargo or a background service. Keep this shell open for
 the examples. Record the trial directory and session IDs for recovery.
 
+## Check tool visibility before an ask
+
+Run `doctor` from the repository you want to inspect. The default profile
+is `scripted` and the default mode is `direct`.
+
+```bash
+"$bin" doctor --explain pi.grep
+"$bin" doctor --explain grep --mode guest --file tests/cli.rs --json
+"$bin" doctor --explain fabric_exec --mode direct
+```
+
+Use `find`, `grep`, `read` or `fabric_exec`. The first three names also
+accept a `pi.` prefix. Check `exposure` and `model_tool` in JSON output.
+
+| Exposure | How the model reaches the tool |
+| --- | --- |
+| `declared` | The first request includes the tool by name. |
+| `guest` | A checked program calls the operation through `fabric_exec`. |
+| `disabled` | Direct mode excludes `fabric_exec`. The model tool is null. |
+
+The report names the profile source and counts exact file grants. Paths,
+account names and file contents stay private. Repeat `--file` to replace
+the default grants for `src/main.rs` and `tests/cli.rs`. A grant can name
+a missing file. The report cannot guarantee a successful read.
+
+For `--profile deepseek` or `--profile zro`, supply the approved profile
+and its matching mode. Kaji checks the profile and repository binding
+without reading an API key, sending a request or opening a journal.
+The command accepts no state directory. A running session can lose access
+to all tools when it reaches its investigation limit.
+
 ## Ask a recorded question
 
 `scripted` uses fixed responses and real local reads. It requires no key

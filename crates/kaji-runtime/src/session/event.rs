@@ -60,6 +60,18 @@ pub struct AttemptView {
     pub outstanding: Option<OutstandingAttempt>,
 }
 
+/// Model visibility at the start of a repository question. A declaration
+/// does not authorize a call or guarantee that a granted path exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ToolExplanation {
+    pub model: &'static str,
+    pub guest: bool,
+    pub tool: &'static str,
+    /// The declared function that provides this operation, if any.
+    pub model_tool: Option<&'static str>,
+}
+
 /// Read-only estimate under the original binding. This does not settle
 /// the previous request or authorize a replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -418,6 +418,32 @@ impl Session {
         .await
     }
 
+    /// Check an exact-file repository profile without opening a journal,
+    /// running an action, fetching credentials or sending a model request.
+    pub async fn explain_tool(
+        root: PathBuf,
+        allowed: Vec<String>,
+        profile: ModelProfile,
+        name: &str,
+    ) -> Result<crate::session::ToolExplanation, Error> {
+        let tool = crate::actions::CATALOG
+            .into_iter()
+            .chain(["fabric_exec"])
+            .find(|&known| known == name)
+            .ok_or(Error::Denied)?;
+        let (_, _, model) = Self::bind(root, allowed, profile, None, false).await?;
+        let guest = model.guest();
+        let entry = if guest { "fabric_exec" } else { tool };
+        let catalog = crate::context::initial_catalog(guest).map_err(|_| Error::Denied)?;
+        let declared = catalog.iter().any(|item| item["function"]["name"] == entry);
+        Ok(crate::session::ToolExplanation {
+            model: model.label(),
+            guest,
+            tool,
+            model_tool: declared.then_some(entry),
+        })
+    }
+
     async fn bind(
         root: PathBuf,
         allowed: Vec<String>,

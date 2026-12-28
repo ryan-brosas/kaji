@@ -35,6 +35,12 @@ Scripted and Zro asks support --pause-after-tool. Resume other recordings with -
 DeepSeek requires an approved KAJI_DEEPSEEK_PROFILE and KAJI_DEEPSEEK_API_KEY.
 Zro requires an approved KAJI_ZRO_PROFILE and KAJI_ZRO_API_KEY.";
 
+const DOCTOR: &str = "Usage: kaji doctor --explain find|grep|read|fabric_exec
+       [--profile scripted|deepseek|zro] [--mode direct|guest] [--file RELATIVE ...] [--json]
+
+Check the initial tool list without starting a session. Defaults to scripted direct mode.
+Use pi.find, pi.grep or pi.read as aliases. Repeat --file to replace the default grants.";
+
 #[derive(Default)]
 struct History {
     after: Option<Cursor>,
@@ -63,6 +69,11 @@ enum Summary {
     Receipt(CommandId),
 }
 
+enum Destination<'a> {
+    State(PathBuf),
+    Explain { tool: &'a str, default_files: bool },
+}
+
 struct Args<'a> {
     review_replacement: bool,
     resume_command: Option<CommandId>,
@@ -72,7 +83,7 @@ struct Args<'a> {
     summary: Option<Summary>,
     withdraw: Option<(CommandId, CommandId, Revision)>,
     history: Option<History>,
-    state: PathBuf,
+    destination: Destination<'a>,
     files: Vec<String>,
     id: Option<SessionId>,
     question: Option<&'a str>,
@@ -86,6 +97,7 @@ struct Args<'a> {
 fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut words = args.iter().map(|s| s.to_str());
     let command = words.next()??;
+    let mut explain = None;
     let mut receipt = false;
     let mut branch = false;
     let mut summary = None;
@@ -100,7 +112,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut recall = false;
     let (mut query, mut after, mut follow) = (None, None, None);
     let id = match command {
-        "ask" => None,
+        "ask" | "doctor" => None,
         "session" => {
             match words.next()?? {
                 "branch" => branch = true,
@@ -140,7 +152,17 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let (mut json, mut pause) = (false, false);
     while let Some(word) = words.next() {
         match word? {
-            "--state-dir" if state.is_none() => state = Some(PathBuf::from(words.next()??)),
+            "--explain" if command == "doctor" && explain.is_none() => {
+                let name = words.next()??;
+                let action = name.strip_prefix("pi.").unwrap_or(name);
+                if name != "fabric_exec" && !kaji_runtime::actions::CATALOG.contains(&action) {
+                    return None;
+                }
+                explain = Some(action);
+            }
+            "--state-dir" if command != "doctor" && state.is_none() => {
+                state = Some(PathBuf::from(words.next()??))
+            }
             "--to" if backup && summary.is_none() => {
                 summary = Some(Summary::Backup(std::path::absolute(words.next()??).ok()?))
             }
@@ -234,6 +256,15 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     if history.as_ref().is_some_and(|h| h.trace) && !json {
         return None;
     }
+    let destination = if command == "doctor" {
+        profile.get_or_insert("scripted");
+        Destination::Explain {
+            tool: explain?,
+            default_files: files.is_empty(),
+        }
+    } else {
+        Destination::State(std::path::absolute(state?).ok()?)
+    };
     if profiled && !matches!(profile, Some("scripted" | "deepseek" | "zro")) {
         return None;
     }
@@ -252,7 +283,6 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     {
         return None;
     }
-    let state = std::path::absolute(state?).ok()?;
     if files.is_empty() {
         files = vec!["src/main.rs".into(), "tests/cli.rs".into()];
     } else {
@@ -285,7 +315,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         },
         context,
         history,
-        state,
+        destination,
         files,
         id,
         question,
@@ -298,12 +328,17 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
 }
 
 pub fn run(words: &[OsString]) -> ExitCode {
+    let usage = if words.first().is_some_and(|cmd| cmd == "doctor") {
+        DOCTOR
+    } else {
+        USAGE
+    };
     if words.len() == 2 && words[1] == "--help" {
-        println!("{USAGE}");
+        println!("{usage}");
         return ExitCode::SUCCESS;
     }
     let Some(args) = parse(words) else {
-        eprintln!("{USAGE}");
+        eprintln!("{usage}");
         return 2.into();
     };
     let result = tokio::runtime::Builder::new_current_thread()
@@ -359,7 +394,32 @@ fn read_fold() -> Result<ContextFold> {
     serde_json::from_str(link).map_err(|_| "invalid context fold".into())
 }
 
+fn select_profile(profile: Option<&str>, guest: bool, case: &str) -> Result<ModelProfile> {
+    Ok(match profile {
+        Some("scripted") => {
+            scripted::recording(case, guest).ok_or("unsupported scripted question")?
+        }
+        Some("deepseek") => ModelProfile::DeepSeek(live_options("KAJI_DEEPSEEK_PROFILE", guest)?),
+        Some("zro") => ModelProfile::Zro(live_options("KAJI_ZRO_PROFILE", guest)?),
+        _ => return Err(Error::Denied.into()),
+    })
+}
+
 async fn execute(args: Args<'_>) -> Result<u8> {
+    let state = match args.destination {
+        Destination::State(dir) => dir,
+        Destination::Explain {
+            tool,
+            default_files,
+        } => {
+            let profile = select_profile(args.profile, args.guest, OPENING)?;
+            let count = args.files.len();
+            let report =
+                Session::explain_tool(env::current_dir()?, args.files, profile, tool).await?;
+            output::explain(report, count, default_files, args.json)?;
+            return Ok(0);
+        }
+    };
     let mut previous = None;
     if let Some(id) = args.id
         && args.context.is_none()
@@ -368,22 +428,18 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         if let Some(summary) = args.summary {
             let mut renderer = Renderer::new(output::stdout()?, args.json, id);
             match summary {
-                Summary::Backup(to) => {
-                    renderer.backup(&Session::backup(args.state, id, to).await?)?
-                }
+                Summary::Backup(to) => renderer.backup(&Session::backup(state, id, to).await?)?,
                 Summary::VerifyBackup => {
-                    renderer.backup(&Session::verify_backup(args.state, id).await?)?
+                    renderer.backup(&Session::verify_backup(state, id).await?)?
                 }
-                Summary::Usage => renderer.usage(&Session::usage(args.state, id).await?)?,
+                Summary::Usage => renderer.usage(&Session::usage(state, id).await?)?,
                 Summary::Outstanding => {
-                    renderer.outstanding(&Session::outstanding(args.state, id).await?)?
+                    renderer.outstanding(&Session::outstanding(state, id).await?)?
                 }
-                Summary::Queue => {
-                    renderer.queue(&Session::pending_inputs(args.state, id).await?)?
-                }
-                Summary::Verify => renderer.verified(&Session::verify(args.state, id).await?)?,
+                Summary::Queue => renderer.queue(&Session::pending_inputs(state, id).await?)?,
+                Summary::Verify => renderer.verified(&Session::verify(state, id).await?)?,
                 Summary::Receipt(command) => {
-                    let receipt = Session::receipt(args.state, id, command).await?;
+                    let receipt = Session::receipt(state, id, command).await?;
                     renderer.receipt(command, receipt.as_ref())?;
                 }
             }
@@ -394,22 +450,22 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 use std::io::Write;
                 // Bypass the normal renderer, which includes the session ID.
                 let mut bytes =
-                    Session::trace_json(args.state, id, history.after, history.through).await?;
+                    Session::trace_json(state, id, history.after, history.through).await?;
                 bytes.push(b'\n');
                 let mut out = output::stdout()?;
                 out.write_all(&bytes)?;
                 out.flush()?;
                 return Ok(0);
             }
-            let page = Session::history(args.state, id, history.after).await?;
+            let page = Session::history(state, id, history.after).await?;
             Renderer::new(output::stdout()?, args.json, id).history(&page, history.compact)?;
             return Ok(0);
         }
         let (view, receipt) =
             if args.profile.is_some() && args.branch.is_none() && args.withdraw.is_none() {
-                Session::reconnect(args.state.clone(), id).await?
+                Session::reconnect(state.clone(), id).await?
             } else {
-                (Session::inspect(args.state.clone(), id).await?, None)
+                (Session::inspect(state.clone(), id).await?, None)
             };
         if let Some((_, expected)) = &args.branch {
             if view.revision != *expected || !matches!(view.status, Status::Finished(_)) {
@@ -442,21 +498,15 @@ async fn execute(args: Args<'_>) -> Result<u8> {
             previous = Some((view, receipt));
         }
     }
-    let profile = match args.profile {
-        Some("scripted") => {
-            scripted::recording(args.question.or(args.case).unwrap_or(OPENING), args.guest)
-                .ok_or("unsupported scripted question")?
-        }
-        Some("deepseek") => {
-            ModelProfile::DeepSeek(live_options("KAJI_DEEPSEEK_PROFILE", args.guest)?)
-        }
-        Some("zro") => ModelProfile::Zro(live_options("KAJI_ZRO_PROFILE", args.guest)?),
-        _ => return Err(Error::Denied.into()),
-    };
+    let profile = select_profile(
+        args.profile,
+        args.guest,
+        args.question.or(args.case).unwrap_or(OPENING),
+    )?;
     let options = OpenOptions {
         root: env::current_dir()?,
         allow_directories: false,
-        state_dir: args.state,
+        state_dir: state,
         allowed: args.files,
         target: args.id.map_or(Target::New, Target::Existing),
         profile,

@@ -95,6 +95,17 @@ Resolve the base first, apply explicit removals and replacements, then intersect
 4. Order activation by dependency. Record each instance's resolved configuration and dependency generations. The later reload implementation can rebuild only the changed instance and its transitive consumers. Start with complete per-scope reconstruction.
 5. Expose a redacted `kaji doctor --explain pi.grep` showing profile, scope, owner, chosen workspace, grants, missing capability and configuration origin. A disabled action should be explainable even when it is absent from the model catalog.
 
+### Explain the initial inspect catalog
+
+The opt-in [doctor command](../releases/inspect.md#check-tool-visibility-before-an-ask)
+checks the repository binding and uses the same
+[initial tool list](../../crates/kaji-runtime/src/context/project.rs)
+as the first model request. [CLI tests](../../tests/inspect.rs) compare
+direct declarations, operations inside a guest, and a disabled guest
+entry point. They also check redaction and mismatched provider modes.
+This covers the fixed workspace and model pair. Arbitrary component
+graphs, live replacement and per-turn policy explanations remain open.
+
 ## 4. Activation, replacement and shutdown
 
 Use a single supervisor task for lifecycle decisions. It receives commands and completion messages. It must not await arbitrary plugin code while holding a registry lock or while blocking the only receiver a plugin needs for teardown. Give each activation an epoch and the IDs of its resolved dependencies.
