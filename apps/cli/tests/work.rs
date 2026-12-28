@@ -590,7 +590,100 @@ fn file_count_is_checked_before_authorizing_multi_file_work() {
 mod team_budget {
     use super::*;
     use kaji_runtime::fix::team;
-    use std::path::Path;
+    use std::{
+        path::Path,
+        process::{Child, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    struct Supervisor {
+        child: Child,
+        stdout: tempfile::NamedTempFile,
+        stderr: tempfile::NamedTempFile,
+    }
+
+    impl Supervisor {
+        fn start(repo: &Repo, auth: &str) -> Self {
+            let stdout = tempfile::NamedTempFile::new().unwrap();
+            let stderr = tempfile::NamedTempFile::new().unwrap();
+            let child = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .env_clear()
+                .current_dir(&repo.root)
+                .args(["work", "supervise"])
+                .arg(repo.home.path().join("state"))
+                .arg(auth)
+                .stdout(Stdio::from(stdout.reopen().unwrap()))
+                .stderr(Stdio::from(stderr.reopen().unwrap()))
+                .spawn()
+                .unwrap();
+            Self {
+                child,
+                stdout,
+                stderr,
+            }
+        }
+
+        fn waiting(&mut self, expected: &str) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let stderr = fs::read(self.stderr.path()).unwrap();
+                if stderr.ends_with(b"\n") {
+                    assert_eq!(stderr, expected.as_bytes());
+                    break;
+                }
+                assert!(
+                    self.child.try_wait().unwrap().is_none(),
+                    "supervisor exited before waiting: {}",
+                    String::from_utf8_lossy(&stderr)
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "supervisor did not report waiting"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(self.child.try_wait().unwrap().is_none());
+            assert!(fs::read(self.stdout.path()).unwrap().is_empty());
+        }
+
+        fn signal(&mut self, signal: &str) {
+            // This unreaped child retains its PID even if it exits before kill.
+            assert!(self.child.try_wait().unwrap().is_none());
+            assert!(
+                Command::new("kill")
+                    .args([signal, &self.child.id().to_string()])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        fn finish(&mut self, timeout: Duration) -> Output {
+            let deadline = Instant::now() + timeout;
+            let status = loop {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(Instant::now() < deadline, "supervisor did not exit");
+                thread::sleep(Duration::from_millis(10));
+            };
+            Output {
+                status,
+                stdout: fs::read(self.stdout.path()).unwrap(),
+                stderr: fs::read(self.stderr.path()).unwrap(),
+            }
+        }
+    }
+
+    impl Drop for Supervisor {
+        fn drop(&mut self) {
+            if self.child.try_wait().ok().flatten().is_none() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
 
     fn send(dir: &Path, actor: &str, action: Value) {
         let current = team::show(dir).unwrap();
@@ -742,6 +835,129 @@ mod team_budget {
         assert_eq!(receipt.digest, *digest);
         assert_eq!(done.tasks["followup"].status, team::Status::Ready);
         assert_eq!(repo.ok("usage", &[])["total"]["reservations"], 5);
+    }
+
+    #[test]
+    fn supervise_survives_interruption_and_resumes_only_after_team_approval() {
+        for guest in [false, true] {
+            supervise_proposal(guest);
+        }
+    }
+
+    fn supervise_proposal(guest: bool) {
+        let repo = Repo::new();
+        let dir = repo.home.path().join("board");
+        let fix = repo.home.path().join("state/draft/fix");
+        board(&dir);
+        let board_view = || serde_json::to_value(team::show(&dir).unwrap()).unwrap();
+        let auth = prepare_with(
+            &repo,
+            &dir,
+            "left",
+            multi_task(guest),
+            &["--await-approval"],
+        );
+        let start = || Supervisor::start(&repo, &auth);
+        let initial = board_view();
+        let misuse = start().finish(Duration::from_secs(10));
+        assert!(!misuse.status.success() && misuse.stdout.is_empty());
+        assert_eq!(board_view(), initial);
+        assert!(!repo.home.path().join("state/lead").exists());
+
+        let pending = repo.ok("run", &[&auth]);
+        let proposal = pending["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(proposal["stage"], "proposed");
+        send(
+            &dir,
+            "ada",
+            json!({"type":"plan","task":"left","epoch":1,
+                "text":"Verify both threshold changes","fix_dir":fix,"digest":proposal["digest"]}),
+        );
+        let before = board_view();
+        let plan = &before["revision"];
+        let usage = repo.ok("usage", &[]);
+        let waiting = format!(
+            "waiting for team approval until {}\n",
+            pending["plan"]["expires"]
+        );
+        let mut first = start();
+        first.waiting(&waiting);
+        assert_eq!(repo.ok("show", &[]), pending);
+        let (signal, code) = if guest { ("-TERM", 143) } else { ("-INT", 130) };
+        first.signal(signal);
+        let stopped = first.finish(Duration::from_secs(10));
+        assert_eq!(stopped.status.code(), Some(code), "{stopped:?}");
+        assert!(stopped.stdout.is_empty());
+        assert_eq!(stopped.stderr, waiting.as_bytes());
+        assert_eq!(repo.ok("show", &[]), pending);
+        assert_eq!(repo.ok("usage", &[]), usage);
+        assert_eq!(board_view(), before);
+        assert!(!repo.home.path().join("state/reviewer").exists());
+
+        // Exercise approval during a live wait and while the watcher is down.
+        let mut resumed = guest.then(start);
+        if let Some(watcher) = &mut resumed {
+            watcher.waiting(&waiting);
+        }
+        send(
+            &dir,
+            "lee",
+            json!({"type":"approve","task":"left","epoch":1,"plan":plan}),
+        );
+        let approved_board = board_view();
+        if !guest {
+            // Change the checkout without invalidating the individual file
+            // revisions, so the original plan can be retried after cleanup.
+            let extra = repo.root.join("unreviewed");
+            fs::write(&extra, "changed since approval").unwrap();
+            let refused = start().finish(Duration::from_secs(10));
+            assert!(!refused.status.success() && refused.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&refused.stderr)
+                    .contains("source, grants or provider changed")
+            );
+            assert_eq!(repo.ok("show", &[]), pending);
+            assert_eq!(repo.ok("usage", &[]), usage);
+            assert_eq!(board_view(), approved_board);
+            fs::remove_file(extra).unwrap();
+        }
+
+        let done = resumed
+            .unwrap_or_else(start)
+            .finish(Duration::from_secs(45));
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(done.stderr, if guest { waiting.as_bytes() } else { b"" });
+        let reviewed: Value = serde_json::from_slice(&done.stdout).unwrap();
+        let events = reviewed["events"].as_array().unwrap();
+        let stages: Vec<_> = events
+            .iter()
+            .skip(pending["events"].as_array().unwrap().len())
+            .map(|e| e["stage"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            stages,
+            ["team_approved", "verified", "reviewing", "reviewed"]
+        );
+        assert_eq!(&events[events.len() - 4]["plan"], plan);
+        assert_eq!(events.last().unwrap()["verdict"]["approved"], true);
+        let steps = reviewed["fix"]["steps"].as_array().unwrap();
+        for step in ["testing_base", "baseline", "testing_candidate", "candidate"] {
+            assert_eq!(steps.iter().filter(|s| s["step"] == step).count(), 1);
+        }
+        let usage = repo.ok("usage", &[]);
+        assert_eq!(usage["total"]["reservations"], if guest { 5 } else { 7 });
+        let repeated = start().finish(Duration::from_secs(10));
+        assert!(
+            repeated.status.success() && repeated.stderr.is_empty(),
+            "{repeated:?}"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&repeated.stdout).unwrap(),
+            reviewed
+        );
+        assert_eq!(repo.ok("usage", &[]), usage);
+        assert_eq!(board_view(), approved_board);
+        assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
     }
 
     #[test]
