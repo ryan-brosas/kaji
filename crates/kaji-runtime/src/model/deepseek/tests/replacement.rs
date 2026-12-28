@@ -80,14 +80,27 @@ async fn wait_for(feed: &mut impl Feed<Committed>, predicate: impl Fn(&Change) -
 
 #[tokio::test]
 async fn replacement_owner_requires_budget_and_sends_only_one_fresh_request() {
-    for route in [Route::Native, Route::Zro] {
+    for (route, guest) in [
+        (Route::Native, false),
+        (Route::Zro, false),
+        (Route::Zro, true),
+    ]
+    .into_iter()
+    .filter(|(_, guest)| !guest || cfg!(feature = "guest"))
+    {
         for report in [false, true] {
             for funded in [false, true] {
                 let (mut model, listener) = local(route);
+                model.options.guest = guest;
                 // In the funded case, a third attempt cannot be hidden by the limit.
                 model.options.max_cost_microusd =
                     if funded { 4 } else { 1 } * model.options.request_bound_microusd;
-                let first_server = serve(&listener, move |socket, _| {
+                assert_eq!(
+                    model.budget_after(1),
+                    Some((40, if funded { 120 } else { 0 }))
+                );
+                let first_server = serve(&listener, move |socket, body| {
+                    assert_eq!(body.contains("fabric_exec"), guest);
                     reply(socket, route, 1, false, report);
                 });
                 let owner = loopback_owner(model).await;
@@ -158,7 +171,8 @@ async fn replacement_owner_requires_budget_and_sends_only_one_fresh_request() {
                 no_more(listener.try_clone().unwrap());
                 listener.set_nonblocking(false).unwrap();
 
-                let second_server = serve(&listener, move |socket, _| {
+                let second_server = serve(&listener, move |socket, body| {
+                    assert_eq!(body.contains("fabric_exec"), guest);
                     reply(socket, route, 2, true, true);
                 });
                 let receipt = handle.submit(CommandId(2), replace.clone()).await.unwrap();
