@@ -1,6 +1,7 @@
 //! The public CLI projection is versioned independently of the journal.
 use kaji_runtime::session::{
-    Change, Committed, Cursor, HistoryPage, Preview, Revision, SessionId, Snapshot, Status, TurnId,
+    Change, CommandId, Committed, Cursor, HistoryPage, Preview, Receipt, Revision, SessionId,
+    Snapshot, Status, TurnId,
 };
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -25,13 +26,32 @@ impl<W: Write> Renderer<W> {
         }
     }
 
-    pub(crate) fn opened(&mut self) -> io::Result<()> {
+    pub(crate) fn opened(&mut self, command: CommandId) -> io::Result<()> {
         self.write_record(
             "opened",
             None,
             None,
-            json!({}),
-            &format!("Session {}", self.session),
+            json!({"command":command.to_string()}),
+            &format!("Session {}  Command {command}", self.session),
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn receipt(&mut self, id: CommandId, receipt: Option<&Receipt>) -> io::Result<()> {
+        let line = match receipt {
+            Some(r) => format!(
+                "Command {id} admitted at revision {}  cursor {}",
+                r.revision,
+                r.cursor.as_str()
+            ),
+            None => format!("Command {id} has no committed receipt"),
+        };
+        self.write_record(
+            "receipt",
+            receipt.and_then(|r| r.turn),
+            receipt.map(|r| (r.revision, &r.cursor)),
+            json!({"command":id.to_string(),"admitted":receipt.is_some()}),
+            &line,
         )?;
         self.flush()
     }
