@@ -287,7 +287,7 @@ impl Profile {
             "tools/call",
             json!({"name":tool["name"],"arguments":arguments}),
         )?;
-        let (failed, text) = content(&result)?;
+        let (failed, text) = content(&result, tool.get("outputSchema"))?;
         Ok(json!({"alias":call.alias,"digest":call.digest,"isError":failed,"untrusted_text":text}))
     }
 
@@ -312,10 +312,18 @@ impl Profile {
                 if !self.allowed.contains(name) {
                     continue;
                 }
-                if !only(tool, &["name", "description", "inputSchema", "annotations"])
-                    || tool
-                        .get("description")
-                        .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 1024))
+                if !only(
+                    tool,
+                    &[
+                        "name",
+                        "description",
+                        "inputSchema",
+                        "outputSchema",
+                        "annotations",
+                    ],
+                ) || tool
+                    .get("description")
+                    .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 1024))
                     || tool.get("annotations").is_some_and(|v| {
                         !v.is_object()
                             || v.get("readOnlyHint").is_some_and(|h| h != true)
@@ -327,11 +335,17 @@ impl Profile {
                     return Err("unsupported_tool");
                 }
                 field(&tool["inputSchema"])?;
+                let output_schema = tool.get("outputSchema");
+                if let Some(schema) = output_schema {
+                    field(schema)?;
+                }
                 let digest = descriptor(&self.registration, hello, tool).ok_or("invalid_tool")?;
-                tools.push(
-                    json!({"name":name,"alias":format!("{}.{name}",self.id),"digest":digest,
-                    "inputSchema":tool["inputSchema"],"untrusted_description":tool["description"]}),
-                );
+                let mut listed = json!({"name":name,"alias":format!("{}.{name}",self.id),"digest":digest,
+                    "inputSchema":tool["inputSchema"],"untrusted_description":tool["description"]});
+                if let Some(schema) = output_schema {
+                    listed["outputSchema"] = schema.clone();
+                }
+                tools.push(listed);
             }
             let Some(cursor) = page.get("nextCursor") else {
                 return Ok(tools);
@@ -377,7 +391,7 @@ fn field(schema: &Value) -> Result<Option<&str>> {
     Ok(Some(key))
 }
 
-fn content(result: &Value) -> Result<(bool, Vec<&str>)> {
+fn content<'a>(result: &'a Value, output_schema: Option<&Value>) -> Result<(bool, Vec<&'a str>)> {
     if !only(
         result,
         &["isError", "content", "structuredContent", "_meta"],
@@ -408,6 +422,18 @@ fn content(result: &Value) -> Result<(bool, Vec<&str>)> {
         && (text.len() != 1 || decode_object(text[0].as_bytes()).as_ref() != Some(mirror))
     {
         return Err("unsupported_content");
+    }
+    if !failed && let Some(schema) = output_schema {
+        let object = result["structuredContent"]
+            .as_object()
+            .ok_or("unsupported_content")?;
+        let matches = match field(schema)? {
+            None => object.is_empty(),
+            Some(key) => object.len() == 1 && object.get(key).is_some_and(Value::is_string),
+        };
+        if !matches {
+            return Err("unsupported_content");
+        }
     }
     Ok((failed, text))
 }

@@ -25,6 +25,24 @@ def send(result):
     print(json.dumps(dict(id=r["id"], jsonrpc="2.0", result=result)), flush=True)
 empty=dict(type="object",properties={},additionalProperties=False)
 query=dict(type="object",properties={"query":dict(type="string")},required=["query"],additionalProperties=False)
+answer=dict(type="object",properties={"answer":dict(type="string")},required=["answer"],additionalProperties=False)
+outputs={
+    "output-empty":empty,
+    "output-empty-required":dict(type="object",properties={},required=[],additionalProperties=False),
+    "output-string":answer,
+    "output-renamed":dict(type="object",properties={"value":dict(type="string")},required=["value"],additionalProperties=False),
+    "output-stale-trap":answer,
+    "output-invalid-trap":{"$ref":"never-load"},
+    "output-null":None,
+    "output-open":dict(type="object",properties={},additionalProperties=True),
+    "output-optional":dict(type="object",properties={"answer":dict(type="string")},additionalProperties=False),
+    "output-nested":dict(type="object",properties={"answer":dict(type="string",minLength=1)},required=["answer"],additionalProperties=False),
+    "output-type":dict(type="object",properties={"answer":dict(type="integer")},required=["answer"],additionalProperties=False),
+    "output-key":dict(type="object",properties={"bad key":dict(type="string")},required=["bad key"],additionalProperties=False),
+    "output-many":dict(type="object",properties={"one":dict(type="string"),"two":dict(type="string")},required=["one","two"],additionalProperties=False),
+    "output-extra":dict(type="object",properties={},additionalProperties=False,description="extra"),
+}
+calls=0
 for line in sys.stdin:
     r=json.loads(line)
     method=r["method"]
@@ -35,7 +53,7 @@ for line in sys.stdin:
         assert "id" not in r
     elif method == "tools/list":
         if "cursor" not in r["params"]:
-            send(dict(tools=[dict(name="unapproved",inputSchema=empty),dict(name="status",inputSchema=empty)],nextCursor="more"))
+            send(dict(tools=[dict(name="unapproved",inputSchema=empty,outputSchema={"$ref":"never-load"}),dict(name="status",inputSchema=empty)],nextCursor="more"))
             continue
         assert r["params"]["cursor"]=="more"
         if mode=="repeat":
@@ -47,7 +65,13 @@ for line in sys.stdin:
         else:
             if mode=="ref":
                 query["properties"]["query"]={"$ref":"never-load"}
-            send(dict(tools=[dict(name="lookup",description="Untrusted description",inputSchema=query)]))
+            tool=dict(name="lookup",description="Untrusted description",inputSchema=query)
+            if mode in outputs:
+                tool["outputSchema"]=outputs[mode]
+            send(dict(tools=[tool]))
+            if mode in ("output-invalid-trap","output-stale-trap"):
+                # A tools/call request would consume this queued error.
+                print(json.dumps(dict(jsonrpc="2.0",id=4,error=dict(code=-32603,message="PRIVATE"))),flush=True)
     elif method == "tools/call":
         name=r["params"]["name"]
         arg=r["params"]["arguments"]
@@ -57,6 +81,61 @@ for line in sys.stdin:
             continue
         assert name=="lookup" and list(arg)==["query"]
         text=arg["query"]
+        if mode in outputs:
+            calls+=1
+            if calls>1:
+                # A retry would return a valid result instead.
+                body={} if mode.startswith("output-empty") else {"answer":"retry"}
+                send(dict(content=[dict(type="text",text=json.dumps(body))],structuredContent=body))
+                continue
+            if text=="error-no-output":
+                send(dict(content=[dict(type="text",text="error")],isError=True))
+                continue
+            if text=="missing":
+                send(dict(content=[dict(type="text",text="PRIVATE")]))
+                continue
+            if text=="null":
+                send(dict(content=[dict(type="text",text="{}")],structuredContent=None))
+                continue
+            if text=="nonobject":
+                send(dict(content=[dict(type="text",text='["PRIVATE"]')],structuredContent=["PRIVATE"]))
+                continue
+            key="value" if mode=="output-renamed" else "answer"
+            body={} if mode.startswith("output-empty") else {key:"ok"}
+            if text=="extra":
+                body={"answer":"ok","secret":"PRIVATE"}
+            elif text=="missing-field":
+                body={}
+            elif text=="wrong-null":
+                body={"answer":None}
+            elif text=="wrong-bool":
+                body={"answer":True}
+            elif text=="wrong-number":
+                body={"answer":42}
+            elif text=="wrong-array":
+                body={"answer":["PRIVATE"]}
+            elif text=="wrong-object":
+                body={"answer":{"secret":"PRIVATE"}}
+            elif text in ("limit-exact","limit-over","error-limit"):
+                size=8192 if text=="limit-exact" else 8193
+                body={"answer":"X"*(size-len('{"answer":""}'))}
+            elif text=="error-other-output":
+                body={"other":"error"}
+            raw=json.dumps(body,separators=(",",":"))
+            if text in ("mismatch","error-bad-mirror"):
+                raw='{"answer":"PRIVATE"}'
+            elif text=="duplicate":
+                raw='{"answer":"ok","answer":"ok"}'
+            blocks=[dict(type="text",text=raw)]
+            if text=="multiple-mirrors":
+                blocks.append(dict(type="text",text=raw))
+            if text=="no-mirror":
+                blocks=[]
+            result=dict(content=blocks,structuredContent=body)
+            if text!="implicit-success":
+                result["isError"]=text.startswith("error-")
+            send(result)
+            continue
         if text=="timeout":
             time.sleep(60)
         if text=="disconnect":
@@ -72,6 +151,8 @@ for line in sys.stdin:
             send(dict(content=[dict(type="text",text=v) for v in ["a","b"]]))
         elif text=="structured":
             send(dict(content=[],structuredContent=dict(secret="PRIVATE")))
+        elif text=="mirror":
+            send(dict(content=[dict(type="text",text='{"legacy":42}')],structuredContent=dict(legacy=42)))
         else:
             body="X"*40000 if text=="oversize" else "Y"*9000 if text=="limit" else text
             send(dict(content=[dict(type="text",text=body,_meta=dict(secret="PRIVATE"))],isError=text=="fail"))
@@ -221,6 +302,7 @@ fn paginated_discovery_invocation_and_results_stay_scoped() {
     let tools = list["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 2);
     assert_eq!(tools[1]["alias"], "docs.lookup");
+    assert!(tools.iter().all(|tool| tool.get("outputSchema").is_none()));
     assert!(!list.to_string().contains("unapproved"));
     let lookup = tools[1]["digest"].as_str().unwrap();
     let status = tools[0]["digest"].as_str().unwrap();
@@ -249,6 +331,9 @@ fn paginated_discovery_invocation_and_results_stay_scoped() {
     ] {
         f.denied("call", &[&pin, "docs.lookup", lookup, arg], reason);
     }
+    let mirror = f.ok("call", &[&pin, "docs.lookup", lookup, "mirror"]);
+    assert_eq!(mirror["untrusted_text"], json!(["{\"legacy\":42}"]));
+    assert!(mirror.get("structuredContent").is_none());
     f.mode("removed");
     f.denied(
         "call",
@@ -469,9 +554,13 @@ fn approval_binds_the_negotiation_and_the_exact_input_schema() {
     old["serverInfo"]["version"] = json!("0");
     let mut prior = wire.clone();
     prior["inputSchema"] = list["tools"][0]["inputSchema"].clone();
+    let mut declared = wire.clone();
+    declared["outputSchema"] =
+        json!({"type":"object","properties":{},"additionalProperties":false});
     for stale in [
         descriptor(&pin, &old, &wire),
         descriptor(&pin, hello, &prior),
+        descriptor(&pin, hello, &declared),
     ] {
         f.denied(
             "call",
@@ -479,6 +568,185 @@ fn approval_binds_the_negotiation_and_the_exact_input_schema() {
             "stale_descriptor",
         );
     }
+}
+
+#[test]
+fn declared_output_schemas_are_listed_pinned_and_checked() {
+    use kaji_runtime::program::import::descriptor;
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    for (mode, schema, expected) in [
+        (
+            "output-empty",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+            "{}",
+        ),
+        (
+            "output-empty-required",
+            json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+            "{}",
+        ),
+        (
+            "output-string",
+            json!({"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}),
+            "{\"answer\":\"ok\"}",
+        ),
+        (
+            "output-renamed",
+            json!({"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}),
+            "{\"value\":\"ok\"}",
+        ),
+    ] {
+        f.mode(mode);
+        let pin = f.register();
+        let list = f.ok("list", &[&pin]);
+        assert!(list["tools"][0].get("outputSchema").is_none());
+        let lookup = &list["tools"][1];
+        assert_eq!(lookup["outputSchema"], schema);
+        let wire = json!({"name":"lookup","description":lookup["untrusted_description"],
+            "inputSchema":lookup["inputSchema"],"outputSchema":schema});
+        assert_eq!(
+            descriptor(&pin, &list["handshake"], &wire).unwrap(),
+            lookup["digest"]
+        );
+        let digest = lookup["digest"].as_str().unwrap();
+        let result = f.ok("call", &[&pin, "docs.lookup", digest, "valid"]);
+        assert_eq!(result["untrusted_text"], json!([expected]));
+        assert!(result.get("structuredContent").is_none());
+        let implicit = f.ok("call", &[&pin, "docs.lookup", digest, "implicit-success"]);
+        assert_eq!(implicit["untrusted_text"], json!([expected]));
+
+        let mut absent = wire.clone();
+        absent.as_object_mut().unwrap().remove("outputSchema");
+        let mut changed = wire.clone();
+        changed["outputSchema"] = if mode == "output-string" {
+            json!({"type":"object","properties":{},"additionalProperties":false})
+        } else {
+            json!({"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false})
+        };
+        for stale in [absent, changed] {
+            let old = descriptor(&pin, &list["handshake"], &stale).unwrap();
+            assert_ne!(old, digest);
+            f.denied(
+                "call",
+                &[&pin, "docs.lookup", &old, "valid"],
+                "stale_descriptor",
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_or_stale_output_schemas_stop_before_calling() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    for mode in [
+        "output-invalid-trap",
+        "output-null",
+        "output-open",
+        "output-optional",
+        "output-nested",
+        "output-type",
+        "output-key",
+        "output-many",
+        "output-extra",
+    ] {
+        f.mode(mode);
+        let pin = f.register();
+        f.denied("list", &[&pin], "unsupported_schema");
+        f.denied(
+            "call",
+            &[&pin, "docs.lookup", &"0".repeat(64), "valid"],
+            "unsupported_schema",
+        );
+    }
+    f.mode("output-stale-trap");
+    let pin = f.register();
+    f.denied(
+        "call",
+        &[&pin, "docs.lookup", &"0".repeat(64), "valid"],
+        "stale_descriptor",
+    );
+}
+
+#[test]
+fn declared_output_rejects_malformed_and_mismatched_mirrors_without_publication() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    f.mode("output-string");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    for arg in [
+        "missing",
+        "null",
+        "nonobject",
+        "extra",
+        "missing-field",
+        "wrong-null",
+        "wrong-bool",
+        "wrong-number",
+        "wrong-array",
+        "wrong-object",
+        "mismatch",
+        "duplicate",
+        "multiple-mirrors",
+        "no-mirror",
+    ] {
+        f.denied(
+            "call",
+            &[&pin, "docs.lookup", digest, arg],
+            "unsupported_content",
+        );
+    }
+    let exact = f.ok("call", &[&pin, "docs.lookup", digest, "limit-exact"]);
+    assert_eq!(exact["untrusted_text"][0].as_str().unwrap().len(), 8192);
+    for arg in ["limit-over", "error-limit"] {
+        f.denied("call", &[&pin, "docs.lookup", digest, arg], "result_limit");
+    }
+    f.mode("output-empty");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    f.denied(
+        "call",
+        &[&pin, "docs.lookup", digest, "extra"],
+        "unsupported_content",
+    );
+}
+
+#[test]
+fn tool_errors_keep_the_existing_mirror_and_size_rules() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    f.mode("output-string");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    for (arg, text) in [
+        ("error-no-output", "error"),
+        ("error-other-output", "{\"other\":\"error\"}"),
+    ] {
+        let out = f.run("call", &[&pin, "docs.lookup", digest, arg]);
+        assert!(!out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["untrusted_text"], json!([text]));
+        assert!(result.get("structuredContent").is_none());
+    }
+    f.denied(
+        "call",
+        &[&pin, "docs.lookup", digest, "error-bad-mirror"],
+        "unsupported_content",
+    );
 }
 
 #[test]
