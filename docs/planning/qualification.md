@@ -45,7 +45,7 @@ At the planning baseline the optimized replay control built on `x86_64-unknown-l
 
 | File or boundary | Change required for A9 | Release evidence |
 |---|---|---|
-| `.github/workflows/ci.yml` | Keep workspace format, lint and locked tests. Add isolated [feature checks](release-a.md#candidate-checks) and clean Linux release builds | Commands, exact compiler and target, native tools, lock digest, build logs and outcome by profile |
+| `.github/workflows/ci.yml` | Keep workspace format, lint and locked tests, isolated [feature checks](release-a.md#candidate-checks) and clean Linux release builds | Commands, exact compiler and target, native tools, lock digest, [selected package inventory](upstream.md#selected-linux-builds), shared libraries and outcome by profile |
 | `tests/fixtures/inspect/` and `tests/inspect.rs` | Reuse A1's corpus. Drive the installed binary as a child with scripted input and a private state directory | Exit status, stdout schema, stderr, evidence ranges, tool counts and final workspace digest |
 | `Cargo.toml` and `Cargo.lock` | Review resolved features and licenses. Switch the default to `inspect` only after the opt-in candidate qualifies | Candidate builds with and without the feature. Replay tree diff excludes the async runtime, SQLite, guest dependency and TLS |
 | `README.md` and `docs/releases/inspect.md` | Document install, supported Linux environment, explicit profile, credential source, disclosure, signal behavior, inspect, resume, limitations and downgrade | Follow the instructions from a fresh home. Record every external prerequisite |
