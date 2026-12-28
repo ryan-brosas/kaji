@@ -7,8 +7,10 @@
 //!     client.subscribe(Some(head));
 //! }
 //! ```
+mod cache;
 mod command;
 mod event;
+pub use cache::*;
 pub use command::*;
 pub use event::*;
 use std::future::Future;

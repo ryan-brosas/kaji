@@ -17,7 +17,7 @@ pub(crate) enum Frame<'a> {
     Start(u32, &'a str, &'a str),
     Delta(u32, &'a [u8]),
     End(u32),
-    Usage(u64, u64),
+    Usage(TokenUsage),
     Finish,
     Interrupted,
 }
@@ -40,7 +40,22 @@ pub(crate) struct Call {
 pub(crate) struct Terminal {
     pub(crate) text: String,
     pub(crate) calls: Vec<Call>,
-    pub(crate) usage: Option<(u64, u64)>,
+    pub(crate) usage: Option<TokenUsage>,
+}
+
+/// The first two elements preserve the original journal format exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TokenUsage(
+    pub u64,
+    pub u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub  Option<crate::session::CacheCounters>,
+);
+
+impl TokenUsage {
+    pub(crate) fn totals(self) -> (u64, u64) {
+        (self.0, self.1)
+    }
 }
 
 struct Slot {
@@ -62,7 +77,7 @@ pub(crate) struct Assembler {
     text: Vec<u8>,
     previewed: usize,
     slots: BTreeMap<u32, Slot>,
-    usage: Option<(u64, u64)>,
+    usage: Option<TokenUsage>,
 }
 
 impl Assembler {
@@ -78,7 +93,7 @@ impl Assembler {
     }
 
     /// Preserve known accounting even when later frames invalidate the batch.
-    pub(crate) fn usage(&self) -> Option<(u64, u64)> {
+    pub(crate) fn usage(&self) -> Option<TokenUsage> {
         self.usage
     }
 
@@ -156,11 +171,12 @@ impl Assembler {
                 }
                 slot.ended = true;
             }
-            Frame::Usage(input, output) => {
+            Frame::Usage(usage) => {
+                let (input, output) = usage.totals();
                 if self.usage.is_some() || input.checked_add(output).is_none() {
                     return Err("invalid_usage");
                 }
-                self.usage = Some((input, output));
+                self.usage = Some(usage);
             }
             Frame::Interrupted => return Err("interrupted"),
             Frame::Finish => {

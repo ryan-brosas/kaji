@@ -1,7 +1,7 @@
 //! Replay one scripted response per complete exchange through the normal assembler.
 use super::{
     Failure, Model, Request, Running,
-    stream::{Assembler, Frame},
+    stream::{Assembler, Frame, TokenUsage},
 };
 use crate::{actions, session::Preview};
 use serde_json::Value;
@@ -145,7 +145,7 @@ impl Model for Recorded {
                 stream.push(attempt, Frame::End(index))?;
             }
             if let Some((input, output)) = response.usage {
-                stream.push(attempt, Frame::Usage(input, output))?;
+                stream.push(attempt, Frame::Usage(TokenUsage(input, output, None)))?;
             }
             tokio::task::yield_now().await;
             let usage = stream.usage();
@@ -206,7 +206,7 @@ mod tests {
                 let terminal = task.await.unwrap();
                 assert_eq!(terminal.text, "a界b");
                 assert_eq!(terminal.calls[0].arguments, r#"{"query":"abc"}"#);
-                assert_eq!(terminal.usage, Some((12, 5)));
+                assert_eq!(terminal.usage.map(|u| u.totals()), Some((12, 5)));
             }
         }
     }

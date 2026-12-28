@@ -329,6 +329,7 @@ fn usage_counts_each_branch_once_in_both_modes_without_reopening_the_workspace()
         assert_eq!(
             summary,
             serde_json::json!({
+                "cache":{"classified_reports":0,"disputed_reports":0,"cached_tokens":"0","uncached_tokens":"0","unclassified_tokens":(n*80).to_string()},
                 "reservations":n,"reports":n,"missing_reports":0,"first_missing":null,
                 "input_tokens":(n*80).to_string(),"output_tokens":(n*12).to_string(),
                 "outstanding":null,"reconciliation_required":false,
@@ -504,6 +505,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
         assert_eq!(
             summary,
             serde_json::json!({
+                "cache":{"classified_reports":0,"disputed_reports":0,"cached_tokens":"0","uncached_tokens":"0","unclassified_tokens":"0"},
                 "reservations":1,"reports":0,"missing_reports":1,"first_missing":"1",
                 "input_tokens":"0","output_tokens":"0","outstanding":"1","reconciliation_required":true,
             })

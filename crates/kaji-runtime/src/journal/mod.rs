@@ -170,6 +170,7 @@ impl Journal {
         let mut reports = 0;
         let mut pending = None;
         let mut first_missing = None;
+        let mut cache = crate::session::CacheSummary::default();
         let (mut input_tokens, mut output_tokens) = (0u128, 0u128);
         for event in &self.events {
             match event.change {
@@ -181,7 +182,12 @@ impl Journal {
                     first_missing = first_missing.or(pending);
                     pending = Some(n);
                 }
-                Change::Usage { input, output } => {
+                Change::Usage {
+                    input,
+                    output,
+                    cache: counters,
+                } => {
+                    cache.record(input, counters);
                     pending.take().ok_or(Error::Conflict)?;
                     reports += 1;
                     input_tokens += u128::from(input);
@@ -200,6 +206,7 @@ impl Journal {
             reports,
             missing_reports: reservations - reports,
             first_missing: first_missing.or(pending),
+            cache,
             input_tokens,
             output_tokens,
             outstanding: self.reserved.then_some(self.attempt),

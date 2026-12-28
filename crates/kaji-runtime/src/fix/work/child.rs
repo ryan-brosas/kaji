@@ -146,7 +146,7 @@ async fn collect(
         control = matches!(event.change, Change::Accepted(id) if id != ASK);
         match event.change {
             Change::Reserved(n) => attempts = n,
-            Change::Usage { input, output } => {
+            Change::Usage { input, output, .. } => {
                 input_tokens = input_tokens
                     .checked_add(input)
                     .ok_or_else(|| Error::other("child input usage overflow"))?;

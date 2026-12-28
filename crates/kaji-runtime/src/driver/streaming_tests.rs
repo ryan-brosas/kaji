@@ -332,7 +332,7 @@ async fn rejected_turns_never_dispatch_even_a_valid_sibling() {
             .recent
             .iter()
             .filter_map(|event| match event.change {
-                Change::Usage { input, output } => Some((input, output)),
+                Change::Usage { input, output, .. } => Some((input, output)),
                 _ => None,
             });
         assert!(usage.eq(std::iter::repeat_n((50, 10), sends)));
@@ -385,7 +385,8 @@ async fn compiler_diagnostic_is_a_committed_rejection_before_any_tool() {
         e.change,
         Change::Usage {
             input: 50,
-            output: 10
+            output: 10,
+            cache: None
         }
     )));
     assert!(matches!(snapshot.status, Status::Held(_)));

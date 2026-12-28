@@ -1,7 +1,7 @@
 use super::{
     Assembler,
     Frame::{self, *},
-    Terminal,
+    Terminal, TokenUsage,
 };
 
 fn lookup(name: &str, args: &str) -> bool {
@@ -53,14 +53,14 @@ fn interleaved_calls_wait_for_the_complete_stream_and_keep_slot_order() {
         End(1),
         Delta(0, br#""first"}"#),
         End(0),
-        Usage(45, 13),
+        Usage(TokenUsage(45, 13, None)),
         Finish,
     ] {
         assert_eq!(a.push(7, frame), Ok(None));
     }
     assert_eq!(a.push(6, Interrupted), Ok(None));
     let terminal = a.eof(lookup).unwrap();
-    assert_eq!(terminal.usage, Some((45, 13)));
+    assert_eq!(terminal.usage.map(|u| u.totals()), Some((45, 13)));
     assert_eq!(terminal.calls[0].wire_id, "a");
     assert_eq!(terminal.calls[1].wire_id, "b");
     assert_eq!(terminal.calls[0].arguments, r#"{"query":"first"}"#);
@@ -112,11 +112,11 @@ fn terminal_and_accounting_are_single_use() {
     assert!(run([Text(b"ok"), Finish, Text(b"late")]).is_err());
     assert!(run([Text(b"\xc3"), Finish]).is_err());
     assert!(run([Text(b"\xff"), Finish]).is_err());
-    assert!(run([Text(b"ok"), Usage(u64::MAX, 1), Finish]).is_err());
+    assert!(run([Text(b"ok"), Usage(TokenUsage(u64::MAX, 1, None)), Finish]).is_err());
     let mut a = Assembler::new(7);
-    a.push(7, Usage(20, 3)).unwrap();
-    assert!(a.push(7, Usage(20, 4)).is_err());
-    assert_eq!(a.usage(), Some((20, 3)));
+    a.push(7, Usage(TokenUsage(20, 3, None))).unwrap();
+    assert!(a.push(7, Usage(TokenUsage(20, 4, None))).is_err());
+    assert_eq!(a.usage(), Some(TokenUsage(20, 3, None)));
     assert!(a.push(7, Finish).is_err());
     assert!(a.eof(lookup).is_err());
 }

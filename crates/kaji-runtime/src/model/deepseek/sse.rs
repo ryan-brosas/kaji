@@ -5,7 +5,7 @@
 mod tests;
 mod wire;
 use super::Route;
-use crate::model::stream::{Assembler, Frame, Terminal};
+use crate::model::stream::{Assembler, Frame, Terminal, TokenUsage};
 use wire::{Chunk, Usage};
 
 const MAX_RECORD: usize = 64 * 1024;
@@ -22,7 +22,7 @@ pub(crate) struct Decoder {
     response: Option<String>,
     model: Option<String>,
     slots: Vec<u32>,
-    usage: Option<Usage>,
+    cost: Option<f64>,
     progress: usize,
     // Even a rejected choice can be followed by a Zro usage trailer.
     outcome: Option<Result<(), &'static str>>,
@@ -44,7 +44,7 @@ impl Decoder {
             response: None,
             model: None,
             slots: Vec::new(),
-            usage: None,
+            cost: None,
             progress: 0,
             outcome: None,
             done: false,
@@ -62,19 +62,13 @@ impl Decoder {
         self.progress
     }
 
-    pub(crate) fn usage(&self) -> Option<(u64, u64)> {
+    pub(crate) fn usage(&self) -> Option<TokenUsage> {
         self.assembler.usage()
     }
 
     pub(super) fn exceeds_cost(&self, bound_microusd: u64) -> bool {
-        self.usage
-            .as_ref()
-            .and_then(|u| u.cost)
+        self.cost
             .is_some_and(|usd| usd > bound_microusd as f64 / 1_000_000.0)
-    }
-
-    pub(crate) fn cache_split(&self) -> Option<(u64, u64)> {
-        self.usage.as_ref()?.cache_split()
     }
 
     pub(crate) fn push(
@@ -240,9 +234,13 @@ impl Decoder {
         usage.validate(self.route)?;
         self.assembler.push(
             self.attempt,
-            Frame::Usage(usage.prompt_tokens, usage.completion_tokens),
+            Frame::Usage(TokenUsage(
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                usage.counters(),
+            )),
         )?;
-        self.usage = Some(usage);
+        self.cost = usage.cost;
         Ok(())
     }
 

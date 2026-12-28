@@ -16,7 +16,7 @@ pub(crate) struct Request {
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) code: &'static str,
-    pub(crate) usage: Option<(u64, u64)>,
+    pub(crate) usage: Option<stream::TokenUsage>,
 }
 
 impl From<&'static str> for Failure {

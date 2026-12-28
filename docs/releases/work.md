@@ -172,6 +172,13 @@ latter multiplies the observed reservations by the configured request
 bound, or gives zero for recorded replies. It does not determine the
 invoice or refund the team's whole-plan reservation.
 
+Each role and the total include a [prompt cache breakdown](inspect.md#check-session-usage).
+Use the sum of classified tokens across roles when computing a hit rate.
+Include the editor's report even after a rejected edit. A recorded reply
+without usage contributes no known input. A report lacking cache counters
+contributes its full input as unclassified. Use the current reader for new
+drafts that contain cache counters.
+
 ## Accept or discard
 
 Review the actual diff, test results and reviewer evidence in `work show`.

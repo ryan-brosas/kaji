@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     actions::{Ledger, Page},
     context::Exchange,
-    model::stream::{Call, Terminal},
+    model::stream::{Call, Terminal, TokenUsage},
     session::EvidenceId,
 };
 use serde::{Deserialize, Serialize};
@@ -199,7 +199,7 @@ impl Journal {
         &mut self,
         turn: TurnId,
         code: &str,
-        usage: (u64, u64),
+        usage: TokenUsage,
     ) -> Result<(), Error> {
         let revision = self.record_usage(turn, Some(usage))?;
         if code == "interrupted" {
@@ -213,7 +213,7 @@ impl Journal {
     pub(super) fn reject_batch(
         &mut self,
         turn: TurnId,
-        usage: Option<(u64, u64)>,
+        usage: Option<TokenUsage>,
         diagnostic: Option<crate::session::Diagnostic>,
     ) -> Result<(), Error> {
         let revision = self.record_usage(turn, usage)?;
@@ -274,13 +274,21 @@ impl Journal {
         Ok(())
     }
 
-    fn record_usage(&mut self, turn: TurnId, usage: Option<(u64, u64)>) -> Result<Revision, Error> {
+    fn record_usage(&mut self, turn: TurnId, usage: Option<TokenUsage>) -> Result<Revision, Error> {
         if !self.reserved || self.status != Status::Running(turn) {
             return Err(Error::Conflict);
         }
         let revision = Revision(self.head().0 + 1);
-        if let Some((input, output)) = usage {
-            self.append(revision, Some(turn), Change::Usage { input, output });
+        if let Some(TokenUsage(input, output, cache)) = usage {
+            self.append(
+                revision,
+                Some(turn),
+                Change::Usage {
+                    input,
+                    output,
+                    cache,
+                },
+            );
         }
         Ok(revision)
     }

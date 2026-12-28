@@ -435,7 +435,6 @@ impl DeepSeek {
 
     fn finish(&self, decoder: sse::Decoder, tools: bool) -> Result<Terminal, &'static str> {
         let over_budget = decoder.exceeds_cost(self.options.request_bound_microusd);
-        let cache = decoder.cache_split();
         let terminal = decoder.finish(|name, args| {
             tools && self.options.guest == (name == "fabric_exec") && actions::valid(name, args)
         })?;
@@ -443,16 +442,10 @@ impl DeepSeek {
         if over_budget {
             return Err("cost_limit");
         }
-        if let Some((input, output)) = terminal.usage {
-            if input > INPUT || output > OUTPUT {
-                return Err("usage_limit");
-            }
-            // The cache split is a subset of input. Never add it a second time.
-            if let Some((hits, misses)) = cache
-                && hits.checked_add(misses) != Some(input)
-            {
-                return Err("inconsistent_usage");
-            }
+        if let Some(super::stream::TokenUsage(input, output, _)) = terminal.usage
+            && (input > INPUT || output > OUTPUT)
+        {
+            return Err("usage_limit");
         }
         Ok(terminal)
     }

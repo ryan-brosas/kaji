@@ -7,7 +7,7 @@ use crate::session::{
 };
 use crate::{
     actions::{Ledger, Page},
-    model::stream::Terminal,
+    model::stream::{Terminal, TokenUsage},
 };
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, thread};
@@ -32,10 +32,10 @@ pub(crate) enum Mutation {
     ),
     Terminal(TurnId, Terminal),
     Feedback(TurnId, Terminal, Option<crate::session::Diagnostic>),
-    ModelFailure(TurnId, String, (u64, u64)),
+    ModelFailure(TurnId, String, TokenUsage),
     RejectBatch(
         TurnId,
-        Option<(u64, u64)>,
+        Option<TokenUsage>,
         Option<crate::session::Diagnostic>,
     ),
     Tool(TurnId, Page, Ledger),
@@ -417,6 +417,90 @@ mod tests {
     }
 
     #[test]
+    fn mixed_cache_receipts_survive_checkpoints_without_changing_reported_input() {
+        use crate::session::{CacheCounters, CacheSummary};
+        let legacy = TokenUsage(100, 7, None);
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        assert_eq!(bytes, b"[100,7]");
+        assert_eq!(
+            serde_json::from_slice::<TokenUsage>(&bytes).unwrap(),
+            legacy
+        );
+        let mut journal = Journal::persistent(SessionId(42));
+        let mut rows = Vec::new();
+        // Include reports before and after a checkpoint, a reported zero,
+        // an inferred hit count, duplicate hit fields and a disagreement.
+        for i in 0..50 {
+            let start = Mutation::Submit(
+                CommandId(i + 1),
+                Command::Ask {
+                    text: "inspect".into(),
+                },
+            )
+            .commit(&mut journal)
+            .unwrap();
+            rows.push(serde_json::to_vec(&start).unwrap());
+            let turn = journal.running().unwrap().0;
+            let mut report = legacy;
+            report.2 = match i % 5 {
+                0 => None,
+                1 => Some(CacheCounters {
+                    hits: Some(0),
+                    ..Default::default()
+                }),
+                2 => Some(CacheCounters {
+                    misses: Some(10),
+                    ..Default::default()
+                }),
+                3 => Some(CacheCounters {
+                    hits: Some(50),
+                    cached_tokens: Some(50),
+                    misses: Some(50),
+                }),
+                _ => Some(CacheCounters {
+                    hits: Some(80),
+                    cached_tokens: Some(22),
+                    misses: None,
+                }),
+            };
+            for mutation in [
+                Mutation::Prepared(
+                    turn,
+                    i as u64 + 1,
+                    5,
+                    "input".into(),
+                    Ledger::default(),
+                    None,
+                ),
+                Mutation::Terminal(
+                    turn,
+                    Terminal {
+                        text: "answer".into(),
+                        calls: vec![],
+                        usage: Some(report),
+                    },
+                ),
+            ] {
+                let commit = mutation.commit(&mut journal).unwrap();
+                rows.push(serde_json::to_vec(&commit).unwrap());
+            }
+        }
+        assert_eq!(verify(42, &rows).unwrap().checkpoints, 1);
+        let usage = restore(42, &rows).unwrap().usage().unwrap();
+        assert_eq!((usage.input_tokens, usage.output_tokens), (5000, 350));
+        assert_eq!(
+            usage.cache,
+            CacheSummary {
+                classified_reports: 30,
+                disputed_reports: 10,
+                cached_tokens: 1400,
+                uncached_tokens: 1600,
+                unclassified_tokens: 2000
+            }
+        );
+    }
+
+    #[test]
     fn correction_replays_without_materializing_a_call_or_refunding_the_budget() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
@@ -425,7 +509,7 @@ mod tests {
         let turn = journal.running().unwrap().0;
         let reply = Terminal {
             text: String::new(),
-            usage: Some((120, 10)),
+            usage: Some(TokenUsage(120, 10, None)),
             calls: vec![crate::model::stream::Call {
                 #[cfg(feature = "guest")]
                 image: None,

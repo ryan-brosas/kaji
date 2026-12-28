@@ -202,8 +202,25 @@ The report excludes message text, file paths, remote IDs and tool payloads.
 | `reports`, `missing_reports` | Reservations with and without validated usage. An explicit zero counts as a report. |
 | `first_missing` | First attempt without a report, as a decimal string, or null. Look for that `reserved` event in the full history. |
 | `input_tokens`, `output_tokens` | Reported totals, including failures and interruptions. Decimal strings preserve large totals. |
+| `cache` | Breakdown of reported input by prompt cache status. |
 | `outstanding` | Attempt still awaiting a terminal decision, as a decimal string, or null. An active request may finish after this snapshot. |
 | `reconciliation_required` | The owner recorded an uncertain outcome. This can be true even when the provider reported tokens. Do not resend. |
+
+The three decimal strings `cache.cached_tokens`, `cache.uncached_tokens` and
+`cache.unclassified_tokens` sum to `input_tokens`. A report with zero hits
+and a known input counts as classified. A missing split leaves all of that
+input unclassified. Conflicting counters also increment `disputed_reports`.
+The terminal shows `Cache split unknown` when there are no classified reports.
+Otherwise it shows `classified_reports` over all reservations. Check this
+coverage before comparing hit rates.
+For example, 40 reported input tokens with 8 hits and 35 misses contribute
+40 unclassified tokens and one disputed report. No discount is inferred.
+
+Rust hosts matching `Change::Usage` should read the optional `cache` field
+or match with `..`. A present field preserves the original hit, miss and
+alternate cached token counters, including disagreements. `CacheCounters::split`
+checks them against the reported input. Older journals retain their totals
+without a cache split. Use the current reader for new detailed records.
 
 A missing report leaves usage unknown. Reported totals alone cannot
 establish the bill. Compare with the provider account before committing
