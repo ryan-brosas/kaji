@@ -29,8 +29,9 @@ Run `kaji --help` to see the commands in your build.
 | `remote` | [Request a review over SSH](docs/releases/remote.md) or run local programs and reviewers without a model provider |
 | `remote,fix` | [Verify an approved job](docs/releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [coordinate authenticated peers](docs/releases/team.md#connect-independent-peers-over-ssh) over SSH |
 
-Rust hosts can opt into [Pi RPC delivery](docs/releases/pi.md) with the
-`pi` feature of `kaji-runtime` on Linux. Tests use a scripted peer.
+Linux Rust hosts can enable two independent features of `kaji-runtime`.
+`pi` tracks [Pi RPC delivery](docs/releases/pi.md) with a scripted peer.
+`herdr` reads [one screen from a local Core session](docs/releases/herdr.md).
 
 See [delivery progress](docs/planning/PROGRESS.md) for current limits and the
 [planning index](docs/planning/README.md) for design proposals.

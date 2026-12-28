@@ -48,6 +48,164 @@ fn check_schema(schema: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn read_only_method<'a>(
+    schema: &'a Value,
+    name: &str,
+    inputs: &[(&str, &str)],
+) -> Result<&'a Value, String> {
+    let methods = schema["methods"].as_array().ok_or("missing methods")?;
+    let method = methods
+        .iter()
+        .find(|method| method["name"] == name)
+        .ok_or_else(|| format!("missing {name}"))?;
+    let params = method["params"]
+        .as_array()
+        .ok_or_else(|| format!("missing {name} params"))?;
+    for &(field, expected_type) in inputs {
+        let param = params
+            .iter()
+            .find(|param| param["name"] == field)
+            .ok_or_else(|| format!("missing {name}.{field}"))?;
+        let ty = &param["schema"]["type"];
+        if ty != expected_type
+            && !ty
+                .as_array()
+                .is_some_and(|types| types.iter().any(|ty| ty == expected_type))
+        {
+            return Err(format!("wrong type for {name}.{field}"));
+        }
+    }
+    for param in params {
+        if param["required"] == true && !inputs.iter().any(|(field, _)| param["name"] == *field) {
+            return Err(format!(
+                "unexpected requirement on {name}: {}",
+                param["name"]
+            ));
+        }
+    }
+    referenced_schema(schema, &method["result"]["schema"], name)
+}
+
+fn referenced_schema<'a>(
+    schema: &'a Value,
+    reference: &Value,
+    name: &str,
+) -> Result<&'a Value, String> {
+    let pointer = reference["$ref"]
+        .as_str()
+        .and_then(|reference| reference.strip_prefix('#'))
+        .ok_or_else(|| format!("missing local reference for {name}"))?;
+    let target = schema
+        .pointer(pointer)
+        .ok_or_else(|| format!("unresolved reference for {name}"))?;
+    if target["type"] != "object" {
+        return Err(format!("wrong object type for {name}"));
+    }
+    Ok(target)
+}
+
+fn result_field<'a>(
+    object: &'a Value,
+    name: &str,
+    field: &str,
+    required: bool,
+) -> Result<&'a Value, String> {
+    let property = object["properties"]
+        .get(field)
+        .filter(|property| property.is_object())
+        .ok_or_else(|| format!("missing {name}.{field}"))?;
+    if required
+        && !object["required"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|value| value == field))
+    {
+        return Err(format!("{name}.{field} is not required"));
+    }
+    Ok(property)
+}
+
+fn check_result_fields(
+    object: &Value,
+    name: &str,
+    fields: &[(&str, &str, bool)],
+) -> Result<(), String> {
+    for &(field, expected_type, required) in fields {
+        if result_field(object, name, field, required)?["type"] != expected_type {
+            return Err(format!("wrong type for {name}.{field}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_read_only_schema(schema: &Value) -> Result<(), String> {
+    if schema["info"]["version"] != "0.1.23" {
+        return Err("expected Herdr Core 0.1.23".into());
+    }
+    let hello = read_only_method(
+        schema,
+        "hello",
+        &[("generation", "integer"), ("framed", "boolean")],
+    )?;
+    let status = read_only_method(schema, "server.status", &[])?;
+    let terminal = read_only_method(schema, "terminal.get", &[("terminal", "string")])?;
+    let read = read_only_method(
+        schema,
+        "terminal.read",
+        &[("terminal", "string"), ("lines", "integer")],
+    )?;
+
+    check_result_fields(
+        hello,
+        "hello",
+        &[
+            ("generation", "integer", true),
+            ("version", "string", true),
+            ("framed", "boolean", true),
+            ("methods", "array", true),
+        ],
+    )?;
+    if hello["properties"]["methods"]["items"]["type"] != "string" {
+        return Err("wrong type for hello.methods items".into());
+    }
+    check_result_fields(status, "server.status", &[("version", "string", true)])?;
+    for (name, result) in [("hello", hello), ("server.status", status)] {
+        let core = result_field(result, name, "core", true)?;
+        let core = referenced_schema(schema, core, &format!("{name}.core"))?;
+        check_result_fields(core, "core", &[("id", "string", true)])?;
+    }
+    check_result_fields(
+        terminal,
+        "terminal.get",
+        &[
+            ("address", "string", true),
+            ("created_ms", "integer", true),
+            ("labels", "object", true),
+            ("state", "string", true),
+            ("keep", "boolean", false),
+            ("rm", "boolean", false),
+        ],
+    )?;
+    if terminal["properties"]["labels"]["additionalProperties"]["type"] != "string" {
+        return Err("wrong type for terminal.get.labels values".into());
+    }
+    for (field, expected) in [("exit_code", "integer"), ("reason", "string")] {
+        let ty = &result_field(terminal, "terminal.get", field, false)?["type"];
+        if ty != expected && ty != &json!([expected, "null"]) && ty != &json!(["null", expected]) {
+            return Err(format!("wrong type for terminal.get.{field}"));
+        }
+    }
+    check_result_fields(
+        read,
+        "terminal.read",
+        &[
+            ("text", "string", true),
+            ("complete", "boolean", true),
+            ("how", "string", true),
+        ],
+    )?;
+    Ok(())
+}
+
 #[derive(Debug, PartialEq)]
 struct Frame {
     channel: u32,
@@ -128,7 +286,22 @@ impl Broker {
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(path) = std::env::args().nth(1) {
+    let mut args = std::env::args().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some("--read-only") {
+        let path = args.next().ok_or("usage: --read-only PATH")?;
+        if args.next().is_some() {
+            return Err("usage: --read-only PATH".into());
+        }
+        let schema: Value = serde_json::from_reader(std::fs::File::open(path)?)?;
+        check_read_only_schema(&schema)?;
+        println!(
+            "OpenRPC read-only field check passed for {}",
+            schema["info"]["version"]
+        );
+        return Ok(());
+    }
+    if let Some(path) = first {
         let schema: Value = serde_json::from_reader(std::fs::File::open(path)?)?;
         check_schema(&schema)?;
         println!(
@@ -164,6 +337,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pilot_schema() -> Value {
+        json!({
+            "info": {"version": "0.1.23"},
+            "methods": [
+                {"name": "hello", "params": [
+                    {"name": "generation", "schema": {"type": ["integer", "null"]}},
+                    {"name": "framed", "schema": {"type": "boolean"}}
+                ], "result": {"schema": {"$ref": "#/components/schemas/Hello"}}},
+                {"name": "server.status", "params": [], "result": {"schema": {"$ref": "#/components/schemas/Status"}}},
+                {"name": "terminal.get", "params": [
+                    {"name": "terminal", "required": true, "schema": {"type": "string"}}
+                ], "result": {"schema": {"$ref": "#/components/schemas/Terminal"}}},
+                {"name": "terminal.read", "params": [
+                    {"name": "terminal", "required": true, "schema": {"type": "string"}},
+                    {"name": "lines", "schema": {"type": "integer"}}
+                ], "result": {"schema": {"$ref": "#/components/schemas/Read"}}}
+            ],
+            "components": {"schemas": {
+                "Hello": {"type": "object", "required": ["generation", "version", "core", "framed", "methods"], "properties": {
+                    "generation": {"type": "integer"}, "version": {"type": "string"},
+                    "core": {"$ref": "#/components/schemas/Core"}, "framed": {"type": "boolean"},
+                    "methods": {"type": "array", "items": {"type": "string"}}
+                }},
+                "Status": {"type": "object", "required": ["version", "core"], "properties": {
+                    "version": {"type": "string"}, "core": {"$ref": "#/components/schemas/Core"}
+                }},
+                "Core": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}},
+                "Terminal": {"type": "object", "required": ["address", "created_ms", "labels", "state"], "properties": {
+                    "address": {"type": "string"}, "created_ms": {"type": "integer"},
+                    "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "state": {"type": "string"}, "reason": {"type": ["string", "null"]}, "exit_code": {"type": ["integer", "null"]},
+                    "keep": {"type": "boolean"}, "rm": {"type": "boolean"}
+                }},
+                "Read": {"type": "object", "required": ["text", "complete", "how"], "properties": {
+                    "text": {"type": "string"}, "complete": {"type": "boolean"}, "how": {"type": "string"}
+                }}
+            }}
+        })
+    }
+
+    #[test]
+    fn read_only_schema_rejects_new_required_input() {
+        let mut schema = pilot_schema();
+        assert_eq!(check_read_only_schema(&schema), Ok(()));
+        schema["methods"][1]["params"] = json!([{"name": "new_input", "required": true}]);
+        assert_eq!(
+            check_read_only_schema(&schema),
+            Err("unexpected requirement on server.status: \"new_input\"".into())
+        );
+    }
+
+    #[test]
+    fn read_only_schema_rejects_wrong_result_shape() {
+        let mut schema = pilot_schema();
+        schema["components"]["schemas"]["Read"]["properties"]["text"]["type"] = json!("integer");
+        assert_eq!(
+            check_read_only_schema(&schema),
+            Err("wrong type for terminal.read.text".into())
+        );
+    }
+
     #[test]
     fn fragmented_stream() {
         let bytes = [

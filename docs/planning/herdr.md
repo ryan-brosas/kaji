@@ -4,7 +4,24 @@
 
 **Use Herdr Core as an optional process and terminal owner on a trusted worker.** Kaji should be able to start an interactive agent on a VPS, close the laptop, inspect the live screen from a phone and take over from another terminal. Keep the Kaji session, workspace lease, decisions and verified outcomes in the project supervisor.
 
-This proposal targets [herdr-core 0.1.23](https://github.com/herdrdev/herdr-core/tree/d8bfa75a6a2544c1f15f5fa3525c69c117a8f600), preview protocol generation 1. The upstream binary exposes a usable client protocol. Start there before considering vendoring Rust internals. The main Herdr application's Git worktree code is a separate [reuse decision](workspaces.md#where-herdr-fits).
+The Linux runtime supports [a read-only preview](../releases/herdr.md) on [Herdr Core v0.1.23](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), protocol generation 1. The rest of the proposal uses a [later development snapshot](https://github.com/herdrdev/herdr-core/tree/d8bfa75a6a2544c1f15f5fa3525c69c117a8f600). Git worktrees have a separate [reuse decision](workspaces.md#where-herdr-fits).
+
+## Read-only release pilot
+
+The [Rust adapter](../../packages/kaji-runtime/src/herdr.rs) uses plain JSON-RPC on a private socket supplied by the host.
+Its only methods are `hello`, `server.status`, `terminal.get`, and `terminal.read`.
+The [socket tests](../../packages/kaji-runtime/tests/herdr.rs) check the requests, changed bindings, deadline, and invalid replies.
+
+The Linux x86-64 pilot checked the [release manifest](https://releases.herdr.dev/core/0.1.23/manifest.json).
+The archive SHA-256 was `c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d`.
+The parsed output of `hc schema` matched the [tagged OpenRPC document](https://github.com/herdrdev/herdr-core/blob/d21484342a1431b018f41e753b328ad049983649/schema/hc.openrpc.json).
+
+A test host used a private filesystem and isolated network and process namespaces.
+It ran `printf` directly and through Core with the same fixed marker.
+The host saved the Core ID, address, creation time, and launch label.
+After the program exited, the Rust query rejected a stale label.
+With the original binding, its screen text matched the direct marker and the exit code was zero.
+The pilot covered one finished program. Kaji distributes no Core binary.
 
 ## What should stay alive?
 
@@ -145,13 +162,20 @@ forge run --no-llvm-fallback --locked --manifest-path "$dir/Cargo.toml" --target
 forge test --no-llvm-fallback --locked --manifest-path "$dir/Cargo.toml" --target-dir target/herdr
 ```
 
-The [Rust fixture](examples/herdr/src/main.rs) decodes a synthetic observer request, simulates a TUI-to-phone handoff and rejects stale input. Optionally pass the inspected checkout's `schema/hc.openrpc.json` as the first program argument after `--` to check the selected method names, parameters and attach result fields. The field check passed against the pinned 0.1.23 schema. It does not validate every type, runtime response or relay.
+The [Rust fixture](examples/herdr/src/main.rs) accepts two schema checks after `--`.
 
-The five tests exercise split frames, malformed lengths, competing viewers, expiry, sequence checks and a replacement shell. The simulated broker uses a trusted continuity flag, a synthetic clock and in-memory grants. It does not open Core, run a program, authenticate users, implement a VT emulator or provide a production input fence.
+| Arguments | Scope | Tested snapshots |
+| --- | --- | --- |
+| `--read-only PATH` | Checks the four pilot methods, required inputs, and selected result fields against an OpenRPC file. Exits before the simulated handoff. | Both the tag and development snapshot passed. |
+| `PATH` | Checks selected fields for the proposed attachment protocol before the simulation. | Only the development snapshot passed. The tag lacks `terminal.attach.size_control`. |
+
+Both schemas report 0.1.23. The [development snapshot](https://github.com/herdrdev/herdr-core/compare/d21484342a1431b018f41e753b328ad049983649...d8bfa75a6a2544c1f15f5fa3525c69c117a8f600) is 48 commits after the tag. Version strings alone cannot qualify attachment.
+
+The fixture tests cover schema drift, split frames, malformed lengths, competing viewers, expiry, sequence checks, and a replacement shell. The simulated broker uses a trusted continuity flag, a synthetic clock, and in-memory grants. It does not open Core, run a program, authenticate users, implement a VT emulator, or provide a production input fence.
 
 ## Adoption gates
 
-1. **Schema and read-only pilot.** Pin a verified upstream release and check its generated schema against the adapter. Compare status and read responses with a harmless test program. Evaluate ordinary direct execution alongside Herdr. Preserve Apache-2.0 notices and review bundled dependencies before redistribution.
+1. **Schema and read-only pilot.** The [local pilot](#read-only-release-pilot) checked the published release against direct execution. Preserve Apache-2.0 notices and review bundled dependencies before any redistribution.
 2. **Lifetime.** Detach and reconnect two viewers, restart Core with a live holder and simulate an ambiguous launch. Port scenarios from [reconnect tests](https://github.com/herdrdev/herdr-core/blob/d8bfa75a6a2544c1f15f5fa3525c69c117a8f600/crates/herdr-core/tests/reconnect.rs) and [kept terminal tests](https://github.com/herdrdev/herdr-core/blob/d8bfa75a6a2544c1f15f5fa3525c69c117a8f600/crates/herdr-core/tests/keep.rs). Confirm one launch, no input to a replacement shell and no cleanup while a holder is live.
 3. **Live observation.** Test slow phone versus fast TUI, relay downgrade, lost geometry, reconnection paints and bounded memory. Reuse the upstream [resize compatibility scenarios](https://github.com/herdrdev/herdr-core/blob/d8bfa75a6a2544c1f15f5fa3525c69c117a8f600/crates/herdr-core/tests/resize_compat.rs). Measure first paint, reconnect delay, worker memory and output throughput.
 4. **Interactive takeover.** Exercise concurrent requests, a suspended browser, lost release acknowledgment, worker partition, queued automation and revocation while typing. Require no stale or duplicated input at the actual PTY. Validate isolation and independently verify the device's current grant.
