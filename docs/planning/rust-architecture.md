@@ -30,6 +30,13 @@ Start with the [CLI entry point](../../apps/cli/src/main.rs) or the
 list modules under each package's `src/` directory. Some modules serve
 several releases.
 
+From the repository root, list the top-level module declarations in
+both packages to check the map.
+
+```sh
+grep -EH '^(pub )?mod [[:alnum:]_]+;' apps/cli/src/main.rs packages/kaji-runtime/src/lib.rs
+```
+
 | Work area | `apps/cli` | `packages/kaji-runtime` |
 | --- | --- | --- |
 | Default replay | `main.rs` parses the supplied program and input | `agent` runs the conversation. `fabric` runs the bounded text pipeline |
