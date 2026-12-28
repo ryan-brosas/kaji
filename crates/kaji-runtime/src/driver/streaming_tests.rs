@@ -516,6 +516,7 @@ async fn check_guest_correction(bad: &str, code: &str, range: std::ops::Range<us
     .await;
     assert_eq!(sent.len(), 3);
     assert_eq!(turn.pages().count(), 2);
+    assert_eq!(serde_json::to_value(&turn.ledger).unwrap()["calls"], 2);
     assert_eq!(turn.repairs_left(), 1);
     let rejected = snapshot
         .recent
