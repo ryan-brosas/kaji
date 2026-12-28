@@ -187,8 +187,25 @@ fn message_recovers_one_commit_after_kill_before_reply() {
 
 #[test]
 fn lost_message_reply_recovers_one_receipt_after_board_progress() {
+    use std::{
+        net::Shutdown,
+        os::{fd::OwnedFd, unix::net::UnixStream},
+    };
+
     let b = Board::new();
-    let mut c = b.messenger("ada", "lee", 1);
+    let (reader, writer) = UnixStream::pair().unwrap();
+    let mut c = Client {
+        child: b
+            .grant("ada", "lee", 1, deadline())
+            .stdin(Stdio::piped())
+            .stdout(OwnedFd::from(writer))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+        output: BufReader::new(OwnedFd::from(reader.try_clone().unwrap()).into()),
+        id: 0,
+    };
+    c.ready();
     let list = c.request("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 2);
@@ -196,12 +213,14 @@ fn lost_message_reply_recovers_one_receipt_after_board_progress() {
     assert_eq!(tools[0]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[1]["name"], "receipt_get");
     assert_eq!(call(&mut c, "receipt_get", json!({}))["state"], "absent");
-    // Close the reply pipe before admission. The process fails to report its commit.
-    drop(c.output);
+    // A concurrent fork can keep a pipe reader alive until exec. Shutdown
+    // affects every copy of this endpoint, including the one in the client.
+    reader.shutdown(Shutdown::Read).unwrap();
     let frame = json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"mesh_send","arguments":{"text":"done"}}});
     writeln!(c.child.stdin.take().unwrap(), "{frame}").unwrap();
     let output = c.child.wait_with_output().unwrap();
-    assert!(!output.status.success() && output.stderr.is_empty());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
     assert_eq!(team::show(&b.dir).unwrap().revision, 2);
     b.send(json!({"type":"message","to":"bob","text":"UNGRANTED"}));
     let mut c = b.messenger("ada", "lee", 1);
