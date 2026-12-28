@@ -591,6 +591,7 @@ mod team_budget {
     use super::*;
     use kaji_runtime::fix::team;
     use std::{
+        os::unix::fs::PermissionsExt,
         path::Path,
         process::{Child, Stdio},
         thread,
@@ -731,6 +732,28 @@ mod team_budget {
         );
     }
 
+    fn assert_reviewed(repo: &Repo, pending: &Value, reviewed: &Value, reservations: u64) {
+        let events = reviewed["events"].as_array().unwrap();
+        let prior = pending["events"].as_array().unwrap();
+        assert_eq!(&events[..prior.len()], prior.as_slice());
+        let stages: Vec<_> = events[prior.len()..]
+            .iter()
+            .map(|event| event["stage"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            stages,
+            ["team_approved", "verified", "reviewing", "reviewed"]
+        );
+        assert_eq!(events.last().unwrap()["verdict"]["approved"], true);
+        let steps = reviewed["fix"]["steps"].as_array().unwrap();
+        for step in ["testing_base", "baseline", "testing_candidate", "candidate"] {
+            assert_eq!(steps.iter().filter(|s| s["step"] == step).count(), 1);
+        }
+        assert_eq!(repo.ok("usage", &[])["total"]["reservations"], reservations);
+        assert!(!repo.call("patch", &[]).status.success());
+        assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
+    }
+
     fn board(dir: &Path) {
         board_with_limits(dir, 17, 1);
     }
@@ -769,6 +792,26 @@ mod team_budget {
         assert_eq!(plan["plan"]["team"]["epoch"], 1);
         assert_eq!(plan["plan"]["edit_mode"], "files");
         plan["authorization"].as_str().unwrap().to_owned()
+    }
+
+    fn propose(
+        repo: &Repo,
+        dir: &Path,
+        name: &str,
+        actor: &str,
+        guest: bool,
+    ) -> (String, Value, u64) {
+        let auth = prepare_with(repo, dir, name, multi_task(guest), &["--await-approval"]);
+        let pending = repo.ok("run", &[&auth]);
+        let proposal = pending["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(proposal["stage"], "proposed");
+        send(
+            dir,
+            actor,
+            json!({"type":"plan","task":name,"epoch":1,"text":"Verify both changes",
+                "fix_dir":repo.home.path().join("state/draft/fix"),"digest":proposal["digest"]}),
+        );
+        (auth, pending, team::show(dir).unwrap().revision)
     }
 
     fn refused(repo: &Repo, auth: &str, reason: &str) {
@@ -887,21 +930,8 @@ mod team_budget {
         let dir = left.home.path().join("board");
         board_with_limits(&dir, 34, 2);
         let board_view = || serde_json::to_value(team::show(&dir).unwrap()).unwrap();
-        let propose = |repo: &Repo, name: &str, actor: &str, guest| {
-            let auth = prepare_with(repo, &dir, name, multi_task(guest), &["--await-approval"]);
-            let pending = repo.ok("run", &[&auth]);
-            let proposal = pending["events"].as_array().unwrap().last().unwrap();
-            assert_eq!(proposal["stage"], "proposed");
-            send(
-                &dir,
-                actor,
-                json!({"type":"plan","task":name,"epoch":1,"text":"Verify both changes",
-                    "fix_dir":repo.home.path().join("state/draft/fix"),"digest":proposal["digest"]}),
-            );
-            (auth, pending, team::show(&dir).unwrap().revision)
-        };
-        let (left_auth, pending_left, left_plan) = propose(&left, "left", "ada", false);
-        let (right_auth, pending_right, right_plan) = propose(&right, "right", "bob", true);
+        let (left_auth, pending_left, left_plan) = propose(&left, &dir, "left", "ada", false);
+        let (right_auth, pending_right, right_plan) = propose(&right, &dir, "right", "bob", true);
         let left_usage = left.ok("usage", &[]);
         let start = || {
             Supervisor::start_board(
@@ -963,25 +993,7 @@ mod team_budget {
             (&left, &pending_left, &reviewed_left, 7),
             (&right, &pending_right, &reviewed_right, 5),
         ] {
-            let events = reviewed["events"].as_array().unwrap();
-            let prior = pending["events"].as_array().unwrap();
-            assert_eq!(&events[..prior.len()], prior.as_slice());
-            let stages: Vec<_> = events[prior.len()..]
-                .iter()
-                .map(|event| event["stage"].as_str().unwrap())
-                .collect();
-            assert_eq!(
-                stages,
-                ["team_approved", "verified", "reviewing", "reviewed"]
-            );
-            assert_eq!(events.last().unwrap()["verdict"]["approved"], true);
-            let steps = reviewed["fix"]["steps"].as_array().unwrap();
-            for step in ["testing_base", "baseline", "testing_candidate", "candidate"] {
-                assert_eq!(steps.iter().filter(|s| s["step"] == step).count(), 1);
-            }
-            assert_eq!(repo.ok("usage", &[])["total"]["reservations"], reservations);
-            assert!(!repo.call("patch", &[]).status.success());
-            assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
+            assert_reviewed(repo, pending, reviewed, reservations);
         }
         let board = team::show(&dir).unwrap();
         for name in ["left", "right"] {
@@ -1005,6 +1017,123 @@ mod team_budget {
             json!({"index":0,"status":"blocked"})
         );
         assert_eq!(lines[1], replayed.as_slice());
+        assert_eq!(right.ok("usage", &[]), right_usage);
+    }
+
+    #[test]
+    fn wake_board_exits_when_waiting_and_resumes_ready_proposals_once() {
+        let left = Repo::new();
+        let right = Repo::new();
+        fs::set_permissions(left.home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = left.home.path().join("board");
+        board_with_limits(&dir, 34, 2);
+        let (left_auth, pending_left, left_plan) = propose(&left, &dir, "left", "ada", false);
+        let (right_auth, pending_right, right_plan) = propose(&right, &dir, "right", "bob", true);
+        let board_view = || serde_json::to_value(team::show(&dir).unwrap()).unwrap();
+        let list = tempfile::NamedTempFile::new_in(left.home.path()).unwrap();
+        let write_list = |members: [(&Repo, &str); 2]| {
+            let proposals: Vec<_> = members
+                .into_iter()
+                .map(|(repo, auth)| json!({"dir":repo.home.path().join("state"),"authorization":auth}))
+                .collect();
+            fs::write(
+                list.path(),
+                json!({"board":dir,"proposals":proposals}).to_string(),
+            )
+            .unwrap();
+        };
+        let start = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kaji"));
+            command
+                .env_clear()
+                .current_dir(left.home.path())
+                .args(["work", "wake-board"])
+                .arg(list.path());
+            Supervisor::spawn(command)
+        };
+        write_list([(&left, &left_auth), (&right, &right_auth)]);
+        let initial = board_view();
+        let left_usage = left.ok("usage", &[]);
+        let right_usage = right.ok("usage", &[]);
+
+        let waiting = start().finish(Duration::from_secs(10));
+        assert!(waiting.status.success(), "{waiting:?}");
+        assert!(waiting.stdout.is_empty() && waiting.stderr.is_empty());
+        assert_eq!(board_view(), initial);
+        assert_eq!(left.ok("show", &[]), pending_left);
+        assert_eq!(right.ok("show", &[]), pending_right);
+
+        send(
+            &dir,
+            "lee",
+            json!({"type":"approve","task":"right","epoch":1,"plan":right_plan}),
+        );
+        let approved_right = board_view();
+        write_list([(&right, &right_auth), (&left, "invalid-authorization")]);
+        let invalid = start().finish(Duration::from_secs(10));
+        assert!(
+            !invalid.status.success() && invalid.stdout.is_empty(),
+            "{invalid:?}"
+        );
+        assert_eq!(right.ok("show", &[]), pending_right);
+        assert_eq!(right.ok("usage", &[]), right_usage);
+        assert_eq!(left.ok("show", &[]), pending_left);
+        assert_eq!(left.ok("usage", &[]), left_usage);
+        assert_eq!(board_view(), approved_right);
+
+        write_list([(&left, &left_auth), (&right, &right_auth)]);
+        let first = start().finish(Duration::from_secs(45));
+        assert!(first.status.success(), "{first:?}");
+        let reviewed_right = right.ok("show", &[]);
+        assert_result(&first.stdout, 1, reviewed_right["digest"].as_str().unwrap());
+        let right_usage = right.ok("usage", &[]);
+        assert_eq!(right_usage["total"]["reservations"], 5);
+        assert_eq!(left.ok("show", &[]), pending_left);
+        assert_eq!(left.ok("usage", &[]), left_usage);
+        assert_eq!(board_view(), approved_right);
+        let repeated = start().finish(Duration::from_secs(10));
+        assert!(repeated.status.success(), "{repeated:?}");
+        assert_eq!(repeated.stdout, first.stdout);
+        assert_eq!(right.ok("show", &[]), reviewed_right);
+        assert_eq!(right.ok("usage", &[]), right_usage);
+
+        send(
+            &dir,
+            "lee",
+            json!({"type":"approve","task":"left","epoch":1,"plan":left_plan}),
+        );
+        let approved_both = board_view();
+        let done = start().finish(Duration::from_secs(45));
+        assert!(done.status.success(), "{done:?}");
+        let reviewed_left = left.ok("show", &[]);
+        let lines: Vec<_> = done.stdout.split_inclusive(|&b| b == b'\n').collect();
+        assert_eq!(lines.len(), 2);
+        assert_result(lines[0], 0, reviewed_left["digest"].as_str().unwrap());
+        assert_eq!(lines[1], first.stdout);
+        let left_usage = left.ok("usage", &[]);
+        assert_eq!(left_usage["total"]["reservations"], 7);
+        let repeated = start().finish(Duration::from_secs(10));
+        assert!(repeated.status.success(), "{repeated:?}");
+        assert_eq!(repeated.stdout, done.stdout);
+        assert_eq!(left.ok("usage", &[]), left_usage);
+        assert_eq!(right.ok("usage", &[]), right_usage);
+        assert_eq!(board_view(), approved_both);
+        for (repo, pending, reviewed, reservations) in [
+            (&left, &pending_left, &reviewed_left, 7),
+            (&right, &pending_right, &reviewed_right, 5),
+        ] {
+            assert_reviewed(repo, pending, reviewed, reservations);
+        }
+        left.ok("discard", &[reviewed_left["digest"].as_str().unwrap()]);
+        let blocked = start().finish(Duration::from_secs(10));
+        assert_eq!(blocked.status.code(), Some(1));
+        let lines: Vec<_> = blocked.stdout.split_inclusive(|&b| b == b'\n').collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            serde_json::from_slice::<Value>(lines[0]).unwrap(),
+            json!({"index":0,"status":"blocked"})
+        );
+        assert_eq!(lines[1], first.stdout);
         assert_eq!(right.ok("usage", &[]), right_usage);
     }
 

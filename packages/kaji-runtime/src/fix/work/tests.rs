@@ -129,6 +129,64 @@ fn submit_and_approve(dir: &Path, board: &Path, work: &Work) -> u64 {
 }
 
 #[tokio::test]
+async fn wake_list_requires_private_inputs_and_shares_the_supervisor_lock() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    let (tmp, dir, board, work) = proposed_team_work().await;
+    let before = journal_rows(&dir, &board);
+    let path = tmp.path().join("wake.json");
+    let list = json!({"board":board,"proposals":[{"dir":dir,"authorization":work.authorization}]});
+    let mode =
+        |file: &Path, bits| fs::set_permissions(file, fs::Permissions::from_mode(bits)).unwrap();
+    fs::write(&path, list.to_string()).unwrap();
+    mode(&path, 0o600);
+    mode(tmp.path(), 0o755);
+    assert!(WakeList::load(&path).is_err());
+    mode(tmp.path(), 0o700);
+    mode(&path, 0o640);
+    assert!(WakeList::load(&path).is_err());
+    mode(&path, 0o600);
+    let link = tmp.path().join("link");
+    symlink(&path, &link).unwrap();
+    assert!(WakeList::load(&link).is_err());
+    fs::remove_file(&link).unwrap();
+    fs::hard_link(&path, &link).unwrap();
+    assert!(WakeList::load(&path).is_err());
+    fs::remove_file(&link).unwrap();
+
+    let wake = WakeList::load(&path).unwrap();
+    let foreground = BoardSupervisor::open(&board, &[(&dir, &work.authorization)]).unwrap();
+    assert!(wake.open().is_err());
+    drop(foreground);
+    assert!(wake.open().unwrap().advance().await.is_none());
+    let inside = work.plan.source.join("wake.json");
+    mode(&work.plan.source, 0o700);
+    fs::rename(&path, &inside).unwrap();
+    assert!(WakeList::load(&inside).unwrap().open().is_err());
+    fs::rename(&inside, &path).unwrap();
+    for count in [0, 17] {
+        let mut oversized = list.clone();
+        oversized["proposals"] = json!(vec![list["proposals"][0].clone(); count]);
+        fs::write(&path, oversized.to_string()).unwrap();
+        assert!(WakeList::load(&path).is_err());
+    }
+    let mut bad = list.clone();
+    bad["proposals"][0]["UNGRANTED"] = json!(true);
+    fs::write(&path, bad.to_string()).unwrap();
+    let error = WakeList::load(&path).err().unwrap();
+    assert_eq!(error.to_string(), "invalid wake list");
+    fs::write(&path, format!("{list}{}", " ".repeat(64 * 1024))).unwrap();
+    assert!(WakeList::load(&path).is_err());
+    fs::write(&path, list.to_string()).unwrap();
+    fs::rename(&path, dir.join("wake.json")).unwrap();
+    assert!(WakeList::load(&dir.join("wake.json")).is_err());
+    assert_eq!(journal_rows(&dir, &board), before);
+}
+
+#[tokio::test]
 async fn board_supervision_checks_membership_and_releases_ownership_without_taking_a_writer() {
     let (_tmp, dir, board, work) = proposed_team_work().await;
     let (_other, other_dir, other_board, other_work) = proposed_team_work().await;

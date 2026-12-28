@@ -267,9 +267,18 @@ approving the first task. Both tasks reach one verification and one
 review. The [runtime checks](../../packages/kaji-runtime/src/fix/work/tests.rs)
 cover board membership, competing owners, claim release and expiry.
 
-Gate 2 remains partial. Restart requires the original list of proposals
-and authorizations. Automatic project discovery, wakeups without a
-foreground supervisor and live provider ownership remain open. The
+For [timer-driven checks](../releases/work.md#resume-approved-work-on-a-timer),
+the operator keeps the original proposal paths and authorizations in a
+private file. Each invocation opens the same board supervisor and exits
+when no more results are ready. The [CLI test](../../apps/cli/tests/work.rs)
+exits before approval, resumes the second task first and checks that a
+repeated invocation preserves the review and reservations. The
+[runtime test](../../packages/kaji-runtime/src/fix/work/tests.rs) checks
+file permissions and exclusion against a foreground watcher.
+
+Gate 2 remains partial. The host supplies the timer and keeps it running.
+Automatic project discovery, Kaji-owned scheduling across host restarts
+and live provider ownership remain open. The
 socket owner handles one scripted session. The Hub remains read-only.
 
 ### Qualification order

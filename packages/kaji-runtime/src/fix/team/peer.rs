@@ -116,7 +116,7 @@ enum Command {
     },
 }
 
-fn private(path: &Path, directory: bool) -> Result<File> {
+pub(in crate::fix) fn private(path: &Path, directory: bool) -> Result<File> {
     require(
         path.is_absolute() && path.canonicalize()?.as_os_str() == path.as_os_str(),
         "expected canonical path",
