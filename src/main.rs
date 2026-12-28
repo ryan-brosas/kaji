@@ -78,7 +78,7 @@ fn help() {
     println!("  review           Run a named reviewer or an approved skill");
     #[cfg(all(feature = "inspect", target_os = "linux"))]
     println!(
-        "  mcp              Serve read-only tools over stdio
+        "  mcp              Serve operator-selected tools over stdio
   import           Inspect or call an approved local MCP tool"
     );
     #[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]

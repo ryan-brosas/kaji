@@ -14,7 +14,7 @@ fn distinct(values: &[String]) -> bool {
         .all(|(i, s)| name(s) && !values[..i].contains(s))
 }
 
-fn content(text: &str) -> Result<()> {
+pub(super) fn content(text: &str) -> Result<()> {
     require(
         text.len() <= 2048
             && !text.trim().is_empty()
@@ -174,7 +174,15 @@ impl Board {
         })
     }
 
-    fn member(&self, actor: &str) -> bool {
+    pub(super) fn message_capacity(&self) -> bool {
+        self.log
+            .iter()
+            .filter(|r| matches!(r.request.action, Action::Message { .. }))
+            .count()
+            < MAX_MESSAGES
+    }
+
+    pub(super) fn member(&self, actor: &str) -> bool {
         self.lead == actor || self.peers.iter().any(|peer| peer == actor)
     }
 
@@ -273,12 +281,7 @@ impl Board {
         let mut finished = None;
         match &request.action {
             Action::Message { to, text } => {
-                let sent = self
-                    .log
-                    .iter()
-                    .filter(|r| matches!(r.request.action, Action::Message { .. }))
-                    .count();
-                require(sent < MAX_MESSAGES, "team message limit reached")?;
+                require(self.message_capacity(), "team message limit reached")?;
                 require(to != actor && self.member(to), "invalid message recipient")?;
                 content(text)?;
             }

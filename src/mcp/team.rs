@@ -53,3 +53,77 @@ pub(super) fn call(
         "Ask the operator to check the peer binding.",
     ))
 }
+
+pub(super) fn message_tools() -> Vec<Value> {
+    let mut send = descriptor(
+        "mesh_send",
+        "Send one local board message to the operator-selected recipient. Use up to 2048 UTF-8 bytes. Retry only with identical text.",
+    );
+    send["inputSchema"]["properties"]["text"] =
+        json!({"type":"string","minLength":1,"maxLength":2048});
+    send["inputSchema"]["required"] = json!(["text"]);
+    send["annotations"] = json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
+    vec![
+        send,
+        descriptor(
+            "receipt_get",
+            "Recover this grant's message receipt without submitting a message.",
+        ),
+    ]
+}
+
+pub(super) fn message(
+    grant: &mut Option<super::MessageGrant>,
+    name: &str,
+    params: &Value,
+) -> Result<Value, Fault> {
+    use io::ErrorKind;
+    let text = match name {
+        "mesh_send" if only(&params["arguments"], &["text"]) => {
+            Some(params["arguments"]["text"].as_str().ok_or(PARAMS)?)
+        }
+        "receipt_get" if params.get("arguments").is_none_or(|a| only(a, &[])) => None,
+        _ => return Err(PARAMS),
+    };
+    if let Some(active) = grant {
+        let result = match text {
+            Some(s) => active.send(s),
+            None => active.receipt(),
+        };
+        match result {
+            Ok(v) => return Ok(tool_result(v, false)),
+            Err(e) => match e.kind() {
+                ErrorKind::InvalidInput => return Err(PARAMS),
+                ErrorKind::AlreadyExists => {
+                    return Ok(tool_error(
+                        "request_conflict",
+                        "Use the original grant and text.",
+                    ));
+                }
+                ErrorKind::InvalidData => {
+                    return Ok(tool_error(
+                        "stale_revision",
+                        "Ask the operator to review the current board.",
+                    ));
+                }
+                ErrorKind::QuotaExceeded => {
+                    return Ok(tool_error(
+                        "budget_exhausted",
+                        "The board has reached its message limit.",
+                    ));
+                }
+                ErrorKind::PermissionDenied => *grant = None,
+                _ => {
+                    return Ok(tool_error(
+                        "outcome_unknown",
+                        "Check receipt_get before retrying with the original grant.",
+                    ));
+                }
+            },
+        }
+    }
+    Ok(tool_error(
+        "scope_revoked",
+        "Ask the operator to check the grant and board limits.",
+    ))
+}

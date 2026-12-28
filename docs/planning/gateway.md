@@ -179,8 +179,16 @@ To try a trusted local client manually, replace the proposed executable with the
 The [local observer](../releases/mcp.md#observe-one-team-peer) provides
 `assignment_get` and `inbox_read` for one operator-bound peer. The
 [stdio suite](../../tests/mcp.rs) checks peer isolation and cursor replay
-across processes. Inbox reads are non-consuming. Sending a message or
-starting a workflow through MCP remains outside this read-only profile.
+across processes. Inbox reads are non-consuming.
+
+The separate [message grant](../releases/mcp.md#authorize-one-local-message)
+exposes `mesh_send` and `receipt_get` for one operator-selected destination
+and key. The same tests close the reply pipe before submission, confirm
+the write survived adapter exit, and recover it after an intervening
+revision. They also race two senders and exercise a changed payload,
+an unrelated sender, a stale revision and binding replacement. This is a
+local board append. External delivery, a killed workflow adapter and
+recovery of a workflow run still need separate evidence.
 
 | Stage | Required evidence |
 |---|---|

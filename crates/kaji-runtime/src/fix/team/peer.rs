@@ -17,6 +17,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod message;
+pub use message::MessageGrant;
 mod observer;
 pub use observer::Observer;
 
