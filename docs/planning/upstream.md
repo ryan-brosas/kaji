@@ -91,8 +91,9 @@ Both binaries needed libgcc_s, libc and the Linux loader. Inspect also
 needed libm. Inspect compiled openssl-probe, with no libssl entry in
 `DT_NEEDED`. Neither build compiled ring.
 
-The bundled SQLite archive reported 3.50.2, `THREADSAFE=1`,
-`DEFAULT_FOREIGN_KEYS` and `ENABLE_FTS5` through `sqlite3_compileoption_get`.
+In the bundled SQLite archive, `sqlite3_libversion` reported 3.50.2 and
+`sqlite3_compileoption_get` listed `THREADSAFE=1`, `DEFAULT_FOREIGN_KEYS`
+and `ENABLE_FTS5`.
 The SQLite amalgamation SHA-256 was
 `c9a0b6829b81d5f1b78392181f09744c818117a725667411d517b98149fcd3be`.
 Review the SQLite source separately from the wrapper's MIT declaration.
