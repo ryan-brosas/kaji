@@ -258,8 +258,106 @@ fn preview_checks_consumer_agreement_before_name_conflicts_and_ownership() {
     }
 }
 
+#[test]
+fn diff_separates_local_edits_from_requests_without_exposing_private_fields() {
+    let base = json!({"command":"/SECRET_MARKER","args":["old"],"enabled":false,
+        "env":{"TOKEN":PRIVATE},"SECRET_MARKER_key":true,"another":42});
+    let live = json!({"command":"/SECRET_MARKER","args":["SECRET_MARKER_arg"],
+        "enabled":true,"env":{"TOKEN":"changed"},"another":43});
+    let project = json!({"mcpServers":{"kaji":live}}).to_string();
+    let request = json!({"url":"https://example.invalid/SECRET_MARKER","type":"http",
+        "headers":{(PRIVATE):PRIVATE},"toolExposure":{(PRIVATE):"direct"},"another":43});
+    let input = json!({"dialect":"pi-v1","user":"{}","project":project,
+        "base":base,"desired":[request,request]});
+    assert_eq!(
+        report("diff", input),
+        json!({"dialect":"pi-v1","action":"local_change",
+            "local_changes":["arguments","enablement","environment","other"],
+            "requested_changes":["arguments","command","enablement","endpoint","environment",
+                "headers","tools","transport"]})
+    );
+}
+
+#[test]
+fn diff_reports_claude_transport_and_redacts_unknown_settings() {
+    let base = json!({"type":"http","url":"https://example.invalid/SECRET_MARKER"});
+    let project = json!({"mcpServers":{"kaji":base}}).to_string();
+    let request = json!({"type":"sse","url":base["url"],
+        "headers":{(PRIVATE):PRIVATE},"toolExposure":{(PRIVATE):"direct"}});
+    let input = json!({"dialect":"claude-code-v1","user":"{}","project":project,
+        "base":base,"desired":[request]});
+    assert_eq!(
+        report("diff", input),
+        json!({"dialect":"claude-code-v1","action":"replace",
+            "local_changes":[],"requested_changes":["headers","other","transport"]})
+    );
+}
+
+#[test]
+fn diff_distinguishes_opencode_executable_from_ordered_arguments() {
+    let base = json!({"type":"local","command":[PRIVATE,"a","b"]});
+    let project =
+        r#"{"mcp":{"servers":{"kaji":{"type":"local","command":["SECRET_MARKER","b","a"]}}}}"#;
+    let request = json!({"type":"local","command":["new","b","a"]});
+    let input = json!({"dialect":"opencode-v2","user":"{}","project":project,
+        "base":base,"desired":[request]});
+    assert_eq!(
+        report("diff", input),
+        json!({"dialect":"opencode-v2","action":"local_change",
+            "local_changes":["arguments"],"requested_changes":["command"]})
+    );
+}
+
+#[test]
+fn diff_distinguishes_presence_changes_from_disagreement_and_no_change() {
+    let entry = json!({"command":PRIVATE});
+    let live = "[mcp_servers.kaji]\ncommand='SECRET_MARKER'";
+    let presence = json!(["command", "presence"]);
+    for (project, base, desired, action, local, requested) in [
+        ("", &Value::Null, json!([]), "keep", json!([]), json!([])),
+        (
+            "",
+            &Value::Null,
+            json!([entry]),
+            "install",
+            json!([]),
+            presence.clone(),
+        ),
+        (
+            live,
+            &entry,
+            json!([]),
+            "remove",
+            json!([]),
+            presence.clone(),
+        ),
+        (live, &entry, json!([entry]), "keep", json!([]), json!([])),
+        (
+            "",
+            &entry,
+            json!([entry,{"command":"other"}]),
+            "consumer_conflict",
+            presence,
+            Value::Null,
+        ),
+    ] {
+        let input = json!({"dialect":"codex-v1","user":"","project":project,
+            "base":base,"desired":desired});
+        assert_eq!(
+            report("diff", input),
+            json!({"dialect":"codex-v1","action":action,
+                "local_changes":local,"requested_changes":requested})
+        );
+    }
+}
+
 fn assert_rejected(command: &str, raw: &[u8]) {
     rejected(run(command, raw));
+}
+
+fn reject_comparison(raw: &[u8]) {
+    assert_rejected("preview", raw);
+    assert_rejected("diff", raw);
 }
 
 fn rejected(out: Output) {
@@ -315,7 +413,7 @@ fn malformed_or_duplicate_snapshots_never_produce_a_partial_report() {
         assert_rejected("resolve", input.to_string().as_bytes());
         input["base"] = Value::Null;
         input["desired"] = json!([]);
-        assert_rejected("preview", input.to_string().as_bytes());
+        reject_comparison(input.to_string().as_bytes());
     }
 }
 
@@ -349,12 +447,11 @@ fn inventory_rejects_invalid_envelopes_and_excessive_nesting() {
 
 #[test]
 fn preview_requires_both_scopes_explicit_ownership_and_complete_consumers() {
-    let reject = |raw: &[u8]| assert_rejected("preview", raw);
     let valid = json!({"dialect":"pi-v1","user":"{}","project":"{}","base":null,"desired":[]});
     for key in ["dialect", "user", "project", "base", "desired"] {
         let mut input = valid.clone();
         input.as_object_mut().unwrap().remove(key);
-        reject(input.to_string().as_bytes());
+        reject_comparison(input.to_string().as_bytes());
     }
     for (key, value) in [
         ("path", json!(PRIVATE)),
@@ -369,21 +466,22 @@ fn preview_requires_both_scopes_explicit_ownership_and_complete_consumers() {
     ] {
         let mut input = valid.clone();
         input[key] = value;
-        reject(input.to_string().as_bytes());
+        reject_comparison(input.to_string().as_bytes());
     }
-    reject(
+    reject_comparison(
         br#"{"dialect":"pi-v1","user":"{}","project":"{}","base":null,"base":null,"desired":[]}"#,
     );
-    reject(
+    reject_comparison(
         br#"{"dialect":"pi-v1","user":"{}","project":"{}","base":null,
                 "desired":[{"command":"x","\u0063ommand":"SECRET_MARKER"}]}"#,
     );
-    reject(&[0xff]);
+    reject_comparison(&[0xff]);
     let mut large = valid.to_string().into_bytes();
     large.resize(kaji_runtime::profile::MAX_INPUT, b' ');
     assert!(run("preview", &large).status.success());
+    assert!(run("diff", &large).status.success());
     large.push(b' ');
-    reject(&large);
+    reject_comparison(&large);
 }
 
 #[test]
@@ -401,7 +499,7 @@ fn preview_refuses_order_sensitive_pi_patterns_in_any_compared_entry() {
     ] {
         let input =
             json!({"dialect":"pi-v1","user":"{}","project":current,"base":base,"desired":desired});
-        assert_rejected("preview", input.to_string().as_bytes());
+        reject_comparison(input.to_string().as_bytes());
     }
     let exact = json!({"command":"kaji","toolExposure":{"*":"hidden","read_file":"direct"}});
     assert_preview(
@@ -423,7 +521,7 @@ fn preview_compares_json_extensions_and_preserves_array_order() {
     input["desired"][0] = entry;
     assert_preview(input.clone(), "replace");
     input["desired"][0]["limits"][0] = json!(i64::MAX as u64 + 1);
-    assert_rejected("preview", input.to_string().as_bytes());
+    reject_comparison(input.to_string().as_bytes());
 }
 
 #[test]
@@ -432,6 +530,6 @@ fn preview_rejects_lossy_toml_fields_in_the_live_entry() {
         let project = format!("[mcp_servers.kaji]\ncommand='SECRET_MARKER'\nextra={value}");
         let input =
             json!({"dialect":"codex-v1","user":"","project":project,"base":null,"desired":[]});
-        assert_rejected("preview", input.to_string().as_bytes());
+        reject_comparison(input.to_string().as_bytes());
     }
 }

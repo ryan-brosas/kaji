@@ -187,6 +187,9 @@ client has been qualified. Version detection, complete scope resolution,
 trust and approval checks, skills, agents and hooks remain open.
 The [read-only preview](../releases/profiles.md#preview-a-project-change)
 implements the three-way decision for a supplied project `kaji` entry.
+`profile diff` uses the same decision and reports local and requested
+changes by category. It withholds the requested list when consumers
+disagree. The comparison covers supplied declarations only.
 [CLI tests](../../tests/profile.rs) cover conflicting consumers, prospective
 user-scope collisions, unowned entries, local edits and deletion, and clean
 changes. No client settings are written. The caller supplies the base and
