@@ -72,6 +72,15 @@ impl Session {
         Writer::view(dir, id, None, None, |journal| Ok(journal.snapshot())).await
     }
 
+    /// Replay the retained session from its origin and compare with checkpoint
+    /// recovery. Never starts an owner, reopens files or resends a request.
+    pub async fn verify(
+        dir: PathBuf,
+        id: SessionId,
+    ) -> Result<crate::session::Verification, Error> {
+        Writer::verify(dir, id).await
+    }
+
     /// Sum recorded token counts across all turns and branches in a single
     /// read-only journal view. Never resumes a turn or accesses a provider.
     pub async fn usage(dir: PathBuf, id: SessionId) -> Result<crate::session::UsageSummary, Error> {

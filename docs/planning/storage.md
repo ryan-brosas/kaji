@@ -197,6 +197,16 @@ This intentionally models one trusted project, one actor and one full replica. I
 
 ## Release gates
 
+[Full session verification](../releases/inspect.md#verify-a-session-journal)
+checks all recorded commits as well as checkpoint recovery at one cursor.
+[Tests](../../crates/kaji-runtime/src/journal/writer.rs) inject inconsistent
+receipts, events and intermediate checkpoints in decoded rows before the
+latest checkpoint. SQLite row checks remain independent. [Process cases](../../tests/inspect.rs)
+check both branch modes without the original checkout. An active owner
+can still inspect an interrupted session. These are partial gates 1 and 5.
+An isolated backup, artifact verification and external fencing still need
+a separate recovery drill.
+
 1. **Local store.** Run conformance tests for branches, compaction, inboxes and atomic receipts. Inject commit errors, abrupt exits and disk limits. Compare recovered state with [offline replay](observability.md).
 2. **Artifact store.** Interrupt every publication and deletion stage. Race a pin against cleanup. Prove two projects cannot read each other's objects and purged material disappears from indexes and subsequent authorized snapshots.
 3. **Sync.** Drop replies, duplicate pages, revoke access mid-page and resume below the history floor. Compare the recovered client with a fresh authorized snapshot. Confirm no stale device command replays automatically.

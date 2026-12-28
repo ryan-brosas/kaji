@@ -28,6 +28,18 @@ pub struct PendingInputs {
     pub follow_ups: Vec<CommandId>,
 }
 
+/// Successful replay of every stored mutation, receipt, event and checkpoint
+/// in one journal snapshot. This does not settle outstanding effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Verification {
+    pub revision: Revision,
+    pub cursor: Cursor,
+    pub commands: usize,
+    pub events: usize,
+    pub checkpoints: usize,
+}
+
 /// Session-wide model accounting at one committed cursor. Totals include
 /// only reported usage. A reservation is neither a send nor an invoice.
 #[derive(Debug, Clone, PartialEq, Eq)]

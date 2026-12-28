@@ -305,6 +305,25 @@ fn usage_counts_each_branch_once_in_both_modes_without_reopening_the_workspace()
         fs::remove_dir_all(&root).unwrap();
         let view = ["session", "show", id, "--state-dir", state, "--json"];
         let before = run(tmp.path(), &view);
+        let verify = ["session", "verify", id, "--state-dir", state, "--json"];
+        let output = run(tmp.path(), &verify);
+        assert_eq!(output, run(tmp.path(), &verify));
+        let result = rows(&output);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0]["kind"], "verified");
+        assert_eq!(result[0]["revision"].to_string(), revision);
+        assert_eq!(result[0]["cursor"], rows(&before).last().unwrap()["cursor"]);
+        assert_eq!(result[0]["payload"]["commands"], 4);
+        assert!(result[0]["payload"]["events"].as_u64().unwrap() > 4);
+        for private in [
+            QUESTION,
+            "src/main.rs",
+            "tests/cli.rs",
+            "target_function",
+            "answer",
+        ] {
+            assert!(!output.contains(private));
+        }
         let summary = usage(tmp.path(), id, state);
         let n = 4 * per_turn;
         assert_eq!(
@@ -380,6 +399,11 @@ async fn failed_or_interrupted_usage_survives_reopening_and_cli_inspection() {
         let snapshot = handle.snapshot().await.unwrap();
         owner.shutdown().await.unwrap();
         let recovered = open().await.unwrap();
+        let verified = Session::verify(state.clone(), recovered.id())
+            .await
+            .unwrap();
+        assert_eq!(verified.cursor, snapshot.cursor);
+        assert_eq!(verified.revision, snapshot.revision);
         assert_eq!(recovered.handle().snapshot().await.unwrap(), snapshot);
         recovered.shutdown().await.unwrap();
 
