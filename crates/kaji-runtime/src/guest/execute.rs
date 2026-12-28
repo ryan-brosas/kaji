@@ -231,6 +231,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn legacy_completion_keeps_its_wire_shape_without_report_evidence() {
+        let legacy = r#"{"Finish":["{\"Ok\":true}",[]]}"#;
+        let change: Advance = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(change, Advance::Finish(_, _, false)));
+        assert_eq!(serde_json::to_string(&change).unwrap(), legacy);
+    }
+
+    #[test]
     fn partial_join_requires_the_matching_dispatch_ledger() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("demo"), "left\nright").unwrap();

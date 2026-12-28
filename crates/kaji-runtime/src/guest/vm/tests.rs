@@ -119,6 +119,19 @@ fn duplicate_receipt_replays_without_redispatch_or_file_evidence() {
     assert_eq!(vm.pages().count(), 0);
 }
 
+#[test]
+fn replay_rejects_a_report_marker_without_a_returned_report() {
+    let image = compile("{ Ok(true) }").unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(true))));
+    vm.returned_report = true;
+    let frame = vm.save().unwrap();
+    assert_eq!(
+        Vm::restore(&image, "fixture", &frame, || false),
+        Err("invalid_frame")
+    );
+}
+
 fn pending_inspector() -> (Vm, Duplicates) {
     let trace = "a".repeat(64);
     let image = inspector_image(&trace);

@@ -620,6 +620,49 @@ mod tests {
     }
 
     #[test]
+    fn folded_report_cannot_support_an_answer_after_feedback() {
+        let root = tempfile::tempdir().unwrap();
+        let mut journal = prepare(&root.path().join("project"), 1);
+        let turn = journal.running().unwrap().0;
+        let report = crate::inspector::Duplicates {
+            trace: "a".repeat(64),
+            repeated: vec![1],
+            total: 1,
+            truncated: false,
+        };
+        let call = |name: &str, args: serde_json::Value| Terminal {
+            text: String::new(),
+            usage: None,
+            calls: vec![crate::model::stream::Call {
+                #[cfg(feature = "guest")]
+                image: None,
+                wire_id: name.into(),
+                name: name.into(),
+                arguments: args.to_string(),
+                wire_arguments: None,
+            }],
+        };
+        let inspect = call("duplicates", serde_json::json!({"trace":report.trace}));
+        let bad = call("read", serde_json::json!({"handle":"unknown","count":1}));
+        let prepared = |attempt, cut| {
+            Mutation::Prepared(turn, attempt, 5, "input".into(), Ledger::default(), cut)
+        };
+        for mutation in [
+            prepared(1, None),
+            Mutation::Terminal(turn, inspect),
+            Mutation::Duplicates(turn, report, Ledger::default()),
+            prepared(2, None),
+            Mutation::Feedback(turn, bad, None),
+        ] {
+            mutation.apply(&mut journal).unwrap();
+        }
+        assert!(journal.turn.has_answer_evidence());
+        assert!(journal.turn.citations().is_empty());
+        prepared(3, Some(1)).apply(&mut journal).unwrap();
+        assert!(!journal.turn.has_answer_evidence());
+    }
+
+    #[test]
     fn correction_replays_without_materializing_a_call_or_refunding_the_budget() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
