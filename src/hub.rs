@@ -2,7 +2,7 @@
 use axum::{
     Router,
     extract::{Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use kaji_runtime::session::{InspectorGrant, Session, SessionId};
@@ -22,9 +22,11 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     sync::Semaphore,
 };
+use url::{Position, Url};
 
 const USAGE: &str = "Usage: kaji hub ID --state-dir DIR --socket-dir NEW_DIR --origin https://HOST --viewer NAME [--inspector < cursors.json]
 
+Use the browser's HTTPS origin with a lowercase host, no :443 and no trailing slash.
 Expose one read-only timeline at NEW_DIR/hub.sock. The HTTPS gateway must authenticate
 each request and replace X-Kaji-Viewer with the user's identity. SIGHUP revokes
 Inspector access. Ctrl-C stops the viewer and leaves the session running.";
@@ -33,7 +35,7 @@ struct Options {
     id: SessionId,
     state: PathBuf,
     socket_dir: PathBuf,
-    origin: Uri,
+    origin: Url,
     viewer: String,
     inspector: bool,
 }
@@ -49,15 +51,12 @@ fn parse(args: &[OsString]) -> Option<Options> {
             "--socket-dir" if socket.is_none() => socket = Some(PathBuf::from(words.next()?)),
             "--origin" if origin.is_none() => {
                 let raw = words.next()?.to_str()?;
-                let uri: Uri = raw.parse().ok()?;
-                let authority = uri.authority()?.as_str();
-                if authority.contains('@')
-                    || uri.host()?.is_empty()
-                    || raw != format!("https://{authority}")
-                {
+                let url = Url::parse(raw).ok()?;
+                // The gateway preserves the browser's serialized Host and Origin.
+                if url.scheme() != "https" || url.origin().ascii_serialization() != raw {
                     return None;
                 }
-                origin = Some(uri);
+                origin = Some(url);
             }
             "--viewer" if viewer.is_none() => {
                 let name = words.next()?.to_str()?;
@@ -182,13 +181,11 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 impl Hub {
     fn authorized(&self, headers: &HeaderMap) -> bool {
-        let Some(host) = self.options.origin.authority() else {
-            return false;
-        };
-        single(headers, "host") == Some(host.as_str())
+        let origin = &self.options.origin;
+        single(headers, "host") == Some(&origin[Position::BeforeHost..Position::BeforePath])
             && single(headers, "x-kaji-viewer") == Some(&self.options.viewer)
             && (!headers.contains_key("origin")
-                || single(headers, "origin") == Some(&format!("https://{host}")))
+                || single(headers, "origin") == Some(&origin[..Position::BeforePath]))
             && (!headers.contains_key("sec-fetch-site")
                 || matches!(
                     single(headers, "sec-fetch-site"),

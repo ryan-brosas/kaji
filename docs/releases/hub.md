@@ -40,8 +40,10 @@ Choose a new directory name for the socket. Kaji refuses existing paths.
 	--socket-dir "$trial/view" --origin https://hub.example --viewer alice
 ```
 
-Use the exact HTTPS origin without a trailing slash. Include a nonstandard
-port if applicable. The account name accepts up to 128 ASCII letters,
+Use the HTTPS origin as the browser sends it. Use a lowercase host and
+omit port 443 and the trailing slash. Include any nonstandard port.
+Kaji rejects an origin the browser would rewrite.
+The account name accepts up to 128 ASCII letters,
 digits, dots, hyphens, underscores, or `@` signs.
 
 Wait for `ready`. Route the dedicated origin to `$trial/view/hub.sock`.

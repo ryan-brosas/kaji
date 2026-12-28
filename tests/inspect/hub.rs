@@ -158,6 +158,26 @@ impl Response {
 }
 
 #[test]
+fn refuses_origins_browsers_would_rewrite_before_opening_state() {
+    let root = tempfile::tempdir().unwrap();
+    for origin in [
+        "https://HUB.example",
+        "https://hub.example:443",
+        "https://127.1",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .current_dir(root.path())
+            .args(["hub", "1", "--state-dir", "missing", "--socket-dir", "view"])
+            .args(["--origin", origin, "--viewer", "alice"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{origin}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
 fn hub_reopens_report_with_authorized_identity_and_revokes_it_on_sighup() {
     for mode in ["direct", "guest"] {
         let session = Recording::new(mode);

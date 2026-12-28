@@ -102,8 +102,13 @@ A local Chromium check used two viewport sizes and a loopback HTTPS
 gateway. One client disconnected after a tool settled. After CLI
 recovery, both clients showed the same history with one answer in each
 mode. The check also covered keyboard focus and loss of viewer access.
-A physical phone, a production gateway, and disconnection during an
-in-flight call still need qualification. The browser polls for a fresh
+
+A separate local check held a read open in the [runtime test owner](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+and disconnected a browser from the Hub. In both modes the browser
+recovered the same event history with one answer and no repeated read.
+This used a temporary test driver. A physical phone, a production
+gateway, and an in-flight disconnect with the ordinary CLI owner still
+need qualification. The browser polls for a fresh
 snapshot of at most 256 events. Cursor streaming and gates 2 through 5
 remain open.
 
