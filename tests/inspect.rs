@@ -241,6 +241,86 @@ fn check_pages(root: &Path, state: &str, id: &str, snapshot: &[Value]) {
     }
 }
 
+#[test]
+fn session_trace_is_deterministic_redacted_and_cursor_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    let state = dir.path().join("state");
+    let state = state.to_str().unwrap();
+    let flags = ["--profile", "scripted", "--state-dir", state, "--json"];
+    let ask = rows(&run(&root, &[&["ask", QUESTION][..], &flags].concat()));
+    let id = ask[0]["session"].as_str().unwrap();
+    let events = history(&ask);
+    let answer = events.last().unwrap()["payload"]["text"].as_str().unwrap();
+    let base = ["session", "trace", id, "--state-dir", state];
+    let trace = |flags: &[&str]| {
+        let args = [&base[..], flags, &["--json"]].concat();
+        let output = run(&root, &args);
+        if flags.is_empty() {
+            assert_eq!(output, run(&root, &args));
+        }
+        let paths = ["src/main.rs", "tests/cli.rs", "rejects_extra_arguments"];
+        for private in [id, state, QUESTION, answer].into_iter().chain(paths) {
+            assert!(!output.contains(private), "{output}");
+        }
+        for event in &events {
+            assert!(!output.contains(event["cursor"].as_str().unwrap()));
+        }
+        let view: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(view["v"], 1);
+        assert_eq!(view["kind"], "trace");
+        let hash = view["blake3"].as_str().unwrap();
+        assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        for (i, event) in view["events"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(event["seq"], i + 1);
+            assert!(event["kind"].is_string());
+        }
+        view
+    };
+    let full = trace(&[]);
+    let all = full["events"].as_array().unwrap();
+    assert_eq!(all.len(), events.len());
+    assert_eq!(all[0]["kind"], "accepted");
+    let answered = all.last().unwrap();
+    assert_eq!(answered["kind"], "answer");
+    let sources: Vec<_> = all
+        .iter()
+        .filter(|row| row["kind"] == "source")
+        .map(|row| row["links"][0].clone())
+        .collect();
+    assert!(!sources.is_empty());
+    assert_eq!(answered["links"].as_array().unwrap(), &sources);
+    for link in sources {
+        assert_eq!(
+            all[link.as_u64().unwrap() as usize - 1]["kind"],
+            "tool_settled"
+        );
+    }
+    let last = trace(&[
+        "--after",
+        events[events.len() - 2]["cursor"].as_str().unwrap(),
+    ]);
+    let links = last["events"][0]["links"].as_array().unwrap();
+    assert!(!links.is_empty() && links.iter().all(Value::is_null));
+
+    let after = events[0]["cursor"].as_str().unwrap();
+    let through = events[1]["cursor"].as_str().unwrap();
+    let window = trace(&["--after", after, "--through", through]);
+    assert_eq!(window["events"].as_array().unwrap().len(), 1);
+    assert_eq!(window["events"][0]["kind"], all[1]["kind"]);
+    assert_ne!(window["blake3"], full["blake3"]);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(&root)
+        .env_clear()
+        .args(base)
+        .args(["--after", through, "--through", after, "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+}
+
 fn usage(root: &Path, id: &str, state: &str) -> Value {
     let args = ["session", "usage", id, "--state-dir", state, "--json"];
     let output = run(root, &args);

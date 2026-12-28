@@ -415,3 +415,49 @@ fn usage_preserves_large_totals_and_distinguishes_absent_reports_from_zero() {
     );
     assert_eq!(usage.outstanding, None);
 }
+
+#[test]
+fn trace_links_branch_and_queue_parents_without_exporting_command_data() {
+    use serde_json::{Value, json};
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    journal
+        .submit(
+            CommandId(u128::MAX),
+            Command::FollowUp {
+                text: "PRIVATE".into(),
+            },
+        )
+        .unwrap();
+    journal.settle(turn, Ok("PRIVATE".into()));
+    let parent = journal.events[2].cursor.clone();
+    let next = journal.running().unwrap().0;
+    journal.settle(next, Ok("PRIVATE".into()));
+    journal
+        .submit(
+            CommandId(5),
+            Command::Branch {
+                from: parent.clone(),
+                expected: journal.head(),
+                text: "PRIVATE".into(),
+            },
+        )
+        .unwrap();
+    let full = journal.trace_json(None, None).unwrap();
+    let output = std::str::from_utf8(&full).unwrap();
+    assert!(!output.contains("PRIVATE"));
+    assert!(!output.contains(parent.as_str()));
+    assert!(!output.contains(&u128::MAX.to_string()));
+    let trace: Value = serde_json::from_slice(&full).unwrap();
+    let rows = &trace["events"];
+    assert_eq!(rows[3]["kind"], "promoted");
+    assert_eq!(rows[3]["links"], json!([2]));
+    assert_eq!(rows[2]["commit"], rows[3]["commit"]);
+    assert_ne!(rows[2]["turn"], rows[3]["turn"]);
+    assert_eq!(rows[6]["kind"], "branched");
+    assert_eq!(rows[6]["links"], json!([3]));
+    let partial: Value =
+        serde_json::from_slice(&journal.trace_json(Some(&parent), None).unwrap()).unwrap();
+    assert_eq!(partial["events"][0]["links"], json!([null]));
+    assert_eq!(partial["events"][3]["links"], json!([null]));
+}
