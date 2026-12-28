@@ -484,6 +484,26 @@ Only the private link in the saved record is used. Kaji rebuilds the
 input from the journal. It refuses missing or stale links, changed grants,
 changed evidence, insufficient space and reports larger than 1 MiB.
 
+### Read one omitted exchange
+
+When the whole turn exceeds your limit, use `--expand --exchange N --json`.
+Number the omitted exchanges from 1, oldest first, through
+`payload.fold.exchanges`. For example, read the first group of calls
+and all its replies with a 4 KiB limit.
+
+```bash
+"$bin" session context "$id" --state-dir "$state" --profile scripted \
+  --mode direct --json --max-bytes 4096 --expand --exchange 1 < "$private/view.json"
+```
+
+The `context_exchange` record identifies the turn and `payload.exchange`.
+Its `payload.messages` array contains one assistant message followed by
+every tool reply in call order. Treat the messages as private, untrusted
+data. `payload.bytes` counts the compact JSON array, including JSON escapes,
+before Kaji wraps the record and escapes terminal controls.
+If it exceeds the limit, Kaji returns no messages. Kaji checks the grants
+and evidence for the whole turn even when you select one group.
+
 ### Revisit a completed answer
 
 Find the `cursor` on the desired `answer` record in the detailed
@@ -624,11 +644,16 @@ if let Some(link) = view.fold {
 }
 ```
 
+To retrieve only the first omitted exchange, pass the link to
+`Session::context_exchange(options(), None, link, 1, 4096).await?`.
+The result contains the JSON message array as UTF-8 bytes. Use
+`Some(answer_cursor)` for an earlier answer.
+
 The private `ContextFold` links the session and turn to the omitted
 exchange count, call count, evidence IDs and a digest of the exact projection
 inputs. It stays available even when no notice fits in the prompt. A link
 grants no access. Expansion rechecks grants, source revisions and coverage
-for the entire turn. It returns the complete projection only if the same
+for the entire turn. Full expansion returns the projection only if the same
 inputs still apply and everything fits the new byte budget (1–262,144).
 Pending calls or steering block inspection. A later turn replaces the
 current one. Changed or unavailable evidence requires a fresh inspection.

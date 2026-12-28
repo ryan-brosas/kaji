@@ -133,6 +133,14 @@ seven-byte read when the full fold exceeds 6,912 bytes, paginate five
 joined reads, reject a sibling link and stop after source removal.
 The [guest test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
 keeps an intermediate read out of both search and the model request.
+The [exchange command](../releases/inspect.md#read-one-omitted-exchange)
+can recover a complete group of calls and replies by position within
+a fold. The [CLI test](../../tests/inspect.rs) verifies the exact byte
+limit for two searches and rejects a changed source. Runtime tests
+compare a selected guest exchange with the original joined results.
+The limit bounds the returned messages. Each request still revalidates
+all sources in the turn. Cumulative retrieval budgets remain open.
+
 This covers local retrieval in E. Search across turns, guest memory,
 remote reconnect and switching model windows remain open.
 

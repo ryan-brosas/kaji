@@ -350,11 +350,33 @@ async fn a_fold_survives_restart_and_expands_only_with_fresh_authority() {
     assert_eq!(messages[5]["tool_calls"][1]["id"], "d");
     assert_eq!(messages[6]["tool_call_id"], "c");
     assert_eq!(messages[7]["tool_call_id"], "d");
+    let second = Session::context_exchange(existing(), None, link.clone(), 2, 6912)
+        .await
+        .unwrap();
+    let expected = &messages.as_array().unwrap()[5..8];
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&second).unwrap(),
+        expected
+    );
+    assert_eq!(
+        Session::context_exchange(existing(), None, link.clone(), 2, second.len() - 1).await,
+        Err(Error::Conflict)
+    );
+    for (index, budget) in [(0, 6912), (3, 6912), (1, 0), (1, usize::MAX)] {
+        assert_eq!(
+            Session::context_exchange(existing(), None, link.clone(), index, budget).await,
+            Err(Error::Denied)
+        );
+    }
     let page: Value = serde_json::from_str(messages[6]["content"].as_str().unwrap()).unwrap();
     assert_eq!(page["text"], json!(long));
     assert_eq!(messages[1], request["messages"][1]);
     let mut bad = link.clone();
     bad.evidence.pop();
+    assert_eq!(
+        Session::context_exchange(existing(), None, bad.clone(), 1, 6912).await,
+        Err(Error::Conflict)
+    );
     assert!(
         Session::context(existing(), 32768, Some(bad))
             .await
@@ -514,6 +536,19 @@ async fn repeated_guest_folds_preserve_a_correction_and_expand_every_joined_read
     assert_eq!(original.len(), 14);
     assert_eq!(original[1], messages[1]);
     assert_eq!(original[12..], messages[2..]);
+    let one = Session::context_exchange(
+        open(target),
+        Some(answer.cursor.clone()),
+        link.clone(),
+        5,
+        6912,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&one).unwrap(),
+        original[10..12]
+    );
     for ([invocation, reply], call) in original[2..12].as_chunks::<2>().0.iter().zip(joins) {
         assert_eq!(invocation["tool_calls"][0]["id"], call);
         assert_eq!(reply["tool_call_id"], call);
@@ -535,6 +570,10 @@ async fn repeated_guest_folds_preserve_a_correction_and_expand_every_joined_read
     }
     fs::remove_file(path).unwrap();
     assert_eq!(search(first.next).await, Err(Error::Denied));
+    assert_eq!(
+        Session::context_exchange(open(target), None, link.clone(), 5, 6912).await,
+        Err(Error::Denied)
+    );
     assert!(matches!(
         Session::context(open(target), 32768, Some(link.clone())).await,
         Err(Error::Denied)
@@ -612,6 +651,10 @@ async fn selecting_the_answer_before_a_promotion_uses_only_its_original_evidence
         .unwrap();
     let fold = original.fold.unwrap();
     assert_eq!(fold.turn, turn);
+    // The next turn reads the same files but cannot use the first turn's link.
+    let first = |at| Session::context_exchange(existing(), Some(at), fold.clone(), 1, 6912);
+    assert_eq!(first(later.cursor.clone()).await, Err(Error::Conflict));
+    first(answer.cursor.clone()).await.unwrap();
     let full = Session::context_at(existing(), answer.cursor.clone(), 32768, Some(fold.clone()))
         .await
         .unwrap();

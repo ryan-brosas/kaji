@@ -339,6 +339,12 @@ async fn guest_keeps_intermediate_reads_private_and_returns_the_same_page_as_dir
                 .unwrap();
             assert_eq!(recall.hits.len(), usize::from(source.is_none()));
             assert_eq!(recall.scanned, if source.is_some() { 1 } else { 2 });
+            let last = journal.turn.batches.len() - 1;
+            let group = journal.turn.exchange(last).unwrap().render(6912).unwrap();
+            assert_eq!(
+                str::from_utf8(&group).unwrap().contains(MARKER),
+                source.is_none()
+            );
         }
         assert_eq!(sent.len(), if source.is_some() { 2 } else { 3 });
         let input = sent.last().unwrap();

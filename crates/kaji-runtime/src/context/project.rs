@@ -127,6 +127,18 @@ fn valid_page(name: &str, raw: &str) -> bool {
 }
 
 impl Exchange {
+    /// Return the same call group the projection uses, including JSON escapes,
+    /// without exposing private journal pages or sending a model request.
+    pub(crate) fn render(&self, limit: usize) -> Result<Vec<u8>, &'static str> {
+        let (messages, _) = self.messages(&|_| true)?;
+        let mut out = Render {
+            bytes: Vec::new(),
+            limit,
+        };
+        serde_json::to_writer(&mut out, &messages).map_err(|_| "context_limit")?;
+        Ok(out.bytes)
+    }
+
     fn messages(
         &self,
         authorized: &impl Fn(&str) -> bool,

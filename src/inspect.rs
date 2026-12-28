@@ -21,11 +21,12 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
-       kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand] [--json]
+       kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand [--exchange N]] [--json]
        kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] --query TEXT [--after LINK | --follow LINK [--max-bytes N]] --json
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
 Resume accepts --command COMMAND_ID to require the latest execution command.
 Context --expand reads a private context JSON report from stdin.
+Add --exchange N --json to read one omitted call group, starting at 1.
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
 Use a separate private state directory per session, outside the checkout.
 Scripted and Zro asks support --pause-after-tool. Resume other recordings with --case QUESTION.
@@ -45,6 +46,7 @@ struct Context {
     at: Option<Cursor>,
     limit: Option<usize>,
     expand: bool,
+    exchange: Option<usize>,
     recall: Option<(String, Recall)>,
 }
 
@@ -159,6 +161,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 context.as_mut()?.limit = Some(limit);
             }
             "--expand" if !recall && !context.as_ref()?.expand => context.as_mut()?.expand = true,
+            "--exchange" if !recall && context.as_ref()?.exchange.is_none() => {
+                context.as_mut()?.exchange = Some(words.next()??.parse().ok()?);
+            }
             "--after" if history.as_ref()?.after.is_none() => {
                 history.as_mut()?.after = Some(words.next()??.parse().ok()?);
             }
@@ -185,6 +190,12 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             }
             _ => return None,
         }
+    }
+    if let Some(ctx) = &context
+        && ctx.exchange.is_some()
+        && (!json || !ctx.expand || ctx.exchange == Some(0))
+    {
+        return None;
     }
     if recall {
         let ctx = context.as_mut()?;
@@ -431,6 +442,14 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         }
         let expand = context.expand.then(read_fold).transpose()?;
         let limit = context.limit.unwrap_or(6912);
+        if let Some(index) = context.exchange {
+            let fold = expand.ok_or(Error::Denied)?;
+            let turn = fold.turn;
+            let messages =
+                Session::context_exchange(options, context.at, fold, index, limit).await?;
+            Renderer::new(output::stdout()?, true, id).exchange(turn, index, &messages)?;
+            return Ok(0);
+        }
         let view = match context.at {
             Some(at) => Session::context_at(options, at, limit, expand).await?,
             None => Session::context(options, limit, expand).await?,
