@@ -1119,6 +1119,45 @@ fn borrowed_lookup_returns_owned_projections_and_releases_the_collection() {
 }
 
 #[test]
+fn ordered_comparison_restores_the_left_operand_while_the_right_waits() {
+    let image =
+        compile(r#"{ Ok(1 <= { let hits=kaji.grep_all("target").await?; hits.len() }) }"#).unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    let query = waiting(&mut vm, &image);
+    let mut vm = restore(&vm, &image);
+    assert_eq!(waiting(&mut vm, &image), query);
+    vm.settle(0, Ok(page("first", None))).unwrap();
+    assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(true))));
+    assert_eq!(vm.charged(), 1);
+}
+
+#[test]
+fn ordered_lookup_compares_borrowed_and_indexed_hits_after_a_search_checkpoint() {
+    let image = compile(
+        r#"{
+        fn number(h:&Hit)->u64 { h.line }
+        let hits=kaji.grep_all("target").await?;
+        let line=match hits.get(0) { Some(hit)=>hit.line, None=>1 };
+        let Some(first)=hits.into_iter().nth(0) else { return Err("missing"); };
+        Ok((line >= 44, (line < 44, number(&first) > 0)))
+    }"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    assert_eq!(waiting(&mut vm, &image)[0].name, "grep");
+    let mut vm = restore(&vm, &image);
+    let mut hits = page("first", None);
+    hits.items[0].line = 44;
+    vm.settle(0, Ok(hits)).unwrap();
+    let mut vm = restore(&vm, &image);
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Ok(json!([true, [false, true]])))
+    );
+    assert_eq!(vm.charged(), 1);
+}
+
+#[test]
 fn borrowed_lookup_restores_the_line_and_reads_the_original_first_hit_once() {
     let image = compile(
         r#"{

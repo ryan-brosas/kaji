@@ -159,6 +159,27 @@ Finish both branches before moving the collection, pushing to it or
 awaiting a tool. Store the resulting number or boolean if you need it later.
 These lookups require a [BorrowedV1 reader](../planning/guest-release-a.md#borrowedv1).
 
+## Filter hits by line number
+
+Use `<`, `<=`, `>` or `>=` to compare integers, including line numbers
+and lengths. This program reads hits on lines 2 through 4 in search order.
+
+```rust
+{
+    let hits = kaji.grep_all("target").await?;
+    let mut out = kaji.collector(8)?;
+    for hit in hits.into_iter().filter(|h| h.line > 1).filter(|h| h.line <= 4) {
+        out.push(kaji.read(hit, 1).await?)?;
+    }
+    Ok(out)
+}
+```
+
+The checker still reserves up to eight reads. Only matching hits incur
+read charges. You can compare a length against zero on either side of
+the operator. A read count must stay positive. These comparisons require
+an [OrderedV1 reader](../planning/guest-release-a.md#orderedv1).
+
 ## Read a known location
 
 When a function name also appears in comments, select its file and line

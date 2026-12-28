@@ -389,7 +389,9 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {
+    if b.code.iter().any(|op| matches!(op, Op::Compare(..))) {
+        b.profile = ir::Profile::OrderedV1;
+    } else if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {
         b.profile = ir::Profile::BorrowedV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Index { .. })) {
         b.profile = ir::Profile::IndexedV1;
@@ -655,6 +657,18 @@ impl Builder<'_> {
         Err(error("T010", call.span().byte_range()))
     }
 
+    fn comparison_operand(&mut self, expr: &Expr) -> Result<Option<Reg>> {
+        if matches!(expr, Expr::Lit(syn::ExprLit { lit: Lit::Int(i), .. }) if i.suffix().is_empty() && i.base10_digits() == "0")
+        {
+            return Ok(None);
+        }
+        let reg = self.expr(expr)?;
+        if !matches!(self.ty(reg), Ty::Int(_) | Ty::Length) {
+            return Err(error("T002", expr.span().byte_range()));
+        }
+        Ok(Some(reg))
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<Reg> {
         if self.expr_depth >= 32 || self.types.len() >= ir::MAX_REGISTERS || self.code.len() >= 4096
         {
@@ -827,6 +841,20 @@ impl Builder<'_> {
                     right,
                     matches!(b.op, syn::BinOp::Ne(_)),
                 ));
+                Ok(dst)
+            }
+            Expr::Binary(b) => {
+                let relation = match b.op {
+                    syn::BinOp::Lt(_) => ir::Relation::Lt,
+                    syn::BinOp::Le(_) => ir::Relation::Le,
+                    syn::BinOp::Gt(_) => ir::Relation::Gt,
+                    syn::BinOp::Ge(_) => ir::Relation::Ge,
+                    _ => return Err(self.err("S001")),
+                };
+                let left = self.comparison_operand(&b.left)?;
+                let right = self.comparison_operand(&b.right)?;
+                let dst = self.reg(Ty::Bool);
+                self.emit(Op::Compare(dst, left, relation, right));
                 Ok(dst)
             }
             Expr::Await(_) if !self.calls.is_empty() => Err(self.err("S001")),

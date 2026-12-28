@@ -118,6 +118,12 @@ impl Slots<'_> {
                 }
                 self.put(d)?;
             }
+            Compare(d, a, _, b) => {
+                for r in [a, b].into_iter().flatten() {
+                    self.take(r)?;
+                }
+                self.put(d)?;
+            }
             Pair(d, a, b) | Equal(d, a, b, _) => {
                 self.take(a)?;
                 self.take(b)?;

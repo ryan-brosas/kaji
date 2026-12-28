@@ -6,7 +6,7 @@
 
 ## Implemented profile limits
 
-The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. An [element position](#indexedv1) can also use zero. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
+The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. An [element position](#indexedv1) or a direct operand of [an ordering comparison](#orderedv1) can also use zero. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
 
 ### Saved program evidence
 
@@ -434,3 +434,18 @@ The [recovery test](../../crates/kaji-runtime/src/guest/vm/tests.rs)
 restores a search, reads the second line number and consumes the first
 hit for one read. The [CLI test](../../tests/program.rs) checks the
 one-call miss and the two-call success.
+
+## OrderedV1
+
+[Integer comparisons](../releases/program.md#filter-hits-by-line-number)
+use compiler and image 15. The [checker](../../crates/kaji-runtime/src/guest/check.rs)
+accepts four ordering operators on integers and lengths. A zero operand
+in a comparison cannot supply a read count. Existing programs without
+ordering keep their previous profiles.
+
+The [image tests](../../crates/kaji-runtime/src/guest/ir.rs) reject
+mismatched profiles and invalid operand registers. The
+[VM test](../../crates/kaji-runtime/src/guest/vm/tests.rs) restores a
+search and compares the borrowed and owned line numbers. The
+[CLI tests](../../tests/program.rs) check the call bound, which hits
+incur reads and which expressions fail before a grant opens.
