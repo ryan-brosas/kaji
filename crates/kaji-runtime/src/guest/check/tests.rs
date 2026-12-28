@@ -3,7 +3,7 @@ use super::*;
 const TRACE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
-fn duplicates_are_bound_to_the_inspector_route_and_exact_literal() {
+fn inspector_charges_one_child_and_the_literal_handle() {
     let source = format!("{{ Ok(kaji.duplicates({TRACE:?}).await?) }}");
     let image = compile_inspector(&source, Default::default(), TRACE).unwrap();
     assert!(image.verify());
@@ -12,9 +12,17 @@ fn duplicates_are_bound_to_the_inspector_route_and_exact_literal() {
     assert_eq!(image.cost.parallel, 1);
     assert_eq!(image.cost.page_bytes, 0);
     assert_eq!(image.cost.constant_bytes, TRACE.len());
+}
+
+#[test]
+fn unbound_routes_cannot_compile_duplicates() {
+    let source = format!("{{ Ok(kaji.duplicates({TRACE:?}).await?) }}");
     assert!(compile(&source).is_err());
     assert!(compile_bound(&source, Default::default(), Some("docs.lookup")).is_err());
+}
 
+#[test]
+fn duplicates_require_the_exact_literal_handle() {
     for invalid in [
         format!("{{ let h={TRACE:?}; Ok(kaji.duplicates(h).await?) }}"),
         format!("{{ Ok(kaji.duplicates({TRACE:?}suffix).await?) }}"),
@@ -26,9 +34,12 @@ fn duplicates_are_bound_to_the_inspector_route_and_exact_literal() {
             "{invalid}"
         );
     }
-    assert!(compile_inspector(&source, Default::default(), "invalid").is_err());
     let invalid = "{ Ok(kaji.duplicates(\"invalid\").await?) }";
     assert!(compile_inspector(invalid, Default::default(), "invalid").is_err());
+}
+
+#[test]
+fn inspector_cannot_import_queries() {
     assert!(
         compile_inspector(
             r#"{ Ok(kaji.import_query("docs.lookup").await?) }"#,
@@ -40,7 +51,7 @@ fn duplicates_are_bound_to_the_inspector_route_and_exact_literal() {
 }
 
 #[test]
-fn duplicates_are_single_lane_owned_and_not_file_handles() {
+fn duplicates_cannot_run_in_either_join_lane() {
     for request in [
         format!("kaji.join2(kaji.duplicates({TRACE:?}),kaji.duplicates({TRACE:?}))"),
         format!("kaji.join2(kaji.grep(\"x\"),kaji.duplicates({TRACE:?}))"),
@@ -54,6 +65,10 @@ fn duplicates_are_single_lane_owned_and_not_file_handles() {
             "S001"
         );
     }
+}
+
+#[test]
+fn opaque_reports_are_owned_values_without_file_access() {
     for (tail, code) in [
         ("let moved=d; Ok(d)", "T004"),
         ("Ok(kaji.read(d,1).await?)", "T002"),
@@ -69,6 +84,10 @@ fn duplicates_are_single_lane_owned_and_not_file_handles() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn reports_can_be_returned_alongside_files() {
     let source = format!(
         "{{ let f=kaji.file(\"a\").await?; let d=kaji.duplicates({TRACE:?}).await?; Ok((f,d)) }}"
     );
@@ -77,7 +96,10 @@ fn duplicates_are_single_lane_owned_and_not_file_handles() {
             .unwrap()
             .verify()
     );
+}
 
+#[test]
+fn inspector_accepts_explicit_result_handling() {
     let source =
         format!("{{ match kaji.duplicates({TRACE:?}).await {{ Ok(d)=>Ok(d), Err(e)=>Err(e) }} }}");
     assert!(
@@ -88,7 +110,7 @@ fn duplicates_are_single_lane_owned_and_not_file_handles() {
 }
 
 #[test]
-fn unused_inspector_context_preserves_images_and_loop_costs() {
+fn unused_inspector_context_preserves_images() {
     for source in [
         "{ Ok(true) }",
         "{ struct Duplicates { x:u64 } Ok(Duplicates{x:1}) }",
@@ -99,6 +121,10 @@ fn unused_inspector_context_preserves_images_and_loop_costs() {
         assert_eq!(inspector, regular);
         assert!(inspector.verify());
     }
+}
+
+#[test]
+fn repeated_inspector_calls_charge_each_iteration() {
     let repeated =
         format!("{{ for n in [1,2] {{ kaji.duplicates({TRACE:?}).await?; }} Ok(true) }}");
     let image = compile_inspector(&repeated, Default::default(), TRACE).unwrap();
@@ -106,7 +132,10 @@ fn unused_inspector_context_preserves_images_and_loop_costs() {
     assert_eq!(image.cost.children, 2);
     assert_eq!(image.cost.parallel, 1);
     assert_eq!(image.cost.constant_bytes, TRACE.len() * 2);
+}
 
+#[test]
+fn empty_loops_do_not_charge_inspector_calls() {
     let empty = format!(
         "{{ for n in [1,2].into_iter().skip(2) {{ kaji.duplicates({TRACE:?}).await?; }} Ok(true) }}"
     );

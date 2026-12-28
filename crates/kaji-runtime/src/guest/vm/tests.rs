@@ -108,31 +108,47 @@ fn duplicate_receipt_replays_without_redispatch_or_file_evidence() {
     vm = restore(&vm, &image);
     assert_eq!(waiting(&mut vm, &image), calls);
     let report = duplicates(&trace);
-    let mut exhausted = vm.clone();
-    exhausted.bytes_left = 0;
-    assert_eq!(
-        exhausted.settle_duplicates(0, report.clone()),
-        Err("memory_limit")
-    );
-    let before = vm.bytes_left;
     vm.settle_duplicates(0, report.clone()).unwrap();
-    let charged = serde_json::to_vec(&Ok::<_, String>(report.clone()))
-        .unwrap()
-        .len();
-    assert_eq!(vm.bytes_left, before - charged);
-    vm.settle_duplicates(0, report.clone()).unwrap();
-    assert_eq!(vm.bytes_left, before - charged);
-    let mut conflict = report.clone();
-    conflict.repeated = vec![43];
-    assert_eq!(vm.settle_duplicates(0, conflict), Err("receipt_conflict"));
-    assert_eq!(vm.pages().count(), 0);
-
     vm = restore(&vm, &image);
     assert_eq!(vm.unsettled().count(), 0);
     let output = Step::Complete(Ok(json!(report)));
     assert_eq!(vm.run(&image).unwrap(), output);
     assert_eq!(restore(&vm, &image).run(&image).unwrap(), output);
     assert_eq!(vm.pages().count(), 0);
+}
+
+fn pending_inspector() -> (Vm, Duplicates) {
+    let trace = "a".repeat(64);
+    let image = inspector_image(&trace);
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    waiting(&mut vm, &image);
+    (vm, duplicates(&trace))
+}
+
+#[test]
+fn duplicate_receipt_requires_available_memory() {
+    let (mut vm, report) = pending_inspector();
+    vm.bytes_left = 0;
+    assert_eq!(vm.settle_duplicates(0, report), Err("memory_limit"));
+}
+
+#[test]
+fn duplicate_receipt_charges_retained_bytes_once() {
+    let (mut vm, report) = pending_inspector();
+    let before = vm.bytes_left;
+    let charged = serde_json::to_vec(&Ok::<_, String>(&report)).unwrap().len();
+    vm.settle_duplicates(0, report.clone()).unwrap();
+    assert_eq!(vm.bytes_left, before - charged);
+    vm.settle_duplicates(0, report).unwrap();
+    assert_eq!(vm.bytes_left, before - charged);
+}
+
+#[test]
+fn a_settled_receipt_cannot_be_replaced() {
+    let (mut vm, mut report) = pending_inspector();
+    vm.settle_duplicates(0, report.clone()).unwrap();
+    report.repeated = vec![43];
+    assert_eq!(vm.settle_duplicates(0, report), Err("receipt_conflict"));
 }
 
 #[test]

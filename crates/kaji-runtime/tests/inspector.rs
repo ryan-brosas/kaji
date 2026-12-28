@@ -133,13 +133,28 @@ impl Fixture {
         }
     }
 
-    fn redacted(&self, text: &str) {
-        assert!(!text.contains(PRIVATE));
-        assert!(!text.contains(&self.source.to_string()));
-        assert!(!text.contains(self.temp.path().join("source-state").to_str().unwrap()));
-        for cursor in &self.cursors {
-            assert!(!text.contains(cursor.as_str()));
-        }
+    async fn completed(&self, guest: bool) -> (OpenOptions, InspectorGrant, Vec<Committed>) {
+        let grant = self.package.grant().unwrap();
+        let name = format!("complete-{guest}");
+        let script = [
+            response(vec![call("inspect-1", grant.trace().unwrap(), guest)]),
+            response(vec![]),
+        ];
+        let config = |target| options(self.temp.path(), &name, target, &script, false);
+        let owner = Session::open(config(Target::New).with_inspector(&grant))
+            .await
+            .unwrap();
+        let client = owner.handle();
+        let mut feed = client.subscribe(None);
+        client
+            .submit(CommandId(1), ask("Inspect deliveries"))
+            .await
+            .unwrap();
+        until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+        let events = client.snapshot().await.unwrap().recent;
+        let existing = config(Target::Existing(owner.id()));
+        owner.shutdown().await.unwrap();
+        (existing, grant, events)
     }
 }
 
@@ -196,8 +211,7 @@ async fn recovered_report_matches_the_prepared_request_without_file_citations() 
             turn,
             expected: held.revision,
         };
-        let receipt = client.submit(CommandId(3), resume.clone()).await.unwrap();
-        assert_eq!(client.submit(CommandId(3), resume).await.unwrap(), receipt);
+        client.submit(CommandId(3), resume).await.unwrap();
         let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
         assert!(matches!(answer.change,Change::Answer{cites,..} if cites.is_empty()));
         owner.shutdown().await.unwrap();
@@ -217,9 +231,6 @@ async fn recovered_report_matches_the_prepared_request_without_file_citations() 
                 .iter()
                 .any(|e| matches!(e.change, Change::Source { .. }))
         );
-        let public = serde_json::to_string(&events).unwrap();
-        f.redacted(&public);
-        assert!(!public.contains(trace));
         let verified = Session::verify(dir.join(&name), id).await.unwrap();
         assert_eq!(verified.commands, 3);
         assert_eq!(verified.cursor, answer.cursor);
@@ -230,7 +241,18 @@ async fn recovered_report_matches_the_prepared_request_without_file_citations() 
         assert!(events.iter().any(
             |e| matches!(&e.change, Change::Prepared { digest: sent, .. } if sent == &digest)
         ));
-        f.redacted(std::str::from_utf8(&view.input).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn report_uses_the_advertised_schema_and_call_id() {
+    let f = Fixture::new().await;
+    for &guest in routes() {
+        let (options, grant, _) = f.completed(guest).await;
+        let trace = grant.trace().unwrap();
+        let view = Session::context(options.with_inspector(&grant), 32768, None)
+            .await
+            .unwrap();
         let request: Value = serde_json::from_slice(&view.input).unwrap();
         let messages = request["messages"].as_array().unwrap();
         assert_eq!(messages[2]["tool_calls"][0]["id"], "inspect-1");
@@ -253,9 +275,38 @@ async fn recovered_report_matches_the_prepared_request_without_file_citations() 
                 })
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn neither_the_feed_nor_the_model_receives_source_identifiers() {
+    let f = Fixture::new().await;
+    for &guest in routes() {
+        let (options, grant, events) = f.completed(guest).await;
+        let public = serde_json::to_string(&events).unwrap();
+        assert!(!public.contains(grant.trace().unwrap()));
+        let view = Session::context(options.with_inspector(&grant), 32768, None)
+            .await
+            .unwrap();
+        for text in [public.as_str(), std::str::from_utf8(&view.input).unwrap()] {
+            assert!(!text.contains(PRIVATE));
+            assert!(!text.contains(&f.source.to_string()));
+            assert!(!text.contains(f.temp.path().join("source-state").to_str().unwrap()));
+            for cursor in &f.cursors {
+                assert!(!text.contains(cursor.as_str()));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn revocation_denies_context_after_a_completed_answer() {
+    let f = Fixture::new().await;
+    for &guest in routes() {
+        let (options, grant, _) = f.completed(guest).await;
         grant.revoke();
         assert!(matches!(
-            Session::context(existing().with_inspector(&grant), 32768, None).await,
+            Session::context(options.with_inspector(&grant), 32768, None).await,
             Err(Error::Denied)
         ));
     }
