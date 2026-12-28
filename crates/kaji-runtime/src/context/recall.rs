@@ -2,13 +2,13 @@
 //! rebuild this view on every request without another copy of the evidence.
 use crate::{
     journal::Journal,
-    session::{Error, EvidenceId, SessionId, TurnId},
+    session::{Cursor, Error, EvidenceId, SessionId, TurnId},
 };
 
 const EXCERPT: usize = 256;
 const PAGE: usize = 4;
 
-/// One operation against the current turn. A link conveys no authority.
+/// One operation against the selected turn. A link conveys no authority.
 pub enum Recall {
     /// Continue after a previous page's last match, or start at the newest read.
     Search { after: Option<String> },
@@ -57,7 +57,7 @@ impl RecallHit {
     }
 }
 
-/// Coverage is limited to returned reads in the active turn, including folds.
+/// Coverage is limited to returned reads in the selected turn, including folds.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RecallPage {
     pub scanned: usize,
@@ -90,6 +90,7 @@ impl Recall {
         owner: (SessionId, TurnId),
         journal: &Journal,
         query: &str,
+        answer: Option<&Cursor>,
     ) -> Result<RecallPage, Error> {
         let reads = journal.turn.returned_reads()?;
         let mut page = RecallPage {
@@ -108,6 +109,11 @@ impl Recall {
             };
             let Some(at) = text.find(query) else { continue };
             let mut hash = blake3::Hasher::new_derive_key("kaji private read recall v1");
+            // A historical projection can coincide with an earlier live head.
+            // Keep those links separate without changing active-turn links.
+            if let Some(at) = answer {
+                serde_json::to_writer(&mut hash, at).map_err(|_| Error::Conflict)?;
+            }
             serde_json::to_writer(&mut hash, &(owner, &cursor, query, evidence, read))
                 .map_err(|_| Error::Conflict)?;
             let link = hash.finalize().to_hex().to_string();

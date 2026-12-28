@@ -1012,6 +1012,16 @@ fn recall_follows_only_the_original_query_and_source_revision() {
         assert!(whole.get("next_offset").is_none());
         assert_eq!(whole["hits"][0]["text"], &source[start..end]);
 
+        let answer = ask.iter().find(|e| e["kind"] == "answer").unwrap();
+        let at = ["--at", answer["cursor"].as_str().unwrap()];
+        let original = recall(&at);
+        let old = original["hits"][0]["link"].as_str().unwrap();
+        assert_ne!(old, link);
+        let exact = recall(&[&at[..], &["--follow", old, "--offset", "0"]].concat());
+        assert_eq!(exact.get("next_offset"), Some(&Value::Null));
+        assert_eq!(exact["hits"][0]["truncated"], false);
+        assert_eq!(exact["hits"][0]["text"], &source[start..end]);
+
         // The continuation is relative to this read, but the spans index the file.
         let split = source[start..end].find('\n').unwrap() + 1;
         let slice = ["--follow", link, "--offset", "0"];
@@ -1048,6 +1058,11 @@ fn recall_follows_only_the_original_query_and_source_revision() {
             assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
         };
         denied(&["--json", "--query", "arguments", "--follow", link]);
+        denied(&[&query[..], &at, &slice].concat());
+        denied(&[&query[..], &["--follow", old]].concat());
+        denied(&[&query[..], &["--at", "foreign"]].concat());
+        denied(&[&query[..], &at, &at].concat());
+        denied(&[&["--json", "--query", "arguments"][..], &slice].concat());
         denied(&["--query", needle]);
         denied(&[&query[..], &follow, &["--max-bytes", "1"]].concat());
         denied(&[&query[..], &["--offset", "0"]].concat());
@@ -1065,6 +1080,7 @@ fn recall_follows_only_the_original_query_and_source_revision() {
         denied(&query);
         denied(&[&query[..], &follow].concat());
         denied(&[&query[..], &slice].concat());
+        denied(&[&query[..], &at].concat());
         assert_eq!(run(&root, &show), before);
     }
 }

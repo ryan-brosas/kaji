@@ -199,10 +199,21 @@ impl Session {
         query: &str,
         action: Recall,
     ) -> Result<RecallPage, Error> {
+        Self::recall_at(options, None, query, action).await
+    }
+
+    /// Search or follow within one completed answer's input. Pass the same
+    /// answer cursor for every page. None selects the active turn.
+    pub async fn recall_at(
+        options: OpenOptions,
+        answer: Option<Cursor>,
+        query: &str,
+        action: Recall,
+    ) -> Result<RecallPage, Error> {
         action.validate(query)?;
         let query = query.to_owned();
-        Self::read_context(options, None, move |journal, owner, _, _| {
-            action.read(owner, journal, &query)
+        Self::read_context(options, answer.clone(), move |journal, owner, _, _| {
+            action.read(owner, journal, &query, answer.as_ref())
         })
         .await
     }
@@ -212,6 +223,7 @@ impl Session {
     /// file coordinates. The budget (1–8,192 bytes) must fit one character.
     pub async fn recall_slice(
         options: OpenOptions,
+        answer: Option<Cursor>,
         query: &str,
         link: &str,
         offset: usize,
@@ -228,7 +240,7 @@ impl Session {
             link: link.to_owned(),
             max_bytes: 8192,
         };
-        let mut page = Self::recall(options, query, follow).await?;
+        let mut page = Self::recall_at(options, answer, query, follow).await?;
         let [hit] = page.hits.as_mut_slice() else {
             return Err(Error::Conflict);
         };

@@ -381,11 +381,18 @@ a UTF-8 character boundary. An offset outside the read or inside a
 character fails. The limit must fit at least one character. Each call
 has its own limit. Search and whole-read results omit `next_offset`.
 
-Only pages returned intact in tool results from the active turn can match.
-This includes folded pages and excludes guest intermediates, previous turns
-and sibling branches. An empty result says nothing about unread files.
-Each call checks the session and revalidates the turn's evidence. Changes
-to the head or query invalidate links. A link cannot grant file access.
+Recall searches one turn. By default it uses the active turn. To search
+the input to a completed answer, add `--at ANSWER_CURSOR` to every
+command. Copy the cursor from the detailed `answer` event. A queued
+follow-up can start at the same revision and has a different cursor.
+Rust callers can use `Session::recall_at` with `Some(answer)`.
+
+Only pages returned intact in the selected turn can match. This includes
+folded reads and excludes guest intermediates and other turns. An empty
+result says nothing about unread files. Each call checks the session and
+revalidates that turn's evidence. A link requires the same query and
+selection. Active links expire when the head advances. A link cannot
+grant file access.
 Pending tools or steering, changed grants and stale evidence prevent recall.
 These reads never resume the session, change citations or contact a model.
 
@@ -397,7 +404,7 @@ if let Some(hit) = page.hits.first() {
     let action = Recall::Follow { link: hit.link.clone(), max_bytes: 1024 };
     let full = Session::recall(options(), "Invalid arguments", action).await?;
     assert!(!full.hits[0].truncated);
-    let (part, next) = Session::recall_slice(options(), "Invalid arguments", &hit.link, 0, 64).await?;
+    let (part, next) = Session::recall_slice(options(), None, "Invalid arguments", &hit.link, 0, 64).await?;
     assert!(part.hits[0].text.len() <= 64);
     assert_eq!(next.is_some(), full.hits[0].text.len() > 64);
 }

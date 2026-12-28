@@ -17,7 +17,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand [--exchange N]] [--json]
-       kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] --query TEXT [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
+       kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] --query TEXT [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
 Context --expand reads a private context JSON report from stdin.
 Add --exchange N --json to read one omitted call group, starting at 1.
@@ -126,7 +126,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 context.as_mut()?.offset = Some(words.next()??.parse().ok()?);
             }
             "--after" if recall && after.is_none() => after = Some(words.next()??.to_owned()),
-            "--at" if !recall && context.as_ref()?.at.is_none() => {
+            "--at" if context.as_ref()?.at.is_none() => {
                 context.as_mut()?.at = Some(words.next()??.parse().ok()?);
             }
             "--max-bytes" if context.as_ref()?.limit.is_none() => {
@@ -357,11 +357,16 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         if let Some((query, action)) = context.recall {
             let (page, continuation) = match (action, context.offset) {
                 (Recall::Follow { link, max_bytes }, Some(offset)) => {
-                    let (page, next) =
-                        Session::recall_slice(options, &query, &link, offset, max_bytes).await?;
+                    let (page, next) = Session::recall_slice(
+                        options, context.at, &query, &link, offset, max_bytes,
+                    )
+                    .await?;
                     (page, Some(next))
                 }
-                (action, None) => (Session::recall(options, &query, action).await?, None),
+                (action, None) => (
+                    Session::recall_at(options, context.at, &query, action).await?,
+                    None,
+                ),
                 _ => return Err(Error::Denied.into()),
             };
             Renderer::new(output::stdout()?, true, id).recall(page, continuation)?;
