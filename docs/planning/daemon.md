@@ -4,7 +4,10 @@
 
 **The terminal can disappear while a run continues.** Put scheduling and durable command handling in a resident Rust supervisor. Give the CLI, TUI and phone the same command semantics. Connect remote workers through a separate, narrower interface. Start local and require an explicit choice to expose a Hub.
 
-This is a proposed contract. The [offline exercise](#try-the-protocol) implements a small JSONL subset.
+The [stdio reader](../releases/session-protocol.md) ships with the opt-in
+inspect build. It reads one existing session. The resident supervisor,
+network protocols and worker operations below are proposed. The
+[offline exercise](#try-the-protocol) simulates steering and delivery.
 
 ## One project, one authority
 
@@ -195,9 +198,34 @@ cargo test --locked --manifest-path "$dir/Cargo.toml" --target-dir target/protoc
 
 The [input](examples/protocol/demo.jsonl) sends hello, two identical steering commands with distinct transport IDs, then a changes request. Replies 2 and 3 both return `accepted: 1`. Reply 4 contains exactly one `steer_queued` event. Edit only the second text to see `id_conflict`.
 
-The fixture accepts one synthetic project and principal, one simulated attempt A1 with lease 7, a numeric cursor and 4 KiB lines. The `--worker-fixture` option selects the test channel. Production derives that scope from authenticated transport. The tests reuse the same in-memory host across connections and split input one byte at a time. Restarting the executable clears its state. Network listeners, SSE, durable receipts, actual steering, worker execution and upstream adapters remain implementation work.
+The fixture accepts one synthetic project and principal, one simulated attempt A1 with lease 7, a numeric cursor and 4 KiB lines. The `--worker-fixture` option selects the test channel. Production derives that scope from authenticated transport. The tests reuse the same in-memory host across connections and split input one byte at a time. Restarting the executable clears its state. The exercise has no durable state. The product reader can query existing session receipts. Network listeners, SSE, project admission, steering over IPC and worker execution remain open for the daemon.
 
 ## Delivery gates
+
+### Local evidence for gate 1
+
+The [shared Rust codec](../../packages/kaji-runtime/src/protocol.rs)
+implements v1.0 for an operator-selected session. The
+[framing tests](../../packages/kaji-runtime/src/protocol/frame.rs) cover
+every byte split in a multiline UTF-8 exchange, both line endings and
+the 64 KiB limit. The [connection tests](../../packages/kaji-runtime/tests/protocol.rs)
+check negotiation, invalid inputs, duplicate IDs, cancellation and the
+32-request limit. They replay the [client examples](../releases/session-protocol.md#client-examples)
+against a running owner before and after a command commits.
+
+The [CLI tests](../../apps/cli/tests/inspect/protocol.rs) reconnect to both
+direct and guest journals. The reader uses the existing session receipt
+and verification paths. A transport ID expires after its reply. Command
+IDs and revisions belong to the selected session. The reader cannot
+admit work or resolve project-wide commands.
+
+A local check encoded the same query in Rust and Chromium. Both preserved
+a multibyte request ID and the full 128-bit command ID. With the pipe open,
+a separate CLI owner added a branch. The reader saw the new revision and
+returned the original receipt, even after reconnecting. The browser check
+covers record encoding only. There is no browser transport for this codec.
+
+### Qualification order
 
 1. **Codec.** Test split UTF-8, CRLF, multiple records per read, invalid and oversized frames, duplicate request IDs and incompatible versions. Publish golden examples for Rust and browser clients.
 2. **Local daemon.** Race two first launches. Kill the client after commit and reconnect through a new process. Restart the daemon and verify one queued action from persistent receipts. Exercise shutdown with active timers and outstanding decisions.

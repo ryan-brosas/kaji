@@ -220,6 +220,9 @@ A queued follow-up has a null turn at admission. The cursor covers the whole
 commit and can be later than its `accepted` event. Keep using the last event
 you actually processed to resume reading history.
 
+For repeated lookups over a private pipe, use the
+[session protocol](session-protocol.md). It can also verify the journal.
+
 When `admitted` is false, the command was absent at the time of lookup.
 Check again after a running writer exits. Never infer that a model request
 failed from a lost reply. A fresh `ask` starts a separate session.
