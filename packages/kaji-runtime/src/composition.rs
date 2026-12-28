@@ -11,6 +11,7 @@ use std::{pin::Pin, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 type Setup<T> = Pin<Box<dyn Future<Output = Result<Arc<T>, &'static str>> + Send>>;
+type WriterFactory = fn(SessionId) -> Result<Journal, ActivationError>;
 type ModelFactory = Box<dyn FnOnce(&dyn Workspace) -> Setup<dyn Model> + Send>;
 
 // The model is bound to the selected workspace target before it can start.
@@ -20,7 +21,15 @@ pub(crate) struct Profile {
     workspace: Option<Setup<dyn Workspace>>,
     workspace_requires_model: bool,
     model: Option<ModelFactory>,
-    pub(crate) writer: fn(SessionId) -> Result<Journal, ActivationError>,
+    writer: WriterFactory,
+}
+
+/// Only a resolved profile can start a writer or acquire a service.
+pub(crate) struct Resolved {
+    pause_after_tool: bool,
+    workspace: Setup<dyn Workspace>,
+    model: ModelFactory,
+    pub(crate) writer: WriterFactory,
 }
 
 // Rust drops fields in declaration order. Signal cancellation first, then
@@ -75,24 +84,39 @@ impl Profile {
         }
     }
 
+    pub(crate) fn resolve(self) -> Result<Resolved, ActivationError> {
+        // Follow the consumer first so a missing model takes precedence
+        // over a missing transitive requirement.
+        let model = self
+            .model
+            .ok_or(ActivationError::Missing("driver -> model"))?;
+        let workspace = self
+            .workspace
+            .ok_or(ActivationError::Missing("driver -> model -> workspace"))?;
+        if self.workspace_requires_model {
+            return Err(ActivationError::Cycle(
+                "driver -> model -> workspace -> model",
+            ));
+        }
+
+        Ok(Resolved {
+            pause_after_tool: self.pause_after_tool,
+            workspace,
+            model,
+            writer: self.writer,
+        })
+    }
+}
+
+impl Resolved {
     pub(crate) async fn activate(
         self,
         cancel: &CancellationToken,
     ) -> Result<Services, ActivationError> {
-        let workspace = self
-            .workspace
-            .ok_or(ActivationError::Missing("model -> workspace"))?;
-        let model = self
-            .model
-            .ok_or(ActivationError::Missing("driver -> model"))?;
-        if self.workspace_requires_model {
-            return Err(ActivationError::Cycle("model -> workspace -> model"));
-        }
-
         let scope = Scope::new(cancel);
-        let workspace = scope.acquire(workspace).await?;
+        let workspace = scope.acquire(self.workspace).await?;
         scope.check_active()?;
-        let model = scope.acquire(model(workspace.as_ref())).await?;
+        let model = scope.acquire((self.model)(workspace.as_ref())).await?;
         scope.check_active()?;
         let grant = if let Some(inspector) = workspace.inspector() {
             inspector
@@ -126,22 +150,70 @@ mod tests {
         Profile::new(workspace, Arc::new(Scripted("answer".into())))
     }
 
+    impl Profile {
+        pub(crate) fn with_writer(mut self, writer: WriterFactory) -> Self {
+            self.writer = writer;
+            self
+        }
+
+        // Exercise the same two stages without starting a journal or a driver.
+        async fn activate(self, cancel: &CancellationToken) -> Result<Services, ActivationError> {
+            self.resolve()?.activate(cancel).await
+        }
+    }
+
+    fn unstartable() -> Profile {
+        Profile {
+            pause_after_tool: false,
+            workspace: Some(Box::pin(async {
+                panic!("invalid profile started its workspace")
+            })),
+            workspace_requires_model: false,
+            model: Some(Box::new(|_| panic!("invalid profile started its model"))),
+            writer: |_| panic!("invalid profile started its writer"),
+        }
+    }
+
     #[tokio::test]
-    async fn rejects_invalid_bindings_before_polling_factories() {
-        let token = CancellationToken::new();
-        let mut candidate = profile(Arc::new(Memory));
+    async fn invalid_bindings_prevent_writer_startup() {
+        let mut missing_workspace = unstartable();
+        missing_workspace.workspace = None;
+        let mut missing_model = unstartable();
+        missing_model.model = None;
+        let mut cycle = unstartable();
+        cycle.workspace_requires_model = true;
+        for candidate in [missing_workspace, missing_model, cycle] {
+            assert!(matches!(
+                crate::session::Session::start(candidate).await,
+                Err(crate::session::Error::Denied)
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_bindings_before_polling_factories() {
+        let mut candidate = unstartable();
         candidate.workspace = None;
+        candidate.model = None;
         assert_eq!(
-            candidate.activate(&token).await.err(),
-            Some(ActivationError::Missing("model -> workspace"))
+            candidate.resolve().err(),
+            Some(ActivationError::Missing("driver -> model"))
         );
 
-        let mut candidate = profile(Arc::new(Memory));
-        candidate.workspace = Some(Box::pin(async { panic!("setup must not run") }));
+        let mut candidate = unstartable();
+        candidate.workspace = None;
+        assert_eq!(
+            candidate.resolve().err(),
+            Some(ActivationError::Missing("driver -> model -> workspace"))
+        );
+
+        let mut candidate = unstartable();
         candidate.workspace_requires_model = true;
         assert_eq!(
-            candidate.activate(&token).await.err(),
-            Some(ActivationError::Cycle("model -> workspace -> model"))
+            candidate.resolve().err(),
+            Some(ActivationError::Cycle(
+                "driver -> model -> workspace -> model"
+            ))
         );
     }
 

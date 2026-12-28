@@ -1,6 +1,6 @@
 use crate::{
     actions::Memory,
-    composition::{Profile, Services},
+    composition::{Profile, Resolved, Services},
     journal::{
         Journal,
         writer::{Mutation, Writer},
@@ -50,6 +50,7 @@ impl Session {
 
     pub(crate) async fn start(profile: Profile) -> Result<Self, Error> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        let profile = profile.resolve().map_err(|_| Error::Denied)?;
         let id = SessionId(NEXT.fetch_add(1, Ordering::Relaxed).into());
         let writer = (profile.writer)(id).map_err(|_| Error::Closed)?;
         Self::launch(profile, writer, None).await
@@ -62,17 +63,16 @@ impl Session {
     /// Open or recover one scripted session in a private directory. Opening
     /// never sends a request. Pending reservations require reconciliation.
     pub async fn scripted_at(dir: std::path::PathBuf, answer: String) -> Result<Self, Error> {
-        let (writer, mut state) = Writer::open(dir, Self::binding(&answer)).await?;
+        let binding = Self::binding(&answer);
+        let profile = Profile::new(Arc::new(Memory), Arc::new(Scripted(answer)))
+            .resolve()
+            .map_err(|_| Error::Denied)?;
+        let (writer, mut state) = Writer::open(dir, binding).await?;
         if state.needs_hold() {
             writer.append(&mut state, Mutation::Recover).await?;
         }
         let disk = Some((writer, state.clone()));
-        Self::launch(
-            Profile::new(Arc::new(Memory), Arc::new(Scripted(answer))),
-            state,
-            disk,
-        )
-        .await
+        Self::launch(profile, state, disk).await
     }
 
     /// Read without activating a profile, acquiring ownership or migrating.
@@ -84,7 +84,7 @@ impl Session {
     }
 
     async fn launch(
-        profile: Profile,
+        profile: Resolved,
         writer: Journal,
         disk: Option<(Writer, Journal)>,
     ) -> Result<Self, Error> {

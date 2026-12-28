@@ -150,8 +150,8 @@ async fn stop_uses_reserved_capacity() {
 async fn writer_failure_prevents_activation() {
     let workspace = Arc::new(Memory);
     let released = Arc::downgrade(&workspace);
-    let mut profile = Profile::new(workspace, Arc::new(Scripted("answer".into())));
-    profile.writer = |_| Err(crate::scope::ActivationError::Failed("writer"));
+    let profile = Profile::new(workspace, Arc::new(Scripted("answer".into())))
+        .with_writer(|_| Err(crate::scope::ActivationError::Failed("writer")));
     assert!(matches!(Session::start(profile).await, Err(Error::Closed)));
     assert_eq!(released.strong_count(), 0);
 }
@@ -333,9 +333,11 @@ async fn scripted_crash_boundaries() {
 
 #[cfg(target_os = "linux")]
 async fn reserved_session(dir: std::path::PathBuf) -> (Session, Receipt) {
-    let (writer, journal) = Writer::open(dir, Session::binding("test")).await.unwrap();
     let started = Arc::new(Notify::new());
-    let profile = Profile::new(Arc::new(Memory), Arc::new(Waiting(started.clone())));
+    let profile = Profile::new(Arc::new(Memory), Arc::new(Waiting(started.clone())))
+        .resolve()
+        .unwrap();
+    let (writer, journal) = Writer::open(dir, Session::binding("test")).await.unwrap();
     let session = Session::launch(profile, journal.clone(), Some((writer, journal)))
         .await
         .unwrap();

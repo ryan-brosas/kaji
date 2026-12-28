@@ -69,6 +69,54 @@ async fn next(events: &mut impl Feed<Committed>) -> Committed {
         .unwrap()
 }
 
+#[cfg(all(feature = "deepseek", feature = "guest"))]
+#[tokio::test]
+async fn opening_a_native_guest_profile_keeps_the_recorded_owner_active() {
+    let direct_dir = fixture();
+    let direct = Session::open(options(direct_dir.path(), Target::New))
+        .await
+        .unwrap();
+    let direct_composition =
+        "writer=sqlite workspace=repository model=recorded tools=find,grep,read";
+    assert_eq!(direct.composition(), direct_composition);
+
+    let guest_dir = fixture();
+    let mut config = options(guest_dir.path(), Target::New);
+    config.profile = ModelProfile::DeepSeek(DeepSeekOptions {
+        revision: "deepseek-fixture-20260228".into(),
+        account: "test-account".into(),
+        max_cost_microusd: 100,
+        request_bound_microusd: 40,
+        guest: true,
+        approved_non_thinking_tools: true,
+        revocation: Default::default(),
+    });
+    let guest = Session::open(config).await.unwrap();
+    assert_eq!(
+        guest.composition(),
+        "writer=sqlite workspace=repository model=deepseek tools=fabric_exec"
+    );
+    assert_eq!(direct.composition(), direct_composition);
+
+    let client = direct.handle();
+    let mut events = client.subscribe(None);
+    client.submit(ASK, ask()).await.unwrap();
+    loop {
+        match next(&mut events).await.change {
+            Change::Answer { text, .. } => {
+                assert_eq!(text, "Line two.");
+                break;
+            }
+            change @ (Change::Failed { .. } | Change::ReconciliationRequired) => {
+                panic!("{change:?}")
+            }
+            _ => {}
+        }
+    }
+    direct.shutdown().await.unwrap();
+    guest.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn paused_owner_recovers_an_unacknowledged_ask_and_resumes_exactly_once() {
     let temp = fixture();
