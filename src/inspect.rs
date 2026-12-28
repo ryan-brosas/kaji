@@ -412,15 +412,19 @@ async fn drive(
     tokio::pin!(interrupt);
     // Install the signal listener before emitting the session id.
     tokio::select! {biased; signal=&mut interrupt=>{signal?;return Ok(130)}, _=std::future::ready(())=>{}}
-    // Host commands can use arbitrary IDs. The CLI owns the only writer
-    // here and must keep both this submission and its possible stop fresh.
-    let mut id = view.revision.to_string().parse::<u128>()? + 1;
-    while handle.receipt(CommandId(id)).await?.is_some()
-        || handle.receipt(CommandId(id + 1)).await?.is_some()
-    {
-        id += 2;
-    }
-    output.opened(CommandId(id))?;
+    // A lost opening or rejected command leaves the revision unchanged.
+    // Use a fresh pair even then, and skip any IDs already used by the host.
+    let (id, stop) = loop {
+        use std::hash::{BuildHasher, RandomState};
+        let seed = RandomState::new();
+        let high = u128::from(seed.hash_one(0u8)) << 64;
+        let id = high | u128::from(seed.hash_one(1u8));
+        let (id, stop) = (CommandId(id), CommandId(id ^ 1));
+        if handle.receipt(id).await?.is_none() && handle.receipt(stop).await?.is_none() {
+            break (id, stop);
+        }
+    };
+    output.opened(id)?;
     if question.is_none() {
         for event in &view.recent {
             if matches!(event.change, Change::Source { .. }) {
@@ -429,7 +433,7 @@ async fn drive(
         }
     }
     let turn = handle
-        .submit(CommandId(id), command)
+        .submit(id, command)
         .await?
         .turn
         .ok_or(Error::Unconfirmed)?;
@@ -440,7 +444,7 @@ async fn drive(
             signal=&mut interrupt, if !stopping=>{
                 signal?;
                 stopping=true;
-                match handle.submit(CommandId(id+1),Command::Stop{turn}).await{
+                match handle.submit(stop,Command::Stop{turn}).await{
                     Ok(_)|Err(Error::Conflict)=>{},
                     Err(e)=>return Err(e.into())
                 }
@@ -540,13 +544,20 @@ mod tests {
     use std::io::{self, Write};
 
     #[derive(Default)]
-    struct Output(Vec<u8>, usize);
+    struct Output {
+        bytes: Vec<u8>,
+        flushes: usize,
+        fail_at: usize,
+    }
     impl Write for Output {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.write(bytes)
+            self.bytes.write(bytes)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.1 += 1;
+            self.flushes += 1;
+            if self.flushes == self.fail_at {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
             Ok(())
         }
     }
@@ -563,19 +574,6 @@ mod tests {
 
     #[tokio::test]
     async fn output_loss_before_and_after_admission_leaves_distinct_durable_receipts() {
-        struct Disconnect(usize);
-        impl Write for Disconnect {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                self.0 -= 1;
-                if self.0 == 0 {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-                Ok(())
-            }
-        }
         for flush in [1, 2] {
             let temp = tempfile::tempdir().unwrap();
             let state = temp.path().join("state");
@@ -583,7 +581,11 @@ mod tests {
                 .await
                 .unwrap();
             let id = session.id();
-            let output = Renderer::new(Disconnect(flush), true, id);
+            let mut sink = Output {
+                fail_at: flush,
+                ..Output::default()
+            };
+            let output = Renderer::new(&mut sink, true, id);
             let error = drive(&session, output, Some("question"), None, None)
                 .await
                 .unwrap_err();
@@ -592,11 +594,25 @@ mod tests {
                 io::ErrorKind::BrokenPipe
             );
             session.shutdown().await.unwrap();
+            let records: Vec<serde_json::Value> = sink
+                .bytes
+                .split(|&c| c == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice(line).unwrap())
+                .collect();
+            assert_eq!(records.len(), flush);
+            assert_eq!(records[0]["kind"], "opened");
+            if flush == 2 {
+                assert_eq!(records[1]["kind"], "accepted");
+                assert_eq!(records[1]["payload"], records[0]["payload"]);
+            }
+            let command = records[0]["payload"]["command"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
             let (view, receipt) = Session::reconnect(state.clone(), id).await.unwrap();
-            assert_eq!(
-                receipt,
-                Session::receipt(state, id, CommandId(1)).await.unwrap()
-            );
+            assert_eq!(receipt, Session::receipt(state, id, command).await.unwrap());
             assert_eq!(receipt.is_some(), flush == 2);
             assert_eq!(view.status == Status::Idle, flush == 1);
         }
@@ -650,8 +666,8 @@ mod tests {
             };
             assert_eq!(result, expected.map(|code| (code, event(6).cursor)));
         }
-        assert_eq!(sink.1, 3);
-        let cursors: Vec<_> = String::from_utf8(sink.0)
+        assert_eq!(sink.flushes, 3);
+        let cursors: Vec<_> = String::from_utf8(sink.bytes)
             .unwrap()
             .lines()
             .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()["cursor"].clone())

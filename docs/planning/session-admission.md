@@ -76,7 +76,9 @@ flushes both IDs before submitting an ask, branch or resume. The
 [broken pipe test](../../src/inspect.rs) drops the opening or acceptance
 flush and checks the durable receipt after the owner shuts down.
 The [process tests](../../tests/inspect.rs) recover an admission in both
-modes and refuse stale or unrelated IDs without advancing a held turn.
+modes. They reject a superseded ask after branching and refuse unrelated
+IDs without advancing a held turn. Each invocation chooses a fresh ID
+even when a previous rejection left the revision unchanged.
 
 `Session::receipt` reads one command. `Session::reconnect` returns the
 snapshot and latest execution receipt from the same committed prefix.
