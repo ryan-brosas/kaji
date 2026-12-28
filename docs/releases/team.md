@@ -382,7 +382,8 @@ These receipts record the recipient's statements. They never verify an
 external action, start a model turn, approve a plan or complete a task.
 After using these actions, keep a runtime that understands them for replay.
 
-Save the returned board ID and revision after processing the entries.
+Each delivery revision marks one message's status. For the inbox cursor,
+save the board ID and revision from `team inbox` after processing its entries.
 Pass that revision as the last argument on the next read. An old cursor
 replays the same receipts. Deduplicate by board and request ID if a client
 could stop between processing an entry and saving its cursor. A cursor
