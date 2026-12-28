@@ -119,7 +119,7 @@ at `703faf4` used the [MIXED block](../../crates/kaji-runtime/src/guest/vm/tests
 and a test filesystem. Each case charged two searches and two reads,
 entered each read once and cleared the reservation. The block returns
 the first error in input order. Any successful read remains in evidence.
-The VM test restores the frame after each receipt. The separate
+The VM test restores the frame after each read receipt. The separate
 [dispatcher test](../../crates/kaji-runtime/src/actions/dispatch/tests.rs)
 uses one setup search and checks each worker entry and both charges.
 A denied read spends no bytes. The stale read spends its bytes before
