@@ -183,7 +183,15 @@ The [installation tests](../../crates/kaji-runtime/src/inspector/tests.rs)
 reject replacement after each contribution and call the previous handler.
 Existing sessions keep their grant across replacement. The host can
 revoke that grant separately. The [example](examples/plugins/src/main.rs)
-still simulates the actor, command, and panel. Gates 3 and 4 remain open.
+still simulates the actor, command, and panel.
+
+For gate 3, a Rust host can [show and expand one report](../releases/inspect.md#expand-a-repeated-event-in-a-rust-host).
+The [client tests](../../crates/kaji-runtime/tests/inspector_view.rs)
+cover JSON, reconnect, and access checks. The
+[grant tests](../../crates/kaji-runtime/src/inspector/tests.rs)
+cover replacement and revocation during expansion. TUI and Hub views,
+focus recovery on unload, and fallback without a renderer remain open.
+Gate 4 still needs distribution under a live lease.
 
 1. **Content only.** Discover explicitly enabled skills, inspect provenance and expand by digest. Test duplicate aliases, path escapes, excessive size, unsupported kernels and invocation through a child. Measure prompt cost with 100 user-only skills installed.
 2. **Trusted package.** Run Inspector in a real session through direct and code mode. Compare schema, grant denial and journal outcome. Fail staging after each contribution and verify the old generation still serves calls.

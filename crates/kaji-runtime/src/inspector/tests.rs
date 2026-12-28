@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     actions::{Fault, Inspector},
-    session::{Command, CommandId, SessionHandle},
+    session::{Command, CommandId, Session, SessionHandle},
 };
 
 pub(crate) async fn fixture() -> (InspectorPackage, tempfile::TempDir, SessionId, Cursor) {
@@ -92,6 +92,66 @@ async fn replacement_preserves_pins_and_revocation_applies_to_every_clone() {
     old.revoke();
     assert_eq!(dispatcher.duplicates(&raw), Err(Fault::Denied));
     assert_eq!(new.read(&replacement).unwrap().total, 0);
+}
+
+#[tokio::test]
+async fn replacement_cannot_retarget_a_displayed_event_link() {
+    let (mut package, dir, id, cursor) = fixture().await;
+    let original = package.grant().unwrap();
+    let trace = original.trace().unwrap();
+    package
+        .install(dir.path().join("source"), id, vec![cursor; 3], |_| Ok(()))
+        .await
+        .unwrap();
+    let replacement = package.grant().unwrap();
+    assert_eq!(replacement.expand(trace, 1).await, Err(Error::Denied));
+    assert_eq!(
+        original.expand(trace, 1).await.unwrap().observations,
+        [1, 2]
+    );
+    let current = replacement
+        .expand(replacement.trace().unwrap(), 1)
+        .await
+        .unwrap();
+    assert_eq!(current.observations, [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn an_unavailable_source_prevents_expansion_but_keeps_the_captured_report() {
+    let (package, dir, ..) = fixture().await;
+    let grant = package.grant().unwrap();
+    let trace = grant.trace().unwrap();
+    grant.expand(trace, 1).await.unwrap();
+    dir.close().unwrap();
+    assert!(grant.expand(trace, 1).await.is_err());
+    assert_eq!(grant.report().unwrap().repeated, [1]);
+}
+
+#[test]
+fn revocation_while_verification_is_pending_withholds_the_event() {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (package, _dir, ..) = fixture().await;
+            let grant = package.grant().unwrap();
+            let mut read = pin!(grant.expand(grant.trace().unwrap(), 1));
+            // Queue journal verification behind a barrier in the only blocking worker.
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let barrier = tokio::task::spawn_blocking(move || wait.recv());
+            poll_fn(|cx| {
+                assert!(read.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            grant.revoke();
+            release.send(()).unwrap();
+            barrier.await.unwrap().unwrap();
+            assert_eq!(read.await, Err(Error::Denied));
+        });
 }
 
 #[tokio::test]

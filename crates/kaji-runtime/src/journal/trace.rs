@@ -23,6 +23,38 @@ struct Trace {
     blake3: String,
 }
 
+fn event_kind(change: &Change) -> &'static str {
+    match change {
+        Change::Accepted(_) => "accepted",
+        Change::Promoted(_) => "promoted",
+        Change::Steered(_) => "steered",
+        Change::Withdrawn(_) => "withdrawn",
+        Change::Resumed(_) => "resumed",
+        Change::Branched { .. } => "branched",
+        Change::ToolSettled { .. } => "tool_settled",
+        Change::Source { .. } => "source",
+        Change::Answer { .. } => "answer",
+        Change::GuestRejected(_) => "guest_rejected",
+        Change::BatchRejected { .. } => "batch_rejected",
+        Change::Reserved(_) => "reserved",
+        Change::ResponseBound { .. } => "response_bound",
+        Change::NotSent(_) => "not_sent",
+        Change::ReplacementApproved(_) => "replacement_approved",
+        Change::Prepared { .. } => "prepared",
+        Change::CallsAccepted { .. } => "calls_accepted",
+        Change::Usage { .. } => "usage",
+        Change::LateUsage(_) => "late_usage",
+        Change::GuestWaiting { .. } => "guest_waiting",
+        Change::GuestSettled { .. } => "guest_settled",
+        Change::GuestComplete => "guest_complete",
+        Change::StopRequested => "stop_requested",
+        Change::Failed { .. } => "failed",
+        Change::Stopped => "stopped",
+        Change::ReconciliationRequired => "reconciliation_required",
+        Change::Http429(_) => "http_429",
+    }
+}
+
 impl Journal {
     pub(crate) fn deliveries(&self, observed: &[Cursor]) -> Result<DeliveryReport, Error> {
         let mut first = HashMap::new();
@@ -48,6 +80,15 @@ impl Journal {
             distinct,
             repeated,
         })
+    }
+
+    pub(crate) fn delivery_kind(&self, cursor: &Cursor) -> Result<&'static str, Error> {
+        let index = self
+            .position(Some(cursor))?
+            .checked_sub(1)
+            .ok_or(Error::ExpiredCursor)?;
+        let event = self.events.get(index).ok_or(Error::ExpiredCursor)?;
+        Ok(event_kind(&event.change))
     }
 
     pub(crate) fn trace_json(
@@ -83,74 +124,46 @@ impl Journal {
             let next = turns.len() + 1;
             let turn = event.turn.map(|id| *turns.entry(id).or_insert(next));
             let mut links = Vec::new();
-            let kind = match &event.change {
+            match &event.change {
                 Change::Accepted(id) => {
                     commands.insert(*id, seq);
-                    "accepted"
                 }
                 Change::Promoted(id)
                 | Change::Steered(id)
                 | Change::Withdrawn(id)
                 | Change::Resumed(id) => {
                     links.push(commands.get(id).copied());
-                    match event.change {
-                        Change::Promoted(_) => "promoted",
-                        Change::Steered(_) => "steered",
-                        Change::Withdrawn(_) => "withdrawn",
-                        _ => "resumed",
-                    }
                 }
                 Change::Branched { from } => {
                     let parent = self.position(Some(from))?;
                     links.push(parent.checked_sub(start).filter(|n| *n > 0));
-                    "branched"
                 }
                 Change::ToolSettled { evidence: id } => {
                     evidence.insert(*id, seq);
-                    "tool_settled"
                 }
                 Change::Source { evidence: id, .. } => {
                     links.push(evidence.get(id).copied());
-                    "source"
                 }
                 Change::Answer { cites, .. } => {
                     links.extend(cites.iter().map(|id| evidence.get(id).copied()));
-                    "answer"
                 }
-                Change::GuestRejected(_) => "guest_rejected",
-                Change::BatchRejected { .. } => "batch_rejected",
                 Change::Reserved(_) => {
                     reservation = Some(seq);
-                    "reserved"
                 }
                 Change::ResponseBound { .. } => {
                     links.push(reservation);
-                    "response_bound"
                 }
-                Change::NotSent(_) => "not_sent",
-                Change::ReplacementApproved(_) => "replacement_approved",
-                Change::Prepared { .. } => "prepared",
-                Change::CallsAccepted { .. } => "calls_accepted",
-                Change::Usage { .. } => "usage",
                 Change::LateUsage(report) => {
                     let reservation = self.position(Some(&report.reserved_cursor))?;
                     links.push(reservation.checked_sub(start).filter(|n| *n > 0));
-                    "late_usage"
                 }
-                Change::GuestWaiting { .. } => "guest_waiting",
-                Change::GuestSettled { .. } => "guest_settled",
-                Change::GuestComplete => "guest_complete",
-                Change::StopRequested => "stop_requested",
-                Change::Failed { .. } => "failed",
-                Change::Stopped => "stopped",
-                Change::ReconciliationRequired => "reconciliation_required",
-                Change::Http429(_) => "http_429",
-            };
+                _ => {}
+            }
             events.push(Row {
                 seq,
                 commit,
                 turn,
-                kind,
+                kind: event_kind(&event.change),
                 links,
             });
         }

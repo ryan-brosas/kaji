@@ -445,6 +445,30 @@ Call `grant.revoke()` to stop further use of that grant and its clones.
 Revocation cannot retract a result already sent to a provider.
 The CLI never enables this tool.
 
+### Expand a repeated event in a Rust host
+
+Keep the grant in the host. Send a client only the fields it may see.
+Call `grant.report()?` to read the captured `InspectorReport`. You can
+serialize it as JSON. Its fields match the model's report.
+
+When the reader opens a link, pass the displayed trace and first
+observation number to `grant.expand(trace, first).await?`. Use the
+trace from the link even if the host has since installed a replacement.
+A link from another report fails.
+
+In the five observations above, expanding position 2 returns event B's
+kind and `"observations":[2,4]`. Position 4 cannot select the event.
+The [host tests](../../crates/kaji-runtime/tests/inspector_view.rs)
+show the full JSON for two events in a different order.
+
+Each expansion verifies the source journal and checks the grant again
+before returning. If the source is unavailable, the report remains
+readable and expansion fails. On revocation, discard any displayed
+details. The host cannot retract copies it already sent.
+
+These reads submit no commands. The CLI, terminal panel, and Hub have
+no built-in control for this operation yet.
+
 ## Export a structural trace
 
 Use a trace to check which tool settlements an answer cited or whether a
