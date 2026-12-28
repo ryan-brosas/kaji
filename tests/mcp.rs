@@ -569,3 +569,154 @@ fn oversized_guest_output_costs_one_call_without_revoking_current_tools() {
     );
     catalog.close();
 }
+
+#[cfg(feature = "fix")]
+mod team_reader {
+    use super::*;
+    use kaji_runtime::fix::team;
+    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+
+    struct Board {
+        home: TempDir,
+        dir: PathBuf,
+    }
+
+    impl Board {
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join("board");
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let graph = json!({"id":"init","lead":"lee","peers":["ada","bob"],"attempts":4,
+                "tasks":[{"id":"UNGRANTED","requires":[]},{"id":"patch","requires":["UNGRANTED"]}]});
+            let id = team::create(&dir, serde_json::from_value(graph).unwrap())
+                .unwrap()
+                .board;
+            for member in ["ada", "bob"] {
+                let root = home.path().join(member);
+                fs::create_dir(&root).unwrap();
+                fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+                let path = home.path().join(format!("{member}.json"));
+                fs::write(
+                    &path,
+                    json!({"dir":dir,"board":id,"member":member,"fix_root":root}).to_string(),
+                )
+                .unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            Self { home, dir }
+        }
+        fn send(&self, action: Value) {
+            let b = team::show(&self.dir).unwrap();
+            let req = json!({"id":format!("op-{}",b.revision),"actor":"lee","board":b.board,
+                "expected":b.revision,"action":action});
+            team::send(&self.dir, serde_json::from_value(req).unwrap()).unwrap();
+        }
+        fn client(&self, member: &str) -> Client {
+            let mut c = Client::start(
+                Command::new(env!("CARGO_BIN_EXE_kaji"))
+                    .env_clear()
+                    .args(["mcp", "team"])
+                    .arg(self.home.path().join(format!("{member}.json"))),
+            );
+            c.ready();
+            c
+        }
+    }
+
+    fn call(c: &mut Client, tool: &str, args: Value) -> Value {
+        let reply = c.request("tools/call", json!({"name":tool,"arguments":args}));
+        let result = &reply["result"];
+        let data: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["structuredContent"], data);
+        data
+    }
+
+    #[test]
+    fn team_observer_exposes_only_current_assignments_and_never_changes_the_board() {
+        let b = Board::new();
+        b.send(json!({"type":"assign","task":"patch","peer":"ada"}));
+        b.send(json!({"type":"message","to":"bob","text":"UNGRANTED"}));
+        let mut c = b.client("ada");
+        let list = c.request("tools/list", json!({}));
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], "assignment_get");
+        assert_eq!(tools[1]["name"], "inbox_read");
+        assert!(
+            tools
+                .iter()
+                .all(|t| t["annotations"]["readOnlyHint"] == true)
+        );
+        for (name, args) in [
+            ("assignment_get", json!({"member":"bob"})),
+            ("inbox_read", json!({"after":0})),
+            ("inbox_read", json!({"cursor":"invented"})),
+            ("mesh_send", json!({})),
+            ("evidence_read", json!({})),
+        ] {
+            let reply = c.request("tools/call", json!({"name":name,"arguments":args}));
+            assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        }
+        let work = call(&mut c, "assignment_get", json!({}));
+        assert_eq!(work["assignments"]["patch"]["status"], "blocked");
+        let first = call(&mut c, "inbox_read", json!({}));
+        assert_eq!(first["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(first, call(&mut c, "inbox_read", json!({})));
+        assert_eq!(team::show(&b.dir).unwrap().revision, 3);
+        b.send(json!({"type":"assign","task":"patch","peer":"bob"}));
+        assert_eq!(
+            call(&mut c, "assignment_get", json!({}))["assignments"],
+            json!({})
+        );
+        assert_eq!(call(&mut c, "inbox_read", json!({}))["entries"], json!([]));
+        c.close();
+    }
+
+    #[test]
+    fn team_inbox_resumes_across_connections_and_binding_replacement_revokes_the_reader() {
+        let b = Board::new();
+        for i in 0..6 {
+            b.send(json!({"type":"message","to":"ada","text":format!("{i}{}","\n".repeat(2047))}));
+        }
+        let mut c = b.client("ada");
+        let first = call(&mut c, "inbox_read", json!({}));
+        assert_eq!(first["more"], true);
+        let cursor = first["cursor"].as_str().unwrap();
+        let mut other = b.client("bob");
+        assert_eq!(
+            call(&mut other, "inbox_read", json!({}))["entries"],
+            json!([])
+        );
+        let denied = other.request(
+            "tools/call",
+            json!({"name":"inbox_read","arguments":{"cursor":cursor}}),
+        );
+        assert_eq!(denied["error"]["code"], -32602);
+        other.close();
+        assert_eq!(first, call(&mut c, "inbox_read", json!({})));
+        c.close();
+        let mut c = b.client("ada");
+        let second = call(&mut c, "inbox_read", json!({"cursor":cursor}));
+        assert_eq!(second["more"], false);
+        let ids: Vec<_> = [&first, &second]
+            .into_iter()
+            .flat_map(|page| page["entries"].as_array().unwrap())
+            .map(|e| e["revision"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![2, 3, 4, 5, 6, 7]);
+        let path = b.home.path().join("ada.json");
+        let old = fs::read(&path).unwrap();
+        fs::write(&path, fs::read(b.home.path().join("bob.json")).unwrap()).unwrap();
+        assert_eq!(
+            call(&mut c, "inbox_read", json!({}))["error"],
+            "scope_revoked"
+        );
+        fs::write(path, old).unwrap();
+        assert_eq!(
+            c.request("tools/list", json!({}))["result"]["tools"],
+            json!([])
+        );
+        c.close();
+    }
+}

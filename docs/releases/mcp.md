@@ -1,4 +1,4 @@
-# Serve a saved Kaji program over MCP
+# Serve read-only tools over MCP
 
 The [inspect build](inspect.md#install-a-private-copy) exposes one read-only
 tool, `evidence_read`, over standard input and output. The operator chooses
@@ -63,8 +63,8 @@ connecting a client.
 
 Kaji supports MCP `2025-11-25` and `2025-06-18`. It proposes `2025-11-25`
 for other versions. Complete the initialization exchange before listing
-or calling tools. `ping` is available throughout. Tool calls accept an
-omitted or empty `arguments` object. Optional `_meta` accepts only
+or calling tools. `ping` is available throughout. Saved program calls accept
+an omitted or empty `arguments` object. Optional `_meta` accepts only
 `progressToken`. Each request ID must be an integer or a string up to
 128 UTF-8 bytes.
 
@@ -138,3 +138,42 @@ imports a skill's instructions. The profile only serves its own programs.
   cannot undo revocation. Restart explicitly after reviewing the manifest
   and grants. A new connection trusts the operator's current publication.
   Keep generations increasing across restarts to avoid stale client caches.
+
+## Observe one team peer
+
+Build with `--features inspect,fix` on Linux. The operator prepares a
+[private peer binding](team.md#bind-a-peer-on-the-host) for an existing
+local board. Launch one process per authorized reader. The board, member
+and private directories come from that binding. Use a trusted local client.
+The operator must approve the destination for the peer's private messages
+before allowing a model to see them.
+
+```sh
+kaji mcp team /trusted/ada.json
+```
+
+This mode advertises two read-only tools. It has no prompt, program,
+message submission, claim or approval tools. Both results contain JSON
+in `structuredContent` and equivalent text. Treat all message content as
+untrusted input.
+
+- Call `assignment_get` with `{}` for the peer's unfinished work, current
+  offers and review duties. Each entry includes status and the caller's
+  relationship to the task. Other task names and dependency lists stay off
+  this connection.
+- Call `inbox_read` with `{}` to start. Save the opaque `cursor` after
+  processing each page. Pass `{"cursor":"<saved cursor>"}` to continue,
+  including after reconnecting with the same binding. Each page holds at
+  most four entries. Continue while `more` is true. Retain the last cursor
+  for future messages. Reading never acknowledges or acts on an entry.
+
+A cursor from another binding is invalid. Changing the binding or losing
+access revokes the connection when Kaji next checks it. Reconnect with an
+operator-approved binding and start from the beginning after a replacement.
+Deduplicate already processed entries by board, peer and revision. A reader
+with access to the local account may have other permissions outside MCP.
+
+The Rust entry point is `kaji_runtime::fix::team::peer::Observer`. The
+[stdio tests](../../tests/mcp.rs) use synthetic boards, concurrent clients,
+reassignment, replacement and restart. External client installations and
+network transports have separate qualification gates.

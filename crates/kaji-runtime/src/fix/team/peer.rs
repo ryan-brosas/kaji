@@ -17,6 +17,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod observer;
+pub use observer::Observer;
+
 const PROTOCOL: &str = "kaji-team/1";
 
 #[derive(Deserialize)]
@@ -136,13 +139,15 @@ fn private(path: &Path, directory: bool) -> Result<File> {
 }
 
 impl Binding {
-    fn load(path: &Path) -> Result<Self> {
+    fn load(path: &Path) -> Result<(Self, blake3::Hash)> {
         private(
             path.parent().ok_or_else(|| denied("invalid binding"))?,
             true,
         )?;
         let mut bytes = Vec::new();
-        private(path, false)?.take(8193).read_to_end(&mut bytes)?;
+        let file = private(path, false)?;
+        let meta = file.metadata()?;
+        file.take(8193).read_to_end(&mut bytes)?;
         require(bytes.len() <= 8192, "oversized binding")?;
         let binding: Self = serde_json::from_slice(&bytes)?;
         private(&binding.dir, true)?;
@@ -154,7 +159,13 @@ impl Binding {
                 && !path.starts_with(&binding.dir),
             "overlapping peer roots",
         )?;
-        Ok(binding)
+        let mut stamp = blake3::Hasher::new_derive_key("kaji/team/1 observer binding");
+        stamp.update(&meta.dev().to_le_bytes());
+        stamp.update(&meta.ino().to_le_bytes());
+        stamp.update(&meta.ctime().to_le_bytes());
+        stamp.update(&meta.ctime_nsec().to_le_bytes());
+        stamp.update(&bytes);
+        Ok((binding, stamp.finalize()))
     }
 
     fn authorize(&self, board: &Board) -> Result<()> {
@@ -320,7 +331,7 @@ impl Binding {
         json!({"revision":board.revision, "lead":board.lead, "remaining":board.remaining,"tasks":tasks})
     }
 
-    fn inbox(&self, board: &Board, after: u64) -> Result<Value> {
+    fn inbox(&self, board: &Board, after: u64, limit: usize) -> Result<Value> {
         let inbox = board.inbox(&self.member, &self.board, after)?;
         let mut entries = Vec::new();
         let mut through = after;
@@ -366,7 +377,7 @@ impl Binding {
                 }
                 _ => continue,
             }
-            if entries.len() == 64 {
+            if entries.len() == limit {
                 more = true;
                 break;
             }
@@ -388,7 +399,7 @@ impl Binding {
 /// caller's projection, never the local board or an artifact receipt.
 pub fn dispatch(path: &Path, request: &Envelope) -> Result<Value> {
     bounded(&request.body)?;
-    let binding = Binding::load(path)?;
+    let (binding, _) = Binding::load(path)?;
     require(
         request.protocol == PROTOCOL
             && request.runtime == crate::VERSION
@@ -408,7 +419,7 @@ pub fn dispatch(path: &Path, request: &Envelope) -> Result<Value> {
             let board = show(&binding.dir)?;
             binding.authorize(&board)?;
             if let Body::Inbox { after } = &request.body {
-                binding.inbox(&board, *after)?
+                binding.inbox(&board, *after, 64)?
             } else {
                 binding.view(&board)
             }
