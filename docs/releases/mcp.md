@@ -196,9 +196,11 @@ acts. After a lost reply, reconnect with the **original assignment digest**
 and check the receipt. Repeating the request cannot add another queue
 entry. Rust callers can use `RunGrant::queue`.
 
-No worker starts automatically. As the operator, run `kaji review show "$dir"`
-and check that `view.outcome.status` is `queued`. Use the **new digest** in
-that private output for one of these actions.
+The adapter starts no worker. As the operator, you can [watch one assigned
+review](review.md#watch-one-queued-review) using its original digest and a
+separate deadline. For a manual decision, run `kaji review show "$dir"` and
+check that `view.outcome.status` is `queued`. Use the **new digest** in that
+private output for one of these actions.
 
 - `kaji review run "$dir" QUEUED_DIGEST` rechecks the program and file
   revisions. After it commits, the client can recover the report status

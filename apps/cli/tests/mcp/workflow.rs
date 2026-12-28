@@ -7,6 +7,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn fill_socket(writer: &mut UnixStream) -> usize {
+    writer.set_nonblocking(true).unwrap();
+    let mut bytes = 0;
+    loop {
+        match writer.write(&[0; 8192]) {
+            Ok(n) if n > 0 => bytes += n,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            other => panic!("unexpected write {other:?}"),
+        }
+    }
+    writer.set_nonblocking(false).unwrap();
+    bytes
+}
+
 // Fill the child's stdout socket after negotiation. Observe the commit
 // independently, kill the blocked adapter, and verify no reply escaped.
 pub(super) fn kill_before_reply(
@@ -36,16 +50,7 @@ pub(super) fn kill_before_reply(
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     assert!(serde_json::from_str::<Value>(&line).unwrap()["result"].is_object());
-    writer.set_nonblocking(true).unwrap();
-    let mut bytes = 0;
-    loop {
-        match writer.write(&[0; 8192]) {
-            Ok(n) if n > 0 => bytes += n,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-            other => panic!("unexpected write {other:?}"),
-        }
-    }
-    writer.set_nonblocking(false).unwrap();
+    let bytes = fill_socket(&mut writer);
     drop(writer);
     writeln!(
         input,
@@ -54,13 +59,30 @@ pub(super) fn kill_before_reply(
     )
     .unwrap();
     writeln!(input,"{}",json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}})).unwrap();
+    kill_blocked(child, reader, bytes, || {
+        fs::read(&db).unwrap() != before && committed()
+    });
+}
+
+fn kill_blocked(
+    mut child: Child,
+    mut reader: impl Read,
+    bytes: usize,
+    committed: impl Fn() -> bool,
+) {
     let until = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < until && (fs::read(&db).unwrap() == before || !committed()) {
+    let observed = loop {
+        if committed() {
+            break true;
+        }
+        if Instant::now() >= until {
+            break false;
+        }
         std::thread::sleep(Duration::from_millis(10));
-    }
+    };
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
-    assert!(committed());
+    assert!(observed, "no commit before the reply deadline");
     let mut pending = Vec::new();
     reader.read_to_end(&mut pending).unwrap();
     assert_eq!(pending.len(), bytes);
@@ -224,6 +246,72 @@ fn workflow_recovers_a_queued_request_and_its_operator_report() {
     assert!(status.get("result").is_none());
     assert_eq!(review::history(&f.dir).unwrap().len(), 3);
     recovered.close();
+}
+
+#[test]
+fn operator_watch_recovers_a_queued_report_after_kill_before_reply() {
+    let f = Fixture::new();
+    let mut client = f.queue_client();
+    let pending = call(&mut client, "workflow_start", json!({}));
+    client.close();
+    let queued = review::show(&f.dir).unwrap();
+    assert_eq!(
+        pending,
+        json!({"id":queued.view.session,"revision":2,"state":"queued"})
+    );
+    assert!(matches!(&queued.view.outcome, Outcome::Queued { request } if request == &f.digest));
+
+    let until = deadline().to_string();
+    let operator = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        command
+            .env_clear()
+            .args(["review", "watch"])
+            .arg(&f.dir)
+            .arg(&f.digest)
+            .args(["--until", &until]);
+        command
+    };
+    let (mut writer, reader) = UnixStream::pair().unwrap();
+    let bytes = fill_socket(&mut writer);
+    let db = f.dir.join("state.sqlite3");
+    let before = fs::read(&db).unwrap();
+    let watcher = operator()
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .spawn()
+        .unwrap();
+    kill_blocked(watcher, reader, bytes, || {
+        fs::read(&db).unwrap() != before
+            && review::show(&f.dir)
+                .is_ok_and(|r| matches!(r.view.outcome, Outcome::Reported { .. }))
+    });
+    let report = review::show(&f.dir).unwrap();
+    assert_eq!(report.view.session, queued.view.session);
+    assert_eq!(report.view.revision, 3);
+    assert!(matches!(&report.view.outcome, Outcome::Reported {
+        request, queued_by: Some(by), result: Ok(_), calls: 2, ..
+    } if request == &queued.digest && by == &f.digest));
+    let report = serde_json::to_value(report).unwrap();
+    assert!(report.to_string().contains("UNGRANTED"));
+    fs::remove_file(f.home.path().join("repo/one")).unwrap();
+
+    let retry = operator().output().unwrap();
+    assert!(retry.status.success(), "{retry:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&retry.stdout).unwrap(),
+        report
+    );
+    let mut client = f.queue_client();
+    let wire = client.request("tools/call", json!({"name":"receipt_get","arguments":{}}));
+    let resumed = call(&mut client, "workflow_start", json!({}));
+    client.close();
+    let receipt = json!({"id":queued.view.session,"revision":3,"state":"committed"});
+    assert_eq!(wire["result"]["structuredContent"], receipt);
+    assert_eq!(resumed, receipt);
+    for private in [f.digest.as_str(), queued.digest.as_str(), "UNGRANTED"] {
+        assert!(!wire.to_string().contains(private));
+    }
+    assert_eq!(review::history(&f.dir).unwrap().len(), 3);
 }
 
 #[test]

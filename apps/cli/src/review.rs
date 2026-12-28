@@ -13,11 +13,13 @@ const HELP: &str = "Usage: kaji review start DIR CATALOG NAME --file RELATIVE [-
        kaji review history DIR
        kaji review steer DIR DIGEST --file RELATIVE [--file RELATIVE ...]
        kaji review run DIR DIGEST
+       kaji review watch DIR ASSIGNMENT_DIGEST --until UNIX_SECONDS
        kaji review cancel DIR DIGEST
 
 Select NAME.kaji from a trusted external catalog or inspect a skill before selecting it.
 The skill digest pins both files. Use the session digest for steering, running or cancelling.
-Run commits a single read-only report. Show retrieves its recorded contents.";
+Run commits a single read-only report. Show retrieves its recorded contents.
+Watch authorizes one queued review until the deadline, at most one hour away.";
 
 pub fn run(args: &[OsString]) -> ExitCode {
     if args.is_empty() || matches!(args,[a] if a=="--help" || a=="-h") {
@@ -96,6 +98,14 @@ fn command(args: &[OsString]) -> io::Result<()> {
             super::program::files(files).ok_or_else(usage)?,
         )?,
         (Some("show"), []) => review::show(dir)?,
+        (Some("watch"), [digest, flag, until]) if flag == "--until" => review::watch(
+            dir,
+            digest.to_str().ok_or_else(usage)?,
+            until
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(usage)?,
+        )?,
         (Some(verb), [digest, files @ ..]) => {
             let action = match verb {
                 "run" if files.is_empty() => Action::Run,
