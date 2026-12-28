@@ -13,6 +13,7 @@ const OPENING: &str = "Where does this CLI reject extra arguments, and which tes
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
        kaji session receipt ID --command COMMAND_ID --state-dir DIR [--json]
+       kaji session stdio ID --state-dir DIR
        kaji session verify ID --state-dir DIR [--json]
        kaji session backup ID --state-dir DIR --to NEW_PRIVATE_DIR --json
        kaji session verify-backup ID --state-dir BACKUP_DIR --json
@@ -75,6 +76,7 @@ enum Summary {
     #[cfg(all(feature = "terminal", target_os = "linux"))]
     Inspector,
     Receipt(CommandId),
+    Stdio,
 }
 
 enum Destination<'a> {
@@ -127,6 +129,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             match words.next()?? {
                 "branch" => branch = true,
                 "receipt" => receipt = true,
+                "stdio" => summary = Some(Summary::Stdio),
                 "queue" => summary = Some(Summary::Queue),
                 "usage" => summary = Some(Summary::Usage),
                 "record-usage" => record_usage = true,
@@ -306,7 +309,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "guest" => true,
         _ => return None,
     };
-    if (backup && summary.is_none())
+    if (json && matches!(summary, Some(Summary::Stdio)))
+        || (backup && summary.is_none())
         || (!json
             && (backup || matches!(summary, Some(Summary::VerifyBackup | Summary::Deliveries))))
     {
@@ -486,8 +490,17 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         && args.record_usage.is_none()
     {
         if let Some(summary) = args.summary {
-            let mut renderer = Renderer::new(output::stdout()?, args.json, id);
+            let mut out = output::stdout()?;
+            let mut renderer = Renderer::new(&mut out, args.json, id);
             match summary {
+                Summary::Stdio => {
+                    use kaji_runtime::protocol::{Connection, read_frame};
+                    let connection = Connection::open(state, id).await?;
+                    let mut input = std::io::stdin().lock();
+                    while let Some(frame) = read_frame(&mut input)? {
+                        connection.respond(frame, &mut out).await?;
+                    }
+                }
                 Summary::Backup(to) => renderer.backup(&Session::backup(state, id, to).await?)?,
                 Summary::VerifyBackup => {
                     renderer.backup(&Session::verify_backup(state, id).await?)?
