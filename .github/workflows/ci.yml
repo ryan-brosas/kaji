@@ -111,7 +111,7 @@ jobs:
               test "$code" = 2
             fi
             env -i "$bin" run examples/members.json Cargo.toml > "$work/actual"
-            printf 'members = ["crates/kaji-runtime"]\n' | cmp - "$work/actual"
+            printf 'members = ["apps/cli", "packages/kaji-runtime"]\n' | cmp - "$work/actual"
             code=0
             env -i "$bin" --help extra > "$work/stdout" 2> "$work/stderr" || code=$?
             test "$code" = 2
@@ -148,7 +148,10 @@ jobs:
           for revision in "$baseline" "$GITHUB_SHA"; do
             dir="$RUNNER_TEMP/$revision"
             mkdir "$dir"
-            git archive "$revision" Cargo.toml Cargo.lock rust-toolchain.toml src crates tests examples | tar -x -C "$dir"
+            # The frozen A8 control predates the apps and packages directories.
+            sources=(apps packages)
+            if [[ $revision == "$baseline" ]]; then sources=(src crates); fi
+            git archive "$revision" Cargo.toml Cargo.lock rust-toolchain.toml "${sources[@]}" tests examples | tar -x -C "$dir"
             (
               cd "$dir"
               echo "$revision"

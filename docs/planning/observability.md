@@ -177,24 +177,24 @@ These pinned sources inform the design. The example is original Rust. Follow the
 
 [Session verification](../releases/inspect.md#verify-a-session-journal)
 compares every event, receipt and checkpoint with replay from the origin.
-The [300-commit test](../../crates/kaji-runtime/src/journal/writer.rs)
+The [300-commit test](../../packages/kaji-runtime/src/journal/writer.rs)
 detects mismatches before the second checkpoint. It compares the final
 command map, feed and private state with ordinary recovery. It does not
 qualify exports, actor migration or external effects.
 
 The local [usage summary](../releases/inspect.md#check-session-usage)
 reduces reservations and reports from the retained event feed at one
-cursor. [Journal tests](../../crates/kaji-runtime/src/journal/tests.rs)
+cursor. [Journal tests](../../packages/kaji-runtime/src/journal/tests.rs)
 distinguish missing usage, explicit zero and totals wider than 64 bits.
 [Work usage](../releases/work.md#check-work-usage) reads the three pinned
-roles in one task. The [recovery matrix](../../crates/kaji-runtime/src/fix/work/tests.rs)
+roles in one task. The [recovery matrix](../../packages/kaji-runtime/src/fix/work/tests.rs)
 checks counts before the parent records each child result. Account-wide
 invoices and cross-host correlation remain open.
 
-The [local trace](../../crates/kaji-runtime/src/journal/trace.rs) verifies
-the complete journal before filtering. The [CLI test](../../tests/inspect.rs)
+The [local trace](../../packages/kaji-runtime/src/journal/trace.rs) verifies
+the complete journal before filtering. The [CLI test](../../apps/cli/tests/inspect.rs)
 compares repeated exports, checks citation links and excludes identifying
-payloads. A [300-event test](../../crates/kaji-runtime/src/journal/writer.rs)
+payloads. A [300-event test](../../packages/kaji-runtime/src/journal/writer.rs)
 selects 256 events across two checkpoints, validates the row checksum and
 compares equivalent windows at opposite ends. This covers the local
 structural part of step 4. Actor filtering, revocation, audited sharing,

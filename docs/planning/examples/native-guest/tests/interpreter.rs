@@ -5,7 +5,7 @@ use syn::{Expr, ExprLit, Lit, Pat, Stmt};
 use tokio::sync::oneshot;
 
 const SOURCE: &str = include_str!("../async-guest.rs");
-const FILE: &str = include_str!("../../../../../tests/cli.rs");
+const FILE: &str = include_str!("../../../../../apps/cli/tests/cli.rs");
 type Result<T> = std::result::Result<T, &'static str>;
 type Page = Vec<String>;
 

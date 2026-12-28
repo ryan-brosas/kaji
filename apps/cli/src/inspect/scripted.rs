@@ -107,13 +107,13 @@ pub(super) fn recording(case: &str, guest: bool) -> Option<ModelProfile> {
             let (path, source, first) = if query == BRANCH.0 {
                 (
                     "src/main.rs",
-                    include_str!("../../tests/fixtures/inspect/repo/src/main.rs"),
+                    include_str!("../../../../tests/fixtures/inspect/repo/src/main.rs"),
                     84,
                 )
             } else {
                 (
                     "tests/cli.rs",
-                    include_str!("../../tests/fixtures/inspect/repo/tests/cli.rs"),
+                    include_str!("../../../../tests/fixtures/inspect/repo/tests/cli.rs"),
                     if query == EXTRA.0 { 28 } else { 40 },
                 )
             };

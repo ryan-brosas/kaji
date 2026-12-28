@@ -100,7 +100,7 @@ Normalize transport bytes in stages. Handle split UTF-8 characters and transport
 | Complete | Validate the entire response, its stop reason and every call against the pinned catalog |
 | Failed, cancelled, incomplete or deferred | Record the reason. Dispatch nothing from this incomplete turn. A resumable deferred operation requires an authenticated provider locator |
 
-The [DeepSeek adapter](../../crates/kaji-runtime/src/model/deepseek.rs)
+The [DeepSeek adapter](../../packages/kaji-runtime/src/model/deepseek.rs)
 checks the configured model and passes a digest of the first response ID
 to the inspect owner. The owner commits [the response reference](../releases/inspect.md#match-a-provider-response-to-an-attempt)
 against the prepared attempt before acknowledging it. The adapter holds
@@ -163,35 +163,35 @@ For an uncertain inspect request, the operator can
 [review a replacement](../releases/inspect.md#review-a-replacement).
 The same route and account remain pinned. Approval keeps the original
 cost reservation and requires room for a fresh one. The
-[loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)
+[loopback tests](../../packages/kaji-runtime/src/model/deepseek/tests/replacement.rs)
 count native and Zro requests. They cover a second charge within the
 limit and refusal at the limit. They cannot confirm provider billing.
 
 The inspect driver retains a validated usage report when a stop or session
 shutdown interrupts a DeepSeek stream. It commits the counts and the
 reconciliation request together. The native and Zro
-[loopback cases](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+[loopback cases](../../packages/kaji-runtime/src/model/deepseek/tests.rs)
 hold the stream open after the first preview. They check cache counts,
 reported zeros and missing reports. Crash recovery still depends on
 which revision reached disk.
 
 An operator can [record late usage](../releases/inspect.md#record-late-usage)
 against the original reservation. The journal checks the session cursor,
-turn, attempt and report digest. [Replay tests](../../crates/kaji-runtime/src/journal/writer.rs)
+turn, attempt and report digest. [Replay tests](../../packages/kaji-runtime/src/journal/writer.rs)
 check the receipt and totals across a checkpoint. The digest detects
 reuse within one session. Authenticating a provider record and settling
 the charge still require independent evidence.
 
-The [inspect adapter](../../crates/kaji-runtime/src/model/deepseek.rs)
+The [inspect adapter](../../packages/kaji-runtime/src/model/deepseek.rs)
 records HTTP 429 and a single numeric delay in the
 [outstanding request](../releases/inspect.md#check-an-outstanding-request).
-[Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+[Loopback tests](../../packages/kaji-runtime/src/model/deepseek/tests.rs)
 check one POST per native and Zro case. A 503 with the same header leaves
 the request uncertain without a 429 observation. A positive numeric
 delay sets the earliest time for explicit replacement of that attempt.
-The [owner test](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)
+The [owner test](../../packages/kaji-runtime/src/model/deepseek/tests/replacement.rs)
 checks that early approval leaves the hold intact and sends no second
-request. The [journal tests](../../crates/kaji-runtime/src/journal/writer.rs)
+request. The [journal tests](../../packages/kaji-runtime/src/journal/writer.rs)
 check the time boundary after reopen and preserve older approvals across
 a checkpoint. Kaji relies on the host clock. No timer sends a request.
 Provider rejection evidence, shared account limits, automatic wakeups
@@ -248,15 +248,15 @@ These are TypeScript references. Prefer porting behavior tests and comparing nor
 ## Implementation sequence and evidence
 
 The [Responses recording reader](../releases/recordings.md) covers the
-offline part of step 2. [Loopback HTTP tests](../../crates/kaji-runtime/tests/responses.rs)
+offline part of step 2. [Loopback HTTP tests](../../packages/kaji-runtime/tests/responses.rs)
 split a Unicode response and deliver each body byte separately. Direct
 and guest fixtures require the same exact excerpt and verify reported
-usage. [Decoder tests](../../crates/kaji-runtime/src/model/responses/tests.rs)
+usage. [Decoder tests](../../packages/kaji-runtime/src/model/responses/tests.rs)
 exercise strict prefixes, reverse completion, cancellation and conflicting
 snapshots. Live transport and credential handling for this protocol remain open.
 
 The [Messages reader](../releases/recordings.md#replay-anthropic-messages)
-covers part of step 3. [Decoder tests](../../crates/kaji-runtime/src/model/messages/tests.rs)
+covers part of step 3. [Decoder tests](../../packages/kaji-runtime/src/model/messages/tests.rs)
 split every byte boundary and reject broken sibling calls. The same
 downstream tests alternate recorded Responses and Messages in both orders.
 Each run settles a search and a read once, checks the exact excerpt and

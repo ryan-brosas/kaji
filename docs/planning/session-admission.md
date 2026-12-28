@@ -6,7 +6,7 @@ A caller submits `Resume` at revision 7. The writer commits **two visible change
 
 ## A1 · Freeze the observable contract
 
-Own the ID and payload types in `crates/kaji-runtime/src/session/command.rs`, the projection in `session/event.rs` and the generic handle in `session/mod.rs`. Keep the exports behind `local`. Make `crates/kaji-runtime/tests/session_contract.rs` a separate consumer of the public module. Compile a good sendable future, and a compile-fail example passing a `Revision` where a `Cursor` is required. Use a typed fake and fixed inputs until the owner exists.
+Own the ID and payload types in `packages/kaji-runtime/src/session/command.rs`, the projection in `session/event.rs` and the generic handle in `session/mod.rs`. Keep the exports behind `local`. Make `packages/kaji-runtime/tests/session_contract.rs` a separate consumer of the public module. Compile a good sendable future, and a compile-fail example passing a `Revision` where a `Cursor` is required. Use a typed fake and fixed inputs until the owner exists.
 
 | Identity | Scope and comparison | Who issues it |
 |---|---|---|
@@ -16,7 +16,7 @@ Own the ID and payload types in `crates/kaji-runtime/src/session/command.rs`, th
 | Cursor | Exclusive position after a visible record in a particular authorized feed. Bind to project incarnation, branch, principal, view version and retention generation | Reader. An opaque token maps to a sequence. Never accept an unchecked sequence supplied by a viewer |
 | Attempt and operation | Each paid send has a distinct reservation. Each child has a persisted ID under the admitted outer call and dynamic ordinal | Owner before dispatch. A provider wire ID only correlates protocol messages |
 
-The [local journal](../../crates/kaji-runtime/src/journal/mod.rs) has one
+The [local journal](../../packages/kaji-runtime/src/journal/mod.rs) has one
 authorized reader scope across all question branches. It checks a durable
 cursor against the session incarnation and event position. The
 [delivery report](../releases/inspect.md#check-repeated-event-deliveries)
@@ -80,16 +80,16 @@ Map unsupported input to usage 2, admission denial to failure 1, unresolved work
 
 The [inspect CLI](../releases/inspect.md#recover-a-lost-command-reply)
 flushes both IDs before submitting an ask, branch or resume. The
-[broken pipe test](../../src/inspect.rs) drops the opening or acceptance
+[broken pipe test](../../apps/cli/src/inspect.rs) drops the opening or acceptance
 flush and checks the durable receipt after the owner shuts down.
-The [process tests](../../tests/inspect.rs) recover an admission in both
+The [process tests](../../apps/cli/tests/inspect.rs) recover an admission in both
 modes. They reject a superseded ask after branching and refuse unrelated
 IDs without advancing a held turn. Each invocation chooses a fresh ID
 even when a previous rejection left the revision unchanged.
 
 `Session::receipt` reads one command. `Session::reconnect` returns the
 snapshot and latest execution receipt from the same committed prefix.
-The [journal](../../crates/kaji-runtime/src/journal/mod.rs) checks the
+The [journal](../../packages/kaji-runtime/src/journal/mod.rs) checks the
 retained events, including promoted follow-ups, beyond the snapshot's
 32-event window. The CLI rechecks the receipt after acquiring ownership.
 It accepts an unchanged position or one recovery transition for the same
@@ -108,7 +108,7 @@ still belongs to the consumer.
 
 ## Offline evidence
 
-The Linux [owner test](../../crates/kaji-runtime/src/driver/hosting_tests.rs)
+The Linux [owner test](../../packages/kaji-runtime/src/driver/hosting_tests.rs)
 `backup_with_a_blocked_writer_preserves_only_confirmed_receipts` holds a
 second SQLite write transaction while a model attempt is reserved. It fills
 ordinary admissions, submits the same stop twice and waits for the owner to

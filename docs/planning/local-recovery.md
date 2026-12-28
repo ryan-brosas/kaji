@@ -4,7 +4,7 @@
 
 **Resume from the next decision the journal can justify.** A developer asks where Kaji rejects extra CLI arguments and which test covers it. The terminal disappears just after Kaji finds the exit code. On reopening, Kaji should show the first citation, look up the test once and finish the answer. If the connection disappeared while the model was responding, Kaji may need to ask before spending money again.
 
-This proposal covers release A, a read-only local session. The [current CLI](../../src/main.rs) runs a scripted text program against a supplied input. The experiment below runs separately and uses no model account, daemon or remote worker.
+This proposal covers release A, a read-only local session. The [current CLI](../../apps/cli/src/main.rs) runs a scripted text program against a supplied input. The experiment below runs separately and uses no model account, daemon or remote worker.
 
 ## What the developer sees
 
@@ -35,7 +35,7 @@ Offer status lookup only when the original adapter supports it. Reviewing a new 
 | Serialize the running loop and its provider conversation | Rebuild decoder state, pending futures, adapter-specific messages and tool ownership | A plausible transcript can still hide whether a call started or a receipt committed |
 | Store accepted facts and derive the next action | Validate the log, fold it through the same reducer and reconcile external outcomes by identity | One recovery rule for terminal and library callers. Longer histories eventually need verified snapshots |
 
-Choose the second design. Keep the [existing offline replay](../../crates/kaji-runtime/src/agent.rs) stable. Add the session driver inside `kaji-runtime`. The CLI owns argument parsing, presentation and exit codes. A single runtime owner chooses when to prepare a prompt, contact a provider or dispatch an action. Neither client writes rows directly.
+Choose the second design. Keep the [existing offline replay](../../packages/kaji-runtime/src/agent.rs) stable. Add the session driver inside `kaji-runtime`. The CLI owns argument parsing, presentation and exit codes. A single runtime owner chooses when to prepare a prompt, contact a provider or dispatch an action. Neither client writes rows directly.
 
 For the first turn, a validated event prefix is small enough to replay in full. Keep the Rust interface narrow.
 
@@ -70,13 +70,13 @@ Each row describes the last durable fact. An exit before a commit leaves the pre
 
 The [outstanding request report](../releases/inspect.md#check-an-outstanding-request)
 reads one verified journal snapshot. It can locate the reservation after
-queued input pushes it out of recent history. The [checkpoint test](../../crates/kaji-runtime/src/journal/writer.rs)
-distinguishes missing counts from a zero report. The [restart test](../../crates/kaji-runtime/src/driver/restart_tests.rs)
+queued input pushes it out of recent history. The [checkpoint test](../../packages/kaji-runtime/src/journal/writer.rs)
+distinguishes missing counts from a zero report. The [restart test](../../packages/kaji-runtime/src/driver/restart_tests.rs)
 checks that the second attempt never inherits usage from the first.
 
 If the live owner sees shutdown after reserving an attempt but before
 dispatch, it can still record that it never started the model. The
-[cancellation tests](../../crates/kaji-runtime/src/driver/restart_tests.rs)
+[cancellation tests](../../packages/kaji-runtime/src/driver/restart_tests.rs)
 count dispatches for both reservation paths. They require zero through
 reopen and duplicate delivery. Only an explicit resume starts a new attempt.
 A crash before the `not_sent` and `stopped` commit leaves the original
@@ -84,17 +84,17 @@ reservation unresolved, as in revisions 2 and 6 above.
 
 Plain resume leaves an uncertain attempt on hold. The operator can
 [review and approve a replacement](../releases/inspect.md#review-a-replacement)
-on the original binding. The [owner](../../crates/kaji-runtime/src/driver/mod.rs)
+on the original binding. The [owner](../../packages/kaji-runtime/src/driver/mod.rs)
 checks the next reservation against the session limit and enforces a
 [recorded provider delay](providers.md#retry-and-fallback-policy). The
-[journal](../../crates/kaji-runtime/src/journal/mod.rs) requires the
+[journal](../../packages/kaji-runtime/src/journal/mod.rs) requires the
 uncertain turn, attempt and current revision. The original reservation
 continues to count against the budget. The usage report still flags it
 for reconciliation after a successful replacement.
 
-The [restart matrix](../../crates/kaji-runtime/src/driver/restart_tests.rs)
+The [restart matrix](../../packages/kaji-runtime/src/driver/restart_tests.rs)
 counts dispatches before and after a separate replacement decision at
-both reservation cuts. The [CLI test](../../tests/inspect.rs) loses a
+both reservation cuts. The [CLI test](../../apps/cli/tests/inspect.rs) loses a
 second reply in both modes and checks that an old decision cannot start
 a third attempt. These tests use recorded replies.
 

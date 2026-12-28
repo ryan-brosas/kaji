@@ -212,9 +212,18 @@ impl Hub {
         }
         let path = request.uri.path();
         let asset = match path {
-            "/" => Some(("text/html; charset=utf-8", include_str!("hub/index.html"))),
-            "/style.css" => Some(("text/css; charset=utf-8", include_str!("hub/style.css"))),
-            "/app.js" => Some(("text/javascript; charset=utf-8", include_str!("hub/app.js"))),
+            "/" => Some((
+                "text/html; charset=utf-8",
+                include_str!("../../hub/index.html"),
+            )),
+            "/style.css" => Some((
+                "text/css; charset=utf-8",
+                include_str!("../../hub/style.css"),
+            )),
+            "/app.js" => Some((
+                "text/javascript; charset=utf-8",
+                include_str!("../../hub/app.js"),
+            )),
             _ => None,
         };
         if let Some((mime, bytes)) = asset {

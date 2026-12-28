@@ -105,7 +105,7 @@ removal. An exported task cannot be resubmitted under the same name.
   and addresses, is confirmed gone. Without a final invoice, the phase stays
   `AwaitingInvoice`. Only a final bill moves it to `Settled`.
 
-The [offline tests](../../crates/kaji-runtime/src/fix/lease/tests.rs)
+The [offline tests](../../packages/kaji-runtime/src/fix/lease/tests.rs)
 exercise a simulated provider and real SQLite recovery. A live adapter still
 needs the [disposable canary](../planning/environments.md#delivery-gates)
 in an authorized test account.

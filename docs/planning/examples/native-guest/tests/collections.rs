@@ -6,7 +6,7 @@ use syn::{Block, Expr, Lit, Stmt};
 use tokio::{sync::oneshot, task::JoinSet};
 
 const SOURCE: &str = include_str!("../collection-guest.rs");
-const FILE: &str = include_str!("../../../../../tests/cli.rs");
+const FILE: &str = include_str!("../../../../../apps/cli/tests/cli.rs");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Error {

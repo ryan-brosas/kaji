@@ -92,9 +92,9 @@ For example, block 0 may receive `{"path":"src/`, block 1 may then receive `{"pa
 | Complete envelope with a well-identified invalid tool argument | In [release A](read-path.md), reject the batch and dispatch zero siblings. When the protocol requires a result per slot, return a bounded validation failure and explicit skipped results |
 | Duplicate or late terminal | Keep the first accepted outcome. Attach late usage evidence once by attempt identity. Never admit another batch |
 
-The [inspect journal](../../crates/kaji-runtime/src/journal/usage.rs)
+The [inspect journal](../../packages/kaji-runtime/src/journal/usage.rs)
 accepts an operator report for a prepared, uncertain attempt with no usage.
-[Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)
+[Loopback tests](../../packages/kaji-runtime/src/model/deepseek/tests/replacement.rs)
 hold the replacement open while the original report arrives twice.
 They check that only the replacement can supply the answer. Automatic
 collection of late provider records remains open.
@@ -107,8 +107,8 @@ For [Fabric-style programs](code-mode.md), track the outer call and its nested a
 
 ## Steering and follow-ups
 
-[The local owner](../../crates/kaji-runtime/src/journal/mod.rs) keeps both
-queues on the single active turn. [Withdrawal tests](../../crates/kaji-runtime/src/journal/tests.rs)
+[The local owner](../../packages/kaji-runtime/src/journal/mod.rs) keeps both
+queues on the single active turn. [Withdrawal tests](../../packages/kaji-runtime/src/journal/tests.rs)
 cover stale revisions, delivery winning the race, original receipts and
 order after removing a middle item. The [CLI](../releases/inspect.md#inspect-and-withdraw-queued-input)
 shows IDs and withdraws held input. New steering and follow-ups require

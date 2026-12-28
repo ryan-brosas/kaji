@@ -97,7 +97,7 @@ The [Rust host and tests](examples/native-guest/src/main.rs) exercise three defa
 | Same `guest.rs` compiled by Rust and invoked through Wasmi | Passed |
 | Equivalent Rune script with registered host calls | Passed |
 
-All three positive cases checked the ordered calls `grep, read`, page handle and a three-line page containing the [CLI regression test](../../tests/cli.rs). The file is embedded at build time. The example only recognizes one query, one file and the two-operation shape. It does not benchmark throughput, compare general error behavior, isolate hostile code or demonstrate persistent recovery.
+All three positive cases checked the ordered calls `grep, read`, page handle and a three-line page containing the [CLI regression test](../../apps/cli/tests/cli.rs). The file is embedded at build time. The example only recognizes one query, one file and the two-operation shape. It does not benchmark throughput, compare general error behavior, isolate hostile code or demonstrate persistent recovery.
 
 ## Decision gates for the harness
 

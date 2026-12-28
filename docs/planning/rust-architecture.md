@@ -4,7 +4,7 @@
 
 **Ship one CLI and one embeddable Rust library.** The first usable release lets a developer ask a repository question, watch a streaming model inspect files, stop, and continue from a durable session. Start with a local Linux workspace, a scripted test provider, one opt-in DeepSeek route, and direct or checked Rust reads. Keep edits, shell execution, teams, external clients, a daemon and remote workers outside this release.
 
-This is a proposal against [the current workspace at `1c3e555`](https://github.com/ryan-brosas/kaji/tree/1c3e555). Only offline replay ships today. The [complete loop experiment](examples/harness/src/inspect.rs) exercises the core decisions with a scripted provider. The Cargo features, session interfaces and CLI commands below are targets for the [release plan](release-a.md).
+The original [design baseline](https://github.com/ryan-brosas/kaji/tree/1c3e555) shipped offline replay. See [delivery coverage](PROGRESS.md#delivery-coverage) for current features and the [release plan](release-a.md) for the remaining gates. The [loop experiment](examples/harness/src/inspect.rs) is a separate workspace.
 
 ## Two packages and one owner
 
@@ -15,20 +15,24 @@ This is a proposal against [the current workspace at `1c3e555`](https://github.c
 | Authority | The turn owner and journal writer remain private to the library | Separate crates need a narrow interface for requesting and settling work |
 | Cost today | Module direction requires review and tests | More manifests, dependency edges and opportunities for cycles before the first real caller |
 
-Choose the two-package layout. [Cargo.toml](../../Cargo.toml) defines the root `kaji` binary. [The runtime manifest](../../crates/kaji-runtime/Cargo.toml) defines `kaji-runtime`, imported as `kaji_runtime`. Both use edition 2024, inherit version 0.1.0, forbid unsafe code in project sources and have publication disabled. Keep resolver 3 and a single production lockfile. Treat `0.1.0` as the current manifest version. Qualify the interfaces before making stability promises.
+The [root workspace](../../Cargo.toml) selects the [`kaji` CLI](../../apps/cli/Cargo.toml) as its default member. [The runtime manifest](../../packages/kaji-runtime/Cargo.toml) defines `kaji-runtime`, imported as `kaji_runtime`. Both use edition 2024, inherit version 0.1.0, forbid unsafe code in project sources and have publication disabled. Keep resolver 3 and a single production lockfile. Treat `0.1.0` as the current manifest version. Qualify the interfaces before making stability promises.
 
-One existing [CLI test](../../tests/cli.rs) runs [a program](../../examples/members.json) against the root manifest and checks the exact workspace members line. Preserve that output. Before a future workspace split, change the fixture deliberately and review the compatibility impact. Keep the independent planning workspaces out of the production dependency graph.
+The [CLI replay test](../../apps/cli/tests/cli.rs) reads the root manifest with [the members program](../../examples/members.json). Moving the CLI and runtime changed its expected first line to `members = ["apps/cli", "packages/kaji-runtime"]`. The [frozen inspection repository](../../tests/fixtures/inspect/repo) keeps its original files and citation offsets. Keep independent planning workspaces out of the production dependency graph.
 
-### Target source tree
+### Source layout
 
 ```text
-Cargo.toml                         kaji binary, depends on kaji-runtime
-src/
-  main.rs                         parse arguments and select replay or inspect
-  replay.rs                       existing JSON program adapter and bounded reads
-  inspect.rs                      own Tokio runtime, handle signals and shutdown
-  render/{mod,text,json}.rs       terminal output and versioned JSON lines
-crates/kaji-runtime/src/
+Cargo.toml                        workspace defaults and shared settings
+apps/cli/
+  Cargo.toml                      kaji binary and optional features
+  src/main.rs                     command routing and offline replay
+  src/inspect.rs                  CLI session lifecycle and signals
+  src/render.rs                   terminal output and versioned JSON lines
+  src/hub.rs                      optional private Unix socket host
+  tests/                          CLI integration tests
+apps/hub/                         browser assets embedded by the host
+tests/fixtures/                   shared inputs for tests and evaluations
+packages/kaji-runtime/src/
   lib.rs                          VERSION, existing exports, gated session API
   agent.rs, fabric.rs             existing synchronous replay contract
   session/{mod,command,event}.rs  public handle, typed IDs and client views
@@ -41,7 +45,7 @@ crates/kaji-runtime/src/
   guest/{mod,check,ir,vm}.rs      verified program, suspension and result projection
 ```
 
-These paths name responsibilities. Start a module as one file and split when the second implementation actually lands. Keep `agent::Provider::next`, `agent::run`, `fabric::Program::run`, existing bounds and `VERSION` compatible. [Replay](../../crates/kaji-runtime/src/agent.rs) counts provider calls. An interactive turn can have several attempts. Give the new adapter its own internal contract.
+These paths name responsibilities. Start a module as one file and split when the second implementation actually lands. Keep `agent::Provider::next`, `agent::run`, `fabric::Program::run`, existing bounds and `VERSION` compatible. [Replay](../../packages/kaji-runtime/src/agent.rs) counts provider calls. An interactive turn can have several attempts. Give the new adapter its own internal contract.
 
 | Dependency direction | Ownership rule |
 |---|---|
@@ -241,9 +245,9 @@ Keep channels bounded. Reserve a completion slot before spawning each task. Use 
 
 ## Cargo feature graph
 
-The two fragments below are **end-state additions** to the existing manifests. Add each dependency with its first consumer. Keep the root default empty until [A9](release-a.md#a9--qualify-and-enable-inspect). Cargo feature flags include code. Runtime authorization decides what may run.
+The two fragments below are **end-state additions** to the existing manifests. Add each dependency with its first consumer. Keep the CLI default empty until [A9](release-a.md#a9--qualify-and-enable-inspect). Cargo feature flags include code. Runtime authorization decides what may run.
 
-**Root `Cargo.toml`**
+**`apps/cli/Cargo.toml` after operator acceptance**
 
 ```toml
 [features]
@@ -256,7 +260,7 @@ optional = true
 features = ["rt-multi-thread", "signal", "macros"]
 ```
 
-**`crates/kaji-runtime/Cargo.toml`** — append after the existing `serde` entry in `[dependencies]`.
+**`packages/kaji-runtime/Cargo.toml`** — append after the existing `serde` entry in `[dependencies]`.
 
 ```toml
 serde_json = { version = "1", optional = true }

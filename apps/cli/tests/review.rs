@@ -140,8 +140,8 @@ fn reviewer_replacement_or_input_changes_invalidate_unfinished_assignments() {
     }
 }
 
-const GUIDE: &str = include_str!("../examples/skills/inspect-unwrap/SKILL.md");
-const PROGRAM: &str = include_str!("../examples/skills/inspect-unwrap/review.kaji");
+const GUIDE: &str = include_str!("../../../examples/skills/inspect-unwrap/SKILL.md");
+const PROGRAM: &str = include_str!("../../../examples/skills/inspect-unwrap/review.kaji");
 
 fn package(root: &Path) -> std::path::PathBuf {
     fs::create_dir(root.join("repo")).unwrap();

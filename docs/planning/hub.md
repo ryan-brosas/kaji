@@ -92,10 +92,10 @@ Adding a step creates a new graph revision. Check for cycles and stale edits bef
 
 ## Release gates
 
-Gate 1 has a bounded local implementation. The [host](../../src/hub.rs)
-serves a [browser client](../../src/hub/app.js) through a private Unix
+Gate 1 has a bounded local implementation. The [host](../../apps/cli/src/hub.rs)
+serves a [browser client](../../apps/hub/app.js) through a private Unix
 socket. A trusted HTTPS gateway must authenticate each request. The
-[socket tests](../../tests/inspect/hub.rs) check the viewer identity,
+[socket tests](../../apps/cli/tests/inspect/hub.rs) check the viewer identity,
 origin, exact trace bytes, and Inspector revocation in both modes.
 
 A local Chromium check used two viewport sizes and a loopback HTTPS
@@ -103,7 +103,7 @@ gateway. One client disconnected after a tool settled. After CLI
 recovery, both clients showed the same history with one answer in each
 mode. The check also covered keyboard focus and loss of viewer access.
 
-A separate local check held a read open in the [runtime test owner](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+A separate local check held a read open in the [runtime test owner](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 and disconnected a browser from the Hub. In both modes the browser
 recovered the same event history with one answer and no repeated read.
 This used a temporary test driver. A physical phone, a production

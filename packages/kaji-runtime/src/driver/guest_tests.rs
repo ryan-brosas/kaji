@@ -75,7 +75,10 @@ fn fixture() -> tempfile::TempDir {
             "src/main.rs",
             include_str!("../../../../tests/fixtures/inspect/repo/src/main.rs"),
         ),
-        ("tests/cli.rs", include_str!("../../../../tests/cli.rs")),
+        (
+            "tests/cli.rs",
+            include_str!("../../../../apps/cli/tests/cli.rs"),
+        ),
     ] {
         let path = root.path().join("repo").join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

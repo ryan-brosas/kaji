@@ -8,7 +8,7 @@ The earlier [two-call comparison](examples/native-guest/guest.rs) used synchrono
 
 ## What the model writes
 
-This [exact block](examples/native-guest/async-guest.rs) locates the argument test and extracts the assertion independently. The exercise binds one immutable file, [tests/cli.rs](../../tests/cli.rs).
+This [exact block](examples/native-guest/async-guest.rs) locates the argument test and extracts the assertion independently. The exercise binds one immutable file, [tests/cli.rs](../../apps/cli/tests/cli.rs).
 
 ```rust
 {

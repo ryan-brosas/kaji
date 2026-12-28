@@ -130,18 +130,18 @@ and Rust API scan the returned file reads in one turn, including folded
 exchanges. The default selects the active turn. An answer cursor selects
 the input to a completed answer. Every lookup rebuilds the view from
 the journal. The
-[runtime checks](../../crates/kaji-runtime/tests/context.rs) recover a
+[runtime checks](../../packages/kaji-runtime/tests/context.rs) recover a
 seven-byte read when the full fold exceeds 6,912 bytes and paginate five
 joined reads. They also reconstruct a folded UTF-8 read in pieces of
 at most 512 bytes, reject a sibling link and stop after source removal.
-The [direct and guest CLI test](../../tests/inspect.rs) checks that each
+The [direct and guest CLI test](../../apps/cli/tests/inspect.rs) checks that each
 piece keeps the original evidence ID and file coordinates. A queued
 follow-up at the answer's revision cannot use that answer's links.
-The [guest test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+The [guest test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 keeps an intermediate read out of both search and the model request.
 The [exchange command](../releases/inspect.md#read-one-omitted-exchange)
 can recover a complete group of calls and replies by position within
-a fold. The [CLI test](../../tests/inspect.rs) verifies the exact byte
+a fold. The [CLI test](../../apps/cli/tests/inspect.rs) verifies the exact byte
 limit for two searches and rejects a changed source. Runtime tests
 compare a selected guest exchange with the original joined results.
 The limit bounds the returned messages. Each request still revalidates
@@ -212,18 +212,18 @@ These are reference implementations and fixture candidates. The initial Rust ser
 
 ## Evidence and release gates
 
-The [recorded A test](../../crates/kaji-runtime/tests/context.rs) reopens a
+The [recorded A test](../../packages/kaji-runtime/tests/context.rs) reopens a
 branch, forces two exchanges out of the final request and compares its
 bytes with the committed preparation digest. Neither the sibling nor the
 irrelevant tool marker survives. The answer cites exactly the final line
 and byte range. Expansion restores only the active branch's folded data.
 An earlier implementation cited all three reads.
 
-The [work tests](../../tests/work.rs) exercise guest assignments and reviews
+The [work tests](../../apps/cli/tests/work.rs) exercise guest assignments and reviews
 where a later read hides the only target excerpt. Both decisions fail
 again after restart without a fourth request.
 
-The [recorded B test](../../crates/kaji-runtime/tests/context.rs) stops a
+The [recorded B test](../../packages/kaji-runtime/tests/context.rs) stops a
 guest after its first lookup and a correction. It reopens the session and
 finishes five pairs of joined log reads plus a final read in a second file.
 The final 6,912-byte budget folds all five pairs. The test checks the
@@ -236,7 +236,7 @@ Fix with recorded responses.
 ### Delegate seed comparison
 
 [Work review](../releases/work.md#check-what-the-reviewer-receives) uses
-a neutral host question for new plans. The [sandboxed regression](../../crates/kaji-runtime/src/fix/work/tests.rs)
+a neutral host question for new plans. The [sandboxed regression](../../packages/kaji-runtime/src/fix/work/tests.rs)
 rebuilds the pinned reviewer's input and checks for both the lead's private
 change description and a separate private question. Only the question
 crossed the boundary on legacy plans. A fresh reviewer session alone
@@ -248,7 +248,7 @@ the parent committed the report. The `30bf730` CLI resumed that plan twice.
 Both runs reported the original reviewer session and identical usage.
 Reservations stayed at seven in direct mode and five in guest mode.
 
-The [recorded C comparison](../../crates/kaji-runtime/tests/context.rs)
+The [recorded C comparison](../../packages/kaji-runtime/tests/context.rs)
 uses one threshold bug, the same grant, a 6,912-byte request limit and
 three attempts per measured turn. A fixture checks the exact excerpt
 before releasing the answer. Each run also checks the final request digest,
@@ -293,13 +293,13 @@ The fixture uses UTF-8 byte limits, immutable test records and caller-supplied s
 
 ### Actor context on a local board
 
-For D, the [CLI test](../../tests/fix/team.rs) sends addressed messages
+For D, the [CLI test](../../apps/cli/tests/fix/team.rs) sends addressed messages
 to 1, 5 and 20 peers. It checks one delivery after an identical retry,
 byte-stable output during other peers' traffic, conflicting statements
-from different senders and exclusion after revocation. The [board tests](../../crates/kaji-runtime/src/fix/team/tests.rs)
+from different senders and exclusion after revocation. The [board tests](../../packages/kaji-runtime/src/fix/team/tests.rs)
 replace a rejected patch within the same claim, check the reviewer's
 current request and bound whole messages after JSON escaping. An
-[open MCP client](../../tests/mcp/team_reader.rs) loses access on revocation.
+[open MCP client](../../apps/cli/tests/mcp/team_reader.rs) loses access on revocation.
 The [rendered context](../releases/team.md#render-a-members-context)
 is an operator or pinned client read. Automatic model input, cross-host
 delivery and measured fan-out costs remain open.

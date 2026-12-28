@@ -28,7 +28,7 @@ fn decode(body: &[u8]) -> Result<Response, &'static str> {
 
 Decode each response separately. Pass the ordered vector to
 `ModelProfile::Recorded` or use `ModelProfile::Fixture` to require exact
-excerpts before the answer. The [downstream tests](../../crates/kaji-runtime/tests/responses.rs)
+excerpts before the answer. The [downstream tests](../../packages/kaji-runtime/tests/responses.rs)
 show both direct and guest turns. Keep direct and guest calls in separate
 recordings. Guest programs require the `guest` feature.
 

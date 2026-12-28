@@ -42,7 +42,7 @@ cargo run --locked -- run examples/members.json Cargo.toml
 ```
 
 The example finds lines containing `members =` and takes the first match.
-It prints `members = ["crates/kaji-runtime"]`. To count matches instead, replace
+It prints `members = ["apps/cli", "packages/kaji-runtime"]`. To count matches instead, replace
 the second step in the example with `{"op":"count"}`.
 
 ## Try the inspection candidate
@@ -83,7 +83,7 @@ worker claims, exported artifacts, deletion and final invoices.
 
 ## How replay works
 
-- **src/main.rs** builds `kaji`. The host selects the program and input files.
+- [The CLI](apps/cli/src/main.rs) builds `kaji`. The host selects the program and input files.
   Both must be UTF-8. The CLI limits the program to 64 KiB.
 - **kaji_runtime::agent** owns the conversation. Implement `Provider::next` to request
   a program or finish with an answer. Each provider call costs one turn.
@@ -99,7 +99,19 @@ lines with one decimal number. An empty selection counts as zero.
 
 ## Development
 
-Keep terminal interactions in [the CLI](src/main.rs) and reusable agent logic in [kaji-runtime](crates/kaji-runtime/src/lib.rs). Local Pi and Kaji state stays outside Git.
+The [Cargo workspace](Cargo.toml) builds the CLI by default. Both Rust
+packages use the root lockfile. The CLI embeds the Hub assets at build
+time when you enable `hub`.
+
+| Where to work | What lives there |
+| --- | --- |
+| [apps/cli](apps/cli) | Command parsing, terminal output, the Hub host, and [CLI tests](apps/cli/tests) |
+| [apps/hub](apps/hub) | Browser timeline and Inspector panel. Rebuild the CLI after editing these files |
+| [packages/kaji-runtime](packages/kaji-runtime) | Embeddable Rust library, session journal, providers, guest programs, and team coordination |
+| [tests/fixtures](tests/fixtures) | Shared inputs for the runtime, CLI, and recorded evaluations |
+| [examples](examples) | Programs and skills you can run with Kaji |
+| [docs/releases](docs/releases) | Operator guides for available features |
+| [docs/planning](docs/planning) | Roadmap, release evidence, and [independent experiments](docs/planning/examples) |
 
 Run the core checks from the repository root. The combined test needs
 [Linux sandbox support](docs/releases/fix.md#scope-and-recovery) and an init

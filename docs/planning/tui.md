@@ -7,10 +7,10 @@ Start with a conversation. Bring up the team when work splits, inspect the workf
 ## Inspect a saved delivery list
 
 The Linux [Inspector panel](../releases/inspect.md#inspect-repeated-events-in-the-terminal)
-uses one verified report. The [host](../../src/inspect/terminal.rs) owns
+uses one verified report. The [host](../../apps/cli/src/inspect/terminal.rs) owns
 input, restores the terminal, and checks the grant on expansion. The
-[panel](../../src/inspect/terminal/panel.rs) formats only the selected
-report or event. The [pseudo-terminal test](../../tests/inspect/terminal.py)
+[panel](../../apps/cli/src/inspect/terminal/panel.rs) formats only the selected
+report or event. The [pseudo-terminal test](../../apps/cli/tests/inspect/terminal.py)
 covers keyboard navigation, resize, paste, and exit. The conversation
 editor, team walkthrough, and remote decisions below remain open.
 

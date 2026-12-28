@@ -23,7 +23,7 @@ The streaming parser must handle a UTF-8 character split across reads, multiple 
 
 ## Tool-mode continuation
 
-The [Zro loopback test](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
+The [Zro loopback test](../../packages/kaji-runtime/src/model/deepseek/tests.rs)
 uses the adapter's correction policy in both inspect modes. After a successful
 lookup, an unissued handle or a correctable guest compilation error rejects
 the entire batch. The next request pairs each original call with feedback.
@@ -72,17 +72,17 @@ Adapt DSH's [SSE](https://github.com/ryan-brosas/deepseek-harness/blob/31156978c
 - Force a fold and switch to a generic endpoint. Verify that no private adapter fields cross the boundary.
 - Compare no-hit, partial-hit, missing-usage and contradictory responses. Correctness must hold with the cache entirely cold.
 
-The [stream tests](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs)
+The [stream tests](../../packages/kaji-runtime/src/model/deepseek/sse/tests.rs)
 check how the decoder counts a response over 1 MiB. Complete usage records
 within the limit survive even when the next byte arrives in the same read.
 A record that ends past the limit contributes no counts. Either way, the
 response fails and the reservation remains unresolved. The
-[Responses tests](../../crates/kaji-runtime/src/model/responses/tests.rs)
+[Responses tests](../../packages/kaji-runtime/src/model/responses/tests.rs)
 check that the same limit prevents release of a completed tool batch.
 
 ### Replay a reviewed SSE response offline
 
-The [manual test](../../crates/kaji-runtime/src/model/deepseek/tests/replay.rs)
+The [manual test](../../packages/kaji-runtime/src/model/deepseek/tests/replay.rs)
 checks one redacted response at a time. Prepare the file outside
 the checkout. Use a reviewed response body from an authorized synthetic
 task. Exclude HTTP headers, credentials, private content and identifying

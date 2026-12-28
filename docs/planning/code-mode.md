@@ -26,7 +26,7 @@ The host records one outer call, up to nine nested calls and one final model-fac
 
 The [operator-run Rust workflow](../releases/import.md#use-a-lookup-as-program-input)
 supports one approved lookup that returns one name as text. The
-[offline test](../../tests/import.rs) binds that name to a saved program
+[offline test](../../apps/cli/tests/import.rs) binds that name to a saved program
 and reads only the matching granted line. The host chooses the tool
 before guest execution. Kaji checks the program and its input key before
 the lookup. It checks the program again with the actual result before
@@ -35,12 +35,12 @@ reading any granted files.
 A [conditional import](../releases/import.md#request-a-search-term-during-execution)
 lets a saved Rust program decide whether to request a search term.
 The operator pins the read-only alias, descriptor and argument. The
-[process tests](../../tests/import.rs) cover a local search before
+[process tests](../../apps/cli/tests/import.rs) cover a local search before
 dispatch, a skipped lookup, subsequent local reads and withheld results
 on failure. The [optional run file](../releases/import.md#recover-a-conditional-lookup)
-records one validated query or a skipped branch. The [host](../../crates/kaji-runtime/src/program/import/run.rs)
+records one validated query or a skipped branch. The [host](../../packages/kaji-runtime/src/program/import/run.rs)
 resumes against the same local inputs without dispatching again. A pending
-request with no saved value stays uncertain. The [recovery tests](../../crates/kaji-runtime/src/program/import/tests.rs)
+request with no saved value stays uncertain. The [recovery tests](../../packages/kaji-runtime/src/program/import/tests.rs)
 check competing attempts and damaged records.
 
 This covers part of gate 3 for one operator-run stdio lookup. Model-session
@@ -188,7 +188,7 @@ This fixture is intentionally outside the main workspace. It is **not safe for u
 
 ## Delivery gates
 
-The [recorded driver comparison](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+The [recorded driver comparison](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 covers gate 1 in the local runtime. Both modes run two searches and two
 reads on the same granted files. All four pages match, including revisions
 and byte ranges. The selected page reaches both models. A marker on the
@@ -197,7 +197,7 @@ its follow-up omits the marker. Both journals retain the underlying reads.
 This comparison uses recorded responses. The QuickJS experiment above
 is separate.
 
-Gate 2 has partial coverage. The [driver tests](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+Gate 2 has partial coverage. The [driver tests](../../packages/kaji-runtime/src/driver/guest_tests.rs)
 check that invalid input causes zero host operations. A second case
 pauses a running worker between the search and read until the owner
 signals cancellation. The stopped turn retains one search receipt.
@@ -205,7 +205,7 @@ Reopening and explicitly resuming produces one read and one answer.
 The [paired stop comparison](fabric-compatibility.md#owner-stop-during-paired-reads)
 covers cancellation during both reads and during a second attempt.
 Each retry keeps the original call charge and spends the bytes it reads.
-[Frame recovery](../../crates/kaji-runtime/src/guest/vm/tests.rs) also
+[Frame recovery](../../packages/kaji-runtime/src/guest/vm/tests.rs) also
 polls cancellation during pure replay. These are cooperative checks in
 the host process. OS isolation, wall deadlines and teardown still need
 separate evidence.

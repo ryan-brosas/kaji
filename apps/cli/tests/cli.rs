@@ -2,6 +2,7 @@ use std::process::{Command, Output};
 
 fn kaji(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .args(args)
         .output()
         .expect("run kaji")
@@ -23,7 +24,7 @@ fn shows_usage_by_default() {
         feature = "remote",
         feature = "profiles"
     )) {
-        assert_eq!(usage, include_str!("fixtures/help.txt"));
+        assert_eq!(usage, include_str!("../../../tests/fixtures/help.txt"));
     }
     assert!(usage.contains("Usage: kaji"));
     let linux = cfg!(target_os = "linux");
@@ -70,7 +71,10 @@ fn rejects_extra_arguments() {
 fn runs_example() {
     let out = kaji(&["run", "examples/members.json", "Cargo.toml"]);
     assert!(out.status.success());
-    assert_eq!(out.stdout, b"members = [\"crates/kaji-runtime\"]\n");
+    assert_eq!(
+        out.stdout,
+        b"members = [\"apps/cli\", \"packages/kaji-runtime\"]\n"
+    );
 }
 
 #[test]
@@ -109,7 +113,7 @@ fn replay_transcripts() {
         (
             &["run", "examples/members.json", "Cargo.toml"],
             0,
-            "members = [\"crates/kaji-runtime\"]\n",
+            "members = [\"apps/cli\", \"packages/kaji-runtime\"]\n",
             "",
         ),
     ] {

@@ -555,6 +555,6 @@ mean a lost acknowledgement. Retry only the unchanged request on the same
 profile. IDs are scoped to one peer and board. An old acknowledgement
 confirms the original revision. Check the current view before continuing.
 
-[Protocol tests](../../tests/peer.rs) exercise local processes and real fix
+[Protocol tests](../../apps/cli/tests/peer.rs) exercise local processes and real fix
 journals offline. Verify SSH identity restrictions and host pinning on the
 intended host before granting access.

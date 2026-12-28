@@ -163,15 +163,15 @@ The fixture models one physical resource with synthetic values. It checks conver
 ## Release gates
 
 The opt-in [inventory command](../releases/profiles.md) implements part
-of gate 1. [Process tests](../../tests/profile.rs) supply synthetic user
+of gate 1. [Process tests](../../apps/cli/tests/profile.rs) supply synthetic user
 and project documents for all four clients. They check repeatability,
 private values in success and failure cases, duplicate keys, conflicting
 names, disable flags and unchanged inputs. Pi overrides follow its
 [pinned MCP guide](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/docs/mcp.md).
 The Linux [staged scan](../releases/profiles.md#scan-staged-files)
-reads only the files the operator names. [CLI tests](../../tests/profile/scan.rs)
+reads only the files the operator names. [CLI tests](../../apps/cli/tests/profile/scan.rs)
 compare the four formats with inline reports and check path confinement,
-read limits and missing files. A [runtime test](../../crates/kaji-runtime/src/profile/scan.rs)
+read limits and missing files. A [runtime test](../../packages/kaji-runtime/src/profile/scan.rs)
 checks that an edit or replacement invalidates a read. Staged files
 cannot establish which sources an installed client would load.
 
@@ -195,7 +195,7 @@ implements the three-way decision for a supplied project `kaji` entry.
 `profile diff` uses the same decision and reports local and requested
 changes by category. It withholds the requested list when consumers
 disagree. The comparison covers supplied declarations only.
-[CLI tests](../../tests/profile.rs) cover conflicting consumers, prospective
+[CLI tests](../../apps/cli/tests/profile.rs) cover conflicting consumers, prospective
 user-scope collisions, unowned entries, local edits and deletion, Pi wildcard
 order and clean changes. Preview and diff never write settings. The caller supplies
 the base and consumer set. [Enrollment and approval decisions](examples/profile_sync.rs)
@@ -204,11 +204,11 @@ publish a revision or confirm activation.
 
 The Linux [sandbox](../releases/profiles.md#stage-an-isolated-project)
 implements the configuration part of gate 2. The
-[renderer](../../crates/kaji-runtime/src/profile/render.rs) emits one local
+[renderer](../../packages/kaji-runtime/src/profile/render.rs) emits one local
 MCP declaration for each supported format. The
-[publisher](../../crates/kaji-runtime/src/profile/sandbox.rs) verifies the
+[publisher](../../packages/kaji-runtime/src/profile/sandbox.rs) verifies the
 history, publishes a new generation, and checks its receipt before reporting
-success. [Process tests](../../tests/profile/sandbox.rs) cover scans of
+success. [Process tests](../../apps/cli/tests/profile/sandbox.rs) cover scans of
 generated projects, unchanged retries, stale updates, pending receipts,
 local edits, and rollback. A separate offline check used the generated
 arguments to start Kaji in a synthetic workspace and read one approved

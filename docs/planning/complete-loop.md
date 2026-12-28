@@ -4,11 +4,11 @@
 
 **A developer should be able to ask a repository question, watch Kaji inspect the code, interrupt it, and resume with the same evidence.** The first release needs one local session owner, one streaming provider and three read-only actions. A Rust application and the CLI should be able to run that same session.
 
-The [production CLI](../../src/main.rs) already runs a bounded JSON text program offline. Keep `kaji run` and its [compatibility tests](../../tests/cli.rs) intact. The [integration experiment](examples/harness/src/inspect.rs) below runs in the planning workspace. It connects a scripted stream, a file on disk, a checked Rust block, context projection and a SQLite journal. Live inference and the general guest VM still need qualification together.
+The [production CLI](../../apps/cli/src/main.rs) already runs a bounded JSON text program offline. Keep `kaji run` and its [compatibility tests](../../apps/cli/tests/cli.rs) intact. The [integration experiment](examples/harness/src/inspect.rs) below runs in the planning workspace. It connects a scripted stream, a file on disk, a checked Rust block, context projection and a SQLite journal. Live inference and the general guest VM still need qualification together.
 
 ## A question that exposes the difference
 
-After finding the [CLI test](../../tests/cli.rs), ask **“Does `rejects_extra_arguments` check stderr or only the exit code?”** The answer depends on the whole test body. A search hit on the function name alone cannot settle it.
+After finding the [CLI test](../../apps/cli/tests/cli.rs), ask **“Does `rejects_extra_arguments` check stderr or only the exit code?”** The answer depends on the whole test body. A search hit on the function name alone cannot settle it.
 
 The workspace for this exercise binds one file, `tests/cli.rs`. The first action locates the function. Its result supplies the starting line for the next action. Direct mode sends the hit to the model so it can request the body. In code mode the model can express the dependency in one `fabric_exec` call.
 
@@ -44,7 +44,7 @@ Two designs fit the current repository.
 | Extend `Provider::next` into a provider-owned loop | Each adapter streams, executes callbacks and reconstructs its own message list | Switching providers or reattaching the CLI requires recovering scheduler state from protocol-specific messages |
 | Put a durable turn driver in `kaji-runtime` | Adapters stream typed proposals. The driver admits actions and reduces recorded outcomes. Clients observe the journal | One ordered writer and an explicit recovery decision for each external effect |
 
-Choose the second design. Preserve the [existing replay provider](../../crates/kaji-runtime/src/agent.rs) for offline programs. Its two-call limit counts provider calls. In the interactive driver, a **turn** starts with user input and can include several model attempts, outer calls and nested operations. Account for those quantities separately.
+Choose the second design. Preserve the [existing replay provider](../../packages/kaji-runtime/src/agent.rs) for offline programs. Its two-call limit counts provider calls. In the interactive driver, a **turn** starts with user input and can include several model attempts, outer calls and nested operations. Account for those quantities separately.
 
 ```mermaid
 flowchart TD
@@ -200,7 +200,7 @@ cargo +stable test --offline --locked --manifest-path "$manifest" --target-dir t
 cargo +stable test --offline --locked --manifest-path "$manifest" --target-dir target/harness
 ```
 
-The [integrated tests](examples/harness/src/inspect.rs) create a private test workspace containing a copy of [the CLI test file](../../tests/cli.rs) and an unrelated sentinel. The script sees only serialized prompt data and its fixed response program. The fixture reads a real file for grep and read, rejects drift, limits page bytes and checks that the sentinel never appears in a provider request. It reopens SQLite on each tick. A separate child exits immediately after committing revision 4, and the parent finishes from disk for each route.
+The [integrated tests](examples/harness/src/inspect.rs) create a private test workspace containing a copy of [the CLI test file](../../apps/cli/tests/cli.rs) and an unrelated sentinel. The script sees only serialized prompt data and its fixed response program. The fixture reads a real file for grep and read, rejects drift, limits page bytes and checks that the sentinel never appears in a provider request. It reopens SQLite on each tick. A separate child exits immediately after committing revision 4, and the parent finishes from disk for each route.
 
 The checked-in question and source formatting produced these measurements.
 
