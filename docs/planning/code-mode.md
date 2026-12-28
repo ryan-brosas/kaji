@@ -196,6 +196,9 @@ check that invalid input causes zero host operations. A second case
 pauses a running worker between the search and read until the owner
 signals cancellation. The stopped turn retains one search receipt.
 Reopening and explicitly resuming produces one read and one answer.
+The [paired stop comparison](fabric-compatibility.md#owner-stop-during-paired-reads)
+covers cancellation during both reads and during a second attempt.
+Each retry keeps the original call charge and spends the bytes it reads.
 [Frame recovery](../../crates/kaji-runtime/src/guest/vm/tests.rs) also
 polls cancellation during pure replay. These are cooperative checks in
 the host process. OS isolation, wall deadlines and teardown still need

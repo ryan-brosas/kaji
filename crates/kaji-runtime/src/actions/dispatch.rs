@@ -73,7 +73,7 @@ pub(crate) struct Ledger {
     pages: Vec<Proof>,
     calls: usize,
     remaining: usize,
-    /// Only present between the first and second settlements of a paired call.
+    /// Binds prepaid guest work after a partial settlement or an owner stop.
     #[cfg(feature = "guest")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reserved_lane: Option<[u8; 32]>,
@@ -215,7 +215,7 @@ impl Inspector {
             return Err(Fault::Limit);
         }
         #[cfg(feature = "guest")]
-        if ledger.has_reservation() && (ledger.calls < 2 || ledger.pages.len() >= ledger.calls) {
+        if ledger.has_reservation() && ledger.pages.len() >= ledger.calls {
             return Err(Fault::Denied);
         }
         if self.ledger != Ledger::default() {
@@ -699,8 +699,10 @@ impl Inspector {
 
     fn read(&mut self, request: Read, mut span: Span, continued: bool) -> Result<Page, Fault> {
         #[cfg(all(test, target_os = "linux", feature = "guest"))]
-        crate::driver::guest_tests::trace_read(&span.path);
+        crate::driver::guest_tests::trace_read(&span.path, false);
         let source = self.source(&span.path, Some(&span.revision))?;
+        #[cfg(all(test, target_os = "linux", feature = "guest"))]
+        crate::driver::guest_tests::trace_read(&span.path, true);
         let text = &source.text;
         if !continued {
             span.line = request.line.unwrap_or(span.line);
@@ -778,6 +780,15 @@ fn lane_key((name, raw): (&str, &str)) -> [u8; 32] {
 }
 
 #[cfg(feature = "guest")]
+fn pair_key(calls: [(&str, &str); 2]) -> [u8; 32] {
+    let mut digest = blake3::Hasher::new_derive_key("kaji guest pending pair v1");
+    for call in calls {
+        digest.update(&lane_key(call));
+    }
+    *digest.finalize().as_bytes()
+}
+
+#[cfg(feature = "guest")]
 impl Inspector {
     pub(crate) fn has_reservation(&self) -> bool {
         self.ledger.has_reservation()
@@ -787,12 +798,32 @@ impl Inspector {
         (CALLS - self.calls()) as u32
     }
 
-    pub(crate) fn matches_reservation(&self, lane: Option<(&str, &str)>) -> bool {
-        self.ledger.reserved_lane == lane.map(lane_key)
-            && lane.is_none_or(|(name, raw)| self.ledger.validate(name, raw).is_ok())
+    pub(crate) fn matches_reservation(&self, calls: &[(&str, &str)]) -> bool {
+        let key = match calls {
+            [one] => lane_key(*one),
+            [left, right] => pair_key([*left, *right]),
+            _ => return false,
+        };
+        self.ledger.reserved_lane == Some(key)
+            && self.ledger.calls >= self.ledger.pages.len() + calls.len()
+            && calls
+                .iter()
+                .all(|(name, raw)| self.ledger.validate(name, raw).is_ok())
     }
 
-    pub(crate) fn resume_lane(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
+    pub(crate) fn guest_call(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
+        let result = if self.has_reservation() {
+            self.resume_lane(name, raw)
+        } else {
+            self.execute(name, raw)
+        };
+        if matches!(result, Err(Fault::Cancelled)) && self.cancelled() {
+            self.ledger.reserved_lane = Some(lane_key((name, raw)));
+        }
+        result
+    }
+
+    fn resume_lane(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
         if self.ledger.reserved_lane != Some(lane_key((name, raw))) {
             return Err(Fault::Denied);
         }
@@ -803,12 +834,15 @@ impl Inspector {
 
     pub(crate) fn pair(&mut self, calls: [(&str, &str); 2]) -> Result<Vec<Settlement>, Fault> {
         if self.has_reservation() {
-            return Err(Fault::Denied);
+            if !self.matches_reservation(&calls) {
+                return Err(Fault::Denied);
+            }
+        } else {
+            if self.ledger.calls > CALLS - 2 {
+                return Err(Fault::Limit);
+            }
+            self.ledger.calls += 2;
         }
-        if self.ledger.calls > CALLS - 2 {
-            return Err(Fault::Limit);
-        }
-        self.ledger.calls += 2;
         let [left, right] = calls.map(|(name, raw)| self.ledger.prepare(name, raw));
         let requests = [left?, right?];
         let keys = calls.map(lane_key);
@@ -846,12 +880,20 @@ impl Inspector {
         }
         let mut settled = Vec::with_capacity(2);
         for (index, result, _, lane) in outcomes {
+            // An owner stop interrupts an attempt. Only terminal tool results
+            // settle slots, including faults that raced the stop.
+            if matches!(result, Err(Fault::Cancelled)) && self.cancelled() {
+                continue;
+            }
             if result.is_ok() {
                 self.ledger.refs.extend(lane.refs);
                 self.ledger.pages.extend(lane.pages);
             }
             self.ledger.reserved_lane = settled.is_empty().then_some(keys[1 - index]);
             settled.push((index, result, self.ledger()));
+        }
+        if settled.is_empty() {
+            self.ledger.reserved_lane = Some(pair_key(calls));
         }
         Ok(settled)
     }

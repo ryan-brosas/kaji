@@ -16,10 +16,12 @@ revision and resumes the missing read on an explicit command.
 
 The [guest loader](../../crates/kaji-runtime/src/guest/execute.rs) compares
 the pending requests, receipt ordinal, and remaining call budget with the
-restored frame and dispatcher. Before the first receipt, the VM has charged
+restored frame and dispatcher. At the initial wait, the VM has charged
 both reads and the dispatcher has charged neither in the saved journal.
-After one receipt, the dispatcher has charged both and reserved the other
-request. A missing or mismatched reservation stops the guest before it
+If the owner stops both active reads before either finishes, the dispatcher
+has charged both and reserved the pair in input order. After one receipt,
+the dispatcher has charged both and reserved the other request.
+A missing or mismatched reservation stops the guest before it
 rechecks saved evidence or dispatches a read. The [dispatcher](../../crates/kaji-runtime/src/actions/dispatch.rs)
 still counts physical bytes read during a valid resume.
 
