@@ -177,6 +177,6 @@ inputs block fresh execution.
 After inspecting the report, the recipient can separately acknowledge
 processing or send a reply through the board. If recovery is impossible,
 cancel the pending review. A committed reservation stays with that
-session, even if you repeat the cancellation. This leaves the message
-unacknowledged. A new assignment needs a new message. There is no automatic
-wake, reply or task approval.
+session, even if you repeat the cancellation. Cancelling leaves the board
+and any existing acknowledgment unchanged. A new assignment needs a new
+message. There is no automatic wake, reply or task approval.

@@ -466,7 +466,10 @@ mod inbox {
         .unwrap();
         invoke(root, "run", &state, &[digest], false);
         assert_eq!(team::show(&dir).unwrap().revision, 3);
+        let processed = team::show(&dir).unwrap().log;
         let cancelled = invoke(root, "cancel", &state, &[digest], true);
         assert_eq!(cancelled["view"]["outcome"]["status"], "cancelled");
+        assert_eq!(invoke(root, "cancel", &state, &[digest], true), cancelled);
+        assert_eq!(team::show(&dir).unwrap().log, processed);
     }
 }
