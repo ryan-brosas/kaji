@@ -166,12 +166,29 @@ fn only(dir: &File, name: &str) -> Option<()> {
     names(dir, 1)?.contains(name).then_some(())
 }
 
+struct ParentLock<'a>(&'a File);
+
+impl<'a> ParentLock<'a> {
+    fn acquire(parent: &'a File) -> Option<Self> {
+        parent.try_lock().ok()?;
+        Some(Self(parent))
+    }
+}
+
+impl Drop for ParentLock<'_> {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the directory after this call returns.
+        // End the lock with the operation, even on an early return.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Verify a managed history and publish only at its expected generation.
 /// After an interrupted publication only an identical retry can finish it.
 pub fn sandbox(path: &Path, action: SandboxAction<'_>) -> Option<Value> {
     let parent = storage::parent(path)?;
     let name = path.file_name()?.to_str()?;
-    parent.try_lock().ok()?;
+    let _lock = ParentLock::acquire(&parent)?;
     let existing = match resolve(&parent, name, OFlags::PATH) {
         Ok(_) => Some(directory(&parent, name)?),
         Err(Errno::NOENT) => None,
@@ -269,6 +286,21 @@ fn finish(path: &Path, root: &File, generation: u64, seal: &str) -> Option<Value
     let history = History::load(path, &current)?;
     (history.tip()? == seal).then_some(())?;
     history.report()
+}
+
+#[cfg(test)]
+#[test]
+fn a_retained_directory_descriptor_does_not_extend_the_sandbox_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = File::open(dir.path()).unwrap();
+    let observer = File::open(dir.path()).unwrap();
+    let lock = ParentLock::acquire(&owner).unwrap();
+    let inherited = owner.try_clone().unwrap();
+    assert!(ParentLock::acquire(&observer).is_none());
+    drop(lock);
+    drop(owner);
+    assert!(ParentLock::acquire(&observer).is_some());
+    drop(inherited);
 }
 
 #[cfg(test)]
