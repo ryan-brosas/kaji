@@ -137,12 +137,18 @@ pub fn start_message(
     admit(dir, root, catalog, Selection::Inbox(name, message), files)
 }
 
-fn catalog_program(catalog: &Path, name: &str) -> Result<(PathBuf, String, String)> {
+fn catalog_program(
+    catalog: &Path,
+    name: &str,
+    allow_dots: bool,
+) -> Result<(PathBuf, String, String)> {
+    // An inbox recipient uses its full board name, including any dots.
+    // Appending the suffix keeps even a dot-only name a single file.
     if name.is_empty()
         || name.len() > 64
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        || !name.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || (allow_dots && b == b'.')
+        })
     {
         return Err(denied("invalid reviewer name"));
     }
@@ -198,12 +204,12 @@ fn admit(
     let (reviewer, path, fingerprint, skill) = match selection {
         #[cfg(feature = "fix")]
         Selection::Inbox(name, message) => {
-            let (path, source, fingerprint) = catalog_program(&catalog, name)?;
+            let (path, source, fingerprint) = catalog_program(&catalog, name, true)?;
             delivery = Some(message.pin(&root, name, &source)?);
             (name.into(), path, fingerprint, None)
         }
         Selection::Catalog(name) => {
-            let (path, source, fingerprint) = catalog_program(&catalog, name)?;
+            let (path, source, fingerprint) = catalog_program(&catalog, name, false)?;
             program::check(&source).map_err(Error::other)?;
             (name.into(), path, fingerprint, None)
         }
