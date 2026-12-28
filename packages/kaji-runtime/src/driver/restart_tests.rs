@@ -456,6 +456,12 @@ async fn response_binding_survives_commit_without_acknowledgement() {
     }
 
     async fn launch(root: &Path) -> (Session, Snapshot) {
+        let profile = Profile::new(
+            Arc::new(Repository(Mutex::new(Inspector::simulated()))),
+            Arc::new(BindingModel),
+        )
+        .resolve()
+        .unwrap();
         let (writer, mut journal) = Writer::open(root.join("state"), "response-binding".into())
             .await
             .unwrap();
@@ -466,10 +472,6 @@ async fn response_binding_survives_commit_without_acknowledgement() {
                 .await
                 .unwrap();
         }
-        let profile = Profile::new(
-            Arc::new(Repository(Mutex::new(Inspector::simulated()))),
-            Arc::new(BindingModel),
-        );
         let owner = Session::launch(profile, journal.clone(), Some((writer, journal)))
             .await
             .unwrap();

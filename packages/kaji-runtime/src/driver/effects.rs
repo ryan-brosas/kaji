@@ -626,24 +626,24 @@ impl Session {
         target: Option<Target>,
         pause_after_tool: bool,
     ) -> Result<Self, Error> {
-        if let Some(dir) = state {
-            let (writer, mut journal) = Writer::acquire(dir, binding, target).await?;
-            if journal.needs_hold() {
-                writer.append(&mut journal, Mutation::Recover).await?;
-            }
-            let mut inspector = inspector;
-            inspector
-                .restore(journal.turn.ledger.clone())
-                .map_err(|_| Error::Denied)?;
-            let mut profile = Profile::new(Arc::new(Repository(Mutex::new(inspector))), model);
-            profile.pause_after_tool = pause_after_tool;
-            return Self::launch(profile, journal.clone(), Some((writer, journal))).await;
+        let workspace = Arc::new(Repository(Mutex::new(inspector)));
+        let mut profile = Profile::new(workspace.clone(), model);
+        profile.pause_after_tool = pause_after_tool;
+        let Some(dir) = state else {
+            return Self::start(profile).await;
+        };
+        let profile = profile.resolve().map_err(|_| Error::Denied)?;
+        let (writer, mut journal) = Writer::acquire(dir, binding, target).await?;
+        if journal.needs_hold() {
+            writer.append(&mut journal, Mutation::Recover).await?;
         }
-        Self::start(Profile::new(
-            Arc::new(Repository(Mutex::new(inspector))),
-            model,
-        ))
-        .await
+        workspace
+            .0
+            .lock()
+            .map_err(|_| Error::Denied)?
+            .restore(journal.turn.ledger.clone())
+            .map_err(|_| Error::Denied)?;
+        Self::launch(profile, journal.clone(), Some((writer, journal))).await
     }
 }
 

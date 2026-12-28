@@ -34,7 +34,7 @@ cannot satisfy these checks.
 | Gate | Required offline test | Evidence boundary |
 | --- | --- | --- |
 | A1 | [`replay_preserves_identity_and_distinguishes_positions`](../../packages/kaji-runtime/tests/session_contract.rs) | Separate command identity, revisions and cursors on replay. |
-| A2 | [`composition::tests::cancellation_unwinds_pending_setup_and_its_dependency`](../../packages/kaji-runtime/src/composition.rs) | Unwind the fixed factory pair. General plugin graphs remain an experiment. |
+| A2 | [`composition::tests::cancellation_unwinds_pending_setup_and_its_dependency`](../../packages/kaji-runtime/src/composition.rs) | Reject invalid [compiled bindings](components.md#compiled-session-bindings) before writer startup and unwind the fixed factory pair on cancellation. General plugin graphs remain a proposal. |
 | A3 | [`journal::restart_tests::second_process_can_inspect_but_cannot_write`](../../packages/kaji-runtime/src/journal/restart_tests.rs) | Allow an observer while fencing a second writer. |
 | A4 | [`actions::workspace_tests::linux::shuffled_git_tree_scopes_hits_and_rejects_drift`](../../packages/kaji-runtime/src/actions/workspace_tests.rs) | Check grants and source drift in a real local Git tree. |
 | A5 | [`driver::streaming_tests::rejected_turns_never_dispatch_even_a_valid_sibling`](../../packages/kaji-runtime/src/driver/streaming_tests.rs) | Reject the entire scripted response before dispatch. |

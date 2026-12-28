@@ -95,6 +95,27 @@ Resolve the base first, apply explicit removals and replacements, then intersect
 4. Order activation by dependency. Record each instance's resolved configuration and dependency generations. The later reload implementation can rebuild only the changed instance and its transitive consumers. Start with complete per-scope reconstruction.
 5. Expose a redacted `kaji doctor --explain pi.grep` showing profile, scope, owner, chosen workspace, grants, missing capability and configuration origin. A disabled action should be explainable even when it is absent from the model catalog.
 
+### Compiled session bindings
+
+The [local owner](../../packages/kaji-runtime/src/driver/mod.rs) resolves two
+typed slots before starting the memory writer or acquiring the disk writer.
+The driver needs a model and the model needs a workspace. The
+[resolver](../../packages/kaji-runtime/src/composition.rs) reports a missing
+slot with its path from the driver. A workspace that requires the model
+would close the cycle `driver -> model -> workspace -> model`. These are
+internal diagnostics. Session callers receive `Denied`.
+
+The [repository path](../../packages/kaji-runtime/src/driver/effects.rs)
+checks the requested model and file grants first. Recovery restores the
+ledger before the owner publishes a handle. The
+[public API test](../../packages/kaji-runtime/tests/open.rs) opens a recorded
+direct session and a separate DeepSeek guest session with different
+`OpenOptions`. Only the recorded owner receives a question. The guest
+configuration check makes no provider request.
+
+The [standalone example](examples/composition.rs) exercises pinned bindings,
+publication and authorization. It does not resolve a graph of plugins.
+
 ### Explain the initial inspect catalog
 
 The opt-in [doctor command](../releases/inspect.md#check-tool-visibility-before-an-ask)
