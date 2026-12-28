@@ -34,7 +34,7 @@ fn tool_usage_every_split_and_strict_prefix() {
     let wire = tool_stream();
     let bytes = wire.as_bytes();
     let expected = decode(bytes.chunks(1)).unwrap();
-    assert_eq!(expected.usage, Some((12, 5)));
+    assert_eq!(expected.usage.map(|u| u.totals()), Some((12, 5)));
     assert_eq!(expected.calls.len(), 1);
     assert_eq!(expected.calls[0].wire_id, "call-1");
     assert_eq!(expected.calls[0].arguments, r#"{"query":"café"}"#);
@@ -85,7 +85,7 @@ fn zro_usage_tail_is_pinned_single_use_and_only_after_finish() {
         decoder.push(head, |_| {}).unwrap();
         decoder.push(rest, |_| {}).unwrap();
         let result = decoder.finish(|_, _| false).unwrap();
-        assert_eq!(result.usage, Some((12, 5)));
+        assert_eq!(result.usage.map(|u| u.totals()), Some((12, 5)));
         assert_eq!(result.text, "café");
     }
     for bad in [
@@ -116,7 +116,10 @@ fn only_zro_accepts_idle_openai_usage_details() {
         "usage":{"prompt_tokens":12,"completion_tokens":5}
     });
     assert!(parse(Route::Native, &chunk).is_err());
-    assert_eq!(parse(Route::Zro, &chunk).unwrap().usage, Some((12, 5)));
+    assert_eq!(
+        parse(Route::Zro, &chunk).unwrap().usage.map(|u| u.totals()),
+        Some((12, 5))
+    );
     chunk.as_object_mut().unwrap().remove("service_tier");
     for (details, key) in [
         ("prompt_tokens_details", "audio_tokens"),
@@ -126,7 +129,10 @@ fn only_zro_accepts_idle_openai_usage_details() {
     ] {
         let mut frame = chunk.clone();
         frame["usage"][details][key] = json!(0);
-        assert_eq!(parse(Route::Zro, &frame).unwrap().usage, Some((12, 5)));
+        assert_eq!(
+            parse(Route::Zro, &frame).unwrap().usage.map(|u| u.totals()),
+            Some((12, 5))
+        );
         assert!(parse(Route::Native, &frame).is_err());
         frame["usage"][details][key] = json!(1);
         assert!(parse(Route::Zro, &frame).is_err());
@@ -137,6 +143,8 @@ fn only_zro_accepts_idle_openai_usage_details() {
 fn cache_splits_cannot_inflate_total_usage() {
     for (fields, expected) in [
         (json!({"prompt_cache_hit_tokens":0}), Some((0, 12))),
+        (json!({"prompt_cache_hit_tokens":13}), None),
+        (json!({"prompt_cache_miss_tokens":u64::MAX}), None),
         (json!({"prompt_cache_miss_tokens":4}), Some((8, 4))),
         (
             json!({"prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":4,"prompt_tokens_details":{"cached_tokens":8}}),
@@ -159,8 +167,8 @@ fn cache_splits_cannot_inflate_total_usage() {
         let mut d = Decoder::new(1);
         d.push(format!("data: {frame}\n\n{DONE}").as_bytes(), |_| {})
             .unwrap();
-        assert_eq!(d.usage(), Some((12, 5)));
-        assert_eq!(d.cache_split(), expected);
+        assert_eq!(d.usage().map(|u| u.totals()), Some((12, 5)));
+        assert_eq!(d.usage().unwrap().2.and_then(|c| c.split(12)), expected);
     }
 }
 
@@ -295,7 +303,7 @@ fn zro_null_placeholders_and_billed_usage_are_profile_specific() {
         decoder.finish(|name, args| name == "grep" && args == r#"{"query":"needle"}"#)
     };
     let terminal = parse(Route::Zro, &wire).unwrap();
-    assert_eq!(terminal.usage, Some((309, 43)));
+    assert_eq!(terminal.usage.map(|u| u.totals()), Some((309, 43)));
     assert_eq!(terminal.calls[0].wire_id, "c");
     for field in [
         "prompt_token_ids",

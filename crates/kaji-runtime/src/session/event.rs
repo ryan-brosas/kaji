@@ -53,6 +53,7 @@ pub struct UsageSummary {
     pub first_missing: Option<u64>,
     pub input_tokens: u128,
     pub output_tokens: u128,
+    pub cache: super::CacheSummary,
     /// The latest reservation if still outstanding. A partial stream can
     /// report usage before losing the final confirmation.
     pub outstanding: Option<u64>,
@@ -133,6 +134,8 @@ pub enum Change {
     Usage {
         input: u64,
         output: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache: Option<super::CacheCounters>,
     },
     GuestWaiting {
         charged: u32,

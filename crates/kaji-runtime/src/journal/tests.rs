@@ -400,7 +400,7 @@ fn usage_preserves_large_totals_and_distinguishes_absent_reports_from_zero() {
                 crate::model::stream::Terminal {
                     text: "done".into(),
                     calls: vec![],
-                    usage,
+                    usage: usage.map(|(i, o)| crate::model::stream::TokenUsage(i, o, None)),
                 },
             )
             .unwrap();

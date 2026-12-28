@@ -142,23 +142,15 @@ impl Usage {
         Ok(())
     }
 
-    // A disputed split never changes the total prompt charge. Preserve the
-    // original counters on the decoder so a caller can inspect the mismatch.
-    pub(super) fn cache_split(&self) -> Option<(u64, u64)> {
-        let details = self
-            .prompt_tokens_details
-            .as_ref()
-            .and_then(|d| d.cached_tokens);
-        let hits = self.prompt_cache_hit_tokens.or(details).or_else(|| {
-            self.prompt_tokens
-                .checked_sub(self.prompt_cache_miss_tokens?)
-        })?;
-        let misses = self.prompt_tokens.checked_sub(hits)?;
-        if details.is_some_and(|n| n != hits)
-            || self.prompt_cache_miss_tokens.is_some_and(|n| n != misses)
-        {
-            return None;
-        }
-        Some((hits, misses))
+    pub(super) fn counters(&self) -> Option<crate::session::CacheCounters> {
+        let counters = crate::session::CacheCounters {
+            hits: self.prompt_cache_hit_tokens,
+            misses: self.prompt_cache_miss_tokens,
+            cached_tokens: self
+                .prompt_tokens_details
+                .as_ref()
+                .and_then(|d| d.cached_tokens),
+        };
+        (counters != Default::default()).then_some(counters)
     }
 }

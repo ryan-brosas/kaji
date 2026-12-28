@@ -266,7 +266,7 @@ async fn one_post_streams_a_preview_and_returns_verified_usage() {
     let mut previews = input.previews.subscribe();
     let terminal = model.invoke(input, credential).await.unwrap();
     assert_eq!(terminal.text, "café");
-    assert_eq!(terminal.usage, Some((10, 3)));
+    assert_eq!(terminal.usage.map(|u| u.totals()), Some((10, 3)));
     assert_eq!(previews.try_recv().unwrap().text, "café");
     assert!(!format!("{terminal:?}").contains(MARKER));
     assert_eq!(
@@ -402,7 +402,8 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
     }));
     assert!(changes.contains(&Change::Usage {
         input: 150,
-        output: 30
+        output: 30,
+        cache: None
     }));
     assert_eq!(
         changes
@@ -465,8 +466,8 @@ async fn rejected_responses_keep_usage_and_never_dispatch_a_sibling() {
             assert!(
                 matches!(changes.as_slice(), [
                 Change::Accepted(_), Change::Reserved(1), Change::Prepared { .. },
-                Change::Usage { input: 150, output: 30 }, Change::Failed { code }
-            ] if code == error),
+                Change::Usage { input: 150, output: 30, cache }, Change::Failed { code }
+            ] if code == error && cache.as_ref().and_then(|c| c.split(150)) == (route == Route::Zro).then_some((5,145))),
                 "{changes:?}"
             );
         }
@@ -479,7 +480,7 @@ async fn reported_cost_cannot_settle_a_truncated_zro_stream() {
         let (model, listener) = local(Route::Zro);
         let server = serve(&listener, move |mut socket, _| {
             let answer = json!({"id":"one","model":ZRO_MODEL,"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]});
-            let usage = json!({"id":"one","model":ZRO_MODEL,"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":3,"cost":0.1}});
+            let usage = json!({"id":"one","model":ZRO_MODEL,"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":3,"cost":0.1,"prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":35}});
             let done = if complete { "data: [DONE]\n\n" } else { "" };
             let body = format!("data: {answer}\n\ndata: {usage}\n\n{done}");
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
@@ -499,7 +500,12 @@ async fn reported_cost_cannot_settle_a_truncated_zro_stream() {
             [
                 Change::Usage {
                     input: 40,
-                    output: 3
+                    output: 3,
+                    cache: Some(crate::session::CacheCounters {
+                        hits: Some(8),
+                        misses: Some(35),
+                        cached_tokens: None
+                    })
                 },
                 decision
             ]
@@ -627,7 +633,11 @@ async fn zro_owner_continues_a_tool_call_with_the_matching_result() {
                     c,
                     Change::Usage {
                         input: 150,
-                        output: 30
+                        output: 30,
+                        cache: Some(crate::session::CacheCounters {
+                            cached_tokens: Some(5),
+                            ..
+                        })
                     }
                 ))
                 .count(),
@@ -712,7 +722,7 @@ async fn edit_wire_is_tool_free_budgeted_and_submitted_exactly_once() {
     req.input = body.clone();
     let result = model.submit_prepared(req, credential).await.unwrap();
     assert!(result.calls.is_empty());
-    assert_eq!(result.usage, Some((150, 30)));
+    assert_eq!(result.usage.map(|u| u.totals()), Some((150, 30)));
     assert_eq!(result.text, r#"{"before":"wrong","after":"right"}"#);
     let mut repeat = request(1);
     repeat.input = body;

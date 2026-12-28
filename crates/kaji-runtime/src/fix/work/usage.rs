@@ -1,7 +1,7 @@
 //! Count reservations from pinned journals, even before a child can
 //! deliver a report. Parent events are references, never extra charges.
 use super::*;
-use crate::session::Session;
+use crate::session::{CacheSummary, Session, decimal};
 
 #[derive(Default, Debug, Serialize)]
 pub struct Counts {
@@ -11,12 +11,9 @@ pub struct Counts {
     pub input_tokens: u128,
     #[serde(serialize_with = "decimal")]
     pub output_tokens: u128,
+    pub cache: CacheSummary,
     pub outstanding: u64,
     pub reconciliation_required: u64,
-}
-
-fn decimal<S: serde::Serializer>(n: &u128, s: S) -> std::result::Result<S::Ok, S::Error> {
-    s.collect_str(n)
 }
 
 #[derive(Debug, Serialize)]
@@ -40,6 +37,7 @@ async fn child(dir: PathBuf, session: &str) -> Result<Counts> {
         missing_reports: usage.missing_reports,
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
+        cache: usage.cache,
         outstanding: u64::from(usage.outstanding.is_some()),
         reconciliation_required: u64::from(usage.reconciliation_required),
     })
@@ -59,11 +57,16 @@ fn verify(pinned: &Option<(&String, Counts)>, report: &child::Report) -> Result<
 }
 
 fn editor(draft: author::Draft) -> Counts {
+    let mut cache = CacheSummary::default();
+    if let Some(report) = draft.report() {
+        cache.record(report.0, report.2);
+    }
     let usage = draft.usage();
     let (input, output) = usage.unwrap_or_default();
     Counts {
         reservations: u64::from(draft.reserved()),
         missing_reports: u64::from(draft.reserved() && usage.is_none()),
+        cache,
         input_tokens: input.into(),
         output_tokens: output.into(),
         outstanding: u64::from(draft.unconfirmed()),
@@ -113,6 +116,11 @@ pub async fn usage(dir: &Path) -> Result<Usage> {
         total.missing_reports += c.missing_reports;
         total.input_tokens += c.input_tokens;
         total.output_tokens += c.output_tokens;
+        total.cache.classified_reports += c.cache.classified_reports;
+        total.cache.disputed_reports += c.cache.disputed_reports;
+        total.cache.cached_tokens += c.cache.cached_tokens;
+        total.cache.uncached_tokens += c.cache.uncached_tokens;
+        total.cache.unclassified_tokens += c.cache.unclassified_tokens;
         total.outstanding += c.outstanding;
         total.reconciliation_required += c.reconciliation_required;
     }

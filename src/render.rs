@@ -79,6 +79,14 @@ impl<W: Write> Renderer<W> {
             "\nReported tokens  {} in, {} out",
             summary.input_tokens, summary.output_tokens
         ));
+        let cache = summary.cache;
+        line.push_str(&format!(
+            "\nInput breakdown  {} cached, {} uncached, {} unclassified  ({} disputed reports)",
+            cache.cached_tokens,
+            cache.uncached_tokens,
+            cache.unclassified_tokens,
+            cache.disputed_reports
+        ));
         if let Some(n) = &outstanding {
             line.push_str(&format!("  Outstanding attempt  {n}"));
         }
@@ -96,6 +104,7 @@ impl<W: Write> Renderer<W> {
                 "first_missing": first,
                 "input_tokens": summary.input_tokens.to_string(),
                 "output_tokens": summary.output_tokens.to_string(),
+                "cache": cache,
                 "outstanding": outstanding,
                 "reconciliation_required": summary.reconciliation_required
             }),
@@ -292,11 +301,21 @@ impl<W: Write> Renderer<W> {
                 json!({"count":count}),
                 format!("Tool calls accepted  {count}"),
             ),
-            Change::Usage { input, output } => (
-                "usage",
-                json!({"input":input,"output":output}),
-                format!("Tokens  {input} in, {output} out"),
-            ),
+            Change::Usage {
+                input,
+                output,
+                cache,
+            } => {
+                let mut payload = json!({"input":input,"output":output});
+                if let Some(counters) = cache {
+                    payload["cache"] = json!(counters);
+                }
+                (
+                    "usage",
+                    payload,
+                    format!("Tokens  {input} in, {output} out"),
+                )
+            }
             Change::BatchRejected { count, remaining } => (
                 "batch_rejected",
                 json!({"count":count,"remaining":remaining}),

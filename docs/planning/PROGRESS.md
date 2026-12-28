@@ -217,7 +217,9 @@ live traces retain digests and cannot reconstruct one. A7 remains open.
 
 [Session usage](../releases/inspect.md#check-session-usage) totals validated
 tokens across all branches and reports missing usage independently of
-reconciliation. [Process tests](../../tests/inspect.rs) compare both modes
+reconciliation. The [prompt cache tests](prompt-cache.md#measure-without-double-counting)
+separate classified input from absent or disputed splits, including on
+a failed or interrupted stream. [Process tests](../../tests/inspect.rs) compare both modes
 after removing the checkout and reopen interruptions with and without
 reported counts. The [checkpoint test](../../crates/kaji-runtime/src/journal/writer.rs)
 counts 50 reservations across 150 commits. This is local evidence only.

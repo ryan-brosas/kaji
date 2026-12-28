@@ -6,6 +6,7 @@ use crate::{
     model::{
         Model, Request,
         deepseek::{DeepSeek, DeepSeekOptions, Route},
+        stream::TokenUsage,
     },
     session::{SessionId, Target, TurnId},
 };
@@ -184,15 +185,15 @@ enum State {
     Cancelled,
     Unconfirmed {
         #[serde(skip_serializing_if = "Option::is_none")]
-        usage: Option<(u64, u64)>,
+        usage: Option<TokenUsage>,
     },
     Rejected {
         code: String,
-        usage: Option<(u64, u64)>,
+        usage: Option<TokenUsage>,
     },
     Received {
         edit: Edit,
-        usage: Option<(u64, u64)>,
+        usage: Option<TokenUsage>,
     },
 }
 
@@ -420,6 +421,9 @@ impl Draft {
     }
 
     pub(super) fn usage(&self) -> Option<(u64, u64)> {
+        self.report().map(TokenUsage::totals)
+    }
+    pub(super) fn report(&self) -> Option<TokenUsage> {
         match &self.outcome {
             State::Received { usage, .. }
             | State::Rejected { usage, .. }
@@ -519,7 +523,7 @@ fn object_reply(text: &str, mode: EditMode, count: usize) -> bool {
     mode.is_single() || fields.get("edits").is_some_and(group)
 }
 
-fn parse(text: &str, usage: Option<(u64, u64)>, mode: EditMode, count: usize) -> State {
+fn parse(text: &str, usage: Option<TokenUsage>, mode: EditMode, count: usize) -> State {
     if text.len() <= 16384
         && object_reply(text, mode, count)
         && let Ok(edit) = serde_json::from_str::<Edit>(text)
@@ -779,13 +783,23 @@ mod tests {
                 &serde_json::to_vec(&State::Unconfirmed { usage: None }).unwrap(),
             )
             .unwrap();
+        let report = TokenUsage(
+            200,
+            31,
+            Some(crate::session::CacheCounters {
+                misses: Some(110),
+                ..Default::default()
+            }),
+        );
         store
             .append(
                 2,
-                &serde_json::to_vec(&parse(reply, None, EditMode::Batch, 2)).unwrap(),
+                &serde_json::to_vec(&parse(reply, Some(report), EditMode::Batch, 2)).unwrap(),
             )
             .unwrap();
         drop(store);
+        #[cfg(feature = "guest")]
+        assert_eq!(show(&dir).unwrap().report(), Some(report));
         std::fs::write(&second, "drift\n").unwrap();
         assert!(
             generate(&dir, &plan.digest, Provider::Recorded, None)

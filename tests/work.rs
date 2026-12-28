@@ -499,6 +499,7 @@ fn delegated_multi_file_review_requires_fresh_evidence_for_every_file_in_both_mo
         assert_eq!(
             usage["total"],
             json!({
+                "cache":{"classified_reports":0,"disputed_reports":0,"cached_tokens":"0","uncached_tokens":"0","unclassified_tokens":input},
                 "reservations":slots*2+1,"missing_reports":1,"input_tokens":input,"output_tokens":output,
                 "outstanding":0,"reconciliation_required":0
             })

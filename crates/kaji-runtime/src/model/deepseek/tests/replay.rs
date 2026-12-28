@@ -54,7 +54,7 @@ fn verify(reader: impl Read) -> Result<(), &'static str> {
         if terminal.text != expected.text || preview != expected.text {
             return Err("text_mismatch");
         }
-        if terminal.usage != expected.usage {
+        if terminal.usage.map(|u| u.totals()) != expected.usage {
             return Err("usage_mismatch");
         }
         if terminal.calls.len() != expected.calls.len()
