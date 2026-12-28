@@ -11,6 +11,9 @@ use std::{
 #[path = "profile/scan.rs"]
 mod scan;
 
+#[path = "profile/exposure.rs"]
+mod exposure;
+
 const PRIVATE: &str = "SECRET_MARKER";
 
 fn run(command: &str, raw: &[u8]) -> Output {

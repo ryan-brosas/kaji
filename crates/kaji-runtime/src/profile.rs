@@ -10,6 +10,9 @@ mod scan;
 #[cfg(target_os = "linux")]
 pub use scan::scan;
 
+mod exposure;
+pub use exposure::exposure;
+
 pub const MAX_INPUT: usize = 256 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -59,21 +62,26 @@ enum Declaration {
     DisabledOverride,
 }
 
-fn pi_exposure(value: &Value) -> bool {
-    matches!(
-        value.as_str(),
-        Some("codemode" | "codemode-deferred" | "deferred" | "direct" | "hidden")
-    )
+fn pi_exposure(value: &Value) -> Option<&'static str> {
+    match value.as_str()? {
+        "codemode" | "codemode-deferred" => Some("codemode"),
+        "deferred" => Some("deferred"),
+        "direct" => Some("direct"),
+        "hidden" => Some("hidden"),
+        _ => None,
+    }
 }
 
 // Only validate the declaration shape. Even a valid command is untrusted.
 fn declaration(client: Dialect, entry: &Value, project: bool) -> Option<Declaration> {
     let fields = entry.as_object()?;
     if client == Dialect::PiV1
-        && (fields.get("exposure").is_some_and(|v| !pi_exposure(v))
+        && (fields
+            .get("exposure")
+            .is_some_and(|v| pi_exposure(v).is_none())
             || fields.get("toolExposure").is_some_and(|v| {
                 !v.as_object()
-                    .is_some_and(|tools| tools.values().all(pi_exposure))
+                    .is_some_and(|tools| tools.values().all(|value| pi_exposure(value).is_some()))
             }))
     {
         return None;
