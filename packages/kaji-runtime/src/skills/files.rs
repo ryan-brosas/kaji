@@ -1,7 +1,7 @@
 //! Read a bounded tree below each pinned root. Record every file and directory
 //! so replacements can invalidate the scan before any package becomes visible.
 use super::{Package, header};
-use crate::confined::{identity, proc_fds, reopen, resolve};
+use crate::confined::{identity, proc_fds, reopen, resolve, staged_path};
 use rustix::fs::{CWD, Dir, Mode, OFlags, ResolveFlags, openat2};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -124,6 +124,37 @@ impl<'a> Scan<'a> {
         }
         (identity(&open(self.path)?.metadata().ok()?) == self.root_id).then_some(())
     }
+}
+
+// Catalog digests intentionally bind the physical root and label. Compare
+// staged copies by relative file name and bytes without exposing either.
+#[derive(PartialEq)]
+pub(crate) struct Tree(BTreeMap<String, String>);
+
+pub(crate) fn staged<const N: usize>(
+    name: &str,
+    paths: [Option<&str>; N],
+) -> Option<[Option<Tree>; N]> {
+    if !header::slug(name) {
+        return None;
+    }
+    let root = std::env::current_dir().ok()?;
+    let mut scan = Scan::start(&root)?;
+    let mut trees = [const { None }; N];
+    for (tree, path) in trees.iter_mut().zip(paths) {
+        let Some(path) = path else { continue };
+        if !staged_path(path) || path.rsplit('/').next()? != name {
+            return None;
+        }
+        let files = scan.read(path)?;
+        let header = header::parse(files.get("SKILL.md")?)?;
+        if header.name != name || !header.supported() {
+            return None;
+        }
+        *tree = Some(Tree(files));
+    }
+    scan.verify()?;
+    Some(trees)
 }
 
 pub(super) fn discover(roots: &[(&str, &Path)]) -> Option<BTreeMap<String, Package>> {

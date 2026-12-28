@@ -1,5 +1,5 @@
 use super::{MAX_INPUT, dialect, envelope, snapshots};
-use crate::confined::{identity, proc_fds, reopen, resolve};
+use crate::confined::{identity, proc_fds, reopen, resolve, staged_path};
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use serde_json::{Value, json};
 use std::{
@@ -62,9 +62,7 @@ pub fn scan(bytes: &[u8]) -> Option<Value> {
             _ => return None,
         };
         let path = value.as_str()?;
-        if path.chars().any(char::is_control)
-            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-        {
+        if !staged_path(path) {
             return None;
         }
         paths.push((scope, path));

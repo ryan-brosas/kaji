@@ -244,6 +244,9 @@ run both with the isolated `profiles` feature and in the combined suite.
 The [Linux sandbox](../releases/profiles.md#stage-an-isolated-project)
 uses BLAKE3 to check generated settings and their history. The
 [sandbox tests](../../apps/cli/tests/profile/sandbox.rs) cover recovery and rollback.
+The Linux [skill preview](../releases/profiles.md#preview-a-skill-shared-by-codex-and-pi)
+compares the staged copies requested by Codex and Pi. It leaves client
+directories and ownership records untouched.
 The [profile gates](profile-sync.md#release-gates) still require activation
 checks with installed clients. Run `cargo tree --locked -p kaji --features profiles
 -e normal,build --prefix none --format '{p}' | awk '{print $1,$2}' | sort -u`

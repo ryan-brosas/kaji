@@ -1,3 +1,4 @@
+use serde_json::{Value, json};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -277,4 +278,166 @@ fn invalid_paths_links_and_oversized_content_fail_closed() {
             "{case} {out:?}"
         );
     }
+}
+
+fn preview(dir: &Path, input: &Value) -> Output {
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_kaji"));
+    super::invoke(
+        dir,
+        cli.args(["profile", "skill-preview"]),
+        input.to_string().as_bytes(),
+    )
+}
+
+#[test]
+fn skill_preview_protects_local_copies_and_releases_the_last_claim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    package(&root.join("old"), "check", "", BODY);
+    package(&root.join("new"), "check", "", "New copy.");
+    let old = Some("old/check");
+    let new = Some("new/check");
+    for (base, project, pi, action) in [
+        (None, old, old, "unowned"),
+        (old, new, new, "local_change"),
+        (old, None, old, "local_change"),
+        (old, old, new, "replace"),
+        (old, old, None, "remove"),
+        (None, None, None, "keep"),
+    ] {
+        let input = json!({"name":"check","base":base,"project":project,
+            "desired":{"codex-v1":null,"pi-v1":pi}});
+        let consumers = if pi.is_some() {
+            json!(["pi-v1"])
+        } else {
+            json!([])
+        };
+        assert_eq!(
+            super::success(preview(root, &input)),
+            json!({"action":action,"consumers":consumers})
+        );
+    }
+}
+
+#[test]
+fn skill_preview_rejects_unsupported_packages_paths_and_claims() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let valid = package(&root.join("stage"), "check", "", BODY);
+    package(&root.join("other"), "check", "kernel: unknown\n", BODY);
+    symlink(root.join("stage"), root.join("alias")).unwrap();
+    let mut input = json!({"name":"check","base":null,"project":null,
+        "desired":{"codex-v1":null,"pi-v1":null}});
+    for path in [
+        "other/check",
+        "stage/../stage/check",
+        "stage//check",
+        "alias/check",
+        valid.to_str().unwrap(),
+    ] {
+        input["desired"]["pi-v1"] = json!(path);
+        super::rejected(preview(root, &input));
+    }
+    input["desired"]["pi-v1"] = json!({"hidden":false});
+    super::rejected(preview(root, &input));
+    input["desired"] = json!({"codex-v1":"stage/check","pi-v1":null,"other":null});
+    super::rejected(preview(root, &input));
+    input["desired"].as_object_mut().unwrap().remove("other");
+    fs::hard_link(valid.join("SKILL.md"), root.join("link")).unwrap();
+    super::rejected(preview(root, &input));
+}
+
+#[test]
+fn skill_preview_compares_consumer_packages_without_disclosure_or_execution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = package(&tmp.path().join("SECRET_MARKER-a"), "kaji-review", "", BODY);
+    let second = package(&tmp.path().join("SECRET_MARKER-b"), "kaji-review", "", BODY);
+    let guide = fs::read(first.join("SKILL.md")).unwrap();
+    let marker = tmp.path().join("executed");
+    let script = format!("#!/bin/sh\ntouch '{}'\n# {SECRET}\n", marker.display());
+    for dir in [&first, &second] {
+        let path = dir.join("run.sh");
+        fs::write(&path, &script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let call = |input: &Value| preview(tmp.path(), input);
+    let report = |input: &Value| super::success(call(input));
+    let paths = ["SECRET_MARKER-a/kaji-review", "SECRET_MARKER-b/kaji-review"];
+    let mut request = json!({"name":"kaji-review","base":null,"project":null,
+        "desired":{"codex-v1":paths[0],"pi-v1":paths[1]}});
+    let both = json!(["codex-v1", "pi-v1"]);
+    assert_eq!(
+        report(&request),
+        json!({"action":"install","consumers":both})
+    );
+    request["base"] = json!(paths[0]);
+    request["project"] = json!(paths[1]);
+    request["desired"]["pi-v1"] = Value::Null;
+    assert_eq!(
+        report(&request),
+        json!({"action":"keep","consumers":["codex-v1"]})
+    );
+    request["base"] = Value::Null;
+    request["project"] = Value::Null;
+    request["desired"]["pi-v1"] = json!({"hidden":true});
+    assert_eq!(
+        report(&request),
+        json!({"action":"consumer_conflict","consumers":["codex-v1"]})
+    );
+    request["desired"]["pi-v1"] = json!(paths[1]);
+    for file in ["SKILL.md", "run.sh"] {
+        let path = second.join(file);
+        let bytes = fs::read(&path).unwrap();
+        fs::write(
+            &path,
+            [bytes.as_slice(), b"# changed SECRET_MARKER\n"].concat(),
+        )
+        .unwrap();
+        assert_eq!(
+            report(&request),
+            json!({"action":"consumer_conflict","consumers":both})
+        );
+        fs::write(path, bytes).unwrap();
+    }
+
+    let mut missing = request.clone();
+    missing["desired"].as_object_mut().unwrap().remove("pi-v1");
+    super::rejected(call(&missing));
+    fs::remove_file(second.join("run.sh")).unwrap();
+    symlink(first.join("run.sh"), second.join("run.sh")).unwrap();
+    super::rejected(call(&request));
+    assert!(
+        fs::symlink_metadata(second.join("run.sh"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_link(second.join("run.sh")).unwrap(),
+        first.join("run.sh")
+    );
+    fs::remove_file(second.join("run.sh")).unwrap();
+    fs::write(second.join("run.sh"), &script).unwrap();
+    fs::set_permissions(second.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let stale = String::from_utf8(guide.clone())
+        .unwrap()
+        .replace("name: kaji-review", "name: stale-review");
+    fs::write(second.join("SKILL.md"), &stale).unwrap();
+    super::rejected(call(&request));
+    assert_eq!(fs::read_to_string(second.join("SKILL.md")).unwrap(), stale);
+    fs::write(second.join("SKILL.md"), &guide).unwrap();
+    for dir in [&first, &second] {
+        assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), guide);
+        assert_eq!(fs::read_to_string(dir.join("run.sh")).unwrap(), script);
+        assert_eq!(
+            fs::metadata(dir.join("run.sh"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+    assert!(!marker.exists());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 3);
 }
