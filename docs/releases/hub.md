@@ -22,7 +22,8 @@ Configure the gateway before starting Kaji.
    `X-Kaji-Viewer` to the authenticated account name. Strip cookies
    and authorization headers before forwarding the request.
 3. Forward only GET requests on this origin to `hub.sock`. Preserve
-   `Host`, `Origin`, `Sec-Fetch-Site`, `X-Kaji-View`, and `X-Kaji-Trace`.
+   `Host`, `Origin`, `Sec-Fetch-Site`, `X-Kaji-View`, `X-Kaji-Page`,
+   and `X-Kaji-Trace`.
    Keep request and connection limits at the gateway. Disable caching,
    response logging, and logging of private headers.
 4. Allow the viewer to see activity across **all branches** of the
@@ -47,10 +48,26 @@ The account name accepts up to 128 ASCII letters,
 digits, dots, hyphens, underscores, or `@` signs.
 
 Wait for `ready`. Route the dedicated origin to `$trial/view/hub.sock`.
-Open the origin in the browser. The view refreshes while visible.
-After a disconnect, it replaces the timeline with a fresh verified
-snapshot. Refreshing sends no commands, starts no model, and cannot
-repeat an accepted action.
+Open the origin in the browser. The viewer refreshes the visible page
+every three seconds. Each refresh verifies the history again. It sends
+no session commands and cannot repeat an accepted action.
+
+## Read an earlier page
+
+The timeline opens at the latest activity. If the session spans several
+pages, select **Earlier events** to read the preceding page. The page
+stays in place as the CLI adds events. Select **Latest** to follow the
+session again.
+
+Event, commit, and turn numbers start over on each page. A related event
+outside the page has no link. Check **Trace coverage** to see which
+part of the session you have open.
+
+After a disconnect, the browser requests the same page again. The Hub
+keeps the 64 most recent page references in memory. If the reference
+expires or the Hub restarts, the browser returns to the latest activity.
+
+## Inspect repeated deliveries
 
 For the Inspector, add `--inspector < cursors.json` to the command at
 startup. Use a [private delivery list](inspect.md#check-repeated-event-deliveries)
@@ -71,9 +88,9 @@ use a fresh path and check ownership before cleaning up any old socket.
 The Hub uses [structural trace v1](inspect.md#export-a-structural-trace).
 It excludes question and answer text, file paths, private identifiers,
 and raw cursors. Counts, event kinds, and relationships still reveal
-activity. A session must fit in one trace of up to 256 events and 64 KiB.
-An unreadable or oversized trace stops startup or makes the view
-unavailable. The viewer does not display a partial history.
+activity. Each page holds up to 256 events and 64 KiB of trace JSON.
+The Hub rejects an unreadable journal or a page that cannot fit even
+one event. The CLI trace export keeps its existing limits.
 
 The gateway checks access on each new request. Removing access cannot
 recall already delivered data or stop a response in flight. Stop the

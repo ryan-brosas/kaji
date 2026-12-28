@@ -103,14 +103,24 @@ gateway. One client disconnected after a tool settled. After CLI
 recovery, both clients showed the same history with one answer in each
 mode. The check also covered keyboard focus and loss of viewer access.
 
-A separate local check held a read open in the [runtime test owner](../../packages/kaji-runtime/src/driver/guest_tests.rs)
-and disconnected a browser from the Hub. In both modes the browser
-recovered the same event history with one answer and no repeated read.
-This used a temporary test driver. A physical phone, a production
-gateway, and an in-flight disconnect with the ordinary CLI owner still
-need qualification. The browser polls for a fresh
-snapshot of at most 256 events. Cursor streaming and gates 2 through 5
-remain open.
+An in-flight check used the ordinary CLI with the scripted profile.
+On Linux, `strace` delayed a fixture file open during the first search
+for six seconds. The phone-sized Chromium client went offline before
+the search settled. The CLI finished while that client was offline.
+Both clients then showed the same history with one answer. In direct
+and guest modes, file-open counts matched a separate uninterrupted run.
+
+The viewer polls one [bounded page](../releases/hub.md#read-an-earlier-page)
+at a time. The [journal](../../packages/kaji-runtime/src/journal/trace.rs)
+projects each page from one verified snapshot. The host keeps the
+journal cursors private. The socket test
+`hub_walks_pinned_history_while_the_cli_appends` compares adjacent
+windows with CLI exports across a concurrent append. A local browser
+check covered three pages in both modes, a reconnect on the middle
+page, and a return to the latest page after a Hub restart.
+
+Physical phone and production gateway qualification remain open.
+The viewer still polls. Cursor streaming and gates 2 through 5 remain open.
 
 1. **Read-only hub.** Show one live CLI session on a phone and desktop. Disconnect during a tool call and recover the same history without duplicate outcomes.
 2. **Control.** Add steering, approval and scope-limited stop. Race two devices on one decision, expire a session and verify a revoked viewer loses event access.
