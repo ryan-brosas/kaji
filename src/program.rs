@@ -2,15 +2,16 @@ use kaji_runtime::program;
 use serde_json::json;
 use std::{
     ffi::OsString,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: kaji program check FILE
-       kaji program run FILE [--expect-image ID] --file RELATIVE [--file RELATIVE ...]
+const USAGE: &str = "Usage: kaji program check FILE [--payloads-stdin]
+       kaji program run FILE [--payloads-stdin] [--expect-image ID] --file RELATIVE [--file RELATIVE ...]
 
 Check a kaji-rust/1 block or run it offline with up to 32 file grants.
+Use --payloads-stdin to supply one JSON object of named strings.
 Use the image ID from check to require the same compiled program.
 Grants are relative to the working directory. Output is JSON.";
 
@@ -32,9 +33,13 @@ pub(super) fn files(rest: &[OsString]) -> Option<Vec<String>> {
     Some(files)
 }
 
-fn parse(args: &[OsString]) -> Option<(&Path, Command)> {
+fn parse(args: &[OsString]) -> Option<(&Path, bool, Command)> {
     let [verb, path, rest @ ..] = args else {
         return None;
+    };
+    let (payloads, rest) = match rest {
+        [flag, rest @ ..] if flag == "--payloads-stdin" => (true, rest),
+        _ => (false, rest),
     };
     let command = match verb.to_str()? {
         "check" if rest.is_empty() => Command::Check,
@@ -57,26 +62,40 @@ fn parse(args: &[OsString]) -> Option<(&Path, Command)> {
         }
         _ => return None,
     };
-    Some((Path::new(path), command))
+    Some((Path::new(path), payloads, command))
 }
 
-fn execute(path: &Path, command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn execute(
+    path: &Path,
+    payloads: bool,
+    command: Command,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     let (source, _) = program::source(path)?;
     #[cfg(not(target_os = "linux"))]
     let source = super::read(path, 8192)?;
+    let inputs = if payloads {
+        let mut bytes = Vec::new();
+        io::stdin().take(65537).read_to_end(&mut bytes)?;
+        if bytes.len() > 65536 {
+            return Err("invalid_payloads".into());
+        }
+        program::decode_object(&bytes)
+            .and_then(|object| serde_json::from_value(object).ok())
+            .ok_or("invalid_payloads")?
+    } else {
+        Default::default()
+    };
+    let invocation = program::Invocation::bind(&source, inputs)?;
     let (output, success) = match command {
         Command::Check => {
-            let mut output = serde_json::to_value(program::requirements(&source)?)?;
+            let mut output = serde_json::to_value(invocation.requirements())?;
             output["v"] = json!(1);
             output["language"] = json!("kaji-rust/1");
             (output, true)
         }
         Command::Run(files, expected) => {
-            let report = match expected {
-                Some(id) => program::run_checked(Path::new("."), files, &source, &id)?,
-                None => program::run(Path::new("."), files, &source)?,
-            };
+            let report = invocation.run(Path::new("."), files, expected.as_deref())?;
             let success = report.result.is_ok();
             let output = json!({
                 "v": 1,
@@ -104,11 +123,11 @@ pub fn run(args: &[OsString]) -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let Some((path, command)) = parse(args) else {
+    let Some((path, payloads, command)) = parse(args) else {
         eprintln!("{USAGE}");
         return 2.into();
     };
-    execute(path, command).unwrap_or_else(|error| {
+    execute(path, payloads, command).unwrap_or_else(|error| {
         eprintln!("kaji: {error}");
         ExitCode::FAILURE
     })

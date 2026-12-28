@@ -151,7 +151,9 @@ keeps its staged, unstaged and untracked changes.
 - The [saved program comparison](guest-release-a.md#saved-program-evidence)
   ties two planning examples to scoped production reads in both CLI builds.
   An edited program with identical operations and budgets fails a pinned
-  image check before workspace access.
+  image check before workspace access. The same check rejects a
+  [changed named string](../releases/program.md#bind-named-inputs-to-a-saved-program)
+  even when the program never reads that key.
 - An independent Python MCP client exercised prompt and tool removal and
   republication over stdio. [Import tests](../../tests/import.rs) replay
   the Kaji wire format and reject a changed descriptor or conflicting

@@ -482,3 +482,99 @@ fn listing_accepts_thirty_two_grants_without_issuing_file_handles_to_the_program
         assert!(String::from_utf8_lossy(&fail.stderr).contains("T009"));
     }
 }
+
+fn with_payloads(root: &Path, args: &[&str], raw: &str, status: i32) -> Output {
+    let input = root.join("payloads.json");
+    fs::write(&input, raw).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .env_clear()
+        .current_dir(root)
+        .arg("program")
+        .args(args)
+        .stdin(fs::File::open(input).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(status), "{output:?}");
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("UNGRANTED"));
+    }
+    output
+}
+
+#[test]
+fn saved_payloads_bind_all_values_before_any_file_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source =
+        r#"{let f = kaji.file(kaji.payload("file")).await?; Ok(kaji.read_at(f, 1, 1).await?)}"#;
+    fs::write(root.join("probe"), source).unwrap();
+    let args = ["check", "probe", "--payloads-stdin"];
+    let raw = r#"{"file":"a","other":"UNGRANTED"}"#;
+    let output = with_payloads(root, &args, raw, 0);
+    let checked: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(checked["profile"], "InputsV1");
+    assert_eq!(
+        checked["operations"],
+        serde_json::json!(["file", "read_at"])
+    );
+    let run = [
+        "run",
+        "probe",
+        "--payloads-stdin",
+        "--expect-image",
+        checked["image"].as_str().unwrap(),
+        "--file",
+        "a",
+    ];
+    for changed in [
+        r#"{"file":"b","other":"UNGRANTED"}"#,
+        r#"{"file":"a","other":"different"}"#,
+    ] {
+        let out = with_payloads(root, &run, changed, 1);
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("image_mismatch"));
+    }
+    fs::write(root.join("a"), "right\n").unwrap();
+    fs::write(root.join("b"), "UNGRANTED\n").unwrap();
+    let out = with_payloads(root, &run, r#"{"other":"UNGRANTED","file":"a"}"#, 0);
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["calls"], 2);
+    assert_eq!(result["result"]["Ok"]["text"], "right\n");
+    let out = with_payloads(
+        root,
+        &["run", "probe", "--payloads-stdin", "--file", "a"],
+        r#"{"file":"b"}"#,
+        1,
+    );
+    let denied: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(denied["result"]["Err"].is_string());
+}
+
+#[test]
+fn saved_payloads_reject_ambiguous_input_and_treat_code_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("text"), r#"{Ok(kaji.payload("message"))}"#).unwrap();
+    fs::write(root.join("a"), "UNGRANTED").unwrap();
+    let run = ["run", "text", "--payloads-stdin", "--file", "a"];
+    for raw in [
+        r#"{"message":"a","m\u0065ssage":"UNGRANTED"}"#,
+        r#"{"message":[1]}"#,
+        r#"{"message":null}"#,
+        r#"{"message":"x"}{}"#,
+        r#"{"bad name":"UNGRANTED"}"#,
+        "{}",
+        "[]",
+        &serde_json::json!({"message":"x".repeat(8193)}).to_string(),
+        &format!("{}{}", r#"{"message":"x"}"#, " ".repeat(65536)),
+    ] {
+        let out = with_payloads(root, &run, raw, 1);
+        assert!(out.stdout.is_empty());
+    }
+    let text = " \"; kaji.read(kaji.file(\"a\").await?,1).await?\n";
+    let payload = serde_json::json!({"message":text});
+    let out = with_payloads(root, &run, &payload.to_string(), 0);
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["result"]["Ok"], text);
+    assert_eq!(result["calls"], 0);
+}
