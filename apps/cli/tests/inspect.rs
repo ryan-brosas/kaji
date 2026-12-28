@@ -3,6 +3,8 @@
 
 #[path = "inspect/deliveries.rs"]
 mod deliveries;
+#[path = "inspect/protocol.rs"]
+mod protocol;
 
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
