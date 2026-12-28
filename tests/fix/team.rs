@@ -286,12 +286,67 @@ fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     let decision = |kind: &str| json!({"type":kind,"task":"patch","epoch":1,"plan":5,"digest":accepted["digest"]});
     assert_eq!(show()["verifications"]["active"], json!([5]));
     send(&request("submit", owner, 6, decision("request_review")));
-    assert_eq!(show()["verifications"]["active"], json!([]));
-    assert_eq!(show()["verifications"]["remaining"], 1);
-    assert_eq!(show()["tasks"]["followup"]["status"], "blocked");
+    let awaiting = show();
+    assert_eq!(awaiting["verifications"]["active"], json!([]));
+    assert_eq!(awaiting["verifications"]["remaining"], 1);
+    assert_eq!(awaiting["tasks"]["followup"]["status"], "blocked");
+    assert_eq!(awaiting["tasks"]["patch"]["status"], "awaiting_review");
+
+    let args = [
+        f.state.as_str(),
+        init["board"].as_str().unwrap(),
+        "patch",
+        "1",
+        "5",
+        "cy",
+        accepted["digest"].as_str().unwrap(),
+    ];
+    let evidence = |args: [&str; 7]| cli(&dir, "evidence", None).args(args).output().unwrap();
+    let out = evidence(args);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({
+            "board":init["board"],"task":"patch","epoch":1,"plan":5,"reviewer":"cy",
+            "digest":accepted["digest"],
+            "proposal_hash":awaiting["tasks"]["patch"]["plan"]["verified"]["proposal_hash"],
+            "patch":accepted["steps"][0]["proposal"]["patch"],
+            "baseline":{"success":false,"timed_out":false,"code":1,"truncated":false},
+            "candidate":{"success":true,"timed_out":false,"code":0,"truncated":false}
+        })
+    );
+    let again = evidence(args);
+    assert!(again.status.success());
+    assert_eq!(again.stdout, out.stdout);
+    let denied = |args| {
+        let out = evidence(args);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    };
+    for (index, wrong) in [
+        (0, f.root.to_str().unwrap()),
+        (1, accepted["session"].as_str().unwrap()),
+        (2, "followup"),
+        (3, "2"),
+        (4, "3"),
+        (5, owner),
+        (6, tested["digest"].as_str().unwrap()),
+    ] {
+        let mut stale = args;
+        stale[index] = wrong;
+        denied(stale);
+    }
+    // A board receipt alone cannot supply evidence after the fix disappears.
+    let moved = f.root.with_file_name("moved-fix");
+    fs::rename(&f.state, &moved).unwrap();
+    denied(args);
+    fs::rename(&moved, &f.state).unwrap();
+    assert_eq!(show(), awaiting);
+    assert_eq!(f.ok("show", &[]), accepted);
+
     let review = request("inspect", "cy", 7, decision("review"));
     let ack = send(&review);
     assert_eq!(send(&review), ack);
+    denied(args);
     let completion = request(
         "done",
         owner,

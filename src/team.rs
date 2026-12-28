@@ -10,6 +10,7 @@ use std::{
 const USAGE: &str = "Usage: kaji team create DIR REQUEST.json
        kaji team send DIR REQUEST.json
        kaji team show DIR
+       kaji team evidence DIR FIX_DIR BOARD_ID TASK EPOCH PLAN REVIEWER DIGEST
        kaji team inbox DIR MEMBER BOARD_ID AFTER_REVISION
 
 Create a local team, submit a revision-bound request or inspect the board.
@@ -53,10 +54,28 @@ pub fn run(args: &[OsString]) -> ExitCode {
 
 fn command(args: &[OsString]) -> io::Result<()> {
     let mut out = io::stdout().lock();
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     match args {
+        [op, dir, fix, board, task, epoch, plan, reviewer, digest] if op == "evidence" => {
+            let request = team::ReviewKey {
+                board: board.to_str().ok_or_else(invalid)?,
+                task: task.to_str().ok_or_else(invalid)?,
+                epoch: epoch
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(invalid)?,
+                plan: plan
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(invalid)?,
+                reviewer: reviewer.to_str().ok_or_else(invalid)?,
+                digest: digest.to_str().ok_or_else(invalid)?,
+            };
+            let evidence = team::review_evidence(Path::new(dir), Path::new(fix), request)?;
+            serde_json::to_writer(&mut out, &evidence)?;
+        }
         [op, dir] if op == "show" => serde_json::to_writer(&mut out, &team::show(Path::new(dir))?)?,
         [op, dir, actor, id, after] if op == "inbox" => {
-            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
             let after = after
                 .to_str()
                 .and_then(|s| s.parse().ok())
