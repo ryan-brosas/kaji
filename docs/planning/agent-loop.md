@@ -111,8 +111,9 @@ For [Fabric-style programs](code-mode.md), track the outer call and its nested a
 queues on the single active turn. [Withdrawal tests](../../packages/kaji-runtime/src/journal/tests.rs)
 cover stale revisions, delivery winning the race, original receipts and
 order after removing a middle item. The [CLI](../releases/inspect.md#inspect-and-withdraw-queued-input)
-shows IDs and withdraws held input. New steering and follow-ups require
-the Rust handle. Concurrent active branches remain open.
+shows IDs and withdraws held input. Both the Rust handle and the
+[local daemon](../releases/daemon.md#steer-a-running-turn) accept steering
+and follow-ups. Concurrent active branches remain open.
 
 Use two persistent FIFO queues per session branch. Default to one steering item per request and one follow-up per new turn. Keep IDs visible in the [terminal](tui.md). Support withdrawal until consumption, with a compare-and-append check against concurrent delivery.
 

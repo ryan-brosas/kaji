@@ -737,7 +737,8 @@ by its attempt number. Keep the current reader for journals with this event.
 
 ## Inspect and withdraw queued input
 
-A Rust host can submit steering and follow-ups to an active turn. Use
+A Rust host or a [local daemon client](daemon.md#steer-a-running-turn)
+can submit steering and follow-ups to an active turn. Use
 `session queue` to inspect the pending command IDs in delivery order,
 including while the owner is running. It returns the session revision,
 cursor and two ID lists without exposing any queued text.
@@ -762,6 +763,9 @@ removal. A stale new request or delivery before withdrawal blocks removal.
 Keep the newer reader for journals containing a withdrawal.
 
 With a running Rust owner use `session.queued()`. Submit
+`Command::SteerAt { turn, expected, text }` to bind steering to the
+revision you observed. The original `Command::Steer` checks the turn alone.
+To remove a pending command, submit
 `Command::Withdraw { command, expected }` through its handle. After a
 restart, `Session::pending_inputs(dir, id)` reads the same private queue
 metadata without activating a model.

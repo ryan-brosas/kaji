@@ -113,7 +113,9 @@ on every control request and a new `command` on every new mutation.
 | Operation | Additional fields | Result |
 | --- | --- | --- |
 | `status` | None | Current status, turn or null, and revision. Omit `command` |
+| `queued` | None | Get the revision, cursor, and pending IDs in delivery order. Omit `command` |
 | `ask` | `text` | Start a turn |
+| `steer` | `turn`, `expected`, `text` | Queue guidance for this running turn at the expected revision |
 | `follow_up` | `text` | Queue input while a turn runs. Its receipt has no turn yet |
 | `stop` | `turn` | Request a stop. Check status again before resuming |
 | `resume` | `turn`, `expected` | Resume a held turn at the expected revision |
@@ -124,6 +126,43 @@ A dropped reply or `unconfirmed` leaves admission unknown. Reconnect and
 check the receipt before retrying the exact command. On `conflict`, check
 the ID and current revision. On `busy`, check the queue. On `denied` or
 `unavailable`, verify the session and owner before continuing.
+
+## Steer a running turn
+
+Steering adds guidance to the current turn. A follow-up starts a new
+turn after the answer. Neither command grants approval or cancels work.
+The scripted model always returns its recorded response.
+
+For a repeatable trial, start a new owner with `--pause-after-tool`.
+Submit the question above and wait for the first tool result in
+`session show`. Reconnect with the same Python client. Inside the
+`with sock.makefile` block, keep the hello and identity checks and
+replace the question and ask lines with these requests.
+
+```python
+        session = owner["session"]
+        current = request("s", op="status", session=session)
+        if current["status"] != "running":
+            raise SystemExit(current["status"])
+        receipt = request("g", op="steer", session=session, command="2",
+                          turn=current["turn"], expected=current["revision"],
+                          text="Check the extra argument test too.")
+        queue = request("q", op="queued", session=session)
+        print(receipt, queue)
+```
+
+The paused owner lists `"2"` in `steering`. The `follow_ups` list is empty.
+Both lists describe one committed revision and omit the input text.
+To remove the instruction before delivery, send `withdraw` with a new
+command ID, `queued="2"`, and the queue revision as `expected`.
+Otherwise, stop the turn, wait for `held`, and resume at the held
+revision. Look for one `steered` event in the session history.
+
+If two clients steer at the same revision, only one new command can
+commit. Refresh status before deciding whether the other request still
+applies. A lost reply is different. Retry with the original command ID,
+turn, expected revision, and text to recover its receipt, even after a
+restart. Keep the newer reader for journals containing `SteerAt`.
 
 ## Stop the owner
 
