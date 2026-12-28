@@ -1,6 +1,9 @@
 //! A named, local read-only reviewer. Each session admits one report.
-//! Only the operator can choose a catalog or skill, narrow the files or start work.
+//! The operator selects the catalog or skill and file grants. A scoped
+//! client may start one assigned review and recover its receipt.
+mod grant;
 mod skill;
+pub use grant::RunGrant;
 pub use skill::{Preview, Skill, SkillOrigin, skill};
 
 use crate::{
@@ -235,9 +238,16 @@ impl Assignment {
 
 pub fn decide(dir: &Path, digest: &str, action: Action) -> Result<Review> {
     let (id, _) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
-    let store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
-        .map_err(Error::other)?;
-    let review = decode(id, &store.load().map_err(Error::other)?)?;
+    let store = writer(dir, id).map_err(Error::other)?;
+    decide_locked(store, digest, action)
+}
+
+fn writer(dir: &Path, id: u128) -> std::result::Result<Store, crate::session::Error> {
+    Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
+}
+
+fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
+    let review = decode(store.incarnation(), &store.load().map_err(Error::other)?)?;
     if matches!(action, Action::Run)
         && matches!(&review.view.outcome,Outcome::Reported{request,..} if request==digest)
     {

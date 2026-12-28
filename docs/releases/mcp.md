@@ -42,8 +42,9 @@ connecting a client.
 
 - Launch a separate process for each client. Anyone who controls its pipes
   can request the full result. Client names and request IDs confer no
-  authority. This local transport has no listener, client authentication,
-  shared session store or durable operations.
+  authority. This local transport has no listener or client authentication.
+  The saved program server has no durable operations. The separate review
+  and team commands below use the operator’s existing local journals.
 - Supply 1–32 distinct `--file RELATIVE` grants from the working directory.
   Kaji checks the program before reading any granted file. All grants must
   resolve to supported regular UTF-8 files, each at most 1 MiB. A complete
@@ -138,6 +139,42 @@ imports a skill's instructions. The profile only serves its own programs.
   cannot undo revocation. Restart explicitly after reviewing the manifest
   and grants. A new connection trusts the operator's current publication.
   Keep generations increasing across restarts to avoid stale client caches.
+
+## Run one assigned review
+
+Use the inspect build and a trusted local client. First prepare a
+[named reviewer](review.md) with `kaji review start` or `start-skill`.
+Inspect the assignment and file grants. Save the pending assignment's
+`digest` after any narrowing, before starting the server.
+
+```sh
+kaji mcp review "$dir" ASSIGNMENT_DIGEST --until "$(( $(date +%s) + 300 ))"
+```
+
+Use a canonical absolute journal path and a Unix deadline within the
+next hour. The command grants one named local review. The operator
+selects the program and files. The client cannot cancel, change the
+inputs, read the private report or start a model. All three calls use
+`{}` for arguments.
+
+| Tool | Result |
+| --- | --- |
+| `workflow_start` | Runs the checked program synchronously. Returns the session ID, revision and `committed` state once the journal has a report. A retry returns the same receipt. |
+| `workflow_get` | Shows `ready` or `reported`. A reported review includes `ok`, `calls` and `bytes_read`. Check `ok` separately because a guest error also produces a report. |
+| `receipt_get` | Returns the ID, revision and `absent` or `committed` without starting work. |
+
+After disconnect or `outcome_unknown`, reconnect with the original pending
+digest and check the receipt. The operator may renew the deadline. A
+missing receipt can mean a writer is still active. Retry only the same
+assignment. A crash before commit can repeat local reads. Only one report
+can commit. Once committed, the receipt remains available after program
+removal. Read the private result with `kaji review show "$dir"`.
+
+Narrowing, cancellation, program replacement or a changed file invalidates
+the pending grant. A failed scope check closes access for that connection.
+The deadline applies at admission and before returning results. Expiry
+does not undo an already admitted review. The Rust entry point is
+`kaji_runtime::review::RunGrant`.
 
 ## Observe one team peer
 

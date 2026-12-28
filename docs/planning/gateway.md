@@ -6,7 +6,7 @@ A developer already using Claude Code should be able to ask Pi for evidence, req
 
 **Use MCP to request operations, skills to teach procedures and hooks to observe local events.** Keep the authoritative records, permission checks and budgets in Kaji. A client that can only call MCP tools must still be able to finish a supported task.
 
-The [opt-in Rust stdio gateway](../releases/mcp.md) provides scoped reads. The full gateway below remains a proposal. The [Python example](examples/gateway/server.py) runs a real MCP stdio transport against synthetic in-memory state.
+The [opt-in Rust stdio gateway](../releases/mcp.md) provides scoped reads, a local review workflow and one-message grants. The full multi-client gateway below remains a proposal. The [Python example](examples/gateway/server.py) runs a real MCP stdio transport against synthetic in-memory state.
 
 ## Two ways to join
 
@@ -187,8 +187,16 @@ and key. The same tests close the reply pipe before submission, confirm
 the write survived adapter exit, and recover it after an intervening
 revision. They also race two senders and exercise a changed payload,
 an unrelated sender, a stale revision and binding replacement. This is a
-local board append. External delivery, a killed workflow adapter and
-recovery of a workflow run still need separate evidence.
+local board append.
+
+The [assigned review](../releases/mcp.md#run-one-assigned-review) uses
+the existing review journal. [Workflow tests](../../tests/mcp/workflow.rs)
+and [message tests](../../tests/mcp/team_reader.rs) block stdout after
+negotiation, observe the committed row, kill the adapter and confirm no
+reply escaped. Each reconnect recovers one receipt. Racing starts share
+one report. Cancellation and narrowing remain operator actions. The
+workflow is one bounded local program. External delivery, queued templates,
+remote execution and vendor-client qualification remain open.
 
 | Stage | Required evidence |
 |---|---|
