@@ -201,8 +201,17 @@ reply after narrowing the file grants. Only the last pending assignment
 digest recovers the receipt. The [runtime test](../../packages/kaji-runtime/src/review.rs)
 discards a local result after inbox admission. Cancelling twice preserves
 the reservation and the board log. The workflow covers one local program.
-External delivery, queued templates,
-remote execution and vendor-client qualification remain open.
+
+[Queue mode](../releases/mcp.md#queue-a-review-for-the-operator) records
+one assigned local review before returning. The [stdio tests](../../apps/cli/tests/mcp/workflow.rs)
+race two admissions, kill the adapter after the journal write and recover
+both the queued receipt and the later operator report. The [operator tests](../../apps/cli/tests/review.rs)
+reject stale execution and replay cancellation. The [local helper tests](../../apps/cli/tests/remote.rs)
+keep queued requests and their reports off the SSH route.
+
+The operator still runs the program. Automatic scheduling, multi-step
+templates, external delivery, remote execution and vendor-client
+qualification remain open.
 
 | Stage | Required evidence |
 |---|---|

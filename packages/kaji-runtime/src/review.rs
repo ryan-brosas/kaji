@@ -44,9 +44,14 @@ pub struct Assignment {
 #[serde(deny_unknown_fields, tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
     Ready,
+    Queued {
+        request: String,
+    },
     Cancelled,
     Reported {
         request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued_by: Option<String>,
         result: std::result::Result<serde_json::Value, String>,
         calls: usize,
         bytes_read: usize,
@@ -93,10 +98,10 @@ pub fn show(dir: &Path) -> Result<Review> {
 
 /// Read the local operator's assignment history from one journal snapshot.
 /// Each narrowing removes at least one of at most 32 files. At most one
-/// final report or cancellation follows the last assignment.
+/// queue admission and one final outcome follow the last assignment.
 pub fn history(dir: &Path) -> Result<Vec<Review>> {
     let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
-    if !(1..=33).contains(&rows.len()) {
+    if !(1..=34).contains(&rows.len()) {
         return Err(denied("invalid review history length"));
     }
     (1..=rows.len()).map(|n| decode(id, &rows[..n])).collect()
@@ -327,23 +332,35 @@ fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
         return Ok(review);
     }
     // Cancelled rows have no request field. Only the immediately preceding
-    // Ready row for the same assignment can identify a lost cancellation.
+    // pending row for the same assignment can identify a lost cancellation.
     if matches!(action, Action::Cancel)
         && matches!(review.view.outcome, Outcome::Cancelled)
         && let Some((_, previous)) = rows.split_last()
     {
-        let ready = decode(store.incarnation(), previous)?;
-        if ready.digest == digest
-            && matches!(ready.view.outcome, Outcome::Ready)
-            && serde_json::to_vec(&ready.view.assignment)?
+        let pending = decode(store.incarnation(), previous)?;
+        if pending.digest == digest
+            && matches!(
+                pending.view.outcome,
+                Outcome::Ready | Outcome::Queued { .. }
+            )
+            && serde_json::to_vec(&pending.view.assignment)?
                 == serde_json::to_vec(&review.view.assignment)?
         {
             return Ok(review);
         }
     }
-    if review.digest != digest || !matches!(review.view.outcome, Outcome::Ready) {
+    if review.digest != digest {
         return Err(denied("stale or final review"));
     }
+    // Queue admission fixes the file set. Execution and cancellation
+    // require a separate operator decision on the queued row.
+    let queued_by = match &review.view.outcome {
+        Outcome::Ready => None,
+        Outcome::Queued { request } if !matches!(action, Action::Narrow(_)) => {
+            Some(request.clone())
+        }
+        _ => return Err(denied("stale or final review")),
+    };
     let mut view = review.view;
     let a = &mut view.assignment;
     match action {
@@ -365,6 +382,7 @@ fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
             a.current()?;
             view.outcome = Outcome::Reported {
                 request: digest.into(),
+                queued_by,
                 result: report.result,
                 calls: report.calls,
                 bytes_read: report.bytes_read,

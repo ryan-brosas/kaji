@@ -104,6 +104,11 @@ impl Fixture {
             .args(["--until", &deadline().to_string()]);
         c
     }
+    fn queue_client(&self) -> Client {
+        let mut c = Client::start(self.command().arg("--queue"));
+        c.ready();
+        c
+    }
     fn client(&self) -> Client {
         let mut c = Client::start(&mut self.command());
         c.ready();
@@ -162,10 +167,70 @@ fn workflow_recovers_one_private_report_after_kill_before_reply() {
 }
 
 #[test]
+fn workflow_recovers_a_queued_request_and_its_operator_report() {
+    let f = Fixture::new();
+    let mut command = f.command();
+    command.arg("--queue");
+    kill_before_reply(command, "workflow_start", json!({}), &f.dir, || {
+        review::show(&f.dir).is_ok_and(
+            |r| matches!(&r.view.outcome, Outcome::Queued { request } if request == &f.digest),
+        )
+    });
+    let queued = review::show(&f.dir).unwrap();
+    let pending = json!({"id":queued.view.session,"revision":2,"state":"queued"});
+    assert_eq!(queued.view.revision, 2);
+    assert!(matches!(&queued.view.outcome, Outcome::Queued { request } if request == &f.digest));
+    assert_ne!(queued.digest, f.digest);
+
+    let mut resumed = f.queue_client();
+    for tool in ["workflow_start", "workflow_get", "receipt_get"] {
+        assert_eq!(call(&mut resumed, tool, json!({})), pending);
+    }
+    let wire = resumed.request("tools/call", json!({"name":"receipt_get","arguments":{}}));
+    for digest in [&f.digest, &queued.digest] {
+        assert!(!wire.to_string().contains(digest));
+    }
+    assert_eq!(review::history(&f.dir).unwrap().len(), 2);
+    resumed.close();
+
+    let report = review::decide(&f.dir, &queued.digest, Action::Run).unwrap();
+    assert_eq!(report.view.session, queued.view.session);
+    assert_eq!(report.view.revision, 3);
+    assert!(matches!(
+        &report.view.outcome,
+        Outcome::Reported {
+            result: Ok(_),
+            calls: 2,
+            ..
+        }
+    ));
+    fs::remove_file(f.home.path().join("review.kaji")).unwrap();
+    fs::remove_file(f.home.path().join("repo/one")).unwrap();
+    let mut recovered = f.queue_client();
+    let committed = json!({"id":queued.view.session,"revision":3,"state":"committed"});
+    for tool in ["workflow_start", "receipt_get"] {
+        assert_eq!(call(&mut recovered, tool, json!({})), committed);
+    }
+    let wire = recovered.request("tools/call", json!({"name":"workflow_get","arguments":{}}));
+    for digest in [&f.digest, &queued.digest] {
+        assert!(!wire.to_string().contains(digest));
+    }
+    let status = &wire["result"]["structuredContent"];
+    assert_eq!(status["id"], queued.view.session);
+    assert_eq!(status["revision"], 3);
+    assert_eq!(status["state"], "reported");
+    assert_eq!(status["ok"], true);
+    assert_eq!(status["calls"], 2);
+    assert!(status.get("result").is_none());
+    assert_eq!(review::history(&f.dir).unwrap().len(), 3);
+    recovered.close();
+}
+
+#[test]
 fn workflow_rechecks_assignment_and_program_before_admission() {
     for change in ["cancel", "steer", "replace", "input"] {
         let f = Fixture::new();
-        let mut c = f.client();
+        let clients = [f.client(), f.queue_client()];
         match change {
             "cancel" => {
                 review::decide(&f.dir, &f.digest, Action::Cancel).unwrap();
@@ -176,20 +241,22 @@ fn workflow_rechecks_assignment_and_program_before_admission() {
             "replace" => fs::write(f.home.path().join("review.kaji"), "{ Ok(1) }").unwrap(),
             _ => fs::write(f.home.path().join("repo/one"), "changed").unwrap(),
         }
-        assert_eq!(
-            call(&mut c, "workflow_start", json!({}))["error"],
-            "scope_revoked",
-            "{change}"
-        );
-        assert_eq!(
-            c.request("tools/list", json!({}))["result"]["tools"],
-            json!([])
-        );
+        for mut c in clients {
+            assert_eq!(
+                call(&mut c, "workflow_start", json!({}))["error"],
+                "scope_revoked",
+                "{change}"
+            );
+            assert_eq!(
+                c.request("tools/list", json!({}))["result"]["tools"],
+                json!([])
+            );
+            c.close();
+        }
         assert!(!matches!(
             review::show(&f.dir).unwrap().view.outcome,
-            Outcome::Reported { .. }
+            Outcome::Reported { .. } | Outcome::Queued { .. }
         ));
-        c.close();
     }
 }
 
@@ -215,18 +282,32 @@ fn concurrent_review_starts_share_one_report_and_reject_expired_grants() {
     for until in [0, deadline() + 3600] {
         assert!(review::RunGrant::open(&f.dir, &f.digest, until).is_err());
     }
-    let mut a = f.client();
-    let mut b = f.client();
+    race_starts(&f, Fixture::client, "committed");
+}
+
+#[test]
+fn concurrent_queue_requests_admit_one_review_without_running_it() {
+    let f = Fixture::new();
+    race_starts(&f, Fixture::queue_client, "queued");
+    assert!(matches!(
+        review::show(&f.dir).unwrap().view.outcome,
+        Outcome::Queued { .. }
+    ));
+}
+
+fn race_starts(f: &Fixture, open: fn(&Fixture) -> Client, state: &str) {
+    let mut a = open(f);
+    let mut b = open(f);
     let start =
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"workflow_start"}});
     a.send(&format!("{start}\n"));
     b.send(&format!("{start}\n"));
     let replies = [a.read(), b.read()];
-    let committed = |v: &Value| v["result"]["structuredContent"]["state"] == "committed";
-    assert!(replies.iter().any(committed), "{replies:?}");
+    let accepted = |v: &Value| v["result"]["structuredContent"]["state"] == state;
+    assert!(replies.iter().any(accepted), "{replies:?}");
     for reply in replies {
         assert!(
-            committed(&reply) || reply["result"]["structuredContent"]["error"] == "outcome_unknown",
+            accepted(&reply) || reply["result"]["structuredContent"]["error"] == "outcome_unknown",
             "{reply}"
         );
     }

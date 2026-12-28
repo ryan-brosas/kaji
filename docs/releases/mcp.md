@@ -180,6 +180,39 @@ The deadline applies at admission and before returning results. Expiry
 does not undo an already admitted review. The Rust entry point is
 `kaji_runtime::review::RunGrant`.
 
+### Queue a review for the operator
+
+Add `--queue` to let the client request the review without running it.
+Finish narrowing the file list before starting the adapter.
+
+```sh
+kaji mcp review "$dir" ASSIGNMENT_DIGEST --until "$(( $(date +%s) + 300 ))" --queue
+```
+
+`workflow_start` checks the assignment and records one request in the
+review journal. It returns the session ID, revision and `queued` state.
+`workflow_get` and `receipt_get` show the same state until the operator
+acts. After a lost reply, reconnect with the **original assignment digest**
+and check the receipt. Repeating the request cannot add another queue
+entry. Rust callers can use `RunGrant::queue`.
+
+No worker starts automatically. As the operator, run `kaji review show "$dir"`
+and check that `view.outcome.status` is `queued`. Use the **new digest** in
+that private output for one of these actions.
+
+- `kaji review run "$dir" QUEUED_DIGEST` rechecks the program and file
+  revisions. After it commits, the client can recover the report status
+  and usage with its original grant.
+- `kaji review cancel "$dir" QUEUED_DIGEST` closes the assignment and
+  revokes client access. Cancel and start a new assignment to change
+  the files.
+
+The deadline limits the client's access. A queued request survives
+disconnect and expiry. A changed file blocks execution while the
+admission receipt remains available to an authorized client. The client
+receives neither digest in the tool response. The SSH helper cannot run
+or export this review.
+
 ## Observe one team peer
 
 Build with `--features inspect,fix` on Linux. The operator prepares a

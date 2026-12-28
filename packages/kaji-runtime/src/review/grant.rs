@@ -50,7 +50,10 @@ impl RunGrant {
             return Err(denied("local inbox review"));
         }
         match &review.view.outcome {
-            Outcome::Reported { request, .. } if request == &self.digest => (),
+            Outcome::Queued { request } if request == &self.digest => (),
+            Outcome::Reported {
+                request, queued_by, ..
+            } if queued_by.as_ref().unwrap_or(request) == &self.digest => (),
             Outcome::Ready if review.digest == self.digest => {
                 let assignment = &review.view.assignment;
                 assignment.current()?;
@@ -62,7 +65,7 @@ impl RunGrant {
         Ok(review)
     }
 
-    pub fn run(&self) -> Result<Review> {
+    fn acquire(&self) -> Result<Store> {
         self.active()?;
         // Use the incarnation pinned at open. Two callers that each read
         // before acquiring the writer can deny one another's admission.
@@ -71,6 +74,30 @@ impl RunGrant {
             _ => Error::other(e),
         })?;
         self.active()?;
+        Ok(store)
+    }
+
+    /// Record a single request without running the program. Retries use
+    /// the original assignment digest, even after the operator runs it.
+    pub fn queue(&self) -> Result<Review> {
+        let store = self.acquire()?;
+        let rows = store.load().map_err(Error::other)?;
+        let review = self.validate(decode(store.incarnation(), &rows)?)?;
+        if !matches!(review.view.outcome, Outcome::Ready) {
+            return Ok(review);
+        }
+        let mut view = review.view;
+        view.revision += 1;
+        view.outcome = Outcome::Queued {
+            request: self.digest.clone(),
+        };
+        let queued = commit(store, view)?;
+        self.active()?;
+        Ok(queued)
+    }
+
+    pub fn run(&self) -> Result<Review> {
+        let store = self.acquire()?;
         let review = decide_locked(store, &self.digest, Action::Run)?;
         self.active()?;
         Ok(review)

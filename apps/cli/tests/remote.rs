@@ -78,6 +78,34 @@ impl Fixture {
 }
 
 #[test]
+fn helper_never_runs_or_exports_a_locally_queued_review() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let f = Fixture::new();
+    let until = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 300;
+    let grant =
+        review::RunGrant::open(&f.assignment, f.req["digest"].as_str().unwrap(), until).unwrap();
+    let queued = grant.queue().unwrap();
+    for revision in [2, 3] {
+        for action in ["show", "review"] {
+            for digest in [f.req["digest"].as_str().unwrap(), &queued.digest] {
+                let mut req = f.req.clone();
+                req["action"] = json!(action);
+                req["digest"] = json!(digest);
+                let out = f.send(&req, Stdio::piped());
+                assert!(!out.status.success() && out.stdout.is_empty());
+            }
+        }
+        assert_eq!(review::show(&f.assignment).unwrap().view.revision, revision);
+        let done = review::decide(&f.assignment, &queued.digest, review::Action::Run).unwrap();
+        assert_eq!(done.view.revision, 3);
+    }
+}
+
+#[test]
 fn lost_response_recovers_the_same_journaled_report_without_fresh_reads() {
     let f = Fixture::new();
     let ready = f.ok("show");
