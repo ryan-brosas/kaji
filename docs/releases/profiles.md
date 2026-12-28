@@ -1,7 +1,7 @@
 # Inventory MCP declarations and preview changes
 
 Build with `cargo build --locked --features profiles`. The `inventory`,
-`resolve`, `preview` and `diff` commands read snapshots from stdin. On Linux,
+`resolve`, `exposure`, `preview` and `diff` commands read snapshots from stdin. On Linux,
 `scan` reads files you name. None of these commands looks for installed
 clients, expands variables, writes settings or starts a server. Keep
 snapshots private and remove credentials before use.
@@ -45,6 +45,48 @@ the entry named `kaji`.
 The first three rows return `declared` or `disabled` in `declaration`.
 The rest return null. Pi must trust a project before reading its settings.
 This command cannot tell whether a client trusts or uses either snapshot.
+
+## Inspect Pi tool exposure
+
+Run `kaji profile exposure < snapshots.json` with `dialect` set to `pi-v1`.
+Supply the same snapshots as `resolve` and a `tool` field with the raw tool
+name offered by the server. The name must contain 1 to 128 printable ASCII
+bytes. The command does not echo it or any pattern from the snapshots.
+
+```json
+{
+  "dialect": "pi-v1",
+  "user": "{\"mcpServers\":{\"kaji\":{\"command\":\"kaji\",\"exposure\":\"hidden\"}}}",
+  "project": "{\"mcpServers\":{\"kaji\":{\"toolExposure\":{\"read*\":\"direct\"}}}}",
+  "tool": "read_file"
+}
+```
+
+The report includes the same `source`, `declaration` and `name_conflict`
+fields as `resolve`. For this example, `exposure` is `direct`, `reason` is
+`wildcard`, and `origin` is `project`. A rule's `origin` is `user` or
+`project`. For the default, `origin` is `default`.
+
+Pi selects an exact `toolExposure` entry first, then the first matching
+wildcard, then `exposure`, then `codemode`. Only `*` is a wildcard. The
+report normalizes the `codemode-deferred` alias to `codemode`. A project
+override replaces the entire `toolExposure` map when it supplies one and
+inherits the map when it omits it. A full project entry replaces the user
+entry. The `reason` identifies the selected `exact`, `wildcard`, `server`
+or `default` rule. If more than one wildcard matches, the first one
+in the original snapshot wins. Exact matches still take precedence.
+
+When a declaration is `disabled`, `reason` is `disabled`. When both scopes
+are present and no entry exists, `reason` is `missing`. An omitted scope or
+an override without a user entry gives `unknown`. These cases have null
+`exposure` and `origin`. Some JavaScript object property names cannot be
+resolved without an explicit exact rule and are rejected. The report covers
+the supplied configuration only. It does not establish trust, installation,
+tool presence or availability.
+
+The command uses the declaration checks described below. It rejects unknown
+envelope fields and malformed or unsupported declarations. It does not
+validate unrelated native settings or credentials.
 
 ## Scan staged files
 

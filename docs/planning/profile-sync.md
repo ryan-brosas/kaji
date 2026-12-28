@@ -179,8 +179,12 @@ The [scope report](../releases/profiles.md#resolve-the-kaji-declaration)
 distinguishes missing snapshots, full Pi replacements and partial overrides.
 It leaves other same-name declarations unresolved. Pi's
 [tool lookup](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/src/core/mcp-servers.ts#L123-L146)
-uses the first matching wildcard. The preview rejects comparisons with
-multiple wildcard keys because decoding loses their order.
+uses exact entries before the first matching wildcard, then the server
+exposure or `codemode`. The [exposure report](../releases/profiles.md#inspect-pi-tool-exposure)
+applies these rules to one supplied raw name. It reads matching wildcard
+rules in their original order. A [project override](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/src/extensions/mcp/config.ts#L101-L111)
+can replace the entire tool map. The separate preview still rejects
+comparisons with multiple wildcard keys because its maps lose that order.
 OpenCode uses its [V2 guide](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/services/site/src/docs/content/mcp-servers.mdx).
 The Claude Code and Codex formats are local fixtures. No installed
 client has been qualified. Version detection, complete scope resolution,
