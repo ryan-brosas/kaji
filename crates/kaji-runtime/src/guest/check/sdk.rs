@@ -96,7 +96,12 @@ impl Builder<'_> {
         let count = requests.len();
         let pages = requests
             .iter()
-            .filter(|r| matches!(r, Request::Read(..) | Request::ReadAt(..)))
+            .filter(|r| {
+                matches!(
+                    r,
+                    Request::Read(..) | Request::ReadAt(..) | Request::ReadNext(..)
+                )
+            })
             .count();
         self.cost = self
             .cost
@@ -195,6 +200,14 @@ impl Builder<'_> {
                 }
                 let lines = self.read_count(&args[1])?;
                 Ok((Request::Read(hit, lines), Ty::Page))
+            }
+            ("read_next", 2) => {
+                let page = self.expr(&args[0])?;
+                if self.ty(page) != &Ty::Page {
+                    return Err(error("T002", args[0].span().byte_range()));
+                }
+                let count = self.read_count(&args[1])?;
+                Ok((Request::ReadNext(page, count), Ty::Page))
             }
             ("read_at", 3) => {
                 let file = self.expr(&args[0])?;

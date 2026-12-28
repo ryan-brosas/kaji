@@ -138,6 +138,28 @@ Kaji rechecks the granted revision on resume. Source-only programs using
 either operation use the `ExactV1` image profile. Older programs retain
 their original image format and fingerprints.
 
+## Continue a partial read
+
+A page may end partway through a long line. To get the next bytes, pass
+the page itself to `read_next`. This block returns the second line of
+the two-line file above.
+
+```rust
+{
+    let file = kaji.file("lib.rs").await?;
+    let first = kaji.read(file, 1).await?;
+    Ok(kaji.read_next(first, 1).await?)
+}
+```
+
+A continuation starts at the previous end byte. It resumes within the
+same line if the page reached its byte limit. Counts range from 1 to 64.
+Each continuation reserves one read and 8,192 page bytes. A final page
+returns `Err("no_continuation")` without another call. In `join2`, this
+is an outer error and neither lane runs. Return the pages you want the
+model to see. A saved program's local evidence includes all completed
+reads. Continuing requires the `ContinuationsV1` image profile.
+
 ## Named strings in a guest request
 
 In a model turn, `fabric_exec` accepts an optional `payloads` object

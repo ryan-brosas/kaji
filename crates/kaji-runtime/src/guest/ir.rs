@@ -54,6 +54,7 @@ pub(crate) enum Request {
     File(String),
     Ls(String),
     ReadAt(Reg, Reg, Reg),
+    ReadNext(Reg, Reg),
 }
 
 // The dispatcher limits globs to 128 bytes. Reserve room for "/**".
@@ -155,6 +156,7 @@ pub enum Profile {
     MatchesV1,
     ListingV1,
     FoldsV1,
+    ContinuationsV1,
 }
 
 impl Profile {
@@ -183,7 +185,15 @@ impl Profile {
     }
 
     fn match_lists(self) -> bool {
-        matches!(self, Self::MatchesV1 | Self::ListingV1 | Self::FoldsV1)
+        self == Self::MatchesV1 || self.listings()
+    }
+
+    fn listings(self) -> bool {
+        self == Self::ListingV1 || self.folds()
+    }
+
+    fn folds(self) -> bool {
+        matches!(self, Self::FoldsV1 | Self::ContinuationsV1)
     }
 }
 
@@ -253,6 +263,7 @@ impl Image {
             Profile::MatchesV1 => "kaji-rust/1 matches-v1 compiler 9 image 9",
             Profile::ListingV1 => "kaji-rust/1 listing-v1 compiler 10 image 10",
             Profile::FoldsV1 => "kaji-rust/1 folds-v1 compiler 11 image 11",
+            Profile::ContinuationsV1 => "kaji-rust/1 continuations-v1 compiler 12 image 12",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -279,6 +290,7 @@ impl Image {
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
             && match self.profile {
+                Profile::ContinuationsV1 => self.code.iter().any(Op::continues_read),
                 Profile::FoldsV1 => self.code.iter().any(|op| matches!(op, Op::FoldNext { .. })),
                 Profile::ListingV1 => self.code.iter().any(Op::lists_directory),
                 Profile::MatchesV1 => self.code.iter().any(Op::lists_hits),
@@ -313,6 +325,10 @@ impl Image {
 }
 
 impl Op {
+    pub(super) fn continues_read(&self) -> bool {
+        matches!(self, Self::Call(_, requests) if requests.iter().any(|r| matches!(r, Request::ReadNext(..))))
+    }
+
     pub(super) fn lists_directory(&self) -> bool {
         matches!(self,Self::Call(_,requests) if requests.iter().any(|r|matches!(r,Request::Ls(_))))
     }
@@ -393,7 +409,7 @@ impl Op {
                 current,
                 exit,
             } => {
-                profile == Profile::FoldsV1
+                profile.folds()
                     && list != accumulator
                     && list < item
                     && accumulator < item
@@ -434,9 +450,9 @@ impl Op {
                     && (1..=2).contains(&requests.len())
                     && requests.iter().all(|req| match *req {
                         Request::File(ref path) => profile.exact() && exact_path(path),
-                        Request::Ls(ref path) => {
-                            matches!(profile, Profile::ListingV1 | Profile::FoldsV1)
-                                && directory(path)
+                        Request::Ls(ref path) => profile.listings() && directory(path),
+                        Request::ReadNext(a, b) => {
+                            profile == Profile::ContinuationsV1 && a < n && b < n
                         }
                         Request::ReadAt(a, b, c) => profile.exact() && a < n && b < n && c < n,
                         Request::GrepAll(q) => profile.match_lists() && q < n,
@@ -589,6 +605,22 @@ mod tests {
             bad.digest = bad.checksum().unwrap();
             assert!(!bad.verify());
         }
+    }
+
+    #[test]
+    fn continuing_a_read_requires_the_continuations_profile() {
+        let mut image = crate::guest::check::compile(
+            r#"{ let f = kaji.file("a").await?;
+            let p = kaji.read(f,1).await?;
+            let label = ["a","b"].into_iter().fold("", |_,name| name);
+            Ok((label, kaji.read_next(p,1).await?)) }"#,
+        )
+        .unwrap();
+        assert_eq!(image.profile, Profile::ContinuationsV1);
+        assert!(image.verify());
+        image.profile = Profile::FoldsV1;
+        image.digest = image.checksum().unwrap();
+        assert!(!image.verify());
     }
 
     #[test]

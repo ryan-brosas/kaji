@@ -120,7 +120,10 @@ impl Value {
     }
 
     fn from_page(request: &Request, page: &Page) -> Check<Self> {
-        if matches!(request, Request::Read(..) | Request::ReadAt(..)) {
+        if matches!(
+            request,
+            Request::Read(..) | Request::ReadAt(..) | Request::ReadNext(..)
+        ) {
             if page.text.is_none() || page.items.len() != 1 {
                 return Err("invalid_read");
             }
@@ -198,7 +201,7 @@ impl Value {
 }
 
 impl Vm {
-    pub(super) fn intent(&mut self, ordinal: u32, request: &Request) -> Check<Intent> {
+    pub(super) fn intent(&mut self, ordinal: u32, request: &Request) -> Check<Option<Intent>> {
         let (name, args) = match *request {
             Request::File(ref path) => ("find", json!({"glob":path})),
             Request::Ls(ref path) => {
@@ -219,10 +222,23 @@ impl Vm {
                     json!({"file":self.take(file)?.handle()?,"query":self.take(q)?.text()?}),
                 )
             }
-            Request::Read(reference, count) | Request::ReadAt(reference, _, count) => {
-                let handle = self.take(reference)?.handle()?;
+            Request::Read(reference, count)
+            | Request::ReadAt(reference, _, count)
+            | Request::ReadNext(reference, count) => {
+                let input = self.take(reference)?;
                 let Value::Int(count) = self.take(count)? else {
                     return Err("expected_count");
+                };
+                let handle = if matches!(request, Request::ReadNext(..)) {
+                    let Value::Page(page) = input else {
+                        return Err("expected_page");
+                    };
+                    let Some(offset) = page.next else {
+                        return Ok(None);
+                    };
+                    offset
+                } else {
+                    input.handle()?
                 };
                 let mut args = json!({"handle":handle,"count":count});
                 if let Request::ReadAt(_, line, _) = *request {
@@ -238,10 +254,10 @@ impl Vm {
         if !actions::valid(name, &arguments) {
             return Err("denied_action");
         }
-        Ok(Intent {
+        Ok(Some(Intent {
             ordinal,
             name: name.to_owned(),
             arguments,
-        })
+        }))
     }
 }

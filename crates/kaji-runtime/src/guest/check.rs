@@ -371,7 +371,9 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(|op| matches!(op, Op::FoldNext { .. })) {
+    if b.code.iter().any(Op::continues_read) {
+        b.profile = ir::Profile::ContinuationsV1;
+    } else if b.code.iter().any(|op| matches!(op, Op::FoldNext { .. })) {
         b.profile = ir::Profile::FoldsV1;
     } else if b.code.iter().any(Op::lists_directory) {
         b.profile = ir::Profile::ListingV1;

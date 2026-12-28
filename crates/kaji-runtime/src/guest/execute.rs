@@ -311,6 +311,54 @@ mod tests {
     }
 
     #[test]
+    fn pending_continuation_survives_restart_but_rejects_changed_source() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("demo");
+        std::fs::write(&file, "first\nsecond\nthird").unwrap();
+        let open = || Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let source = r#"{ let f=kaji.file("demo").await?;
+            let first=kaji.read(f,1).await?;
+            Ok(kaji.read_next(first,2).await?) }"#;
+        let raw = json!({"source":source}).to_string();
+        let image = crate::guest::check::compile(source).unwrap();
+        let mut inspector = open();
+        let mut prior = None;
+        for _ in 0..5 {
+            let steps =
+                advance(&mut inspector, &raw, "scope", prior.as_ref(), Some(&image)).unwrap();
+            let Advance::Suspend(progress) = &steps[0].0 else {
+                panic!("expected a suspended program")
+            };
+            prior = Some(progress.clone());
+        }
+        assert_eq!(inspector.calls(), 2);
+        let wire = serde_json::to_vec(&(prior, inspector.ledger())).unwrap();
+        let resume = || {
+            let (saved, ledger): (Progress, Ledger) = serde_json::from_slice(&wire).unwrap();
+            let mut inspector = open();
+            inspector.restore(ledger).unwrap();
+            let changes = advance(&mut inspector, &raw, "scope", Some(&saved), Some(&image));
+            (inspector, changes)
+        };
+        let (mut resumed, changes) = resume();
+        let Advance::Suspend(progress) = &changes.unwrap()[0].0 else {
+            panic!("missing receipt")
+        };
+        let finished = advance(&mut resumed, &raw, "scope", Some(progress), Some(&image)).unwrap();
+        let Advance::Finish(_, pages) = &finished[0].0 else {
+            panic!("expected completion")
+        };
+        assert_eq!(pages[2].items[0].line, 2);
+        assert_eq!(pages[2].text.as_deref(), Some("second\nthird"));
+        assert_eq!(resumed.calls(), 3);
+
+        std::fs::write(file, "first\nchanged").unwrap();
+        let (resumed, changes) = resume();
+        assert_eq!(changes, Err("guest_evidence_revoked"));
+        assert_eq!(resumed.calls(), 2);
+    }
+
+    #[test]
     fn pending_calls_require_the_original_image_before_any_dispatch() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("demo"), "needle").unwrap();

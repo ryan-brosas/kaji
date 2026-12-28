@@ -195,6 +195,7 @@ fn requirements_for(image: &Image) -> Requirements {
                 Request::File(_) => "file",
                 Request::Ls(_) => "ls",
                 Request::ReadAt(..) => "read_at",
+                Request::ReadNext(..) => "read_next",
             }));
         }
     }
