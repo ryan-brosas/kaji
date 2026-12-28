@@ -96,6 +96,67 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn outstanding(
+        &mut self,
+        view: &kaji_runtime::session::AttemptView,
+    ) -> io::Result<()> {
+        let attempt = view.outstanding.as_ref();
+        let (detail, line) = if let Some(a) = attempt {
+            let status = if a.reconciliation_required {
+                "Uncertain"
+            } else {
+                "Running"
+            };
+            let mut line = format!(
+                "Journal state  {status}  Attempt {}  Turn {}  Reserved at revision {}",
+                a.attempt, a.turn, a.reserved_at
+            );
+            if let Some(bytes) = a.prepared_bytes {
+                line.push_str(&format!("  Prepared {bytes} input bytes"));
+            }
+            let usage = if let Some(u) = &a.usage {
+                line.push_str(&format!(
+                    "\nReported tokens  {} in, {} out",
+                    u.input, u.output
+                ));
+                json!({
+                    "input_tokens": u.input.to_string(),
+                    "output_tokens": u.output.to_string(),
+                    "cache": u.cache
+                })
+            } else {
+                line.push_str("\nUsage unknown");
+                Value::Null
+            };
+            line.push_str("\nDo not resend. Check the original attempt with the provider.");
+            let detail = json!({
+                "attempt": a.attempt.to_string(),
+                "reserved_at": a.reserved_at,
+                "reserved_cursor": a.reserved_cursor.as_str(),
+                "prepared_bytes": a.prepared_bytes,
+                "usage": usage,
+                "reconciliation_required": a.reconciliation_required
+            });
+            (detail, line)
+        } else {
+            (
+                Value::Null,
+                format!(
+                    "No outstanding model reservation at revision {}",
+                    view.revision
+                ),
+            )
+        };
+        self.write_record(
+            "outstanding_attempt",
+            attempt.map(|a| a.turn),
+            Some((view.revision, &view.cursor)),
+            json!({"outstanding":detail}),
+            &line,
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn usage(
         &mut self,
         summary: &kaji_runtime::session::UsageSummary,

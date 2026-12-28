@@ -16,6 +16,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session verify-backup ID --state-dir BACKUP_DIR --json
        kaji session trace ID --state-dir DIR [--after CURSOR] [--through CURSOR] --json
        kaji session usage ID --state-dir DIR [--json]
+       kaji session outstanding ID --state-dir DIR [--json]
        kaji session queue ID --state-dir DIR [--json]
        kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
@@ -51,6 +52,7 @@ enum Summary {
     Backup(PathBuf),
     VerifyBackup,
     Usage,
+    Outstanding,
     Queue,
     Verify,
     Receipt(CommandId),
@@ -96,6 +98,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 "receipt" => receipt = true,
                 "queue" => summary = Some(Summary::Queue),
                 "usage" => summary = Some(Summary::Usage),
+                "outstanding" => summary = Some(Summary::Outstanding),
                 "verify" => summary = Some(Summary::Verify),
                 "backup" => backup = true,
                 "verify-backup" => summary = Some(Summary::VerifyBackup),
@@ -336,6 +339,9 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                     renderer.backup(&Session::verify_backup(args.state, id).await?)?
                 }
                 Summary::Usage => renderer.usage(&Session::usage(args.state, id).await?)?,
+                Summary::Outstanding => {
+                    renderer.outstanding(&Session::outstanding(args.state, id).await?)?
+                }
                 Summary::Queue => {
                     renderer.queue(&Session::pending_inputs(args.state, id).await?)?
                 }

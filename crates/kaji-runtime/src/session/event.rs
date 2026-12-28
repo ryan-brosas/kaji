@@ -50,6 +50,39 @@ pub struct Backup {
     pub digest: String,
 }
 
+/// A verified journal position and its one outstanding reservation, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AttemptView {
+    pub revision: Revision,
+    pub cursor: Cursor,
+    pub outstanding: Option<OutstandingAttempt>,
+}
+
+/// Local evidence only. A reservation can commit before provider dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OutstandingAttempt {
+    pub attempt: u64,
+    pub turn: TurnId,
+    pub reserved_at: Revision,
+    pub reserved_cursor: Cursor,
+    /// Older reservations can lack a matching preparation.
+    pub prepared_bytes: Option<usize>,
+    /// Missing usage is distinct from a report of zero tokens.
+    pub usage: Option<AttemptUsage>,
+    /// The owner recorded uncertainty. Counts cannot settle the attempt.
+    pub reconciliation_required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AttemptUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cache: super::CacheSummary,
+}
+
 /// Session-wide model accounting at one committed cursor. Totals include
 /// only reported usage. A reservation is neither a send nor an invoice.
 #[derive(Debug, Clone, PartialEq, Eq)]

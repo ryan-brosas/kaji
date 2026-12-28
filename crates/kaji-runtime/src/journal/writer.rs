@@ -922,6 +922,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn outstanding_attempt_survives_checkpoint_and_interruption() {
+        use crate::session::{CacheCounters, CacheSummary, Session};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let id = prepare(&dir, 124).id();
+        let initial = Session::outstanding(dir.clone(), id).await.unwrap();
+        assert!(initial.outstanding.is_none());
+        let (writer, mut journal) = Writer::open(dir.clone(), "benchmark".into()).await.unwrap();
+        let turn = journal.running().unwrap().0;
+        let next = journal.events.len();
+        let prepared = Mutation::Prepared(turn, 42, 5, "input".into(), Ledger::default(), None);
+        writer.append(&mut journal, prepared).await.unwrap();
+        for i in 200..232 {
+            let follow = Command::FollowUp {
+                text: "next".into(),
+            };
+            writer
+                .append(&mut journal, Mutation::Submit(CommandId(i), follow))
+                .await
+                .unwrap();
+        }
+        let reserved = &journal.events[next];
+        assert!(!journal.snapshot().recent.contains(reserved));
+        let head = Session::verify(dir.clone(), id).await.unwrap();
+        assert_eq!(head.checkpoints, 1);
+        let view = Session::outstanding(dir.clone(), id).await.unwrap();
+        assert_eq!(view.revision, head.revision);
+        assert_eq!(view.cursor, head.cursor);
+        let running = view.outstanding.unwrap();
+        assert_eq!((running.attempt, running.turn), (42, turn));
+        assert_eq!(running.reserved_at, reserved.revision);
+        assert_eq!(running.reserved_cursor, reserved.cursor);
+        assert_eq!(running.prepared_bytes, Some(5));
+        assert!(!running.reconciliation_required);
+        assert!(running.usage.is_none());
+        assert_eq!(Session::verify(dir.clone(), id).await.unwrap(), head);
+
+        let report = TokenUsage(
+            0,
+            0,
+            Some(CacheCounters {
+                hits: Some(0),
+                ..Default::default()
+            }),
+        );
+        let interrupted = Mutation::ModelFailure(turn, "interrupted".into(), report);
+        writer.append(&mut journal, interrupted).await.unwrap();
+        writer.close().await.unwrap();
+        let view = Session::outstanding(dir.clone(), id).await.unwrap();
+        let pending = view.outstanding.unwrap();
+        assert_eq!(pending.reserved_cursor, running.reserved_cursor);
+        assert_eq!(pending.prepared_bytes, running.prepared_bytes);
+        assert!(pending.reconciliation_required);
+        let usage = pending.usage.unwrap();
+        assert_eq!((usage.input, usage.output), (0, 0));
+        assert_eq!(
+            usage.cache,
+            CacheSummary {
+                classified_reports: 1,
+                ..Default::default()
+            }
+        );
+
+        let legacy = root.path().join("legacy");
+        let other = prepare(&legacy, 2).id();
+        assert!(Session::outstanding(dir, other).await.is_err());
+        let view = Session::outstanding(legacy, other).await.unwrap();
+        assert_eq!(view.outstanding.unwrap().prepared_bytes, None);
+    }
+
+    #[tokio::test]
     async fn usage_totals_include_reservations_before_the_latest_checkpoint() {
         use crate::session::Session;
         let root = tempfile::tempdir().unwrap();

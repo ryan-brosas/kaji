@@ -156,6 +156,23 @@ impl Session {
         }
     }
 
+    /// Inspect the outstanding model reservation in one fully verified
+    /// snapshot. Does not activate an owner, contact a provider or authorize
+    /// another send. The returned position can become stale immediately.
+    pub async fn outstanding(
+        dir: PathBuf,
+        id: SessionId,
+    ) -> Result<crate::session::AttemptView, Error> {
+        Writer::verified(dir, id, |summary, journal| {
+            Ok(crate::session::AttemptView {
+                revision: summary.revision,
+                cursor: summary.cursor,
+                outstanding: journal.outstanding()?,
+            })
+        })
+        .await
+    }
+
     /// Sum recorded token counts across all turns and branches in a single
     /// read-only journal view. Never resumes a turn or accesses a provider.
     pub async fn usage(dir: PathBuf, id: SessionId) -> Result<crate::session::UsageSummary, Error> {

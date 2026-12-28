@@ -68,6 +68,16 @@ Each row describes the last durable fact. An exit before a commit leaves the pre
 
 ### Resolving an uncertain model request
 
+The [outstanding request report](../releases/inspect.md#check-an-outstanding-request)
+reads one verified journal snapshot. It can locate the reservation after
+queued input pushes it out of recent history. The [checkpoint test](../../crates/kaji-runtime/src/journal/writer.rs)
+distinguishes missing counts from a zero report. The [restart test](../../crates/kaji-runtime/src/driver/restart_tests.rs)
+checks that the second attempt never inherits usage from the first.
+
+Kaji keeps uncertain attempts on hold. Provider lookup, validated
+settlement and replacement approval remain design work. The following
+rules describe that target.
+
 Pin the attempt ID, route and account scope, request digest, catalog revision and usage reservation before sending. Keep secrets out of the journal. Run inference outside the transaction. The owner accepts one validated terminal event for the current attempt. Preview text and partial tool arguments can never settle it.
 
 On restart, look up the original request under the [original binding](provider-routing.md) where possible. A validated terminal reply can settle it once. If it is still running, wait or cancel through the same adapter. If the outcome is unknown, hold the reservation and ask for a decision. A replacement must close scheduling for the old attempt, allocate a fresh ID and pass current policy, context and budget checks. A late response can update cost evidence without dispatching tools or replacing a committed answer.

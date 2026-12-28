@@ -327,6 +327,38 @@ and branch relationships can still be sensitive. Review before sharing.
 This is a local diagnostic with no execution or import path. A range does
 not restrict access to a particular actor.
 
+## Check an outstanding request
+
+After exit 3 or a lost connection, keep the original session directory.
+Read the latest model reservation before deciding what to investigate.
+
+```bash
+"$bin" session outstanding "$id" --state-dir "$state" --json
+```
+
+The command verifies one journal snapshot. It needs no checkout, profile
+or credential. It never starts an owner or sends a request. A successful
+read exits 0 even if the attempt is uncertain. In Rust, use
+`Session::outstanding(dir, id)` to get an `AttemptView`.
+
+The `outstanding_attempt` record identifies the session, turn, snapshot
+revision and cursor. If no reservation is open, `turn` and
+`payload.outstanding` are null. Otherwise, use these fields in
+`payload.outstanding` to locate the attempt.
+
+| Field | Meaning |
+|---|---|
+| `attempt` | Session attempt number as a decimal string. |
+| `reserved_at`, `reserved_cursor` | Revision and cursor of the original reservation. Later events can advance the snapshot. |
+| `prepared_bytes` | Request size in bytes, or null for a reservation without a preparation record. |
+| `usage` | Reported token counts and [cache breakdown](#check-session-usage) for this attempt alone. Null means no report. |
+| `reconciliation_required` | True when the owner recorded an uncertain outcome. False means the journal still shows a running turn. |
+
+A crash before dispatch and a lost reply can leave the same reservation.
+Even a complete usage report cannot prove that the provider finished or
+billed the request. Check the original provider records. Do not resend.
+The report omits request content, digests and provider identifiers.
+
 ## Check session usage
 
 Read the whole session, including earlier branches, from one committed
