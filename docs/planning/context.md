@@ -206,7 +206,41 @@ committed digest, a single correction, one citation and the absence of
 the log marker. Three independent rebuilds and expansions return identical
 bytes, including every original call ID, result and log excerpt. Removing
 the folded file blocks expansion. This exercises the inspection stage of
-Fix with recorded responses. The C–E comparisons remain open.
+Fix with recorded responses.
+
+### Delegate seed comparison
+
+[Work review](../releases/work.md#check-what-the-reviewer-receives) uses
+a neutral host question for new plans. The [sandboxed regression](../../crates/kaji-runtime/src/fix/work/tests.rs)
+rebuilds the pinned reviewer's input and checks for both the lead's private
+change description and a separate private question. Only the question
+crossed the boundary on legacy plans. A fresh reviewer session alone
+did not prevent this.
+
+The [recorded C comparison](../../crates/kaji-runtime/tests/context.rs)
+uses one threshold bug, the same grant, a 6,912-byte request limit and
+three attempts per measured turn. A fixture checks the exact excerpt
+before releasing the answer. Each run also checks the final request digest,
+the one citation and its byte range. Three runs per seed on Linux with
+all features returned the same totals.
+
+| Input selected by the host | Prepared bytes in the turn | Prior setup bytes | Correct line citations | Expansions |
+| --- | ---: | ---: | ---: | ---: |
+| Task only | 6,356 | 0 | 1/1 | 0 |
+| Task plus an excerpt and its revision | 6,665 | 0 | 1/1 | 0 |
+| Branch from a requirement | 6,467 | 12,709 | 1/1 | 0 |
+
+The prior setup is a root turn and a sibling with a withheld marker.
+Neither the sibling marker nor an earlier answer entered the measured
+request. All three scripted answers identified the excluded threshold.
+The excerpt was supplied as reviewed task text and the branch shared one
+owner. This experiment does not implement independent cross-actor forks
+or establish live answer quality or token costs. Those comparisons and
+D–E remain open.
+
+```sh
+cargo test --locked -p kaji-runtime --all-features --test context comparing_review_seeds -- --nocapture
+```
 
 Run the [standalone projection fixture](examples/context.rs) from the repo root.
 

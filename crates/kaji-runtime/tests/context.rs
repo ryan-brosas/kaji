@@ -651,3 +651,150 @@ async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() 
         Err(Error::Denied)
     ));
 }
+
+/// Context C. These are three ways a host can seed the same recorded
+/// task. Only the third shares a journal with an earlier turn.
+#[tokio::test]
+async fn comparing_review_seeds_keeps_the_threshold_citation_and_costs_each_request() {
+    const CODE: &str = "def qualifies(points):\n    return points > 50\n";
+    const LINE: &str = "    return points > 50\n";
+    const TASK: &str = "Check that members qualify at exactly 50 points.";
+    const BRIEF: &str = "Requirement: include the threshold.";
+    const ANSWER: &str = "The comparison excludes 50.";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("repo")).unwrap();
+    fs::write(dir.join("repo/report"), CODE).unwrap();
+    let excerpt = format!("report:2 at {} {LINE}", blake3::hash(CODE.as_bytes()));
+    for seed in ["task", "evidence", "branch"] {
+        let open = |target| {
+            let mut o = options(dir, target);
+            o.state_dir = dir.join(seed);
+            o.pause_after_tool = false;
+            let step = |text: &str, calls| Response {
+                text: text.into(),
+                calls,
+                usage: None,
+                interrupted: false,
+            };
+            o.profile = ModelProfile::Fixture {
+                responses: vec![
+                    step(
+                        "",
+                        vec![("find".into(), "grep".into(), r#"{"query":"return"}"#.into())],
+                    ),
+                    step(
+                        "",
+                        vec![(
+                            "line".into(),
+                            "read".into(),
+                            r#"{"handle":"$last","count":1}"#.into(),
+                        )],
+                    ),
+                    step(ANSWER, vec![]),
+                ],
+                excerpts: vec![("report".into(), 2, LINE.into())],
+            };
+            o
+        };
+        let owner = Session::open(open(Target::New)).await.unwrap();
+        let existing = || open(Target::Existing(owner.id()));
+        let client = owner.handle();
+        let mut feed = client.subscribe(None);
+        let command = match seed {
+            "task" => Command::Ask { text: TASK.into() },
+            "evidence" => Command::Ask {
+                text: format!("{TASK}\n{excerpt}"),
+            },
+            _ => {
+                client
+                    .submit(CommandId(1), Command::Ask { text: BRIEF.into() })
+                    .await
+                    .unwrap();
+                let root = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+                client
+                    .submit(
+                        CommandId(2),
+                        Command::Branch {
+                            from: root.cursor.clone(),
+                            expected: root.revision,
+                            text: "WITHHELD_LEAD_RATIONALE".into(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let sibling = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+                Command::Branch {
+                    from: root.cursor,
+                    expected: sibling.revision,
+                    text: TASK.into(),
+                }
+            }
+        };
+        let receipt = client.submit(CommandId(3), command).await.unwrap();
+        let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+        let view = Session::context_at(existing(), answer.cursor, 6912, None)
+            .await
+            .unwrap();
+        assert!(view.fold.is_none());
+        let body = std::str::from_utf8(&view.input).unwrap();
+        assert!(body.contains(TASK));
+        assert_eq!(body.contains(BRIEF), seed == "branch");
+        assert_eq!(
+            body.contains(&blake3::hash(CODE.as_bytes()).to_hex().to_string()),
+            seed == "evidence"
+        );
+        assert!(!body.contains("WITHHELD_LEAD_RATIONALE") && !body.contains(ANSWER));
+
+        let Change::Answer { text, cites } = answer.change else {
+            unreachable!()
+        };
+        assert_eq!(text, ANSWER);
+        assert_eq!(cites.len(), 1);
+        let mut requests = Vec::new();
+        let mut setup = 0;
+        let mut sources = Vec::new();
+        let mut after = None;
+        loop {
+            let page = Session::history(dir.join(seed), owner.id(), after)
+                .await
+                .unwrap();
+            for event in page.events {
+                let current = event.turn == receipt.turn;
+                match event.change {
+                    Change::Prepared { bytes, digest } if current => requests.push((bytes, digest)),
+                    Change::Prepared { bytes, .. } => setup += bytes,
+                    Change::Source {
+                        evidence,
+                        path,
+                        first: 2,
+                        last: 2,
+                        start,
+                        end,
+                        ..
+                    } if current && path == "report" && &CODE[start..end] == LINE => {
+                        sources.push(evidence)
+                    }
+                    _ => (),
+                }
+            }
+            if !page.more {
+                break;
+            }
+            after = Some(page.next);
+        }
+        assert_eq!(sources, cites);
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[2],
+            (
+                view.input.len(),
+                blake3::hash(&view.input).to_hex().to_string()
+            )
+        );
+        let input: usize = requests.iter().map(|r| r.0).sum();
+        assert_eq!(setup > 0, seed == "branch");
+        println!("{seed}: {input} input bytes, {setup} prior bytes");
+        owner.shutdown().await.unwrap();
+    }
+}
