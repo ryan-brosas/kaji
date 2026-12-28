@@ -80,7 +80,7 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         ),
         "T011" => (
             "optional element",
-            "Use .get(i).copied() for booleans and numbers or .into_iter().nth(i) to consume the list.",
+            "Match the Option from .get(i).copied() for scalars or .into_iter().nth(i) for owned items.",
         ),
         "T012" => (
             "stable collector bounds",

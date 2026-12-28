@@ -740,10 +740,18 @@ fn terminal_errors_can_propagate_with_a_second_join_pending() {
 
 #[test]
 fn indexed_reads_require_owned_items_or_copyable_scalars_and_settled_lanes() {
-    let raw = "{ let xs=[1,2]; Ok(xs.get(0)) }";
-    let advice = compile(raw).unwrap_err();
-    assert_eq!(&raw[advice.range], "get");
-    assert!(advice.hint.contains(".get(i).copied()"));
+    for (expr, method) in [
+        ("xs.get(0)", "get"),
+        ("xs.get(0)?", "get"),
+        ("xs.get(0).copied()?", "copied"),
+        ("xs.into_iter().nth(0)?", "nth"),
+    ] {
+        let source = format!("{{ let xs=[1,2]; Ok({expr}) }}");
+        let advice = compile(&source).unwrap_err();
+        assert_eq!(advice.code, "T011");
+        assert_eq!(&source[advice.range], method);
+        assert!(advice.hint.contains("Match the Option"));
+    }
     for (source, code) in [
         ("{ let x=[1]; Ok(x.nth(0)) }", "S001"),
         (

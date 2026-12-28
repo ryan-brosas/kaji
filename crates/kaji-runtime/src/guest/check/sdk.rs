@@ -3,6 +3,9 @@ use super::*;
 impl Builder<'_> {
     pub(super) fn propagate(&mut self, expr: &Expr) -> Result<Reg> {
         if let Expr::MethodCall(call) = expr {
+            if call.method == "get" || call.method == "copied" || call.method == "nth" {
+                return Err(error("T011", call.method.span().byte_range()));
+            }
             if !self.calls.is_empty() {
                 return Err(self.err("S001"));
             }
