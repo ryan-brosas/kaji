@@ -754,6 +754,26 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
     unchanged(&root);
 }
 
+fn run_scripted(root: &Path, state: &str, mode: &str, args: &[&str], code: i32) -> Vec<Value> {
+    let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(root)
+        .env_clear()
+        .args(args)
+        .args([
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+            "--state-dir",
+            state,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    rows(&String::from_utf8(out.stdout).unwrap())
+}
+
 #[test]
 fn replacing_an_uncertain_attempt_requires_the_same_revision_and_a_fresh_budget_slot() {
     let temp = tempfile::tempdir().unwrap();
@@ -763,25 +783,7 @@ fn replacing_an_uncertain_attempt_requires_the_same_revision_and_a_fresh_budget_
         let state = temp.path().join(mode);
         let state = state.to_str().unwrap();
         let question = "Simulate a lost response.";
-        let invoke = |args: &[&str], code| {
-            let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
-                .current_dir(&root)
-                .env_clear()
-                .args(args)
-                .args([
-                    "--profile",
-                    "scripted",
-                    "--mode",
-                    mode,
-                    "--state-dir",
-                    state,
-                    "--json",
-                ])
-                .output()
-                .unwrap();
-            assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
-            rows(&String::from_utf8(out.stdout).unwrap())
-        };
+        let invoke = |args: &[&str], code| run_scripted(&root, state, mode, args, code);
         let first = invoke(&["ask", question], 3);
         let id = first[0]["session"].as_str().unwrap();
         let before = outstanding(&root, id, state);
@@ -847,7 +849,6 @@ fn replacing_an_uncertain_attempt_requires_the_same_revision_and_a_fresh_budget_
         assert_eq!(totals["reservations"], 2);
         assert_eq!(totals["missing_reports"], 2);
         assert_eq!(totals["reconciliation_required"], true);
-        check_reviewed_usage(&root, state, mode, question, &before, &after);
         run(
             &root,
             &["session", "verify", id, "--state-dir", state, "--json"],
@@ -856,128 +857,154 @@ fn replacing_an_uncertain_attempt_requires_the_same_revision_and_a_fresh_budget_
     unchanged(&root);
 }
 
-fn check_reviewed_usage(
-    root: &Path,
-    state: &str,
-    mode: &str,
-    question: &str,
-    before: &Value,
-    after: &Value,
-) {
+#[test]
+fn late_usage_follows_the_original_reservation_across_processes_in_both_modes() {
     use serde_json::json;
-    let id = before["session"].as_str().unwrap();
-    let report = |view: &Value| {
-        let attempt = &view["payload"]["outstanding"];
-        json!({
-            "turn":view["turn"].as_str().unwrap().parse::<u64>().unwrap(),
-            "attempt":attempt["attempt"].as_str().unwrap().parse::<u64>().unwrap(),
-            "reserved_cursor":attempt["reserved_cursor"], "report_digest":"a".repeat(64),
-            "input":19, "output":11, "cache":{"hits":7}
-        })
-    };
-    let submit = |request: &str, case: &str, input: &str, code| {
-        let path = root.parent().unwrap().join("reviewed.json");
-        fs::write(&path, input).unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
-            .current_dir(root)
-            .env_clear()
-            .args([
-                "session",
-                "record-usage",
+    let temp = tempfile::tempdir().unwrap();
+    let root = &temp.path().join("repo");
+    checkout(root);
+    for mode in ["direct", "guest"] {
+        let state = temp.path().join(mode);
+        let state = state.to_str().unwrap();
+        let question = "Simulate a lost response.";
+        let first = run_scripted(root, state, mode, &["ask", question], 3);
+        let id = first[0]["session"].as_str().unwrap();
+        let before = &outstanding(root, id, state);
+        run_scripted(
+            root,
+            state,
+            mode,
+            &[
+                "resume",
                 id,
-                "--request",
-                request,
-                "--profile",
-                "scripted",
                 "--case",
-                case,
-                "--mode",
-                mode,
-                "--state-dir",
-                state,
-                "--json",
-            ])
-            .stdin(fs::File::open(path).unwrap())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(code), "{out:?}");
-        assert!(!String::from_utf8_lossy(&out.stderr).contains(MARKER.trim()));
-        let text = String::from_utf8(out.stdout).unwrap();
-        assert!(!text.contains(&"a".repeat(64)));
-        if code != 0 {
-            assert!(text.is_empty());
-        }
-        rows(&text)
-    };
-    let mut first = report(before);
-    let body = first.to_string();
-    let mut second = report(after);
-    submit("101", QUESTION, &body, 1);
-    submit("101", question, &format!("{body:4097}"), 1);
-    submit(
-        "101",
-        question,
-        &body.replacen('{', r#"{"input":20,"#, 1),
-        1,
-    );
-    first["cache"]["unknown"] = json!(MARKER);
-    submit("101", question, &first.to_string(), 1);
-    assert_eq!(outstanding(root, id, state), *after);
+                question,
+                "--replace-uncertain",
+                "1",
+                "--expected",
+                &before["revision"].to_string(),
+            ],
+            3,
+        );
+        let after = &outstanding(root, id, state);
+        let report = |view: &Value| {
+            let attempt = &view["payload"]["outstanding"];
+            json!({
+                "turn":view["turn"].as_str().unwrap().parse::<u64>().unwrap(),
+                "attempt":attempt["attempt"].as_str().unwrap().parse::<u64>().unwrap(),
+                "reserved_cursor":attempt["reserved_cursor"], "report_digest":"a".repeat(64),
+                "input":19, "output":11, "cache":{"hits":7}
+            })
+        };
+        let submit = |request: &str, case: &str, input: &str, code| {
+            let path = root.parent().unwrap().join("reviewed.json");
+            fs::write(&path, input).unwrap();
+            let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(root)
+                .env_clear()
+                .args([
+                    "session",
+                    "record-usage",
+                    id,
+                    "--request",
+                    request,
+                    "--profile",
+                    "scripted",
+                    "--case",
+                    case,
+                    "--mode",
+                    mode,
+                    "--state-dir",
+                    state,
+                    "--json",
+                ])
+                .stdin(fs::File::open(path).unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(code), "{out:?}");
+            assert!(!String::from_utf8_lossy(&out.stderr).contains(MARKER.trim()));
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(!text.contains(&"a".repeat(64)));
+            if code != 0 {
+                assert!(text.is_empty());
+            }
+            rows(&text)
+        };
+        let mut first = report(before);
+        let body = first.to_string();
+        let mut second = report(after);
+        submit("101", QUESTION, &body, 1);
+        submit("101", question, &format!("{body:4097}"), 1);
+        submit(
+            "101",
+            question,
+            &body.replacen('{', r#"{"input":20,"#, 1),
+            1,
+        );
+        first["cache"]["unknown"] = json!(MARKER);
+        submit("101", question, &first.to_string(), 1);
+        assert_eq!(outstanding(root, id, state), *after);
 
-    let accepted = submit("101", question, &body, 0);
-    assert_eq!(accepted, [receipt(root, state, id, "101")]);
-    assert_eq!(outstanding(root, id, state)["payload"], after["payload"]);
-    let totals = usage(root, id, state);
-    assert_eq!(totals["reviewed_reports"], 1);
-    assert_eq!(totals["first_missing"], "2");
-    assert_eq!(totals["outstanding"], "2");
-    assert_eq!(totals["input_tokens"], "19");
-    assert_eq!(totals["output_tokens"], "11");
-    // No duplicate attempt, reused report or changed request ID payload.
-    submit("102", question, &body, 1);
-    submit("102", question, &second.to_string(), 1);
-    second["report_digest"] = json!("b".repeat(64));
-    second["input"] = json!(0);
-    second["output"] = json!(0);
-    submit("101", question, &second.to_string(), 1);
-    assert_eq!(usage(root, id, state), totals);
-    submit("102", question, &second.to_string(), 0);
-    let final_view = outstanding(root, id, state);
-    assert_eq!(
-        final_view["payload"]["outstanding"]["usage"]["reviewed"],
-        true
-    );
-    let totals = usage(root, id, state);
-    assert_eq!(totals["reports"], 2);
-    assert_eq!(totals["missing_reports"], 0);
-    assert_eq!(totals["first_missing"], Value::Null);
-    assert_eq!(totals["cache"]["disputed_reports"], 1);
-    assert_eq!(totals["reconciliation_required"], true);
-    assert_eq!(accepted, submit("101", question, &body, 0));
-    assert_eq!(outstanding(root, id, state), final_view);
+        let accepted = submit("101", question, &body, 0);
+        assert_eq!(accepted, [receipt(root, state, id, "101")]);
+        assert_eq!(outstanding(root, id, state)["payload"], after["payload"]);
+        let totals = usage(root, id, state);
+        assert_eq!(totals["reviewed_reports"], 1);
+        assert_eq!(totals["first_missing"], "2");
+        assert_eq!(totals["outstanding"], "2");
+        assert_eq!(totals["input_tokens"], "19");
+        assert_eq!(totals["output_tokens"], "11");
+        // No duplicate attempt, reused report or changed request ID payload.
+        submit("102", question, &body, 1);
+        submit("102", question, &second.to_string(), 1);
+        second["report_digest"] = json!("b".repeat(64));
+        second["input"] = json!(0);
+        second["output"] = json!(0);
+        submit("101", question, &second.to_string(), 1);
+        assert_eq!(usage(root, id, state), totals);
+        submit("102", question, &second.to_string(), 0);
+        let final_view = outstanding(root, id, state);
+        assert_eq!(
+            final_view["payload"]["outstanding"]["usage"]["reviewed"],
+            true
+        );
+        let totals = usage(root, id, state);
+        assert_eq!(totals["reports"], 2);
+        assert_eq!(totals["missing_reports"], 0);
+        assert_eq!(totals["first_missing"], Value::Null);
+        assert_eq!(totals["cache"]["disputed_reports"], 1);
+        assert_eq!(totals["reconciliation_required"], true);
+        assert_eq!(accepted, submit("101", question, &body, 0));
+        assert_eq!(outstanding(root, id, state), final_view);
 
-    for cut in [false, true] {
-        let mut args = vec!["session", "trace", id, "--state-dir", state, "--json"];
-        if cut {
-            args.extend(["--after", after["cursor"].as_str().unwrap()]);
+        for cut in [false, true] {
+            let mut args = vec!["session", "trace", id, "--state-dir", state, "--json"];
+            if cut {
+                args.extend(["--after", after["cursor"].as_str().unwrap()]);
+            }
+            let text = run(root, &args);
+            assert!(!text.contains(&"a".repeat(64)));
+            let trace: Value = serde_json::from_str(&text).unwrap();
+            let events = trace["events"].as_array().unwrap();
+            let links: Vec<_> = events
+                .iter()
+                .filter(|e| e["kind"] == "late_usage")
+                .map(|e| e["links"][0].clone())
+                .collect();
+            let reserved: Vec<_> = events
+                .iter()
+                .filter(|e| e["kind"] == "reserved")
+                .map(|e| e["seq"].clone())
+                .collect();
+            assert_eq!(links.len(), 2);
+            assert_eq!(links, if cut { vec![Value::Null; 2] } else { reserved });
         }
-        let text = run(root, &args);
-        assert!(!text.contains(&"a".repeat(64)));
-        let trace: Value = serde_json::from_str(&text).unwrap();
-        let events = trace["events"].as_array().unwrap();
-        let links: Vec<_> = events
-            .iter()
-            .filter(|e| e["kind"] == "late_usage")
-            .map(|e| e["links"][0].clone())
-            .collect();
-        let reserved: Vec<_> = events
-            .iter()
-            .filter(|e| e["kind"] == "reserved")
-            .map(|e| e["seq"].clone())
-            .collect();
-        assert_eq!(links.len(), 2);
-        assert_eq!(links, if cut { vec![Value::Null; 2] } else { reserved });
+        run(
+            root,
+            &["session", "verify", id, "--state-dir", state, "--json"],
+        );
     }
+    unchanged(root);
 }
 
 #[test]
