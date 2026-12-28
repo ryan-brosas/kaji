@@ -50,6 +50,15 @@ impl Observer {
         })
     }
 
+    /// Read only this peer's own action kinds. Trace positions are scoped to
+    /// this binding and cannot resume an inbox read or an operator export.
+    pub fn trace(&self, through: Option<&str>) -> Result<Value> {
+        let (binding, board) = self
+            .snapshot()
+            .map_err(|_| denied("cannot verify trace scope"))?;
+        board.trace_page(&binding.member, Some(&self.stamp), through)
+    }
+
     fn cursor(&self, revision: u64) -> String {
         let mut hash = blake3::Hasher::new_derive_key("kaji/team/1 observer cursor");
         hash.update(self.stamp.as_bytes());

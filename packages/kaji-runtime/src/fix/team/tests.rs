@@ -155,6 +155,76 @@ fn persist_receipts(path: &Path, rows: &[Receipt]) {
 }
 
 #[test]
+fn trace_pages_count_only_authored_actions_and_never_link_across_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("board");
+    let mut b = create(&path, graph()).unwrap();
+    let message = json!({"type":"message","to":"lee","text":"PRIVATE"});
+    for _ in 0..64 {
+        apply(&mut b, "ada", message.clone(), "").unwrap();
+        apply(&mut b, "bob", message.clone(), "").unwrap();
+    }
+    persist_receipts(&path, &b.log);
+    let read = |through| trace(&path, "ada", &b.board, through).unwrap();
+    let pinned = read(None);
+    assert!(pinned["older"].is_null());
+    let withdrawal = json!({"type":"withdraw_message","message":2});
+    send(&path, command(&b, "ada", withdrawal)).unwrap();
+    let page = read(None);
+    let events = &page["events"];
+    assert_eq!(events.as_array().unwrap().len(), 64);
+    assert_eq!(events[0], json!({"seq":1,"kind":"message"}));
+    assert_eq!(events[63], json!({"seq":64,"kind":"withdraw_message"}));
+    assert_eq!(
+        page["blake3"],
+        blake3::hash(&serde_json::to_vec(events).unwrap())
+            .to_hex()
+            .as_str()
+    );
+    let older = read(page["older"].as_str());
+    assert_eq!(older["events"], json!([{"seq":1,"kind":"message"}]));
+    assert!(older["older"].is_null());
+    assert_eq!(read(pinned["through"].as_str()), pinned);
+}
+
+#[test]
+fn trace_checks_hidden_history_before_returning_even_a_pinned_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("board");
+    let mut b = create(&path, graph()).unwrap();
+    apply(&mut b, "ada", claim("test"), "").unwrap();
+    apply(
+        &mut b,
+        "ada",
+        json!({"type":"release","task":"test","epoch":1}),
+        "",
+    )
+    .unwrap();
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+    persist_receipts(&path, &b.log);
+    let page = trace(&path, "ada", &b.board, None).unwrap();
+    assert_eq!(
+        page["events"],
+        json!([
+            {"seq":1,"kind":"claim","task":1},
+            {"seq":2,"kind":"release","task":1},
+            {"seq":3,"kind":"claim","task":2},
+            {"seq":4,"kind":"plan","task":2}
+        ])
+    );
+    // The tail belongs to a different actor and contains an invalid action.
+    let row = json!([{"id":"bad","board":b.board,"expected":b.revision,
+        "actor":"bob","action":{"type":"PRIVATE"}},null]);
+    Store::open(&path, PROFILE)
+        .unwrap()
+        .append(b.revision, &serde_json::to_vec(&row).unwrap())
+        .unwrap();
+    let error = trace(&path, "ada", &b.board, page["through"].as_str()).unwrap_err();
+    assert_eq!(error.to_string(), "cannot verify team board");
+}
+
+#[test]
 fn plans_are_revision_bound_and_only_distinct_accepted_fixes_unlock_the_join() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("board");

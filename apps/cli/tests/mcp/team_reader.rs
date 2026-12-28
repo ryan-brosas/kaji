@@ -32,21 +32,89 @@ impl Board {
         Self { home, dir }
     }
     fn send(&self, action: Value) {
+        self.send_as("lee", action);
+    }
+    fn send_as(&self, actor: &str, action: Value) {
         let b = team::show(&self.dir).unwrap();
-        let req = json!({"id":format!("op-{}",b.revision),"actor":"lee","board":b.board,
+        let req = json!({"id":format!("op-{}",b.revision),"actor":actor,"board":b.board,
             "expected":b.revision,"action":action});
         team::send(&self.dir, serde_json::from_value(req).unwrap()).unwrap();
     }
     fn client(&self, member: &str) -> Client {
+        self.reader(member, &[])
+    }
+    fn reader(&self, member: &str, flags: &[&str]) -> Client {
         let mut c = Client::start(
             Command::new(env!("CARGO_BIN_EXE_kaji"))
                 .env_clear()
                 .args(["mcp", "team"])
-                .arg(self.home.path().join(format!("{member}.json"))),
+                .arg(self.home.path().join(format!("{member}.json")))
+                .args(flags),
         );
         c.ready();
         c
     }
+}
+
+#[test]
+fn trace_only_reader_pins_the_member_and_rechecks_access_on_historical_reads() {
+    let b = Board::new();
+    let mut ordinary = b.client("ada");
+    let denied = ordinary.request("tools/call", json!({"name":"trace_read","arguments":{}}));
+    assert_eq!(denied["error"]["code"], -32602);
+    let inbox = call(&mut ordinary, "inbox_read", json!({}));
+    ordinary.close();
+    b.send(json!({"type":"message","to":"ada","text":"UNGRANTED"}));
+    b.send_as("ada", json!({"type":"processed","message":2}));
+    b.send_as(
+        "ada",
+        json!({"type":"reply","message":2,"text":"UNGRANTED"}),
+    );
+    let open = |member| b.reader(member, &["--trace-only"]);
+    let mut c = open("ada");
+    let list = c.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "trace_read");
+    assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+    for (name, arguments) in [
+        ("inbox_read", json!({})),
+        ("assignment_get", json!({})),
+        ("context_read", json!({})),
+        ("trace_read", json!({"member":"bob"})),
+        ("trace_read", json!({"through":inbox["cursor"]})),
+        ("trace_read", json!({"through":1})),
+    ] {
+        let reply = c.request("tools/call", json!({"name":name,"arguments":arguments}));
+        assert_eq!(reply["error"]["code"], -32602);
+    }
+    let page = call(&mut c, "trace_read", json!({}));
+    assert!(!page.to_string().contains("UNGRANTED"));
+    assert_eq!(
+        page["events"],
+        json!([
+            {"kind":"processed","seq":1},
+            {"kind":"reply","seq":2,"link":1}
+        ])
+    );
+    let pinned = json!({"through":page["through"]});
+    c.close();
+    let mut other = open("bob");
+    let denied = other.request(
+        "tools/call",
+        json!({"name":"trace_read","arguments":pinned}),
+    );
+    assert_eq!(denied["error"]["code"], -32602);
+    other.close();
+    let mut c = open("ada");
+    assert_eq!(call(&mut c, "trace_read", pinned.clone()), page);
+    b.send(json!({"type":"revoke","peer":"ada"}));
+    assert_eq!(call(&mut c, "trace_read", pinned)["error"], "scope_revoked");
+    assert_eq!(
+        c.request("tools/list", json!({}))["result"]["tools"],
+        json!([])
+    );
+    c.close();
 }
 
 #[test]
