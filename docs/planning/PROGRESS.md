@@ -20,7 +20,7 @@ simulated provider or transport.
 | C · Delegate | [Work tasks](../releases/work.md) delegate candidate review. [Named reviewers](../releases/review.md) support narrowing, local assignment history, cancellation and one durable report. [MCP review](../releases/mcp.md#run-one-assigned-review) recovers the assigned report receipt after adapter death. [SSH review](../releases/remote.md) uses an operator-prepared assignment. | Separate VPS qualification is deferred. |
 | D · Collaborate | [Team board](../releases/team.md), [future assignments](../releases/team.md#assign-future-work), [shared request and cost limits](../releases/team.md#share-a-model-budget) and [board approval before testing](../releases/work.md#require-board-approval-before-testing), filtered SSH inboxes, competing claims and [independent review](../releases/team.md#require-independent-review) of a tested patch, plus [integration of two completed tasks](../releases/team.md#integrate-completed-tasks) | The host controls bindings and delivers the [review snapshot](../releases/team.md#export-review-evidence) privately. Raw test logs stay on the host. [Shared approval limits](../releases/team.md#limit-team-verifications) cover board-authorized test pairs. Host-wide resource limits, automatic conflict routing and reconciliation of actual model charges remain open. Cross-host deployment remains unqualified. |
 | E · Run unattended | [Detached jobs](../releases/job.md), [SSH job recovery](../releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [lease recovery](../releases/leases.md) across unsettled jobs, with separate reporting for missing exports, unconfirmed cleanup and pending invoices | The operator supplies the provider and artifact store. Live expiry, teardown and billing still require provider-specific qualification. |
-| F · Extend | [Saved programs](../releases/program.md), [read-only team MCP](../releases/mcp.md#observe-one-team-peer), [one-message grants and receipts](../releases/mcp.md#authorize-one-local-message), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [local MCP imports](../releases/import.md), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
+| F · Extend | [Saved programs](../releases/program.md), [read-only team MCP](../releases/mcp.md#observe-one-team-peer), [one-message grants and receipts](../releases/mcp.md#authorize-one-local-message), [MCP profiles](../releases/mcp.md#register-a-group-of-programs-and-prompts), [MCP lookups as saved program inputs](../releases/import.md#use-a-lookup-as-program-input), alternative model profiles and [optional CLI adapters](../releases/adapters.md) | Replacement covers saved program catalogs on one stdio connection. Network MCP, arbitrary plugins and other client installations have separate gates. |
 
 ## Offline release checks
 
@@ -170,7 +170,10 @@ keeps its staged, unstaged and untracked changes.
 - An independent Python MCP client exercised prompt and tool removal and
   republication over stdio. [Import tests](../../tests/import.rs) replay
   the Kaji wire format and reject a changed descriptor or conflicting
-  structured result. The [MCP pipe tests](../../tests/mcp.rs) distinguish
+  structured result. An operator-approved synthetic CI lookup feeds one
+  string into a granted guest search and read. Empty or multiple blocks,
+  an error, a stale descriptor and a timeout all withhold program output.
+  The [MCP pipe tests](../../tests/mcp.rs) distinguish
   oversized guest output from revocation in both single-program and
   catalog mode and count the failed attempt across a catalog update.
 - Locally assembled Node 24 bundles of the [pinned sources](upstream.md#first-imports-to-evaluate)

@@ -3,8 +3,8 @@
 mod stdio;
 
 use kaji_runtime::program::{
-    decode_object,
-    import::{descriptor, snapshot},
+    self, decode_object,
+    import::{binding_receipt, descriptor, snapshot},
 };
 use serde_json::{Value, json};
 use std::{
@@ -21,6 +21,8 @@ const VERSION: &str = "2025-11-25";
 const HELP: &str = "Usage: kaji import register /trusted/PROFILE.json
        kaji import list /trusted/PROFILE.json REGISTRATION
        kaji import call /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [TEXT]
+       kaji import run /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [--text TEXT]
+                       --bind KEY PROGRAM --file RELATIVE [--file RELATIVE ...]
 
 Registration fingerprints a private profile and its sibling server without
 launching it. Review both before listing and approve the listed tool digest
@@ -106,21 +108,99 @@ fn command(args: &[&str]) -> Result<Value> {
     let (path, pin, call) = match args {
         ["register", path] => (*path, None, None),
         ["list", path, pin] => (*path, Some(*pin), None),
-        ["call", path, pin, alias, digest, tail @ ..]
-            if tail.len() <= 1 && tail.first().is_none_or(|s| s.len() <= 1024) =>
-        {
-            (
-                *path,
-                Some(*pin),
-                Some(Call {
-                    alias: alias.to_string(),
-                    digest: digest.to_string(),
-                    text: tail.first().map(|s| s.to_string()),
-                }),
-            )
+        ["call", path, pin, alias, digest, tail @ ..] if tail.len() <= 1 => (
+            *path,
+            Some(*pin),
+            Some(Call::new(alias, digest, tail.first().copied())?),
+        ),
+        ["run", path, pin, alias, digest, rest @ ..] => {
+            let (text, rest) = match rest {
+                ["--text", text, rest @ ..] => (Some(*text), rest),
+                _ => (None, rest),
+            };
+            return run_program(path, pin, Call::new(alias, digest, text)?, rest);
         }
         _ => return Err("usage"),
     };
+    exchange(path, pin, call)
+}
+
+impl Call {
+    fn new(alias: &str, digest: &str, text: Option<&str>) -> Result<Self> {
+        if text.is_some_and(|s| s.len() > 1024) {
+            return Err("usage");
+        }
+        Ok(Self {
+            alias: alias.into(),
+            digest: digest.into(),
+            text: text.map(str::to_owned),
+        })
+    }
+}
+
+fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value> {
+    let ["--bind", key, file, grants @ ..] = args else {
+        return Err("usage");
+    };
+    if !program::valid_payload_key(key) || grants.len() > 64 {
+        return Err("usage");
+    }
+    let files = super::program::files(&grants.iter().map(OsString::from).collect::<Vec<_>>())
+        .ok_or("usage")?;
+    let source_path = Path::new(file);
+    let (source, fingerprint) = program::source(source_path).map_err(|_| "invalid_program")?;
+    let argument = call.text.clone();
+    let response = exchange(path, Some(pin), Some(call))?;
+    if response["isError"] != false {
+        return Err("tool_error");
+    }
+    let Some([Value::String(text)]) = response["untrusted_text"].as_array().map(Vec::as_slice)
+    else {
+        return Err("expected_one_text");
+    };
+    if text.trim().is_empty() {
+        return Err("expected_one_text");
+    }
+    // Bind the result as one string. No response bytes enter the source,
+    // the command line, the list of grants or the choice of server.
+    let invocation = program::Invocation::bind(&source, [((*key).into(), text.clone())].into())
+        .map_err(|_| "invalid_program")?;
+    let image = invocation.requirements().image;
+    let check_source = || {
+        if program::source(source_path).is_ok_and(|(_, id)| id == fingerprint) {
+            Ok(())
+        } else {
+            Err("program_changed")
+        }
+    };
+    check_source()?;
+    let root = Path::new(".");
+    let revisions = program::revisions(root, files).map_err(|_| "invalid_grants")?;
+    let report = invocation
+        .run_pinned(root, &revisions)
+        .map_err(|_| "program_failed")?;
+    check_source()?;
+    current(Path::new(path), pin)?;
+    let alias = response["alias"].as_str().ok_or("invalid_result")?;
+    let digest = response["digest"].as_str().ok_or("invalid_result")?;
+    let receipt = binding_receipt(
+        pin,
+        alias,
+        digest,
+        argument.as_deref(),
+        &fingerprint,
+        &image,
+        &revisions,
+    )
+    .ok_or("invalid_result")?;
+    Ok(json!({
+        "import":{"registration":pin,"alias":alias,"digest":digest,"key":key,"calls":1,"receipt":receipt},
+        "image":image, "result":report.result, "isError": report.result.is_err(),
+        "evidence":report.evidence,"calls":report.calls,"bytes_read":report.bytes_read,
+    }))
+}
+
+fn exchange(path: &str, pin: Option<&str>, call: Option<Call>) -> Result<Value> {
     let (profile, image, registration) = snapshot(Path::new(path)).ok_or("invalid_registration")?;
     let id = profile["id"]
         .as_str()

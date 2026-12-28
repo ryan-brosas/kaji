@@ -13,6 +13,35 @@ pub fn descriptor(registration: &str, handshake: &Value, tool: &Value) -> Option
     Some(digest.finalize().to_hex().to_string())
 }
 
+/// Identify the exact approved lookup and local inputs. The image covers
+/// the source, binding key and unmodified result text. File revisions must
+/// be the sorted inputs to the pinned run. No live handles enter the digest.
+pub fn binding_receipt(
+    registration: &str,
+    alias: &str,
+    descriptor: &str,
+    argument: Option<&str>,
+    source: &str,
+    image: &str,
+    revisions: &[(String, String)],
+) -> Option<String> {
+    let mut digest = blake3::Hasher::new_derive_key("kaji MCP program binding v1");
+    serde_json::to_writer(
+        &mut digest,
+        &(
+            registration,
+            alias,
+            descriptor,
+            argument,
+            source,
+            image,
+            revisions,
+        ),
+    )
+    .ok()?;
+    Some(digest.finalize().to_hex().to_string())
+}
+
 /// Load an operator-owned profile and its fixed sibling executable. Supplying
 /// a profile cannot select a program elsewhere or load checkout configuration.
 pub fn snapshot(path: &Path) -> Option<(Value, Vec<u8>, String)> {

@@ -2,6 +2,7 @@
 //! The host supplies fresh file grants for each invocation.
 /// Versioned reader required for a compiled saved program.
 pub use crate::guest::ir::Profile as ImageProfile;
+pub use crate::guest::valid_payload_key;
 pub use crate::model::stream::decode_object;
 use crate::{
     actions::{Fault, Inspector, Page},

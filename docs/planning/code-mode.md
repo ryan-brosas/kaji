@@ -24,6 +24,13 @@ return await Promise.all(failures.map(async check => {
 
 The host records one outer call, up to nine nested calls and one final model-facing result. Rust limits parallelism independently of `Promise.all`. The Hub can show each operation, destination and outcome. The program sees only permitted values. A missing or truncated CI result must not be summarized as zero failures.
 
+The [operator-run Rust workflow](../releases/import.md#use-a-lookup-as-program-input)
+supports one approved lookup that returns one name as text. The
+[offline test](../../tests/import.rs) binds that name to a saved program
+and reads only the matching granted line. The host chooses the tool
+before guest execution. Guest-initiated MCP, a structured list of checks
+and multi-server dispatch remain open.
+
 ### How a turn executes
 
 ```mermaid

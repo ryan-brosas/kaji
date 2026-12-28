@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
+    path::Path,
     process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
@@ -67,6 +68,8 @@ for line in sys.stdin:
             print(json.dumps(dict(jsonrpc="2.0",id=r["id"],error=dict(code=-32603,message="PRIVATE"))),flush=True)
         elif text=="reverse":
             print('{"jsonrpc":"2.0","id":99,"method":"sampling/createMessage","params":{}}',flush=True)
+        elif text=="multiple":
+            send(dict(content=[dict(type="text",text=v) for v in ["a","b"]]))
         elif text=="structured":
             send(dict(content=[],structuredContent=dict(secret="PRIVATE")))
         else:
@@ -103,7 +106,11 @@ impl Fixture {
         );
     }
     fn run(&self, op: &str, args: &[&str]) -> Output {
+        self.run_in(Path::new("."), op, args)
+    }
+    fn run_in(&self, root: &Path, op: &str, args: &[&str]) -> Output {
         let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(root)
             .args(["import", op])
             .arg(self.0.path().join("profile.json"))
             .args(args)
@@ -248,6 +255,105 @@ fn paginated_discovery_invocation_and_results_stay_scoped() {
         &[&f.register(), "docs.lookup", lookup, "x"],
         "stale_descriptor",
     );
+}
+
+#[test]
+fn imported_check_name_drives_only_the_granted_program_read() {
+    use kaji_runtime::program::Invocation;
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let lookup = list["tools"][1]["digest"].as_str().unwrap();
+    let status = list["tools"][0]["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let source = r#"{
+        let hit = kaji.grep(kaji.payload("check")).await?;
+        Ok(kaji.read(hit, 1).await?)
+    }"#;
+    let check = "rejects_extra_arguments";
+    let excerpt = format!("fn {check}() {{}}\n");
+    fs::write(root.join("ci.kaji"), source).unwrap();
+    fs::write(root.join("cli.rs"), format!("// tests\n{excerpt}")).unwrap();
+    fs::write(root.join("hidden"), format!("UNGRANTED {check}")).unwrap();
+
+    let run = |call: &[&str]| {
+        let mut args = vec![pin.as_str()];
+        args.extend_from_slice(call);
+        args.extend(["--bind", "check", "ci.kaji", "--file", "cli.rs"]);
+        let out = f.run_in(root, "run", &args);
+        for stream in [&out.stdout, &out.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            assert!(!text.contains("PRIVATE") && !text.contains("UNGRANTED"));
+        }
+        out
+    };
+    let success = || {
+        let out = run(&["docs.lookup", lookup, "--text", check]);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let direct = Invocation::bind(source, [("check".into(), check.into())].into()).unwrap();
+    let expected = direct.run(root, vec!["cli.rs".into()], None).unwrap();
+    assert_eq!(expected.result.unwrap()["text"], excerpt);
+    let result = success();
+    let receipt = result["import"]["receipt"].as_str().unwrap();
+    assert!(receipt.len() == 64 && receipt.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(
+        result["import"],
+        json!({"registration":pin,"alias":"docs.lookup",
+        "digest":lookup,"key":"check","calls":1,"receipt":receipt})
+    );
+    assert_eq!(result["import"], success()["import"]);
+    assert_eq!(result["image"], direct.requirements().image);
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["result"]["Ok"]["text"], excerpt);
+    assert_eq!(result["result"]["Ok"], result["evidence"][1]);
+    assert_eq!(result["evidence"][0]["items"][0]["path"], "cli.rs");
+    assert_eq!(result["calls"], 2);
+    assert_eq!(result["bytes_read"], expected.bytes_read);
+    // A fresh grant revision changes the binding even for the same match.
+    fs::write(root.join("cli.rs"), format!("// changed\n{excerpt}")).unwrap();
+    let changed = success();
+    assert_eq!(result["image"], changed["image"]);
+    assert_ne!(result["import"]["receipt"], changed["import"]["receipt"]);
+    let miss = run(&["docs.lookup", lookup, "--text", "UNGRANTED"]);
+    assert!(!miss.status.success());
+    let miss: Value = serde_json::from_slice(&miss.stdout).unwrap();
+    assert_eq!(miss["isError"], true);
+    assert!(miss["result"]["Err"].is_string());
+    assert_ne!(result["image"], miss["image"]);
+    assert_ne!(changed["import"]["receipt"], miss["import"]["receipt"]);
+
+    // Lookup failures take precedence over a missing workspace file.
+    fs::remove_file(root.join("cli.rs")).unwrap();
+    for (call, reason) in [
+        (
+            &["docs.lookup", status, "--text", check][..],
+            "stale_descriptor",
+        ),
+        (&["docs.lookup", lookup, "--text", "fail"], "tool_error"),
+        (&["docs.status", status], "expected_one_text"),
+        (
+            &["docs.lookup", lookup, "--text", "  "],
+            "expected_one_text",
+        ),
+        (
+            &["docs.lookup", lookup, "--text", "multiple"],
+            "expected_one_text",
+        ),
+        (&["docs.lookup", lookup, "--text", "timeout"], "timeout"),
+    ] {
+        let out = run(call);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    }
 }
 
 #[test]
