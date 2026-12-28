@@ -198,7 +198,9 @@ gates](profile-sync.md#release-gates) still require installed client checks.
 The [driver](../../crates/kaji-runtime/src/driver/effects.rs) records the
 number of omitted exchanges when preparing a request. [Journal replay](../../crates/kaji-runtime/src/journal/turn.rs)
 uses that boundary for citations. The [context checks](context.md#evidence-and-release-gates)
-cover branch isolation and replay after a fold. Historical records retain
+cover branch isolation and a correction after a guest lookup. After a
+restart, three rebuilds preserve all five folded pairs of joined reads
+and the final request digest. Historical records retain
 their original behavior. New folded requests need the current reader.
 
 ### Failure accounting in A5 and A7
