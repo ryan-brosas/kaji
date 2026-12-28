@@ -1,5 +1,4 @@
 use super::*;
-use kaji_runtime::session::CommandId;
 
 fn event(cursor: &str, change: Change) -> Committed {
     Committed {
@@ -20,6 +19,16 @@ fn records(text: &str) -> Vec<Value> {
     text.lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+#[test]
+fn terminal_identifies_the_command_before_admission() {
+    let command = CommandId(u128::MAX - 1);
+    let output = render(false, |r| r.opened(command).unwrap());
+    assert_eq!(
+        output,
+        format!("Session {}  Command {command}\n", u128::MAX)
+    );
 }
 
 #[test]
@@ -55,7 +64,7 @@ fn http_429_distinguishes_unknown_delay_from_zero_without_promising_a_retry() {
 #[test]
 fn committed_positions_are_distinct_and_drafts_have_no_cursor() {
     let text = render(true, |r| {
-        r.opened().unwrap();
+        r.opened(CommandId(7)).unwrap();
         r.event(&event("c11", Change::Accepted(CommandId(7))))
             .unwrap();
         r.event(&event("c12", Change::Resumed(CommandId(7))))
@@ -74,6 +83,7 @@ fn committed_positions_are_distinct_and_drafts_have_no_cursor() {
             .all(|row| row["v"] == 1 && row["session"] == u128::MAX.to_string())
     );
     assert_eq!(rows[0]["kind"], "opened");
+    assert_eq!(rows[0]["payload"]["command"], "7");
     for (row, kind, cursor) in [(&rows[1], "accepted", "c11"), (&rows[2], "resumed", "c12")] {
         assert_eq!(row["kind"], kind);
         assert_eq!(row["turn"], "2");
@@ -146,7 +156,12 @@ fn snapshot_preserves_two_citations_then_answer_and_reports_high_water() {
 
 #[test]
 fn rejected_completions_expose_only_their_public_reason() {
-    for code in ["length_stop", "refusal"] {
+    for code in [
+        "length_stop",
+        "refusal",
+        "guest_intent_mismatch",
+        "guest_ledger_mismatch",
+    ] {
         let failure = event("c1", Change::Failed { code: code.into() });
         let json = render(true, |r| r.event(&failure).unwrap());
         assert_eq!(records(&json)[0]["payload"]["code"], code);

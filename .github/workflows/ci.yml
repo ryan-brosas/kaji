@@ -89,10 +89,14 @@ jobs:
             echo "::group::Clean Linux release $profile"
             features=()
             if [[ $profile == inspect ]]; then features+=(--features inspect); fi
+            cargo +stable metadata --locked --offline --format-version 1 "${features[@]}" \
+              --filter-platform "$host" > "$work/$profile.meta"
             cargo +stable build --locked --offline --release -p kaji "${features[@]}" \
-              --target "$host" --target-dir "$work/$profile"
+              --target "$host" --target-dir "$work/$profile" --message-format=json-render-diagnostics \
+              | python3 -B .github/release_ledger.py "$work/$profile.meta"
             bin="$work/$profile/$host/release/kaji"
             sha256sum "$bin"
+            readelf -d "$bin" | sed -n '/(NEEDED)/p'
             # Compare stripped copies so symbols and checkout paths don't affect the gate.
             strip -o "$work/$profile.stripped" "$bin"
             bytes=$(stat -c %s "$work/$profile.stripped")

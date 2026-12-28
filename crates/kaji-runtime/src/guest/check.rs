@@ -60,7 +60,7 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         ),
         "T005" => (
             "synchronous shared read",
-            "Pass &local to a shared parameter. Finish the call before moving the owner or awaiting.",
+            "Pass &local to a shared parameter or match .get(i) directly. Finish the call or match before moving, pushing or awaiting.",
         ),
         "T006" => (
             "synchronous callback",
@@ -77,6 +77,14 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         "T010" => (
             "named string payload",
             "Use kaji.payload with one literal name present in payloads.",
+        ),
+        "T011" => (
+            "optional element",
+            "Match the Option from .get(i) immediately, add .copied() for scalars or use .into_iter().nth(i) for owned items.",
+        ),
+        "T012" => (
+            "stable collector bounds",
+            "Finish pushing items before consuming the collector or preserve its element bounds across iterations.",
         ),
         "V001" => (
             "valid instruction",
@@ -299,6 +307,7 @@ struct Loop {
     header: usize,
     first: Reg,
     pending_results: bool,
+    consumed_collector: bool,
     breaks: Vec<usize>,
 }
 
@@ -341,9 +350,9 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     preflight(tokens.clone(), 1, &mut 1024)?;
     // Accept a Rust block body as well as an explicitly braced block.
     // Parsing the original token stream keeps source bytes and spans intact.
-    let mut block = if matches!(tokens.clone().into_iter().next(), Some(TokenTree::Group(g))
-        if g.delimiter()==proc_macro2::Delimiter::Brace)
-    {
+    let braced = matches!(tokens.clone().into_iter().next(), Some(TokenTree::Group(g))
+        if g.delimiter() == proc_macro2::Delimiter::Brace);
+    let mut block = if braced {
         syn::parse2::<Block>(tokens)
     } else {
         Block::parse_within.parse2(tokens).map(|stmts| Block {
@@ -351,7 +360,16 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
             stmts,
         })
     }
-    .map_err(|e| error("P001", e.span().byte_range()))?;
+    .map_err(|e| {
+        // A bare body has no closing brace. At EOF syn uses the synthetic
+        // call site (0..0). Lexing errors above can genuinely point at zero.
+        let range = e.span().byte_range();
+        if !braced && range == (0..0) {
+            error("P001", source.len()..source.len())
+        } else {
+            error("P001", range)
+        }
+    })?;
     let mut shape = Shape::default();
     shape.visit_block(&block);
     if let Some(e) = shape.problem {
@@ -371,7 +389,11 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(Op::continues_read) {
+    if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {
+        b.profile = ir::Profile::BorrowedV1;
+    } else if b.code.iter().any(|op| matches!(op, Op::Index { .. })) {
+        b.profile = ir::Profile::IndexedV1;
+    } else if b.code.iter().any(Op::continues_read) {
         b.profile = ir::Profile::ContinuationsV1;
     } else if b.code.iter().any(|op| matches!(op, Op::FoldNext { .. })) {
         b.profile = ir::Profile::FoldsV1;
@@ -471,7 +493,7 @@ impl Builder<'_> {
 
     fn verify_moves(&self) -> Result<Vec<bool>> {
         if self.code.len() > 4096
-            || self.types.len() > 1024
+            || self.types.len() > ir::MAX_REGISTERS
             || self.cost.children > 32
             || self.cost.fuel > 100_000
         {
@@ -634,7 +656,8 @@ impl Builder<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Reg> {
-        if self.expr_depth >= 32 || self.types.len() >= 1024 || self.code.len() >= 4096 {
+        if self.expr_depth >= 32 || self.types.len() >= ir::MAX_REGISTERS || self.code.len() >= 4096
+        {
             return Err(error("T008", expr.span().byte_range()));
         }
         self.expr_depth += 1;
@@ -839,6 +862,19 @@ impl Builder<'_> {
                 Ok(dst)
             }
             Expr::MethodCall(c) if c.method == "fold" => self.fold(c),
+            Expr::MethodCall(c) if c.method == "nth" => self.index(c, control::Selection::Take),
+            Expr::MethodCall(c)
+                if c.method == "copied"
+                    && c.args.is_empty()
+                    && c.turbofish.is_none()
+                    && let Expr::MethodCall(get) = &*c.receiver
+                    && get.method == "get" =>
+            {
+                self.index(get, control::Selection::Copy)
+            }
+            Expr::MethodCall(c) if c.method == "get" || c.method == "copied" => {
+                Err(error("T011", c.method.span().byte_range()))
+            }
             Expr::MethodCall(_) => Err(self.err("A001")),
             Expr::If(i) => self.conditional(i),
             Expr::ForLoop(f) if f.label.is_none() => self.iterate(f),

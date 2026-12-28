@@ -184,6 +184,10 @@ async fn corrected_session(
         Session::context(existing(), 6912, None).await,
         Err(Error::Busy)
     ));
+    assert_eq!(
+        Session::recall(existing(), "second", Recall::Search { after: None }).await,
+        Err(Error::Busy)
+    );
     let owner = Session::open(existing()).await.unwrap();
     let client = owner.handle();
     let mut feed = client.subscribe(None);
@@ -196,6 +200,69 @@ async fn corrected_session(
     owner.shutdown().await.unwrap();
 
     (id, turn, answer, final_state)
+}
+
+#[tokio::test]
+async fn recall_recovers_a_folded_read_in_a_smaller_budget_without_advancing_the_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir(dir.join("repo")).unwrap();
+    let long = format!("LOG {}海岸{}\n", "界".repeat(696), "語".repeat(695));
+    let path = dir.join("repo/report");
+    fs::write(&path, format!("{long}second\nfinal\n")).unwrap();
+    let (id, _, _, head) = corrected_session(|target| options(dir, target)).await;
+    let existing = || options(dir, Target::Existing(id));
+    let fold = Session::context(existing(), 6912, None)
+        .await
+        .unwrap()
+        .fold
+        .unwrap();
+    assert!(
+        Session::context(existing(), 6912, Some(fold.clone()))
+            .await
+            .is_err()
+    );
+    let search = || Recall::Search { after: None };
+    for invalid in [" ", &"界".repeat(43)] {
+        assert_eq!(
+            Session::recall(existing(), invalid, search()).await,
+            Err(Error::Denied)
+        );
+    }
+    let page = Session::recall(existing(), "海岸", search()).await.unwrap();
+    assert_eq!(page.scanned, 3);
+    let [hit] = page.hits.as_slice() else {
+        panic!("one excerpt")
+    };
+    assert!(hit.truncated && hit.text.len() <= 256 && hit.text.contains("海岸"));
+    assert_eq!(hit.text, long[hit.start..hit.end]);
+    assert!(fold.evidence.contains(&hit.evidence));
+    let page = Session::recall(existing(), "second", search())
+        .await
+        .unwrap();
+    let hit = &page.hits[0];
+    assert!(fold.evidence.contains(&hit.evidence));
+    assert!(!hit.complete);
+    let follow = || Recall::Follow {
+        link: hit.link.clone(),
+        max_bytes: 7,
+    };
+    let exact = Session::recall(existing(), "second", follow())
+        .await
+        .unwrap();
+    assert_eq!(exact.hits, page.hits);
+    assert_eq!(hit.first, 2);
+    assert_eq!(hit.start, long.len());
+    assert_eq!(hit.text, "second\n");
+    let mut denied = existing();
+    denied.allowed.clear();
+    assert!(Session::recall(denied, "second", follow()).await.is_err());
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        Session::recall(existing(), "second", follow()).await,
+        Err(Error::Denied)
+    );
+    assert_eq!(Session::inspect(dir.join("state"), id).await.unwrap(), head);
 }
 
 #[tokio::test]
@@ -405,6 +472,38 @@ async fn repeated_guest_folds_preserve_a_correction_and_expand_every_joined_read
     assert_eq!(messages[3]["tool_call_id"], "last");
     let result: Value = serde_json::from_str(messages[3]["content"].as_str().unwrap()).unwrap();
     assert_eq!(result["Ok"]["text"], final_line);
+    let search = |after| Session::recall(open(target), "PRIVATE_LOG", Recall::Search { after });
+    let first = search(None).await.unwrap();
+    assert_eq!(first.scanned, 11);
+    assert_eq!(first.hits.len(), 4);
+    let last = search(Some(first.next.clone().unwrap())).await.unwrap();
+    assert_eq!(last.hits.len(), 1);
+    assert_eq!(last.next, None);
+    assert!(
+        first
+            .hits
+            .iter()
+            .all(|h| h.evidence != last.hits[0].evidence)
+    );
+    assert_eq!(
+        Session::recall(
+            open(target),
+            "left",
+            Recall::Search {
+                after: first.next.clone()
+            }
+        )
+        .await,
+        Err(Error::ExpiredCursor)
+    );
+    let full = Recall::Follow {
+        link: last.hits[0].link.clone(),
+        max_bytes: log.len(),
+    };
+    let read = Session::recall(open(target), "PRIVATE_LOG", full)
+        .await
+        .unwrap();
+    assert_eq!(read.hits[0].text, log);
     assert!(!request.to_string().contains("PRIVATE_LOG"));
     let all = Session::context(open(target), 32768, Some(link.clone()))
         .await
@@ -435,6 +534,7 @@ async fn repeated_guest_folds_preserve_a_correction_and_expand_every_joined_read
         );
     }
     fs::remove_file(path).unwrap();
+    assert_eq!(search(first.next).await, Err(Error::Denied));
     assert!(matches!(
         Session::context(open(target), 32768, Some(link.clone())).await,
         Err(Error::Denied)
@@ -581,6 +681,10 @@ async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() 
         .await
         .unwrap()
         .input;
+    let search = || Recall::Search { after: None };
+    let old = Session::recall(existing(), "second", search())
+        .await
+        .unwrap();
     assert!(
         String::from_utf8(sibling_input)
             .unwrap()
@@ -603,6 +707,21 @@ async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() 
     let head = client.snapshot().await.unwrap();
     owner.shutdown().await.unwrap();
 
+    assert!(
+        Session::recall(existing(), "SIBLING_", search())
+            .await
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    let stale = Recall::Follow {
+        link: old.hits[0].link.clone(),
+        max_bytes: 8192,
+    };
+    assert_eq!(
+        Session::recall(existing(), "second", stale).await,
+        Err(Error::ExpiredCursor)
+    );
     let view = Session::context_at(existing(), answer.cursor.clone(), 6912, None)
         .await
         .unwrap();

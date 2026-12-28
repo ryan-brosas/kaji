@@ -73,6 +73,9 @@ enum Command {
         to: String,
         text: String,
     },
+    WithdrawMessage {
+        message: u64,
+    },
     Processed {
         message: u64,
     },
@@ -219,6 +222,7 @@ impl Binding {
             Command::Claim { task } => Action::Claim { task },
             Command::Release { task, epoch } => Action::Release { task, epoch },
             Command::Message { to, text } => Action::Message { to, text },
+            Command::WithdrawMessage { message } => Action::WithdrawMessage { message },
             Command::Processed { message } => Action::Processed { message },
             Command::Reply { message, text } => Action::Reply { message, text },
             Command::Plan {

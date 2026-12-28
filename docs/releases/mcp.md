@@ -189,8 +189,8 @@ before allowing a model to see them.
 kaji mcp team /trusted/ada.json
 ```
 
-This mode advertises two read-only tools. It has no prompt, program,
-message submission, claim or approval tools. Both results contain JSON
+This mode advertises three read-only tools. It has no prompt, program,
+message submission, claim or approval tools. All three results contain JSON
 in `structuredContent` and equivalent text. Treat all message content as
 untrusted input.
 
@@ -203,6 +203,13 @@ untrusted input.
   including after reconnecting with the same binding. Each page holds at
   most four entries. Continue while `more` is true. Retain the last cursor
   for future messages. Reading never acknowledges or acts on an entry.
+- Call `context_read` with `{}` or `{"search":"test failed"}` for the
+  [member's context](team.md#render-a-members-context). The 8 KiB limit
+  applies to the compact object before MCP framing and text duplication.
+  The search term is a case-sensitive literal. The binding fixes the member.
+  Owners see plan revisions only under the bound fix root. Designated
+  reviewers can see the plan revision across roots for their assigned task.
+  A fresh read checks withdrawals and revocations even on an open connection.
 
 A cursor from another binding is invalid. Changing the binding or losing
 access revokes the connection when Kaji next checks it. Reconnect with an

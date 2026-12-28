@@ -129,21 +129,50 @@ fn lost_acknowledgement_rejoins_one_worker_and_export_is_repeatable() {
     let job = Job::new();
     let token = &job.proposal.digest;
     let id = &job.proposal.session;
-    // Lose the response after the background process was launched.
-    let lost = job.cmd("start", token).stdout(full()).output().unwrap();
-    assert!(!lost.status.success());
-    let duplicate = job.ok("start", token);
+    // A dedicated Linux subreaper adopts only these clients' detached workers.
+    // Count even a duplicate that exits immediately without writing the journal.
+    let observer = r#"
+import ctypes, json, os, signal, subprocess, sys
+
+signal.alarm(15)
+PR_SET_CHILD_SUBREAPER = 36
+assert ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+start = sys.argv[1:]
+with open("/dev/full", "wb") as full:
+    lost = subprocess.run(start, stdout=full)
+assert lost.returncode == 1, lost
+# Require a child before retrying, without waiting for it to finish or reaping it.
+os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+retry = subprocess.run(start, stdout=subprocess.PIPE, check=True)
+workers = []
+while True:
+    try:
+        pid, status = os.waitpid(-1, 0)
+    except ChildProcessError:
+        break
+    workers.append((pid, os.waitstatus_to_exitcode(status)))
+print(json.dumps([json.loads(retry.stdout), workers]))
+"#;
+    let start = job.cmd("start", token);
+    let out = Command::new("/usr/bin/python3")
+        .env_clear()
+        .env("KAJI_PRIVATE_FIXTURE", "not inherited")
+        .args(["-I", "-c", observer])
+        .arg(start.get_program())
+        .args(start.get_args())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let (duplicate, workers): (Value, Vec<(u32, i32)>) =
+        serde_json::from_slice(&out.stdout).unwrap();
+    let &[(_, worker_exit)] = workers.as_slice() else {
+        panic!("expected one detached worker, got {workers:?}");
+    };
     assert_eq!(duplicate["reused"], true);
     assert_eq!(duplicate["id"], *id);
-    let first = job.until(|s| {
-        matches!(
-            s["status"].as_str(),
-            Some("running" | "failed" | "awaiting_acceptance")
-        )
-    });
-    let result =
-        job.until(|s| matches!(s["status"].as_str(), Some("failed" | "awaiting_acceptance")));
+    let result = job.show();
     if result["status"] == "failed" {
+        assert_eq!(worker_exit, 1);
         assert_eq!(
             result["review"]["steps"]
                 .as_array()
@@ -156,7 +185,8 @@ fn lost_acknowledgement_rejoins_one_worker_and_export_is_repeatable() {
         assert!(!job.collect().status.success());
         return;
     }
-    assert_eq!(first["status"], "running");
+    assert_eq!(worker_exit, 0);
+    assert_eq!(result["status"], "awaiting_acceptance");
     assert_eq!(result["review"]["revision"], 7);
     assert_eq!(result["review"]["steps"][3]["report"]["code"], 1);
     assert_eq!(result["review"]["steps"][6]["report"]["code"], 0);
@@ -166,7 +196,7 @@ fn lost_acknowledgement_rejoins_one_worker_and_export_is_repeatable() {
     let lock = File::open(job.dir.join(format!("job-{id}-{}", job.proposal.digest))).unwrap();
     lock.lock().unwrap();
     assert_eq!(job.show()["status"], "running");
-    drop(lock);
+    lock.unlock().unwrap();
     assert_eq!(job.show()["status"], "awaiting_acceptance");
     let latest = result["review"]["digest"].as_str().unwrap();
     assert!(!job.cmd("start", latest).output().unwrap().status.success());
@@ -284,9 +314,13 @@ fn interrupted_worker_is_uncertain_and_cannot_be_relaunched() {
     }
     worker.kill().unwrap();
     worker.wait().unwrap();
-    let interrupted = job.show();
+    // A helper between fork and exec can still hold the receipt after
+    // the worker exits. Wait for the handoff, then check the exact outcome.
+    let interrupted = job.until(|s| s["status"] != "running");
     assert_eq!(interrupted["status"], "uncertain");
-    assert_eq!(job.ok("start", token)["status"], "uncertain");
+    let retry = job.ok("start", token);
+    assert_eq!(retry["reused"], true);
+    assert_eq!(retry["status"], "uncertain");
     assert!(
         !job.cmd("--worker", token)
             .output()

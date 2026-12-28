@@ -1,6 +1,13 @@
 use super::*;
 use ir::{Literal, Transform};
 
+#[derive(PartialEq)]
+pub(super) enum Selection {
+    Take,
+    Copy,
+    Borrow,
+}
+
 enum Adapter<'a> {
     Window(Transform),
     Callback {
@@ -36,9 +43,33 @@ impl Builder<'_> {
         Ok(())
     }
 
+    // Only these two control-flow forms can observe a borrowed Option.
+    // Keep its owner on the loan stack until both branches are checked.
+    fn scrutinee(&mut self, expr: &Expr) -> Result<(Reg, bool)> {
+        if let Expr::MethodCall(get) = expr
+            && get.method == "get"
+        {
+            return Ok((self.index(get, Selection::Borrow)?, true));
+        }
+        Ok((self.expr(expr)?, false))
+    }
+
+    fn bind_payload(&mut self, pat: &Pat, value: Reg, shared: bool) -> Result<()> {
+        if !shared {
+            return self.bind(pat, value);
+        }
+        let Pat::Ident(p) = pat else {
+            return Err(self.err("S001"));
+        };
+        if p.mutability.is_some() {
+            return Err(self.err("S001"));
+        }
+        self.bind_name(p, value, Access::Shared, &mut HashSet::new())
+    }
+
     // Success consumes the scrutinee and binds its payload. The unmatched
     // edge still owns the scrutinee and must drop it in the original scope.
-    fn bind_option(&mut self, pat: &Pat, src: Reg) -> Result<(usize, Cost)> {
+    fn bind_option(&mut self, pat: &Pat, src: Reg, shared: bool) -> Result<(usize, Cost)> {
         self.profile = ir::Profile::CollectionsV1;
         self.origin = pat.span().byte_range();
         let Ty::Option(item) = self.ty(src).clone() else {
@@ -73,7 +104,7 @@ impl Builder<'_> {
         if let Some(binding) = payload {
             let value = self.reg(*item);
             self.emit(Op::Unwrap(value, src, Tag::Some, self.code.len()));
-            self.bind(binding, value)?;
+            self.bind_payload(binding, value, shared)?;
         } else {
             self.emit(Op::Drop(src));
         }
@@ -82,7 +113,7 @@ impl Builder<'_> {
 
     pub(super) fn let_else(&mut self, pat: &Pat, src: Reg, otherwise: &Expr) -> Result<()> {
         let saved = self.names.clone();
-        let (skip, base) = self.bind_option(pat, src)?;
+        let (skip, base) = self.bind_option(pat, src, false)?;
         let done = self.emit(Op::Jump(0));
         let success = self.cost;
         self.patch(skip);
@@ -100,10 +131,11 @@ impl Builder<'_> {
     }
 
     pub(super) fn conditional(&mut self, i: &syn::ExprIf) -> Result<Reg> {
+        let first = self.loans.len();
         let (skip, base, unmatched) = if let Expr::Let(condition) = &*i.cond {
-            let src = self.expr(&condition.expr)?;
+            let (src, shared) = self.scrutinee(&condition.expr)?;
             let saved = self.names.clone();
-            let (skip, base) = self.bind_option(&condition.pat, src)?;
+            let (skip, base) = self.bind_option(&condition.pat, src, shared)?;
             (skip, base, Some((src, saved)))
         } else {
             let flag = self.expr(&i.cond)?;
@@ -129,6 +161,7 @@ impl Builder<'_> {
             None => self.unit(),
         };
         self.merge(dst, no, &mut ends)?;
+        self.loans.truncate(first);
         self.cost = self.cost.choice(a);
         for end in ends {
             self.patch(end);
@@ -161,8 +194,94 @@ impl Builder<'_> {
         Ok(self.reg(Ty::Never))
     }
 
-    // For-loops and folds evaluate the collection
-    // once, then lower the chain in source order with an upper bound per step.
+    // The iterator yields an owned item. Non-consuming lookups leave
+    // only scalars or metadata in the interpreter.
+    pub(super) fn index(&mut self, call: &syn::ExprMethodCall, mode: Selection) -> Result<Reg> {
+        if call.args.len() != 1 || call.turbofish.is_some() {
+            return Err(self.err("S001"));
+        }
+        let (src, item) = if mode != Selection::Take {
+            let src = self
+                .local_place(&call.receiver)?
+                .ok_or_else(|| error("T005", call.receiver.span().byte_range()))?
+                .reg;
+            let (mut item, _) = self.sequence(src)?;
+            if mode == Selection::Borrow {
+                if item.may_hide_result() {
+                    return Err(self.err("T003"));
+                }
+                // The index expression itself may try to move or mutate the owner.
+                self.loans.push(src);
+            }
+            let metadata = mode == Selection::Borrow && matches!(item, Ty::Hit | Ty::Text { .. });
+            if !(item.copyable() || metadata) {
+                return Err(error("T011", call.method.span().byte_range()));
+            }
+            // Later iterations may see larger values or zero in the collector.
+            if self.ty(src) == &Ty::Collector && matches!(item, Ty::Int(_)) {
+                item = Ty::Length;
+            }
+            (src, item)
+        } else {
+            if !matches!(*call.receiver, Expr::MethodCall(_)) {
+                return Err(self.err("S001"));
+            }
+            let (src, item, bound) = self.iterable(&call.receiver)?;
+            if item.may_hide_result() {
+                return Err(self.err("T003"));
+            }
+            self.cost.fuel = self
+                .cost
+                .fuel
+                .checked_add(bound)
+                .ok_or_else(|| self.err("T008"))?;
+            (src, item)
+        };
+        let arg = &call.args[0];
+        let index = if let Expr::Lit(syn::ExprLit {
+            lit: Lit::Int(i), ..
+        }) = arg
+            && i.suffix().is_empty()
+            && i.base10_digits() == "0"
+        {
+            // Ordinary integer literals still prove a positive request bound.
+            let zero = self.reg(Ty::Length);
+            self.emit(Op::Int(zero, 0));
+            zero
+        } else {
+            self.expr(arg)?
+        };
+        if !matches!(self.ty(index), Ty::Int(_) | Ty::Length) {
+            return Err(error("T002", arg.span().byte_range()));
+        }
+        let dst = self.reg(Ty::Option(item.into()));
+        self.emit(match mode {
+            Selection::Borrow => Op::Peek { dst, src, index },
+            _ => Op::Index {
+                dst,
+                src,
+                index,
+                copy: mode == Selection::Copy,
+            },
+        });
+        Ok(dst)
+    }
+
+    fn sequence(&self, src: Reg) -> Result<(Ty, usize)> {
+        match self.ty(src) {
+            Ty::List(item, n) => Ok(((**item).clone(), *n)),
+            Ty::Collector => {
+                let (cap, item) = self.collector.as_ref().ok_or_else(|| self.err("T001"))?;
+                if !item.concrete() {
+                    return Err(self.err("T001"));
+                }
+                Ok((item.clone(), *cap))
+            }
+            _ => Err(self.err("T002")),
+        }
+    }
+
+    // Evaluate the collection once and lower the chain in source order.
     fn iterable(&mut self, expr: &Expr) -> Result<(Reg, Ty, usize)> {
         let mut steps = Vec::new();
         let mut source = expr;
@@ -213,18 +332,15 @@ impl Builder<'_> {
             }
         }
         let mut list = self.expr(source)?;
-        let (mut item, mut n) = match self.ty(list).clone() {
-            Ty::List(item, n) => (*item, n),
-            Ty::Collector => {
-                self.profile = ir::Profile::CollectionsV1;
-                let (cap, item) = self.collector.as_ref().ok_or_else(|| self.err("T001"))?;
-                if !item.concrete() {
-                    return Err(self.err("T001"));
-                }
-                (item.clone(), *cap)
+        if self.ty(list) == &Ty::Collector {
+            self.profile = ir::Profile::CollectionsV1;
+            // A later push can reach this use through any enclosing loop.
+            // Its type must still satisfy the bounds used to lower this body.
+            if let Some(outer) = self.loops.first_mut() {
+                outer.consumed_collector = true;
             }
-            _ => return Err(self.err("T002")),
-        };
+        }
+        let (mut item, mut n) = self.sequence(list)?;
         for (step, span) in steps.into_iter().rev() {
             self.origin = span;
             if !matches!(step, Adapter::Window(Transform::Reverse)) && item.may_hide_result() {
@@ -423,6 +539,7 @@ impl Builder<'_> {
             header,
             first,
             pending_results: self.ty(first).contains_result(self.collector_results()),
+            consumed_collector: false,
             breaks: vec![],
         });
         let names = self.names.clone();
@@ -462,7 +579,8 @@ impl Builder<'_> {
     }
 
     pub(super) fn dispatch(&mut self, m: &syn::ExprMatch) -> Result<Reg> {
-        let src = self.expr(&m.expr)?;
+        let first = self.loans.len();
+        let (src, shared) = self.scrutinee(&m.expr)?;
         let mut left = cases(&self.items, self.ty(src));
         let mut literals = Vec::new();
         let dst = self.reg(Ty::Never);
@@ -503,6 +621,9 @@ impl Builder<'_> {
                     return Err(self.err("T002"));
                 }
                 tags.push(Tag::None);
+            }
+            if shared && !none && (tags != [Tag::Some] || !matches!(pat, Pat::Ident(_))) {
+                return Err(self.err("S001"));
             }
             let unit_variant = matches!(pat, Pat::Path(_));
             if let Pat::Path(p) = pat {
@@ -572,7 +693,7 @@ impl Builder<'_> {
             if none || unit_variant || is_literal {
                 self.emit(Op::Drop(value));
             } else {
-                self.bind(pat, value)?;
+                self.bind_payload(pat, value, shared)?;
             }
             let result = self.expr(&arm.body)?;
             self.merge(dst, result, &mut ends)?;
@@ -589,6 +710,7 @@ impl Builder<'_> {
             self.patch(end);
         }
         self.cost = max;
+        self.loans.truncate(first);
         Ok(dst)
     }
 }

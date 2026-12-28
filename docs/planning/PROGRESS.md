@@ -40,7 +40,7 @@ cannot satisfy these checks.
 | A5 | [`driver::streaming_tests::rejected_turns_never_dispatch_even_a_valid_sibling`](../../crates/kaji-runtime/src/driver/streaming_tests.rs) | Reject the entire scripted response before dispatch. |
 | A6 | [`guest::vm::tests::mixed_reverse_join_restores_only_the_missing_lane`](../../crates/kaji-runtime/src/guest/vm/tests.rs) | Recover only outstanding guest work after reverse completion. |
 | A7 | [`model::deepseek::sse::tests::tool_usage_every_split_and_strict_prefix`](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs) | Synthetic SSE only. Captured frame replay and usage reconciliation remain open. |
-| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../tests/inspect.rs) | Reopen scripted sessions across CLI processes. Full qualification depends on A7. |
+| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../tests/inspect.rs) | Recover the original admission from the opening IDs and reopen completed direct and guest sessions without resending. See [lost replies](session-admission.md#recovering-an-opening-record). Full qualification depends on A7. |
 | A9 | [`paired_recordings_preserve_evidence_and_charges`](../../tests/inspect.rs) | Check recorded answers and charges. Keep inspect opt-in pending operator acceptance and candidate qualification. |
 | B | [`one_task_investigates_edits_tests_and_delegates_before_acceptance`](../../tests/work.rs) | Connect investigation, proposal, isolated test and delegated review with recorded replies. |
 | C | [`steering_and_replayed_delivery_produce_one_attributed_report`](../../tests/review.rs) | Narrow one local review and recover the report. VPS qualification is deferred. |
@@ -144,6 +144,10 @@ keeps its staged, unstaged and untracked changes.
 - [Local job tests](../../tests/job.rs) stop a reserved job before launch,
   then exercise both test phases. A detached process holds a lock on the
   staged file. The lock must be free when the worker reports `stopped`.
+  A separate Linux test loses the start reply to `/dev/full`, retries the
+  same approval and counts detached children with a subreaper. Exactly one
+  worker exits successfully before acceptance and repeated export. Remote
+  process counts and live VPS qualification remain open.
 - [Authoring recovery](../../crates/kaji-runtime/src/fix/workflow.rs)
   interrupts the process after reserving a send, recording a reply and
   starting a preview. [Remote job tests](../../tests/remote_job.rs)
@@ -221,8 +225,13 @@ The [manual replay](deepseek-provider.md#replay-a-reviewed-sse-response-offline)
 accepted synthetic Zro direct and guest responses and a synthetic native
 response on stdin. A mismatched expectation failed with `text_mismatch`
 without echoing the injected marker. The [automated test](../../crates/kaji-runtime/src/model/deepseek/tests/replay.rs)
-also rejects missing termination, wrong call identity, mode, usage and
-oversized input. No reviewed provider body was available. The historical
+also checks tool availability and rejects unexpected termination, wrong
+call identity, mode, usage and oversized input. Synthetic Zro failures in
+both modes preserve disputed cache counters. The same usage record yields
+`interrupted` before the completion marker and `cost_limit` after it
+when the reported cost exceeds the bound.
+
+No reviewed provider body was available. The historical
 live traces retain digests and cannot reconstruct one. A7 remains open.
 
 ### Failure accounting in A5 and A7
@@ -251,7 +260,11 @@ unresolved, including when the reported cost exceeds its bound.
 
 [Loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
 exercise both wire formats with malformed siblings, empty answers, length
-stops and refusals. The [CLI regression](../../tests/inspect.rs) reopens
+stops and refusals. In both Zro modes,
+`zro_followups_correct_denied_batches_but_stop_on_malformed_arguments`
+checks the three request digests and usage receipts across a successful
+lookup, a rejected pair and a malformed pair. Only the lookup settles.
+The [CLI regression](../../tests/inspect.rs) reopens
 a recorded session and checks the saved counts and status in a separate
 process. These checks use synthetic data. Earlier sessions keep their
 recorded history, including missing usage. Four unknown charges from the

@@ -79,7 +79,9 @@ fn replay<const N: usize>(item: Value, updates: [(&str, Value); N]) -> Response 
     let usage = json!({"input_tokens":input,"output_tokens":4});
     let done = json!({"id":id,"status":"completed","output":[item],"usage":usage});
     emit("completed", json!({"response":done}));
-    receive(body)
+    let response = receive(body);
+    assert_eq!(response.usage, Some((input, 4)));
+    response
 }
 
 fn call(name: &str, args: &str) -> Response {
@@ -154,7 +156,9 @@ fn messages(tool: Option<&str>, content: &str) -> Response {
     let end = json!({"delta":{"stop_reason":stop},"usage":{"output_tokens":5}});
     emit("message_delta", end);
     emit("message_stop", json!({}));
-    stream.finish().unwrap()
+    let response = stream.finish().unwrap();
+    assert_eq!(response.usage, Some((input, 5)));
+    response
 }
 
 async fn run(responses: Vec<Response>) {
