@@ -21,6 +21,7 @@ pub(crate) enum Mutation {
     Submit(CommandId, Command),
     Reserve(TurnId, u64),
     NotSent(TurnId, u64),
+    ResponseBound(TurnId, u64, [u8; 32]),
     Settle(TurnId, Result<String, String>),
     Prepared(
         TurnId,
@@ -106,6 +107,9 @@ impl Mutation {
             Self::Submit(id, cmd) => return j.submit(*id, cmd.clone()).map(Some),
             Self::Reserve(turn, attempt) => j.reserve(*turn, *attempt)?,
             Self::NotSent(turn, attempt) => j.not_sent(*turn, *attempt)?,
+            Self::ResponseBound(turn, attempt, digest) => {
+                j.bind_response(*turn, *attempt, *digest)?
+            }
             Self::Settle(turn, result) => j.settle(*turn, result.clone()),
             Self::Prepared(turn, attempt, bytes, digest, ledger, omitted) => j.prepared(
                 *turn,
@@ -962,6 +966,7 @@ mod tests {
             .unwrap();
         assert_eq!(inline.check_report(&report), Err(Error::Conflict));
 
+        save(&mut journal, Mutation::ResponseBound(turn, 41, [0xab; 32]));
         save(&mut journal, Mutation::Recover);
         let expected = journal.head();
         save(
@@ -1033,6 +1038,11 @@ mod tests {
             journal.receipt(request).unwrap()
         );
         assert_eq!(restored.snapshot(), verified.snapshot());
+        assert!(restored.events.iter().any(|event| event.change
+            == crate::session::Change::ResponseBound {
+                attempt: 41,
+                digest: [0xab; 32]
+            }));
         let totals = restored.usage().unwrap();
         assert_eq!(totals, verified.usage().unwrap());
         assert_eq!((totals.input_tokens, totals.output_tokens), (17, 5));

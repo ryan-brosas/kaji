@@ -5,6 +5,15 @@ use tokio::sync::broadcast;
 /// A validated report can precede stream completion and survive task cancellation.
 pub(crate) type ObservedUsage = std::sync::Arc<std::sync::OnceLock<stream::TokenUsage>>;
 
+/// One observation per in-flight inspection request. Only the owner may
+/// acknowledge the first response after committing its identity.
+pub(crate) struct ResponseStart {
+    pub turn: TurnId,
+    pub attempt: u64,
+    pub digest: [u8; 32],
+    pub saved: tokio::sync::oneshot::Sender<()>,
+}
+
 pub(crate) struct Request {
     pub turn: TurnId,
     pub attempt: u64,
@@ -14,6 +23,27 @@ pub(crate) struct Request {
     pub target: String,
     pub previews: broadcast::Sender<Preview>,
     pub observed_usage: ObservedUsage,
+    #[cfg(feature = "deepseek")]
+    pub response_start: Option<tokio::sync::oneshot::Sender<ResponseStart>>,
+}
+
+#[cfg(feature = "deepseek")]
+impl Request {
+    pub(crate) async fn bind_response(&mut self, digest: [u8; 32]) -> Result<(), Failure> {
+        let Some(sender) = self.response_start.take() else {
+            return Ok(());
+        };
+        let (saved, ack) = tokio::sync::oneshot::channel();
+        sender
+            .send(ResponseStart {
+                turn: self.turn,
+                attempt: self.attempt,
+                digest,
+                saved,
+            })
+            .map_err(|_| "interrupted")?;
+        ack.await.map_err(|_| "interrupted".into())
+    }
 }
 
 /// Keep response text and credentials out of the failure record.

@@ -22,6 +22,31 @@ fn records(text: &str) -> Vec<Value> {
 }
 
 #[test]
+fn response_digest_stays_out_of_live_and_default_history_output() {
+    let row = event(
+        "c3",
+        Change::ResponseBound {
+            attempt: 7,
+            digest: [0x0b; 32],
+        },
+    );
+    let page = HistoryPage {
+        next: row.cursor.clone(),
+        events: vec![row.clone()],
+        more: false,
+    };
+    let live = records(&render(true, |r| r.event(&row).unwrap()));
+    assert_eq!(live[0]["kind"], "response_bound");
+    assert_eq!(live[0]["payload"], json!({"attempt":"7"}));
+    for compact in [false, true] {
+        let public = records(&render(true, |r| r.history(&page, compact, false).unwrap()));
+        assert_eq!(public[0], live[0]);
+        let private = records(&render(true, |r| r.history(&page, compact, true).unwrap()));
+        assert_eq!(private[0]["payload"]["response_digest"], "0b".repeat(32));
+    }
+}
+
+#[test]
 fn terminal_identifies_the_command_before_admission() {
     let command = CommandId(u128::MAX - 1);
     let output = render(false, |r| r.opened(command).unwrap());

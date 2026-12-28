@@ -5,7 +5,7 @@ use crate::{
         Journal,
         writer::{Mutation, Writer},
     },
-    model::{Request, Scripted},
+    model::{Request, ResponseStart, Scripted},
     session::{
         Command, CommandId, Committed, Cursor, Error, Feed, Preview, Receipt, SessionHandle,
         SessionId, Snapshot,
@@ -19,7 +19,7 @@ use std::{
     },
 };
 use tokio::{
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
@@ -113,6 +113,7 @@ impl Session {
             stops,
             previews,
             observed: None,
+            response_start: None,
             cancel: cancel.clone(),
         };
         Ok(Self {
@@ -293,9 +294,45 @@ struct Owner {
     stops: mpsc::Receiver<Admission>,
     previews: broadcast::Sender<Preview>,
     observed: Option<(crate::session::TurnId, crate::model::ObservedUsage)>,
+    response_start: Option<oneshot::Receiver<ResponseStart>>,
     cancel: CancellationToken,
 }
 impl Owner {
+    async fn response_ready(
+        slot: &mut Option<oneshot::Receiver<ResponseStart>>,
+    ) -> Option<ResponseStart> {
+        let received = match slot {
+            Some(rx) => rx.await.ok(),
+            None => std::future::pending().await,
+        };
+        *slot = None;
+        received
+    }
+
+    async fn bind_response(&mut self, start: ResponseStart) -> Result<(), Error> {
+        self.commit(Mutation::ResponseBound(
+            start.turn,
+            start.attempt,
+            start.digest,
+        ))
+        .await?;
+        if !self.cancel.is_cancelled() && !self.journal.borrow().is_stopping() {
+            let _ = start.saved.send(());
+        }
+        Ok(())
+    }
+
+    // A deadline or stop can drop the adapter while it waits for the commit.
+    // Once joined, no sender can race the final check before settlement.
+    async fn drain_response(&mut self) -> Result<(), Error> {
+        if let Some(mut receiver) = self.response_start.take()
+            && let Ok(start) = receiver.try_recv()
+        {
+            self.bind_response(start).await?;
+        }
+        Ok(())
+    }
+
     // Only read after the active task has been joined or drained.
     fn interrupted(&mut self) -> Mutation {
         if let Some((turn, report)) = self.observed.take()
@@ -378,6 +415,7 @@ impl Owner {
         }
         tasks.shutdown().await;
         result?;
+        self.drain_response().await?;
         if self.journal.borrow().needs_hold() {
             let recovery = self.interrupted();
             self.commit(recovery).await?;

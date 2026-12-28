@@ -392,7 +392,7 @@ impl DeepSeek {
     async fn send(
         &self,
         post: reqwest::Request,
-        request: Request,
+        mut request: Request,
         decoder: &mut sse::Decoder,
     ) -> Result<(), Failure> {
         let mut deadline = Instant::now() + IDLE;
@@ -426,6 +426,7 @@ impl DeepSeek {
             return Err(UNCERTAIN.into());
         }
         let mut stream = response.bytes_stream();
+        let mut previews = Vec::new();
         while let Some(result) = timeout_at(deadline, stream.next())
             .await
             .map_err(|_| UNCERTAIN)?
@@ -435,15 +436,21 @@ impl DeepSeek {
             }
             let bytes = result.map_err(|_| UNCERTAIN)?;
             let before = decoder.progress();
-            let decoded = decoder.push(&bytes, |piece| {
+            // One transport read can contain both the first ID and multiple
+            // text frames. Keep their previews behind the owner's commit.
+            let decoded = decoder.push(&bytes, |piece| previews.push(piece.to_owned()));
+            if let Some(usage) = decoder.usage() {
+                let _ = request.observed_usage.set(usage);
+            }
+            if let Some(digest) = decoder.response_digest() {
+                request.bind_response(digest).await?;
+            }
+            for text in previews.drain(..) {
                 let _ = request.previews.send(Preview {
                     turn: request.turn,
                     attempt: request.attempt,
-                    text: piece.into(),
+                    text,
                 });
-            });
-            if let Some(usage) = decoder.usage() {
-                let _ = request.observed_usage.set(usage);
             }
             decoded.map_err(|_| UNCERTAIN)?;
             if decoder.progress() != before {

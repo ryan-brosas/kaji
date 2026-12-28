@@ -260,6 +260,39 @@ Source citations, user actions, answers, failures, charges and reported
 token usage stay visible. The view never changes the journal or the
 prompt sent to a model.
 
+### Match a provider response to an attempt
+
+Use this check when a provider record includes a response ID and you need
+to identify the original request. Work in a private terminal. The digest
+can link records across sessions.
+
+```sh
+"$bin" session history "$id" --state-dir "$state" --json --response-digests
+```
+
+1. Find the `response_bound` event for the turn and `payload.attempt`.
+   Follow the [page cursor](#page-through-a-session) for longer sessions.
+2. Compute BLAKE3 over the exact UTF-8 bytes of the decoded provider
+   response ID. Preserve spaces and omit any extra newline.
+3. Compare the 64 lowercase hexadecimal digits with `payload.response_digest`.
+   A match identifies the ID the stream supplied. Check the account and
+   provider records independently before [recording usage](#record-late-usage).
+
+Ordinary output shows the attempt and omits the digest. Only JSON
+history accepts `--response-digests`. In Rust, `Change::ResponseBound`
+and `OutstandingAttempt::response_digest` carry the 32 digest bytes.
+
+Zro requires an ID. Native DeepSeek can omit it. Once an ID appears,
+each later frame with response data must carry the same ID. Kaji rejects
+blank IDs, control characters and IDs over 512 bytes. Inspect commits the
+digest before showing text from the first identified frame. A crash before
+that commit can leave only the reservation. A missing digest cannot rule
+out a send or a charge.
+
+A bound response can still fail validation or lose its terminal marker.
+The event leaves billing and retry decisions unchanged. Keep the current
+reader for journals with this event.
+
 ## Verify a session journal
 
 ```sh
@@ -360,7 +393,7 @@ numbers in this export.
 | --- | --- |
 | `answer`, `source` | The corresponding `tool_settled` row |
 | `branched` | The selected answer |
-| `late_usage` | The original `reserved` row, even after a replacement |
+| `response_bound`, `late_usage` | The original `reserved` row, even after a replacement |
 | `promoted`, `steered`, `withdrawn`, `resumed` | The original `accepted` command |
 
 A null link means the parent falls outside the range. `blake3` is the
@@ -536,7 +569,8 @@ place. It never sends a request.
    Use unsigned integers for `turn`, `attempt`, `input` and `output`.
    Set `reserved_cursor` to the cursor string. Set `report_digest` to the
    64 lowercase hexadecimal digits of the BLAKE3 hash of the provider's
-   stable report ID. Hash the exact ID bytes without a trailing newline.
+   stable report ID. The report ID can differ from the response ID.
+   Hash the exact report ID bytes without a trailing newline.
    For optional `cache` counters, include only the reported `hits`,
    `misses` and `cached_tokens`. Omit credentials and raw provider data.
 3. Wait for the owner to close. Use the original workspace, profile, mode

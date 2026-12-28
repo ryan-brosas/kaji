@@ -16,7 +16,7 @@ pub(crate) struct Decoder {
     attempt: u64,
     assembler: Assembler,
     framing: Framing,
-    response: Option<String>,
+    response: Option<[u8; 32]>,
     model: Option<String>,
     slots: Vec<u32>,
     cost: Option<f64>,
@@ -55,6 +55,10 @@ impl Decoder {
 
     pub(crate) fn usage(&self) -> Option<TokenUsage> {
         self.assembler.usage()
+    }
+
+    pub(super) fn response_digest(&self) -> Option<[u8; 32]> {
+        self.response
     }
 
     pub(super) fn exceeds_cost(&self, bound_microusd: u64) -> bool {
@@ -98,17 +102,19 @@ impl Decoder {
         {
             return Err("invalid_chunk");
         }
-        if self.route == Route::Zro && chunk.id.as_deref().is_none_or(|id| id.trim().is_empty()) {
-            return Err("missing_response_id");
-        }
-        if self
-            .response
-            .as_ref()
-            .is_some_and(|id| Some(id) != chunk.id.as_ref())
-        {
+        let response = match chunk.id.as_deref() {
+            Some(id) if id.trim().is_empty() => return Err("missing_response_id"),
+            Some(id) if id.len() > 512 || id.chars().any(char::is_control) => {
+                return Err("invalid_response_id");
+            }
+            Some(id) => Some(*blake3::hash(id.as_bytes()).as_bytes()),
+            None if self.route == Route::Zro => return Err("missing_response_id"),
+            None => None,
+        };
+        if self.response.is_some_and(|id| Some(id) != response) {
             return Err("response_mismatch");
         }
-        self.response = chunk.id;
+        self.response = response;
         if self.route == Route::Zro && self.outcome.is_some() && chunk.choices.is_empty() {
             return self.account(chunk.usage.ok_or("missing_usage")?);
         }

@@ -302,28 +302,154 @@ fn preview_latency_from_the_final_record_byte() {
 
 #[test]
 fn response_and_revision_are_pinned_across_deltas() {
-    let start = json!({"id":"response-1","model":"pinned","choices":[{"index":0,"delta":{"role":"assistant","content":"yes"}}]});
-    let end = json!({"id":"response-1","model":"pinned","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+    let id = " café-雪 ";
+    let start = json!({"id":id,"model":"pinned","choices":[{"index":0,"delta":{"role":"assistant","content":"yes"}}]});
+    let end =
+        json!({"id":id,"model":"pinned","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
     let wire = format!("data: {start}\r\rdata: {end}\r\rdata: [DONE]\r\r");
+    let expected = Some(*blake3::hash(id.as_bytes()).as_bytes());
+    for route in [Route::Native, Route::Zro] {
+        for split in 0..=wire.len() {
+            let (head, tail) = wire.as_bytes().split_at(split);
+            let mut d = response_decoder(route);
+            assert_eq!(d.response_digest(), None);
+            d.push(head, |_| {}).unwrap();
+            d.push(tail, |_| {}).unwrap();
+            assert_eq!(d.response_digest(), expected, "split {split}");
+            assert_eq!(d.finish(|_, _| false).unwrap().text, "yes");
+        }
+        let mut d = response_decoder(route);
+        for byte in wire.as_bytes().chunks(1) {
+            d.push(byte, |_| {}).unwrap();
+        }
+        assert_eq!(d.response_digest(), expected);
+    }
+}
+
+fn response_frame(id: Option<&str>) -> serde_json::Value {
+    let mut frame = json!({"model":"pinned","choices":[{"index":0,"delta":{"content":"yes"}}]});
+    if let Some(id) = id {
+        frame["id"] = json!(id);
+    }
+    frame
+}
+
+fn response_decoder(route: Route) -> Decoder {
     let mut d = Decoder::new(1);
-    d.require_model("pinned", Route::Native);
-    for bytes in wire.as_bytes().chunks(1) {
-        d.push(bytes, |_| {}).unwrap();
-    }
+    d.require_model("pinned", route);
+    d
+}
+
+fn push_response(d: &mut Decoder, frame: &serde_json::Value) -> Result<(), &'static str> {
+    d.push(format!("data: {frame}\n\n").as_bytes(), |_| {})
+}
+
+#[test]
+fn response_ids_are_optional_only_until_bound_on_native() {
+    let no_id = response_frame(None);
+    let stop = json!({"model":"pinned","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+    let mut d = response_decoder(Route::Native);
+    d.push(
+        format!("data: {no_id}\n\ndata: {stop}\n\n{DONE}").as_bytes(),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(d.response_digest(), None);
     assert_eq!(d.finish(|_, _| false).unwrap().text, "yes");
-    for field in ["model", "id"] {
-        let mut bad = end.clone();
-        bad[field] = json!("changed");
-        let mut d = Decoder::new(1);
-        d.require_model("pinned", Route::Native);
-        assert!(
-            d.push(
-                format!("data: {start}\n\ndata: {bad}\n\n{DONE}").as_bytes(),
-                |_| {}
-            )
-            .is_err()
-        );
+
+    for (route, error) in [
+        (Route::Native, "response_mismatch"),
+        (Route::Zro, "missing_response_id"),
+    ] {
+        let mut d = response_decoder(route);
+        if route == Route::Native {
+            push_response(&mut d, &no_id).unwrap();
+            assert_eq!(d.response_digest(), None);
+        } else {
+            assert_eq!(push_response(&mut d, &no_id), Err(error));
+            assert_eq!(d.response_digest(), None);
+            d = response_decoder(route);
+        }
+        push_response(&mut d, &response_frame(Some("one"))).unwrap();
+        let expected = Some(*blake3::hash(b"one").as_bytes());
+        assert_eq!(d.response_digest(), expected);
+        assert_eq!(push_response(&mut d, &no_id), Err(error));
+        assert_eq!(d.response_digest(), expected);
     }
+}
+
+#[test]
+fn response_id_validation_is_bounded_and_does_not_apply_to_tool_ids() {
+    for route in [Route::Native, Route::Zro] {
+        for id in ["x".repeat(512), "é".repeat(256)] {
+            let mut d = response_decoder(route);
+            push_response(&mut d, &response_frame(Some(&id))).unwrap();
+            assert_eq!(
+                d.response_digest(),
+                Some(*blake3::hash(id.as_bytes()).as_bytes())
+            );
+        }
+        for (id, error) in [
+            (String::new(), "missing_response_id"),
+            (" \u{2003} ".into(), "missing_response_id"),
+            ("x\nvalue".into(), "invalid_response_id"),
+            ("x\u{85}value".into(), "invalid_response_id"),
+            ("x".repeat(513), "invalid_response_id"),
+            ("é".repeat(257), "invalid_response_id"),
+        ] {
+            let mut d = response_decoder(route);
+            assert_eq!(
+                push_response(&mut d, &response_frame(Some(&id))),
+                Err(error)
+            );
+            assert_eq!(d.response_digest(), None);
+        }
+    }
+    let wire = tool_stream().replace("call-1", "call\\u0001id");
+    assert_eq!(
+        decode([wire.as_bytes()]).unwrap().calls[0].wire_id,
+        "call\u{1}id"
+    );
+}
+
+#[test]
+fn response_binding_survives_later_errors_but_not_invalid_envelopes() {
+    let first = response_frame(Some("one"));
+    let expected = Some(*blake3::hash(b"one").as_bytes());
+    for route in [Route::Native, Route::Zro] {
+        let mut wrong_model = first.clone();
+        wrong_model["model"] = json!("other");
+        let mut d = response_decoder(route);
+        assert_eq!(push_response(&mut d, &wrong_model), Err("model_mismatch"));
+        assert_eq!(d.response_digest(), None);
+
+        let mut bad_choice = first.clone();
+        bad_choice["choices"][0]["index"] = json!(1);
+        let mut d = response_decoder(route);
+        assert_eq!(push_response(&mut d, &bad_choice), Err("unexpected_choice"));
+        assert_eq!(d.response_digest(), expected);
+
+        for (field, value, error) in [
+            ("id", "two", "response_mismatch"),
+            ("id", "bad\nid", "invalid_response_id"),
+            ("model", "other", "model_mismatch"),
+        ] {
+            let mut bad = first.clone();
+            bad[field] = json!(value);
+            let mut d = response_decoder(route);
+            let wire = format!("data: {first}\n\ndata: {bad}\n\n");
+            assert_eq!(d.push(wire.as_bytes(), |_| {}), Err(error));
+            assert_eq!(d.response_digest(), expected);
+        }
+    }
+    let mut invalid_provider = first;
+    invalid_provider["service_tier"] = json!("default");
+    let mut d = response_decoder(Route::Native);
+    assert_eq!(
+        push_response(&mut d, &invalid_provider),
+        Err("invalid_chunk")
+    );
+    assert_eq!(d.response_digest(), None);
 }
 
 #[test]

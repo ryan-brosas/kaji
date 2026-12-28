@@ -14,6 +14,66 @@ fn ask(journal: &mut Journal) -> TurnId {
 }
 
 #[test]
+fn response_binding_requires_a_unique_live_preparation_and_tracks_the_reservation() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    let digest = [0x71; 32];
+    let mut bare = journal.clone();
+    bare.reserve(turn, 1).unwrap();
+    assert_eq!(bare.bind_response(turn, 1, digest), Err(Error::Conflict));
+    journal
+        .prepared(turn, 1, 4, "body".into(), Default::default(), None)
+        .unwrap();
+    let reserved = journal.outstanding().unwrap().unwrap().reserved_cursor;
+    assert_eq!(
+        journal.bind_response(TurnId(99), 1, digest),
+        Err(Error::Conflict)
+    );
+    assert_eq!(journal.bind_response(turn, 2, digest), Err(Error::Conflict));
+    journal.bind_response(turn, 1, digest).unwrap();
+    let saved = journal.snapshot();
+    for duplicate in [digest, [0x72; 32]] {
+        assert_eq!(
+            journal.bind_response(turn, 1, duplicate),
+            Err(Error::Conflict)
+        );
+    }
+    let rate = crate::session::Http429::observed(None, std::time::UNIX_EPOCH);
+    assert_eq!(journal.http_429(turn, rate), Err(Error::Conflict));
+    assert_eq!(journal.not_sent(turn, 1), Err(Error::Conflict));
+    assert_eq!(journal.snapshot(), saved);
+    let full = journal.trace_json(None, None).unwrap();
+    let trace: serde_json::Value = serde_json::from_slice(&full).unwrap();
+    assert_eq!(trace["events"][3]["kind"], "response_bound");
+    assert_eq!(trace["events"][3]["links"], serde_json::json!([2]));
+    assert!(trace["events"][3].get("digest").is_none());
+    let page = journal.trace_json(Some(&reserved), None).unwrap();
+    let trace: serde_json::Value = serde_json::from_slice(&page).unwrap();
+    assert_eq!(trace["events"][1]["links"], serde_json::json!([null]));
+    journal.recover();
+    journal
+        .submit(
+            CommandId(2),
+            Command::ReplaceUncertain {
+                turn,
+                attempt: 1,
+                expected: journal.head(),
+            },
+        )
+        .unwrap();
+    journal
+        .prepared(turn, 2, 4, "body".into(), Default::default(), None)
+        .unwrap();
+    assert_eq!(
+        journal.outstanding().unwrap().unwrap().response_digest,
+        None
+    );
+    assert_eq!(journal.bind_response(turn, 1, digest), Err(Error::Conflict));
+    journal.recover();
+    assert_eq!(journal.bind_response(turn, 2, digest), Err(Error::Conflict));
+}
+
+#[test]
 fn not_sent_requires_the_current_uninterrupted_reservation() {
     let mut journal = Journal::new(SessionId(1));
     let turn = ask(&mut journal);

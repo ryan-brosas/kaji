@@ -22,7 +22,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session queue ID --state-dir DIR [--json]
        kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
-       kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
+       kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json [--response-digests]]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand [--exchange N]] [--json]
        kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] --query TEXT [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--replace-uncertain ATTEMPT --expected REVISION] [--json]
@@ -48,6 +48,7 @@ struct History {
     through: Option<Cursor>,
     trace: bool,
     compact: bool,
+    response_digests: bool,
 }
 
 #[derive(Default)]
@@ -215,6 +216,11 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--through" if history.as_ref()?.trace && history.as_ref()?.through.is_none() => {
                 history.as_mut()?.through = Some(words.next()??.parse().ok()?);
             }
+            "--response-digests"
+                if !history.as_ref()?.trace && !history.as_ref()?.response_digests =>
+            {
+                history.as_mut()?.response_digests = true
+            }
             "--compact" if !history.as_ref()?.trace && !history.as_ref()?.compact => {
                 history.as_mut()?.compact = true
             }
@@ -262,7 +268,11 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     if (command == "ask" || branch) && question.is_none() {
         return None;
     }
-    if history.as_ref().is_some_and(|h| h.trace) && !json {
+    if history
+        .as_ref()
+        .is_some_and(|h| h.trace || h.response_digests)
+        && !json
+    {
         return None;
     }
     let destination = if command == "doctor" {
@@ -478,7 +488,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 return Ok(0);
             }
             let page = Session::history(state, id, history.after).await?;
-            Renderer::new(output::stdout()?, args.json, id).history(&page, history.compact)?;
+            Renderer::new(output::stdout()?, args.json, id).history(
+                &page,
+                history.compact,
+                history.response_digests,
+            )?;
             return Ok(0);
         }
         let (view, receipt) =
@@ -716,6 +730,22 @@ fn same_execution(before: &Snapshot, current: &Snapshot) -> bool {
     let Status::Running(turn) = before.status else {
         return false;
     };
+    // The old owner may have recorded the response just before losing the
+    // writer. Only report the resulting hold. Never use it to resume work.
+    if let [.., prior, bound, last] = current.recent.as_slice()
+        && let Change::ResponseBound { attempt, .. } = bound.change
+        && prior.cursor == before.cursor
+        && bound.turn == Some(turn)
+        && last.turn == Some(turn)
+        && last.change == Change::ReconciliationRequired
+        && current.status == Status::Uncertain(turn)
+    {
+        return before
+            .recent
+            .iter()
+            .rfind(|e| matches!(e.change, Change::Reserved(_)))
+            .is_some_and(|e| e.turn == Some(turn) && e.change == Change::Reserved(attempt));
+    }
     matches!(current.recent.as_slice(), [.., prior, last]
         if prior.cursor == before.cursor && last.turn == Some(turn)
         && matches!(last.change, Change::Stopped | Change::ReconciliationRequired))
@@ -784,6 +814,31 @@ async fn render_ready(
 mod tests {
     use super::*;
     use std::io::{self, Write};
+
+    #[test]
+    fn response_digests_require_explicit_json_history() {
+        let args = |command: &str, flags: &[&str]| {
+            [
+                "session",
+                command,
+                "1",
+                "--state-dir",
+                "state",
+                "--response-digests",
+            ]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+        };
+        let valid = args("history", &["--compact", "--json"]);
+        assert!(parse(&valid).unwrap().history.unwrap().response_digests);
+        assert!(parse(&args("history", &[])).is_none());
+        assert!(parse(&args("history", &["--json", "--response-digests"])).is_none());
+        for command in ["trace", "show", "outstanding"] {
+            assert!(parse(&args(command, &["--json"])).is_none());
+        }
+    }
 
     #[derive(Default)]
     struct Output {
@@ -891,6 +946,43 @@ mod tests {
         assert!(same_execution(&before, &after));
         assert!(same_execution(&after, &after));
         after.recent.insert(1, event(7));
+        assert!(!same_execution(&before, &after));
+    }
+
+    #[test]
+    fn reconnect_can_report_an_intervening_response_binding_only_for_the_same_reservation() {
+        let turn = "2".parse().unwrap();
+        let mut reservation = event(4);
+        reservation.change = Change::Reserved(3);
+        let before = Snapshot {
+            status: Status::Running(turn),
+            revision: event(5).revision,
+            cursor: event(5).cursor,
+            recent: vec![reservation, event(5)],
+        };
+        let mut after = Snapshot {
+            status: Status::Uncertain(turn),
+            revision: event(7).revision,
+            cursor: event(7).cursor,
+            recent: vec![event(5), event(6), event(7)],
+        };
+        after.recent[1].change = Change::ResponseBound {
+            attempt: 3,
+            digest: [1; 32],
+        };
+        after.recent[2].change = Change::ReconciliationRequired;
+        assert!(same_execution(&before, &after));
+        after.recent[1].change = Change::ResponseBound {
+            attempt: 2,
+            digest: [1; 32],
+        };
+        assert!(!same_execution(&before, &after));
+        after.recent[1].change = Change::ResponseBound {
+            attempt: 3,
+            digest: [1; 32],
+        };
+        after.status = Status::Held(turn);
+        after.recent[2].change = Change::Stopped;
         assert!(!same_execution(&before, &after));
     }
 
