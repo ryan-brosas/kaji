@@ -212,6 +212,11 @@ The [Zro test](../../crates/kaji-runtime/src/model/deepseek/tests.rs)
 checks the follow-up request against a local server. Live provider
 qualification for this tool remains open.
 
+A Rust host can [expand repeated observations](../releases/inspect.md#expand-a-repeated-event-in-a-rust-host)
+without submitting another task. The [JSON tests](../../crates/kaji-runtime/tests/inspector_view.rs)
+check that the host returns only the report reference, observation
+numbers, and event kind. Multiple clients remain a [separate gate](plugins.md#delivery-gates).
+
 ### Content skills in F
 
 The [operator catalog](../releases/skills.md) reads explicitly enabled

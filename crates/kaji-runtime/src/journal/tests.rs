@@ -295,6 +295,94 @@ fn cursors_are_exclusive_and_scoped_to_one_feed_incarnation() {
 }
 
 #[test]
+fn response_trace_preserves_event_bytes_and_reservation_link() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    journal
+        .prepared(turn, 1, 4, "body".into(), Default::default(), None)
+        .unwrap();
+    journal.bind_response(turn, 1, [0x71; 32]).unwrap();
+    let full = journal.trace_json(None, None).unwrap();
+    let rows = concat!(
+        r#"[{"seq":1,"commit":1,"turn":1,"kind":"accepted"},"#,
+        r#"{"seq":2,"commit":2,"turn":1,"kind":"reserved"},"#,
+        r#"{"seq":3,"commit":2,"turn":1,"kind":"prepared"},"#,
+        r#"{"seq":4,"commit":3,"turn":1,"kind":"response_bound","links":[2]}]"#,
+    );
+    let expected = format!(
+        r#"{{"v":1,"kind":"trace","from_origin":true,"through_head":true,"events":{rows},"blake3":"{}"}}"#,
+        blake3::hash(rows.as_bytes()).to_hex()
+    );
+    assert_eq!(full, expected.as_bytes());
+}
+
+#[test]
+fn delivery_kind_selects_the_event_at_each_cursor() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    journal
+        .prepared(turn, 1, 4, "private body".into(), Default::default(), None)
+        .unwrap();
+    journal.bind_response(turn, 1, [0x71; 32]).unwrap();
+    journal
+        .submit(CommandId(2), Command::Stop { turn })
+        .unwrap();
+
+    assert_eq!(journal.events[1].revision, journal.events[2].revision);
+    assert_eq!(journal.events[4].revision, journal.events[5].revision);
+    for (index, expected) in [
+        (5, "stop_requested"),
+        (0, "accepted"),
+        (2, "prepared"),
+        (1, "reserved"),
+        (3, "response_bound"),
+        (4, "accepted"),
+    ] {
+        assert_eq!(
+            journal.delivery_kind(&journal.events[index].cursor),
+            Ok(expected)
+        );
+    }
+    assert_eq!(
+        journal.delivery_kind(&journal.snapshot().cursor),
+        Ok("stop_requested")
+    );
+
+    let trace: serde_json::Value =
+        serde_json::from_slice(&journal.trace_json(None, None).unwrap()).unwrap();
+    let rows = trace["events"].as_array().unwrap();
+    assert_eq!(rows.len(), journal.events.len());
+    for (event, row) in journal.events.iter().zip(rows) {
+        assert_eq!(
+            journal.delivery_kind(&event.cursor).unwrap(),
+            row["kind"].as_str().unwrap()
+        );
+    }
+}
+
+#[test]
+fn delivery_kind_rejects_zero_invalid_foreign_and_out_of_range_cursors() {
+    let mut journal = Journal::new(SessionId(1));
+    let zero = journal.snapshot().cursor;
+    assert_eq!(journal.delivery_kind(&zero), Err(Error::ExpiredCursor));
+    ask(&mut journal);
+    let mut same_session = Journal::new(SessionId(1));
+    let mut other_session = Journal::new(SessionId(2));
+    ask(&mut same_session);
+    ask(&mut other_session);
+
+    for cursor in [
+        zero,
+        "1.invalid".parse().unwrap(),
+        same_session.snapshot().cursor,
+        other_session.snapshot().cursor,
+        journal.cursor(journal.events.len() + 1),
+    ] {
+        assert_eq!(journal.delivery_kind(&cursor), Err(Error::ExpiredCursor));
+    }
+}
+
+#[test]
 fn history_recovers_events_before_the_snapshot_and_preserves_commit_positions() {
     let mut journal = Journal::new(SessionId(42));
     let turn = ask(&mut journal);

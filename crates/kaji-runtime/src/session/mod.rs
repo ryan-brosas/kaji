@@ -61,7 +61,8 @@ pub trait SessionHandle: Clone + Send + Sync + 'static {
 pub use crate::context::recall::{Recall, RecallHit, RecallPage};
 pub use crate::driver::Session;
 pub use crate::inspector::{
-    InspectorContribution, InspectorGrant, InspectorPackage, SessionOptions,
+    Duplicates as InspectorReport, InspectorContribution, InspectorEvent, InspectorGrant,
+    InspectorPackage, SessionOptions,
 };
 #[cfg(feature = "deepseek")]
 pub use crate::model::deepseek::DeepSeekOptions;

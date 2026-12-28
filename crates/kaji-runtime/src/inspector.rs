@@ -1,5 +1,6 @@
 //! Pin verified observations without sharing the journal or its cursor strings.
-use crate::session::{Cursor, DeliveryReport, Error, OpenOptions, Session, SessionId};
+use crate::journal::writer::Writer;
+use crate::session::{Cursor, DeliveryReport, Error, OpenOptions, SessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
@@ -29,13 +30,30 @@ pub(crate) fn argument(raw: &str) -> Option<String> {
     valid_handle(&args.trace).then_some(args.trace)
 }
 
+/// The report shared by the model and authorized host views.
+/// Only the grant can resolve its report-local event references.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Duplicates {
-    pub(crate) trace: String,
-    pub(crate) repeated: Vec<usize>,
-    pub(crate) total: usize,
-    pub(crate) truncated: bool,
+#[non_exhaustive]
+pub struct Duplicates {
+    /// Opaque identifier for this ordered list of observations.
+    pub trace: String,
+    /// First observation number of each repeated event, starting at one.
+    pub repeated: Vec<usize>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+/// One repeated event, without its private payload or journal position.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct InspectorEvent<'a> {
+    pub trace: &'a str,
+    pub first: usize,
+    /// All positions in observation order, including the first.
+    pub observations: Vec<usize>,
+    /// The same event name used by the structural session trace.
+    pub kind: &'static str,
 }
 
 impl Duplicates {
@@ -64,6 +82,9 @@ pub enum InspectorContribution<'a> {
 }
 
 struct Generation {
+    dir: PathBuf,
+    source: SessionId,
+    observed: Vec<Cursor>,
     result: Duplicates,
     tool: Value,
     #[cfg(feature = "guest")]
@@ -102,7 +123,11 @@ impl InspectorPackage {
         }
         let mut digest = blake3::Hasher::new_derive_key(CONTRACT);
         serde_json::to_writer(&mut digest, &(source, &observed)).map_err(|_| Error::Denied)?;
-        let report = Session::deliveries(dir, source, observed).await?;
+        let dir = std::path::absolute(dir).map_err(|_| Error::Denied)?;
+        let (report, observed) = Writer::verified(dir.clone(), source, move |_, journal| {
+            Ok((journal.deliveries(&observed)?, observed))
+        })
+        .await?;
         review(InspectorContribution::Snapshot(&report))?;
         let trace = digest.finalize().to_hex().to_string();
         let tool = json!({"type":"function","function":{
@@ -119,6 +144,9 @@ impl InspectorPackage {
             help
         };
         self.0 = Some(Arc::new(Generation {
+            dir,
+            source,
+            observed,
             result: Duplicates {
                 trace,
                 total: report.repeated.len(),
@@ -148,6 +176,43 @@ impl InspectorGrant {
             return Err(Error::Denied);
         }
         Ok(&self.generation.result.trace)
+    }
+
+    /// Read the pinned report without running a tool or submitting a command.
+    pub fn report(&self) -> Result<&Duplicates, Error> {
+        self.trace()?;
+        Ok(&self.generation.result)
+    }
+
+    /// Resolve one of the report's repeated event references. Supply the
+    /// displayed trace so that a stale link cannot select a different report.
+    /// This read verifies the source journal and rechecks access on return.
+    pub async fn expand(&self, trace: &str, first: usize) -> Result<InspectorEvent<'_>, Error> {
+        let report = self.report()?;
+        if report.trace != trace || report.repeated.binary_search(&first).is_err() {
+            return Err(Error::Denied);
+        }
+        let generation = &self.generation;
+        let selected = &generation.observed[first - 1];
+        let cursor = selected.clone();
+        let kind = Writer::verified(
+            generation.dir.clone(),
+            generation.source,
+            move |_, journal| journal.delivery_kind(&cursor),
+        )
+        .await?;
+        let observations = generation
+            .observed
+            .iter()
+            .enumerate()
+            .filter_map(|(i, cursor)| (cursor == selected).then_some(i + 1))
+            .collect();
+        Ok(InspectorEvent {
+            trace: self.trace()?,
+            first,
+            observations,
+            kind,
+        })
     }
 
     /// Invalidate this grant and every clone. Other grants remain independent.
