@@ -3,9 +3,76 @@
 use super::*;
 use crate::fix::team;
 use rustix::fs::{Mode, OFlags, open};
-use std::{collections::BTreeSet, fs::File};
+use std::{collections::BTreeSet, fs::File, io::Read};
 
-/// One foreground scheduler for recorded proposals on one local team board.
+/// One operator-selected set of recorded work authorizations. A timer reads
+/// a fresh copy on every invocation. The board never supplies these paths.
+pub struct WakeList {
+    path: PathBuf,
+    registration: Registration,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    board: PathBuf,
+    proposals: Vec<Proposal>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proposal {
+    dir: PathBuf,
+    authorization: String,
+}
+
+impl WakeList {
+    /// Read a bounded, private operator file without echoing its contents.
+    pub fn load(path: &Path) -> Result<Self> {
+        const MAX_BYTES: usize = 64 * 1024;
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error::other("invalid wake list path"))?;
+        team::peer::private(parent, true)?;
+        let mut bytes = Vec::new();
+        team::peer::private(path, false)?
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        require(bytes.len() <= MAX_BYTES, "wake list too large")?;
+        let list: Registration =
+            serde_json::from_slice(&bytes).map_err(|_| Error::other("invalid wake list"))?;
+        require(
+            (1..=team::MAX_TASKS).contains(&list.proposals.len()),
+            "invalid wake list length",
+        )?;
+        team::peer::private(&list.board, true)?;
+        require(!path.starts_with(&list.board), "wake list inside board")?;
+        for entry in &list.proposals {
+            team::peer::private(&entry.dir, true)?;
+            require(
+                !path.starts_with(&entry.dir),
+                "wake list inside work directory",
+            )?;
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            registration: list,
+        })
+    }
+
+    /// Revalidate the whole list and take the same lock as a foreground watcher.
+    pub fn open(&self) -> Result<BoardSupervisor<'_>> {
+        let proposals: Vec<_> = self
+            .registration
+            .proposals
+            .iter()
+            .map(|p| (p.dir.as_path(), p.authorization.as_str()))
+            .collect();
+        BoardSupervisor::open_group(&self.registration.board, &proposals, Some(&self.path))
+    }
+}
+
+/// One scheduler for recorded proposals on one local team board.
 /// Drop between polls to stop. Reopen with the original inputs to resume.
 pub struct BoardSupervisor<'a> {
     _lock: File,
@@ -16,6 +83,14 @@ impl<'a> BoardSupervisor<'a> {
     /// Check every directory and authorization before admitting any work.
     /// Each task can appear once. The input order defines the result indices.
     pub fn open(board: &Path, proposals: &[(&'a Path, &'a str)]) -> Result<Self> {
+        Self::open_group(board, proposals, None)
+    }
+
+    fn open_group(
+        board: &Path,
+        proposals: &[(&'a Path, &'a str)],
+        list: Option<&Path>,
+    ) -> Result<Self> {
         let board = board.canonicalize()?;
         let view = team::show(&board)?;
         require(
@@ -26,6 +101,12 @@ impl<'a> BoardSupervisor<'a> {
         let mut pending = Vec::with_capacity(proposals.len());
         for (index, &(dir, authorization)) in proposals.iter().enumerate() {
             let work = show(dir)?;
+            if let Some(path) = list {
+                require(
+                    !path.starts_with(&work.plan.source),
+                    "wake list inside checkout",
+                )?;
+            }
             let task = recorded_claim(&work, authorization)?.task_on(&board, &view.board)?;
             require(proposal(&work.events).is_some(), "missing proposal")?;
             require(tasks.insert(task.to_owned()), "duplicate team task")?;

@@ -255,6 +255,73 @@ window, an already reviewed proposal with a matching active approval
 returns its digest again without another test or model reservation.
 Closing the supervisor ends polling. It never picks up unlisted tasks.
 
+### Resume approved work on a timer
+
+Use `wake-board` when the terminal may close before approval. A host timer
+starts a fresh process. Kaji checks the listed proposals, runs ready work
+one task at a time and exits when only waiting tasks remain. No Kaji
+process needs to wait between calls.
+
+Prepare 1 to 16 distinct recorded proposals as [above](#watch-several-proposals-on-one-board).
+Save their **original** work authorizations in a private file outside
+the checkout, board and work directories. Replace the example paths and
+authorization with your own. Use absolute canonical paths without symlinks.
+
+```json
+{
+  "board": "/home/lee/kaji/board",
+  "proposals": [
+    {"dir": "/home/lee/kaji/parser", "authorization": "ORIGINAL_AUTHORIZATION"}
+  ]
+}
+```
+
+Keep the file and its parent under your user account. Use mode 0600 for
+the file and 0700 for the directory. Kaji rejects hard links, unknown fields
+and files over 64 KiB. Keep the list out of shared logs and version control.
+Run it once to check the configuration. **This can start approved tests.**
+
+```sh
+kaji work wake-board "$HOME/kaji/private/wake.json"
+```
+
+The whole list must pass the same registration checks as
+`supervise-board`. A running supervisor holds the same lock. Each run
+prints the [result lines](#watch-several-proposals-on-one-board) for reviewed
+or blocked tasks and skips waiting tasks. Empty output with exit code 0
+means no result was ready. A blocked task makes the process exit 1 after
+checking the others. Use `work show` to recover a lost result.
+
+For example, on a host with a running systemd user manager, save
+`kaji-wake.service` in `~/.config/systemd/user/`. Point `ExecStart` at
+the same trusted binary used to prepare the work.
+
+```ini
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/kaji work wake-board %h/kaji/private/wake.json
+```
+
+Save `kaji-wake.timer` beside it.
+
+```ini
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+```
+
+Run `systemctl --user daemon-reload` and `systemctl --user start kaji-wake.timer`.
+Check `journalctl --user -u kaji-wake.service`. The timer needs a running
+user manager, which may stop on logout. Each invocation reads the list
+once. Replace the file atomically to change future invocations. Stop the
+timer with `systemctl --user stop kaji-wake.timer` when done. Stopping the
+timer leaves an admitted verification running.
+
+The original 15-minute deadline still applies. A timer cannot approve a
+proposal, accept a fix, complete a task or call a live model. Remove
+finished entries to stop receiving their receipts on subsequent runs.
+
 ## Run and recover
 
 ```sh

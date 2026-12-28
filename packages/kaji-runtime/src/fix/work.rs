@@ -4,7 +4,7 @@ mod child;
 mod models;
 mod supervisor;
 mod usage;
-pub use supervisor::BoardSupervisor;
+pub use supervisor::{BoardSupervisor, WakeList};
 pub use usage::{Counts, Usage, usage};
 #[cfg(test)]
 mod tests;

@@ -27,7 +27,7 @@ const PROFILE: &str = "kaji/team/1";
 pub const MAX_REQUEST: usize = 16 * 1024;
 const MAX_MESSAGES: usize = 128;
 const MAX_PEERS: usize = 20;
-const MAX_TASKS: usize = 16;
+pub(super) const MAX_TASKS: usize = 16;
 const MAX_ATTEMPTS: usize = 32;
 const MAX_ASSIGNMENTS: usize = 2 * MAX_ATTEMPTS;
 // A legacy 128-entry log could hold at most 64 plans. Each required

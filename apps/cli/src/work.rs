@@ -17,6 +17,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work run DIR AUTHORIZATION
   kaji work supervise DIR AUTHORIZATION
   kaji work supervise-board BOARD DIR AUTHORIZATION [DIR AUTHORIZATION ...]
+  kaji work wake-board ABSOLUTE_LIST.json
   kaji work cancel DIR AUTHORIZATION
   kaji work show DIR
   kaji work usage DIR
@@ -33,6 +34,8 @@ For a recorded proposal, supervise waits for that approval and resumes the
 same plan. Ctrl-C ends the wait. The original deadline still applies.
 For multiple recorded proposals on one board, supervise-board watches
 the listed tasks in the foreground and reports each result as a JSON line.
+For a host timer, wake-board reads a private list of recorded proposals,
+reports ready or blocked entries and exits without waiting for approvals.
 Use a new DIR and a host task file outside the checkout. Review the plan
 before authorizing model requests and the isolated tests. Repeat run with
 the same authorization to resume. Review the verdict and patch before
@@ -52,6 +55,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         ["supervise-board", board, items @ ..] if !items.is_empty() => {
             block_on(supervise_board(Path::new(board), items))
         }
+        ["wake-board", path] => block_on(wake_board(Path::new(path))),
         _ => command(&words).map(|()| ExitCode::SUCCESS),
     };
     match result {
@@ -130,17 +134,31 @@ async fn supervise_board(board: &Path, items: &[&str]) -> io::Result<ExitCode> {
     let (pairs, []) = items.as_chunks::<2>() else {
         return Err(io::Error::other(HELP));
     };
-    let mut poll = ApprovalPoll::new()?;
+    let poll = ApprovalPoll::new()?;
     let proposals: Vec<_> = pairs
         .iter()
         .map(|[dir, auth]| (Path::new(dir), *auth))
         .collect();
-    let mut group = work::BoardSupervisor::open(board, &proposals)?;
+    let group = work::BoardSupervisor::open(board, &proposals)?;
     writeln!(
         io::stderr().lock(),
         "watching {} recorded proposals",
         proposals.len()
     )?;
+    drive_board(group, poll, true).await
+}
+
+async fn wake_board(path: &Path) -> io::Result<ExitCode> {
+    let poll = ApprovalPoll::new()?;
+    let list = work::WakeList::load(path)?;
+    drive_board(list.open()?, poll, false).await
+}
+
+async fn drive_board(
+    mut group: work::BoardSupervisor<'_>,
+    mut poll: ApprovalPoll,
+    wait_for_approval: bool,
+) -> io::Result<ExitCode> {
     let mut exit = ExitCode::SUCCESS;
     while !group.is_empty() {
         if let Some(code) = poll.wait().await {
@@ -158,7 +176,13 @@ async fn supervise_board(board: &Path, items: &[&str]) -> io::Result<ExitCode> {
             };
             writeln!(io::stdout().lock(), "{line}")?;
             // Let a queued signal stop admission after a blocking verification.
-            poll.timer.reset();
+            if wait_for_approval {
+                poll.timer.reset();
+            } else {
+                poll.timer.reset_immediately();
+            }
+        } else if !wait_for_approval {
+            break;
         }
     }
     Ok(exit)
