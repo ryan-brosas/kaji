@@ -200,6 +200,11 @@ checks stale offers, reassignment and filtering across helper processes.
 model spend under a shared ceiling. [Competing claims](../../crates/kaji-runtime/src/fix/team/tests.rs)
 race for the remaining allowance. [Restart tests](../../crates/kaji-runtime/src/fix/work/tests.rs)
 reuse a committed reservation after interruption before the lead is pinned.
+The [approval pause](../releases/work.md#require-board-approval-before-testing)
+pins a plan revision before verifying the patch. A [recorded task](../../tests/work.rs)
+reuses that proposal through board completion. The operator still transfers
+the accepted evidence to the assigned peer. Other commands on the host
+are outside this admission check.
 These checks use synthetic costs and recorded replies.
 
 The [local inbox reviewer](../releases/review.md#review-one-inbox-message)

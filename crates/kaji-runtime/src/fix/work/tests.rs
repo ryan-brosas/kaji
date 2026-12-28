@@ -114,11 +114,12 @@ async fn restart_at_each_child_boundary_keeps_one_edit_and_one_test_pair() {
         panic!("did not reach the requested boundary");
     }
     for mode in [EditScope::Single, EditScope::Batch, EditScope::Files] {
-        restart_work(mode).await;
+        restart_work(mode, false).await;
     }
+    restart_work(EditScope::Files, true).await;
 }
 
-async fn restart_work(mode: EditScope) {
+async fn restart_work(mode: EditScope, gated: bool) {
     let (tmp, repo) = if mode == EditScope::Files {
         workflow::tests::fixture_with_extra()
     } else {
@@ -182,7 +183,11 @@ async fn restart_work(mode: EditScope) {
             )
             .unwrap();
         }
-        plan_for_team(&repo, &dir, task, mode, &board, "a")
+        if gated {
+            plan_for_team_approval(&repo, &dir, task, mode, &board, "a")
+        } else {
+            plan_for_team(&repo, &dir, task, mode, &board, "a")
+        }
     } else {
         plan_with_mode(&repo, &dir, task, mode.mode())
     }
@@ -213,11 +218,28 @@ async fn restart_work(mode: EditScope) {
         ])
         .env("KAJI_WORK_DIR", &dir)
         .env("KAJI_WORK_CUT", stage);
+        if stage == "after-10" {
+            cmd.env("KAJI_TEST_CUT", stage);
+        }
         if let Some(digest) = accept {
             cmd.env("KAJI_WORK_ACCEPT", digest);
         }
         let out = cmd.output().unwrap();
         assert_eq!(out.status.code(), Some(71), "{stage} {out:?}");
+    };
+    let send = |actor: &str, action| {
+        let state = team::show(&board).unwrap();
+        team::send(
+            &board,
+            team::Request {
+                id: format!("step-{}", state.revision),
+                board: state.board,
+                expected: state.revision,
+                actor: actor.into(),
+                action: serde_json::from_value(action).unwrap(),
+            },
+        )
+        .unwrap()
     };
     for (i, stage) in [
         "investigating",
@@ -231,8 +253,24 @@ async fn restart_work(mode: EditScope) {
     .iter()
     .enumerate()
     {
+        if gated && *stage == "verified" {
+            let pending = run(&dir, &work.authorization).await.unwrap();
+            let (_, digest) = proposal(&pending.events).unwrap();
+            let plan = send(
+                "ada",
+                json!({"type":"plan","task":"a","epoch":1,"text":"Check labels",
+                "fix_dir":dir.join("draft/fix"),"digest":digest}),
+            );
+            send(
+                "lee",
+                json!({"type":"approve","task":"a","epoch":1,"plan":plan.revision}),
+            );
+            cut("team_approved", None);
+            assert_eq!(show(&dir).unwrap().digest, pending.digest);
+        }
         cut(stage, None);
-        assert_eq!(show(&dir).unwrap().events.len(), i);
+        let pinned = gated && i >= 4;
+        assert_eq!(show(&dir).unwrap().events.len(), i + usize::from(pinned));
         // The cut is before the parent commit, after any child effects.
         let observed = usage(&dir).await.unwrap();
         assert_eq!(
@@ -243,24 +281,37 @@ async fn restart_work(mode: EditScope) {
         assert_eq!(observed.total.outstanding, 0);
         if mode == EditScope::Files {
             let current = team::show(&board).unwrap();
-            assert_eq!(current.revision, 4);
+            assert_eq!(current.revision, if pinned { 6 } else { 4 });
             assert_eq!(current.remaining_models.unwrap().requests, 0);
         }
     }
     let reviewed = run(&dir, &work.authorization).await.unwrap();
     let digest = &reviewed.digest;
-    assert_eq!(reviewed.events.len(), 7);
+    assert_eq!(reviewed.events.len(), 7 + usize::from(gated));
+    if gated {
+        // Exit after the parent intent, then recover the outstanding child.
+        cut("after-10", Some(digest));
+        assert!(matches!(
+            show(&dir).unwrap().events.last(),
+            Some(Event::Accepting { .. })
+        ));
+    }
     cut("accepted", Some(digest));
     let pending = show(&dir).unwrap();
     assert_eq!(usage(&dir).await.unwrap().total.reservations, 5);
     assert!(pending.accepted_patch().is_err());
     assert!(pending.fix.unwrap().accepted_patch().is_ok());
+    if gated {
+        // No new effect is required once the child accepted. A later board
+        // release cannot prevent recovery of that existing receipt.
+        send("lee", json!({"type":"release","task":"a","epoch":1}));
+    }
     let accepted = accept(&dir, digest).unwrap();
     let patch = accepted.accepted_patch().unwrap();
     assert!(patch.contains("-wrong\n+right\n"));
     assert_eq!(patch.contains("-old\n+new\n"), mode == EditScope::Files);
     assert_eq!(accept(&dir, digest).unwrap().digest, accepted.digest);
-    assert_eq!(accepted.events.len(), 9);
+    assert_eq!(accepted.events.len(), 9 + usize::from(gated));
     let steps = accepted.fix.unwrap();
     assert!(matches!(
         steps.steps(),

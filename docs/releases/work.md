@@ -131,6 +131,43 @@ budget](team.md#share-a-model-budget) for setup, charges and recovery.
 The board must have a limit before any claims. Keep the board available
 through acceptance. Use a current reader for team-bound work journals.
 
+### Require board approval before testing
+
+To complete the board task with the same patch that Work generates, add
+`--await-approval` at planning time. This choice is part of the authorization.
+Using `--team` alone keeps the existing model budget workflow.
+
+```sh
+kaji work plan-files "$state" "$task" --team "$board" parser --await-approval
+kaji work run "$state" "$authorization"
+```
+
+1. Check `plan.team.await_approval` and inspect the last event. A successful
+   pause ends at `proposed`. Investigation and editing have already run.
+   No test or delegated reviewer has started.
+2. Inspect `fix` and submit a [plan action](team.md#share-a-model-budget)
+   as the owner. Use the claim epoch, the absolute canonical path to
+   `$state/draft/fix`, and the **proposed fix digest** from the event.
+   The lead sends `approve` for the revision returned by the board.
+3. Repeat the original `work run`. Before approval it returns the pending
+   work unchanged. Once approved, it records `team_approved` with the plan
+   revision, verifies the candidate and requests a delegated model review.
+   A changed claim, mismatched plan or lost approval blocks further stages.
+   Keep the same work directory and finish within the original time limits.
+4. Use the **reviewed work digest** for `work accept`. Use the resulting
+   **accepted fix digest** at `fix.digest` for the board's [peer review
+   and completion](team.md#require-independent-review). The delegated
+   model verdict cannot substitute for the assigned peer's decision.
+
+If the proposal is abandoned before testing, `work discard` accepts the
+current **work digest** at `proposed` or `team_approved` while the fix is
+still pending. Discard does not refund the model reservation or send a
+board command. The lead can [settle](team.md#limit-team-verifications)
+a reserved slot with the cleaned child digest. A release blocks future
+stages. It cannot stop work already in flight. If an acceptance already
+committed in the child, repeat the original acceptance to recover its
+parent receipt.
+
 ## Run and recover
 
 ```sh
@@ -220,7 +257,8 @@ the process between child and parent commits.
 Rust callers can use `kaji_runtime::fix::work` with `fix,guest,deepseek`.
 Use `plan` for one edit or `plan_with_mode` with `author::EditMode::Batch`
 for several edits in one file. Use `plan_files` for all editable files.
-For a team claim use `plan_for_team` with the corresponding `EditScope`.
+Use `plan_for_team` for model funding or `plan_for_team_approval` for
+funding and the board approval pause. Both take an `EditScope`.
 All plans use `run`, `show`, `accept`, `discard` and
 `Work::accepted_patch`.
 To revoke live requests, supply a fresh process-local cancellation token to

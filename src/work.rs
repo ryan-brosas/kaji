@@ -24,6 +24,7 @@ Use plan for one edit or plan-batch for up to 16 edits in one file.
 Use plan-files for up to 16 edits across all 2–4 editable files.
 Append --team BOARD TASK to any plan command to use the current claim
 and reserve its model allowance from the board when the plan runs.
+Add --await-approval after TASK to pause until the lead approves the proposed fix.
 Use a new DIR and a host task file outside the checkout. Review the plan
 before authorizing model requests and the isolated tests. Repeat run with
 the same authorization to resume. Review the verdict and patch before
@@ -65,13 +66,20 @@ fn command(args: &[&str]) -> io::Result<()> {
             let task = serde_json::from_str(&super::read(&path, 128 * 1024)?)?;
             let dir = Path::new(dir);
             match rest {
-                ["--team", board, name] => {
+                ["--team", board, name, flags @ ..]
+                    if matches!(flags, [] | ["--await-approval"]) =>
+                {
                     let scope = match *op {
                         "plan-files" => work::EditScope::Files,
                         "plan-batch" => work::EditScope::Batch,
                         _ => work::EditScope::Single,
                     };
-                    work::plan_for_team(&root, dir, task, scope, Path::new(board), name)?
+                    let plan = if flags.is_empty() {
+                        work::plan_for_team
+                    } else {
+                        work::plan_for_team_approval
+                    };
+                    plan(&root, dir, task, scope, Path::new(board), name)?
                 }
                 [] if *op == "plan-files" => work::plan_files(&root, dir, task)?,
                 [] if *op == "plan-batch" => {

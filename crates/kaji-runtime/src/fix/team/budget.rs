@@ -11,6 +11,8 @@ pub(in crate::fix) struct Claim {
     owner: String,
     epoch: u32,
     budget: ModelBudget,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::fix) await_approval: bool,
 }
 
 impl Claim {
@@ -41,18 +43,17 @@ impl Claim {
                 .clone()
                 .ok_or_else(|| denied("missing task owner"))?,
             epoch: work.epoch,
+            await_approval: false,
             budget,
         })
     }
 
-    pub(in crate::fix) fn admit(&self, authorization: &str, may_reserve: bool) -> Result<()> {
+    fn reservation(&self, authorization: &str) -> Result<(Board, Option<Request>)> {
         let board = show(&self.dir)?;
         require(
             board.board == self.board
                 && board.tasks.get(&self.task).is_some_and(|work| {
-                    work.status == Status::Claimed
-                        && work.owner.as_ref() == Some(&self.owner)
-                        && work.epoch == self.epoch
+                    work.owner.as_ref() == Some(&self.owner) && work.epoch == self.epoch
                 }),
             "team claim changed",
         )?;
@@ -66,12 +67,12 @@ impl Claim {
             budget: self.budget,
         };
         if let Some(prior) = board.log.iter().find(|r| r.request.id == id) {
-            return require(
+            require(
                 prior.request.actor == self.owner && prior.request.action == action,
                 "wrong model reservation",
-            );
+            )?;
+            return Ok((board, None));
         }
-        require(may_reserve, "lost team model reservation")?;
         let request = Request {
             id,
             board: self.board.clone(),
@@ -79,7 +80,70 @@ impl Claim {
             actor: self.owner.clone(),
             action,
         };
-        submit(&self.dir, request, |_| Ok(()), evidence)?;
+        Ok((board, Some(request)))
+    }
+
+    pub(in crate::fix) fn admit(&self, authorization: &str, may_reserve: bool) -> Result<()> {
+        let (board, missing) = self.reservation(authorization)?;
+        require(
+            board.tasks[&self.task].status == Status::Claimed,
+            "team claim changed",
+        )?;
+        if let Some(request) = missing {
+            require(may_reserve, "lost team model reservation")?;
+            submit(&self.dir, request, |_| Ok(()), evidence)?;
+        }
         Ok(())
+    }
+
+    // An approval belongs to a single plan, not the board's latest revision.
+    // A replaced or withdrawn approval must never authorize a later stage.
+    pub(in crate::fix) fn approval(
+        &self,
+        authorization: &str,
+        fix: &Path,
+        session: &str,
+        proposed: &str,
+        pinned: Option<u64>,
+    ) -> Result<Option<u64>> {
+        let (board, missing) = self.reservation(authorization)?;
+        require(missing.is_none(), "lost team model reservation")?;
+        let task = &board.tasks[&self.task];
+        let review = Review::show(fix)?;
+        require(review.session == session, "different fix session")?;
+        if pinned.is_none() {
+            require(
+                review.digest == proposed,
+                "team proposal changed before approval",
+            )?;
+            review.check_pending(fix)?;
+            if task.status == Status::Claimed {
+                return Ok(None);
+            }
+        }
+        let plan = task
+            .plan
+            .as_ref()
+            .ok_or_else(|| denied("missing team plan"))?;
+        require(
+            pinned.is_none_or(|p| p == plan.revision)
+                && plan.fix_dir == fix.canonicalize()?
+                && plan.proposal.session == session
+                && plan.proposal.digest == proposed
+                && plan.proposal.proposal_hash == proposal_hash(&review)?,
+            "different team plan or proposal",
+        )?;
+        if pinned.is_none() && task.status == Status::Submitted {
+            return Ok(None);
+        }
+        require(
+            task.status == Status::Approved
+                && board
+                    .verifications
+                    .as_ref()
+                    .is_none_or(|v| v.active.contains(&plan.revision)),
+            "missing active team approval",
+        )?;
+        Ok(Some(plan.revision))
     }
 }
