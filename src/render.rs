@@ -393,7 +393,12 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
-    pub(crate) fn history(&mut self, page: &HistoryPage, compact: bool) -> io::Result<()> {
+    pub(crate) fn history(
+        &mut self,
+        page: &HistoryPage,
+        compact: bool,
+        response_digests: bool,
+    ) -> io::Result<()> {
         let mut pending = page.events.as_slice();
         while let Some((first, rest)) = pending.split_first() {
             let mut count = 0;
@@ -412,7 +417,8 @@ impl<W: Write> Renderer<W> {
                 }
             }
             if count < 2 {
-                self.event(first)?;
+                self.queue_history_event(first, response_digests)?;
+                self.flush()?;
                 pending = rest;
                 continue;
             }
@@ -477,6 +483,10 @@ impl<W: Write> Renderer<W> {
     }
 
     pub(crate) fn queue_event(&mut self, e: &Committed) -> io::Result<()> {
+        self.queue_history_event(e, false)
+    }
+
+    fn queue_history_event(&mut self, e: &Committed, response_digests: bool) -> io::Result<()> {
         // An explicit allowlist keeps internal diagnostics and future private
         // event fields out of both output formats.
         let (kind, payload, line) = match &e.change {
@@ -527,6 +537,18 @@ impl<W: Write> Renderer<W> {
                     "Replacement approved for attempt {attempt}. Original charge still uncertain."
                 ),
             ),
+            Change::ResponseBound { attempt, digest } => {
+                let mut payload = json!({"attempt":attempt.to_string()});
+                if response_digests {
+                    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+                    payload["response_digest"] = json!(hex);
+                }
+                (
+                    "response_bound",
+                    payload,
+                    format!("Provider response identified for attempt {attempt}"),
+                )
+            }
             Change::Prepared { bytes, .. } => (
                 "prepared",
                 json!({"bytes":bytes}),

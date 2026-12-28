@@ -43,6 +43,7 @@ impl Journal {
         let mut turns = HashMap::new();
         let mut commands = HashMap::new();
         let mut evidence = HashMap::new();
+        let mut reservation = None;
         let mut events = Vec::with_capacity(selected.len());
         let mut commit = 0;
         let mut last = None;
@@ -91,7 +92,14 @@ impl Journal {
                 }
                 Change::GuestRejected(_) => "guest_rejected",
                 Change::BatchRejected { .. } => "batch_rejected",
-                Change::Reserved(_) => "reserved",
+                Change::Reserved(_) => {
+                    reservation = Some(seq);
+                    "reserved"
+                }
+                Change::ResponseBound { .. } => {
+                    links.push(reservation);
+                    "response_bound"
+                }
                 Change::NotSent(_) => "not_sent",
                 Change::ReplacementApproved(_) => "replacement_approved",
                 Change::Prepared { .. } => "prepared",

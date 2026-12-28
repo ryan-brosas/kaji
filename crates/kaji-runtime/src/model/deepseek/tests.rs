@@ -36,6 +36,7 @@ fn request(attempt: u64) -> Request {
         target: "memory".into(),
         previews: tokio::sync::broadcast::channel(4).0,
         observed_usage: Default::default(),
+        response_start: None,
     }
 }
 
@@ -332,6 +333,37 @@ async fn one_post_streams_a_preview_and_returns_verified_usage() {
 }
 
 #[tokio::test]
+async fn response_binding_must_be_acknowledged_before_preview_or_terminal() {
+    for acknowledge in [true, false] {
+        let (model, listener) = local(Route::Zro);
+        let server = serve(&listener, |socket, _| {
+            zro_reply(socket, 1, json!({"content":"answer"}), "stop")
+        });
+        let mut input = request(1);
+        let mut previews = input.previews.subscribe();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        input.response_start = Some(tx);
+        let submit = tokio::spawn(async move { model.invoke(input, credential).await });
+        let binding = timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
+        assert_eq!(binding.digest, *blake3::hash(b"response-1").as_bytes());
+        assert_eq!((binding.turn, binding.attempt), (TurnId(1), 1));
+        assert!(!submit.is_finished());
+        assert!(previews.try_recv().is_err());
+        if acknowledge {
+            binding.saved.send(()).unwrap();
+            assert_eq!(submit.await.unwrap().unwrap().text, "answer");
+            assert_eq!(previews.try_recv().unwrap().text, "answer");
+        } else {
+            drop(binding.saved);
+            assert_eq!(submit.await.unwrap(), Err(UNCERTAIN));
+            assert!(previews.try_recv().is_err());
+        }
+        server.join().unwrap();
+        no_more(listener);
+    }
+}
+
+#[tokio::test]
 async fn cancelled_and_interrupted_submissions_are_never_retried() {
     for route in [Route::Native, Route::Zro] {
         for revoke in [false, true] {
@@ -476,6 +508,14 @@ async fn stop_and_shutdown_preserve_observed_usage_without_settling_the_request(
                 timeout(Duration::from_secs(5), async {
                     // The preview confirms that the same frame's usage was decoded.
                     assert_eq!(previews.next().await.unwrap().unwrap().text, "partial");
+                    let running = handle.snapshot().await.unwrap();
+                    assert_eq!(
+                        running.recent.last().unwrap().change,
+                        Change::ResponseBound {
+                            attempt: 1,
+                            digest: *blake3::hash(b"one").as_bytes()
+                        }
+                    );
                     if stop {
                         let receipt = handle
                             .submit(CommandId(2), Command::Stop { turn })
@@ -499,7 +539,10 @@ async fn stop_and_shutdown_preserve_observed_usage_without_settling_the_request(
                         assert_eq!(event.revision, state.revision);
                     }
                 }
-                let mut expected = Vec::new();
+                let mut expected = vec![Change::ResponseBound {
+                    attempt: 1,
+                    digest: *blake3::hash(b"one").as_bytes(),
+                }];
                 if stop {
                     expected.extend([Change::Accepted(CommandId(2)), Change::StopRequested]);
                 }
@@ -537,11 +580,15 @@ async fn owner_commits_the_exact_wire_body_and_blocks_an_unfunded_followup() {
     let server = serve(&listener, move |mut socket, text| {
         tx.send(text).unwrap();
         let call = json!({"index":0,"type":"function","id":"provider-call","function":{"name":"grep","arguments":r#"{"query":"remote_only"}"#}});
-        let chunk = json!({"model":REVISION,"id":"one","choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":150,"completion_tokens":30}});
+        let chunk = json!({"model":REVISION,"id":MARKER,"choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":150,"completion_tokens":30}});
         let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
         write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
     });
     let changes = run_owner(model).await;
+    assert!(changes.contains(&Change::ResponseBound {
+        attempt: 1,
+        digest: *blake3::hash(MARKER.as_bytes()).as_bytes()
+    }));
     server.join().unwrap();
     no_more(listener);
     let body = rx.await.unwrap();
@@ -618,6 +665,7 @@ async fn rejected_responses_keep_usage_and_never_dispatch_a_sibling() {
             assert!(
                 matches!(changes.as_slice(), [
                 Change::Accepted(_), Change::Reserved(1), Change::Prepared { .. },
+                Change::ResponseBound {attempt:1,..},
                 Change::Usage { input: 150, output: 30, cache }, Change::Failed { code }
             ] if code == error && cache.as_ref().and_then(|c| c.split(150)) == (route == Route::Zro).then_some((5,145))),
                 "{changes:?}"
@@ -650,6 +698,10 @@ async fn reported_cost_cannot_settle_a_truncated_zro_stream() {
         assert_eq!(
             &changes[3..],
             [
+                Change::ResponseBound {
+                    attempt: 1,
+                    digest: *blake3::hash(b"one").as_bytes()
+                },
                 Change::Usage {
                     input: 40,
                     output: 3,
@@ -678,16 +730,23 @@ fn zro_find(guest: bool, id: &str) -> Value {
 }
 
 fn assert_zro_receipts(changes: &[Change], bodies: [String; 3]) {
-    use Change::{Prepared, Reserved, Usage};
-    let receipts = changes
-        .iter()
-        .filter(|c| matches!(c, Reserved(_) | Prepared { .. } | Usage { .. }));
+    use Change::{Prepared, Reserved, ResponseBound, Usage};
+    let receipts = changes.iter().filter(|c| {
+        matches!(
+            c,
+            Reserved(_) | Prepared { .. } | ResponseBound { .. } | Usage { .. }
+        )
+    });
     let expected = (1..).zip(bodies).flat_map(|(attempt, body)| {
         [
             Reserved(attempt),
             Prepared {
                 bytes: body.len(),
                 digest: blake3::hash(body.as_bytes()).to_hex().to_string(),
+            },
+            ResponseBound {
+                attempt,
+                digest: *blake3::hash(format!("response-{attempt}").as_bytes()).as_bytes(),
             },
             Usage {
                 input: 149 + attempt,
@@ -796,6 +855,7 @@ async fn zro_followups_correct_denied_batches_but_stop_on_malformed_arguments() 
                 Accepted(_)
                     | Reserved(_)
                     | Prepared { .. }
+                    | ResponseBound { .. }
                     | Usage { .. }
                     | GuestWaiting { .. }
                     | GuestSettled { .. }

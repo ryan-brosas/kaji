@@ -101,6 +101,9 @@ pub struct OutstandingAttempt {
     pub reserved_cursor: Cursor,
     /// Older reservations can lack a matching preparation.
     pub prepared_bytes: Option<usize>,
+    /// BLAKE3 of the exact provider response ID, if observed. Private metadata,
+    /// independent of the operator's report ID and the prepared request.
+    pub response_digest: Option<[u8; 32]>,
     /// Present only if the provider returned HTTP 429. No retry is authorized.
     pub http_429: Option<Http429>,
     /// Missing usage is distinct from a report of zero tokens.
@@ -214,6 +217,11 @@ pub enum Change {
     Prepared {
         bytes: usize,
         digest: String,
+    },
+    /// The provider identified a stream. This is not a terminal or a bill.
+    ResponseBound {
+        attempt: u64,
+        digest: [u8; 32],
     },
     CallsAccepted {
         count: usize,

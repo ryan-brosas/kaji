@@ -193,6 +193,13 @@ impl Journal {
         turn: TurnId,
         observation: crate::session::Http429,
     ) -> Result<(), Error> {
+        // A bound response came from a successful stream, never a 429.
+        if self
+            .outstanding()?
+            .is_some_and(|a| a.response_digest.is_some())
+        {
+            return Err(Error::Conflict);
+        }
         let revision = self.record_usage(turn, None)?;
         self.append(revision, Some(turn), Change::Http429(observation));
         self.reconcile(turn, revision);

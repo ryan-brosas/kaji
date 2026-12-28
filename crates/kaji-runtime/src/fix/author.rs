@@ -681,6 +681,7 @@ pub async fn generate(
                     target: plan.file.clone(),
                     previews: tokio::sync::broadcast::channel(1).0,
                     observed_usage: Default::default(),
+                    response_start: None,
                 };
                 match model.run(request).await {
                     Ok(t) if t.calls.is_empty() => {

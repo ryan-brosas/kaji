@@ -218,6 +218,8 @@ mod tests {
                 exchange: 0,
                 previews,
                 observed_usage: Default::default(),
+                #[cfg(feature = "deepseek")]
+                response_start: None,
             });
             tokio::select! {
                 biased;

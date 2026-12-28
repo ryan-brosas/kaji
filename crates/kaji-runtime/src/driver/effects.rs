@@ -650,6 +650,12 @@ impl Owner {
             target: self.services.workspace.target().to_owned(),
             previews: self.previews.clone(),
             observed_usage: Default::default(),
+            #[cfg(feature = "deepseek")]
+            response_start: {
+                let (tx, rx) = oneshot::channel();
+                self.response_start = Some(rx);
+                Some(tx)
+            },
         };
         self.observed = Some((turn, request.observed_usage.clone()));
         tasks.spawn(async move {
@@ -828,7 +834,11 @@ impl Owner {
             tokio::select! {
                 biased;
                 _ = self.cancel.cancelled() => break,
+                Some(start) = Self::response_ready(&mut self.response_start) => {
+                    self.bind_response(start).await?;
+                }
                 Some(result) = tasks.join_next(), if active.is_some() => {
+                    self.drain_response().await?;
                     let turn = active.take().ok_or(Error::Conflict)?;
                     if let Some((prompt,input)) = self.complete(turn, result.ok(), tools).await? {
                         attempt += 1;

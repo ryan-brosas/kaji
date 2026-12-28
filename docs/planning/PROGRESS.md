@@ -262,13 +262,22 @@ unresolved, including when the reported cost exceeds its bound.
 exercise both wire formats with malformed siblings, empty answers, length
 stops and refusals. In both Zro modes,
 `zro_followups_correct_denied_batches_but_stop_on_malformed_arguments`
-checks the three request digests and usage receipts across a successful
+checks three request digests, response IDs and usage receipts across a successful
 lookup, a rejected pair and a malformed pair. Only the lookup settles.
 The [CLI regression](../../tests/inspect.rs) reopens
 a recorded session and checks the saved counts and status in a separate
 process. These checks use synthetic data. Earlier sessions keep their
 recorded history, including missing usage. Four unknown charges from the
 earlier Zro trial still require provider reconciliation.
+
+Inspect saves a [response ID digest](../releases/inspect.md#match-a-provider-response-to-an-attempt)
+when a provider identifies the stream. The [driver crash test](../../crates/kaji-runtime/src/driver/restart_tests.rs)
+exits immediately before and after the SQLite commit. Only the second
+journal has a digest. Both recover as uncertain without resending.
+[Decoder tests](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs)
+check ID changes across frames and [CLI tests](../../src/render/tests.rs)
+check disclosure only in explicitly requested history. This evidence is
+offline. Existing sessions gain no new IDs.
 
 [Late usage](../releases/inspect.md#record-late-usage) now accepts
 operator-reviewed counts after a lost reply. The [replacement tests](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)

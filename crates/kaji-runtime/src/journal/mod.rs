@@ -108,6 +108,24 @@ impl Journal {
         Ok(())
     }
 
+    fn bind_response(&mut self, turn: TurnId, attempt: u64, digest: [u8; 32]) -> Result<(), Error> {
+        if self.status != Status::Running(turn)
+            || !self.outstanding()?.is_some_and(|current| {
+                current.attempt == attempt
+                    && current.prepared_bytes.is_some()
+                    && current.response_digest.is_none()
+            })
+        {
+            return Err(Error::Conflict);
+        }
+        self.append(
+            Revision(self.head().0 + 1),
+            Some(turn),
+            Change::ResponseBound { attempt, digest },
+        );
+        Ok(())
+    }
+
     pub(crate) fn needs_hold(&self) -> bool {
         matches!(self.status, Status::Running(_))
     }
@@ -208,6 +226,7 @@ impl Journal {
             return Err(Error::Conflict);
         }
         let mut prepared_bytes = None;
+        let mut response_digest = None;
         let mut http_429 = None;
         let mut usage = None;
         for row in &self.events[index + 1..] {
@@ -218,6 +237,15 @@ impl Journal {
                         && prepared_bytes.is_none() =>
                 {
                     prepared_bytes = Some(bytes);
+                }
+                Change::ResponseBound { attempt, digest } => {
+                    if row.turn != Some(turn)
+                        || attempt != self.attempt
+                        || prepared_bytes.is_none()
+                        || response_digest.replace(digest).is_some()
+                    {
+                        return Err(Error::Conflict);
+                    }
                 }
                 Change::Usage {
                     input,
@@ -266,6 +294,7 @@ impl Journal {
             reserved_at: reserved.revision,
             reserved_cursor: reserved.cursor.clone(),
             prepared_bytes,
+            response_digest,
             http_429,
             usage,
             reconciliation_required,

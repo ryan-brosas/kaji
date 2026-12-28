@@ -435,3 +435,126 @@ async fn recorded_restart_matrix() {
         }
     }
 }
+
+#[cfg(feature = "deepseek")]
+#[tokio::test]
+async fn response_binding_survives_commit_without_acknowledgement() {
+    use crate::actions::{Inspector, Repository};
+
+    const DIGEST: [u8; 32] = [0x71; 32];
+
+    struct BindingModel;
+    impl crate::model::Model for BindingModel {
+        fn run(&self, mut request: Request) -> crate::model::Running<'_> {
+            Box::pin(async move {
+                trace("response-seen");
+                request.bind_response(DIGEST).await?;
+                trace("binding-acknowledged");
+                std::future::pending().await
+            })
+        }
+    }
+
+    async fn launch(root: &Path) -> (Session, Snapshot) {
+        let (writer, mut journal) = Writer::open(root.join("state"), "response-binding".into())
+            .await
+            .unwrap();
+        let previous = journal.snapshot();
+        if journal.needs_hold() {
+            writer
+                .append(&mut journal, Mutation::Recover)
+                .await
+                .unwrap();
+        }
+        let profile = Profile::new(
+            Arc::new(Repository(Mutex::new(Inspector::simulated()))),
+            Arc::new(BindingModel),
+        );
+        let owner = Session::launch(profile, journal.clone(), Some((writer, journal)))
+            .await
+            .unwrap();
+        (owner, previous)
+    }
+
+    if let Some(root) = env::var_os("KAJI_MATRIX_ROOT") {
+        let (session, _) = launch(Path::new(&root)).await;
+        session.client.submit(ID, ask()).await.unwrap();
+        // The writer exits the process before the adapter receives an ack.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        panic!("missed response binding cut");
+    }
+
+    for (side, bound) in [("before", false), ("after", true)] {
+        let dir = fixture();
+        let root = dir.path();
+        let effects = root.join("effects");
+        fs::File::create_new(&effects).unwrap();
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .env_clear()
+            .env("KAJI_MATRIX_ROOT", root)
+            .env("KAJI_TEST_CUT", format!("{side}-3"))
+            .args([
+                "--exact",
+                "driver::restart_tests::response_binding_survives_commit_without_acknowledgement",
+                "--nocapture",
+            ])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(71), "{side}");
+        assert_eq!(
+            fs::read_to_string(&effects).unwrap(),
+            "send-1\nresponse-seen\n"
+        );
+
+        let (session, previous) = launch(root).await;
+        let client = &session.client;
+        let id = session.id();
+        let state = root.join("state");
+        let receipt = client.receipt(ID).await.unwrap().unwrap();
+        let turn = receipt.turn.unwrap();
+        assert_eq!(previous.status, Status::Running(turn));
+        assert_eq!(previous.revision, Revision(if bound { 3 } else { 2 }));
+        let recovered = client.snapshot().await.unwrap();
+        assert_eq!(recovered.status, Status::Uncertain(turn));
+        assert_eq!(recovered.revision, Revision(previous.revision.0 + 1));
+        assert_eq!(client.submit(ID, ask()).await.unwrap(), receipt);
+        assert_eq!(
+            client
+                .submit(
+                    CommandId(18),
+                    Command::Resume {
+                        turn,
+                        expected: recovered.revision
+                    }
+                )
+                .await,
+            Err(Error::Conflict)
+        );
+        assert_eq!(client.snapshot().await.unwrap(), recovered);
+        let pending = Session::outstanding(state.clone(), id)
+            .await
+            .unwrap()
+            .outstanding
+            .unwrap();
+        assert_eq!(
+            (pending.turn, pending.attempt, pending.reserved_at),
+            (turn, 1, Revision(2))
+        );
+        assert_eq!(pending.response_digest, bound.then_some(DIGEST));
+        assert!(pending.usage.is_none() && pending.reconciliation_required);
+        session.shutdown().await.unwrap();
+        let verified = Session::verify(state.clone(), id).await.unwrap();
+        assert_eq!(verified.cursor, recovered.cursor);
+        assert_eq!(verified.events, if bound { 5 } else { 4 });
+        assert_eq!(verified.commands, 1);
+        let (again, reopened) = launch(root).await;
+        assert_eq!(reopened, recovered);
+        again.shutdown().await.unwrap();
+        assert_eq!(Session::verify(state, id).await.unwrap(), verified);
+        assert_eq!(
+            fs::read_to_string(&effects).unwrap(),
+            "send-1\nresponse-seen\n"
+        );
+    }
+}

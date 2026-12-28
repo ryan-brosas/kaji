@@ -100,6 +100,14 @@ Normalize transport bytes in stages. Handle split UTF-8 characters and transport
 | Complete | Validate the entire response, its stop reason and every call against the pinned catalog |
 | Failed, cancelled, incomplete or deferred | Record the reason. Dispatch nothing from this incomplete turn. A resumable deferred operation requires an authenticated provider locator |
 
+The [DeepSeek adapter](../../crates/kaji-runtime/src/model/deepseek.rs)
+checks the configured model and passes a digest of the first response ID
+to the inspect owner. The owner commits [the response reference](../releases/inspect.md#match-a-provider-response-to-an-attempt)
+against the prepared attempt before acknowledging it. The adapter holds
+previews from that read until confirmation. Native streams can lack an ID.
+Zro requires one. A separate transport request ID and a provider lookup
+for deferred work remain open. The standalone editor has its own journal.
+
 For example, `A.start → A.delta → B.start → B.end → A.end` still produces calls in A, B order. If A fails validation after B closes, neither runs. Even valid-looking JSON before a length stop is insufficient. Reject duplicate call IDs, conflicting final values and unsupported required blocks. Keep raw argument fragments bounded and private. Repeated provider events are deduplicated only by stable event identity. Identical text fragments can be intentional.
 
 Use separate channels for lossy presentation and reliable state transitions. A slow phone may skip text frames and refresh from a draft snapshot. It must never miss a final result, approval or cancellation receipt. The Hub reconnect cursor is independent of a provider stream cursor. Do not issue another model request to repair a UI connection.
