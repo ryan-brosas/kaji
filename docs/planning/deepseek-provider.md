@@ -83,7 +83,7 @@ check that the same limit prevents release of a completed tool batch.
 ### Replay a reviewed SSE response offline
 
 The [manual test](../../crates/kaji-runtime/src/model/deepseek/tests/replay.rs)
-checks one successful redacted response at a time. Prepare the file outside
+checks one redacted response at a time. Prepare the file outside
 the checkout. Use a reviewed response body from an authorized synthetic
 task. Exclude HTTP headers, credentials, private content and identifying
 values. Keep consistent replacements for IDs and text across fragments.
@@ -107,13 +107,39 @@ once or `null` for missing usage. The revision selects the pinned Zro route
 or the dated native profile. A file may contain up to 2 MiB including the
 expectation. The decoder's 1 MiB body and 64 KiB record limits still apply.
 
+For a failed response, include the expected `failure` code and set `tools`
+to match whether the original request offered tools. Set `calls` to `[]`
+and `text` to the preview received before failure. A successful fixture
+defaults to `tools: true` when the field is absent.
+
+To check the provider's raw cache counts, include `cache` with the reported
+`hits`, `misses` and `cached_tokens` fields. Omit missing counters. Use
+`{}` for a usage report with no cache counts. Omitting `cache` checks only
+the totals. Preserve discrepancies between counters.
+
+For example, this synthetic Zro stream reports a cost above the request
+bound. The missing completion marker leaves the request unresolved.
+
+```text
+{"revision":"deepseek-v4.1-flash-1214","guest":true,"tools":true,"request_bound_microusd":40000,"text":"ok","calls":[],"usage":[10,3],"cache":{"cached_tokens":7},"failure":"interrupted"}
+data: {"id":"test","model":"deepseek-v4.1-flash-1214","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+data: {"id":"test","model":"deepseek-v4.1-flash-1214","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":7},"cost":0.05}}
+
+```
+
+Appending `data: [DONE]` and a blank line changes the expected failure
+to `cost_limit`. An interruption must end at a record boundary after
+decoder progress. Empty streams, unfinished records, malformed events and
+model mismatches cannot qualify as expected interruptions.
+
 ```sh
 cargo test --locked --offline -p kaji-runtime --all-features --lib \
   model::deepseek::tests::replay::reviewed_response -- --exact --ignored \
   < "$REVIEWED_RESPONSE"
 ```
 
-Require exactly one passing test. The test checks previews, final text,
+Require exactly one passing test. The test checks previews, the outcome,
 ordered calls and usage with the whole body and again one byte at a time.
 It uses the normal decoder and terminal validation without resolving a key,
 sending a request or running tools. It cannot establish capture provenance
