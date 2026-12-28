@@ -106,6 +106,25 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    pub(crate) fn inspector(
+        &mut self,
+        report: &kaji_runtime::session::InspectorReport,
+    ) -> io::Result<()> {
+        if self.json {
+            let summary = json!({"v": 1, "kind": "inspector", "report": report});
+            writeln!(self.writer, "{summary}")?;
+        } else {
+            writeln!(
+                self.writer,
+                "Repeated IDs ({})  {:?}",
+                report.total, report.repeated
+            )?;
+            writeln!(self.writer, "Trace {}", report.trace)?;
+        }
+        self.flush()
+    }
+
     pub(crate) fn backup(&mut self, backup: &kaji_runtime::session::Backup) -> io::Result<()> {
         let summary = &backup.verified;
         self.write_record(
