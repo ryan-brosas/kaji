@@ -5,7 +5,8 @@ mod stdio;
 use kaji_runtime::program::{
     self, decode_object,
     import::{
-        QueryProgram, binding_receipt, descriptor, query_receipt, snapshot, valid_label as label,
+        QueryProgram, RunFile, binding_receipt, descriptor, query_receipt, snapshot,
+        valid_label as label,
     },
 };
 use serde_json::{Value, json};
@@ -24,11 +25,13 @@ const HELP: &str = "Usage: kaji import register /trusted/PROFILE.json
        kaji import list /trusted/PROFILE.json REGISTRATION
        kaji import call /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [TEXT]
        kaji import run /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [--text TEXT]
-                       (--bind KEY | --guest) PROGRAM --file RELATIVE [--file RELATIVE ...]
+                       (--bind KEY PROGRAM | --guest PROGRAM [--record RUN | --resume RUN])
+                       --file RELATIVE [--file RELATIVE ...]
 
 Registration fingerprints a private profile and its sibling server without
 launching it. Review both before listing and approve the listed tool digest
-before calling. Results are untrusted text.";
+before calling. Results are untrusted text. Use a new absolute RUN path
+in a private directory outside the repo. Resume never contacts the server.";
 
 pub fn run(args: &[OsString]) -> ExitCode {
     if matches!(args,[arg] if arg=="-h" || arg=="--help") {
@@ -51,6 +54,12 @@ pub fn run(args: &[OsString]) -> ExitCode {
         Err("usage") => {
             eprintln!("{HELP}");
             2.into()
+        }
+        Err("import_uncertain") => {
+            eprintln!(
+                "Import failed (import_uncertain). Check the original request before any new call."
+            );
+            ExitCode::FAILURE
         }
         Err(code) => {
             eprintln!("Import failed ({code}). Check the server and approvals before retrying.");
@@ -158,6 +167,15 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         ["--guest", file, rest @ ..] => (None, file, rest),
         _ => return Err("usage"),
     };
+    let (run, grants) = match grants {
+        ["--record", path, rest @ ..] if key.is_none() => {
+            (Some(RunFile::Record(Path::new(path))), rest)
+        }
+        ["--resume", path, rest @ ..] if key.is_none() => {
+            (Some(RunFile::Resume(Path::new(path))), rest)
+        }
+        _ => (None, grants),
+    };
     if grants.len() > 64 {
         return Err("usage");
     }
@@ -173,8 +191,19 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         }
     };
     let root = Path::new(".");
-    let mut query = None;
-    let (image, revisions, report) = if let Some(key) = key {
+    let binding = |image: &str, revisions: &[(String, String)]| {
+        binding_receipt(
+            pin,
+            &call.alias,
+            &call.digest,
+            call.text.as_deref(),
+            &fingerprint,
+            image,
+            revisions,
+        )
+        .ok_or("invalid_result")
+    };
+    let (image, receipt, report) = if let Some(key) = key {
         program::check_import(&source, key).map_err(|_| "invalid_program")?;
         let text = lookup(path, pin, &call)?;
         let invocation = program::Invocation::bind(&source, [(key.into(), text)].into())
@@ -184,7 +213,9 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         let report = invocation
             .run_pinned(root, &revisions)
             .map_err(|_| "program_failed")?;
-        (invocation.requirements().image, revisions, report)
+        let image = invocation.requirements().image;
+        let receipt = binding(&image, &revisions)?;
+        (image, Some(receipt), report)
     } else {
         let program = QueryProgram::compile(&source, &call.alias).map_err(|_| "invalid_program")?;
         // Reject an unapproved alias even when the guest skips the lookup.
@@ -203,44 +234,41 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         }
         let image = program.requirements().image;
         let revisions = program::revisions(root, files).map_err(|_| "invalid_grants")?;
-        let report = program
-            .run_pinned(root, &revisions, || {
-                check_source()?;
-                let text = lookup(path, pin, &call)?;
-                query = Some(text.clone());
-                Ok(text)
-            })
-            .map_err(|err| match err {
-                program::Error::Runtime(code) => code,
-                _ => "program_failed",
-            })?;
-        (image, revisions, report)
+        let binding = binding(&image, &revisions)?;
+        let invoke = || {
+            check_source()?;
+            lookup(path, pin, &call)
+        };
+        let (report, receipt) = match run {
+            Some(file) => program.run_saved(root, &revisions, &binding, file, invoke),
+            None => {
+                let mut receipt = None;
+                program
+                    .run_pinned(root, &revisions, || {
+                        let text = invoke()?;
+                        receipt = Some(query_receipt(&binding, &text));
+                        Ok(text)
+                    })
+                    .map(|report| (report, receipt))
+            }
+        }
+        .map_err(|err| match err {
+            program::Error::Runtime(code) => code,
+            _ => "program_failed",
+        })?;
+        (image, receipt, report)
     };
     check_source()?;
     current(Path::new(path), pin)?;
-    let called = key.is_some() || query.is_some();
-    let receipt = if called {
-        let binding = binding_receipt(
-            pin,
-            &call.alias,
-            &call.digest,
-            call.text.as_deref(),
-            &fingerprint,
-            &image,
-            &revisions,
-        )
-        .ok_or("invalid_result")?;
-        Some(match query {
-            Some(text) => query_receipt(&binding, &text),
-            None => binding,
-        })
-    } else {
-        None
-    };
+    let replayed = matches!(run, Some(RunFile::Resume(_)));
+    let called = receipt.is_some() && !replayed;
     let mut import = json!({"registration":pin,"alias":call.alias,"digest":call.digest,
         "calls":usize::from(called),"receipt":receipt});
     if let Some(key) = key {
         import["key"] = json!(key);
+    }
+    if run.is_some() {
+        import["replayed"] = json!(replayed);
     }
     Ok(json!({
         "import":import,

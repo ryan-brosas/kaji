@@ -37,9 +37,15 @@ lets a saved Rust program decide whether to request a search term.
 The operator pins the read-only alias, descriptor and argument. The
 [process tests](../../tests/import.rs) cover a local search before
 dispatch, a skipped lookup, subsequent local reads and withheld results
-on failure. This covers part of gate 3. Discovery inside model sessions,
-structured lists of checks, active cancellation, durable recovery and
-multi-server dispatch remain open.
+on failure. The [optional run file](../releases/import.md#recover-a-conditional-lookup)
+records one validated query or a skipped branch. The [host](../../crates/kaji-runtime/src/program/import/run.rs)
+resumes against the same local inputs without dispatching again. A pending
+request with no saved value stays uncertain. The [recovery tests](../../crates/kaji-runtime/src/program/import/tests.rs)
+check competing attempts and damaged records.
+
+This covers part of gate 3 for one operator-run stdio lookup. Model-session
+discovery, structured lists of checks, active cancellation, recovery of the
+full outer result and multi-server dispatch remain open.
 
 ### How a turn executes
 

@@ -1,6 +1,11 @@
 //! Identity and immutable launch bytes for operator-managed stdio servers.
+mod run;
+#[cfg(test)]
+mod tests;
+
+pub use run::RunFile;
 use rustix::{
-    fs::{Mode, OFlags, open},
+    fs::{CWD, Mode, OFlags, ResolveFlags, openat, openat2},
     process::geteuid,
 };
 use serde_json::Value;
@@ -94,14 +99,11 @@ pub fn binding_receipt(
     Some(digest.finalize().to_hex().to_string())
 }
 
-/// Load an operator-owned profile and its fixed sibling executable. Supplying
-/// a profile cannot select a program elsewhere or load checkout configuration.
-pub fn snapshot(path: &Path) -> Option<(Value, Vec<u8>, String)> {
+fn private_parent(path: &Path, root: &Path) -> Option<File> {
     let dir = path.parent()?;
-    let cwd = std::env::current_dir().ok()?;
     if !path.is_absolute()
-        || path.canonicalize().ok()? != path
-        || (cwd.parent().is_some() && path.starts_with(&cwd))
+        || dir.canonicalize().ok()? != dir
+        || (root.parent().is_some() && path.starts_with(root))
     {
         return None;
     }
@@ -110,21 +112,35 @@ pub fn snapshot(path: &Path) -> Option<(Value, Vec<u8>, String)> {
             return None;
         }
     }
-    let uid = geteuid().as_raw();
+    let dir = File::from(
+        openat2(
+            CWD,
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
+        .ok()?,
+    );
     let folder = dir.metadata().ok()?;
+    (folder.uid() == geteuid().as_raw() && folder.mode() & 0o077 == 0).then_some(dir)
+}
+
+/// Load an operator-owned profile and its fixed sibling executable. Supplying
+/// a profile cannot select a program elsewhere or load checkout configuration.
+pub fn snapshot(path: &Path) -> Option<(Value, Vec<u8>, String)> {
+    let dir = private_parent(path, &std::env::current_dir().ok()?)?;
+    let uid = geteuid().as_raw();
     let config = path.symlink_metadata().ok()?;
-    if folder.uid() != uid
-        || folder.mode() & 0o077 != 0
-        || config.uid() != uid
-        || config.mode() & 0o077 != 0
-    {
+    if config.uid() != uid || config.mode() & 0o077 != 0 || !config.is_file() {
         return None;
     }
     let (raw, profile) = super::source(path).ok()?;
     let value = super::decode_object(raw.as_bytes())?;
     let server = File::from(
-        open(
-            dir.join("server"),
+        openat(
+            &dir,
+            "server",
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
             Mode::empty(),
         )

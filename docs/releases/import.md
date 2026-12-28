@@ -142,7 +142,46 @@ calls and evidence separately. The image covers the program and alias.
 The receipt also covers the returned text. Treat any program output as
 private. A tool failure stops execution and withholds earlier evidence.
 The lookup can finish even if the program later fails. Kaji never retries
-it automatically. The run cannot resume after a process restart.
+it automatically. By default the client keeps no record after exit.
+
+## Recover a conditional lookup
+
+Use `--record` with `--guest` when you need to recover after a lost reply.
+Choose a new absolute filename in a private directory like the one you
+[prepared for registration](#prepare-a-private-registration). The file
+contains the returned text in plaintext. Keep it private and in place.
+
+```sh
+run=/trusted/ci/check-27.run
+kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
+	--guest conditional.kaji --record "$run" --file src/lib.rs
+```
+
+Kaji creates the file exclusively and saves the request fingerprint
+before starting the server. It saves the validated search term before
+the guest uses it. A branch that skips the lookup saves that decision.
+The report includes `import.replayed: false`.
+
+If you lose the output, replace `--record` with `--resume` and keep the
+other inputs unchanged.
+
+```sh
+kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
+	--guest conditional.kaji --resume "$run" --file src/lib.rs
+```
+
+Kaji checks the registration, alias, descriptor digest, argument, program,
+workspace and granted file revisions. It repeats local reads with fresh
+handles and uses the saved decision. It never starts a server on resume.
+The report shows `import.replayed: true`, `import.calls: 0` and the
+original receipt, or a null receipt for a skipped lookup. The saved term
+describes the earlier response. It cannot confirm current server data.
+
+If Kaji reports `import_uncertain`, the original process may still be
+running or the server may have received a request with no saved result.
+Wait for the original process to finish. Check the server's records before
+authorizing any new call. Never delete the file to retry a pending run.
+Keep the original file even if you have a copy. A copy cannot resume it.
 
 ## Results and limits
 
