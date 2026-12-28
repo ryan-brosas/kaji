@@ -1,4 +1,4 @@
-use kaji_runtime::profile::{MAX_INPUT, inventory, preview};
+use kaji_runtime::profile::{MAX_INPUT, inventory, preview, resolve};
 use std::{
     ffi::OsString,
     io::{self, Read},
@@ -8,10 +8,11 @@ use std::{
 pub(super) fn run(args: &[OsString]) -> ExitCode {
     let inspect = match args {
         [cmd] if cmd == "inventory" => inventory,
+        [cmd] if cmd == "resolve" => resolve,
         [cmd] if cmd == "preview" => preview,
         [arg] if arg == "-h" || arg == "--help" => {
             println!(
-                "kaji profile inventory < snapshots.json\nRead a dialect and user or project snapshot strings.\n\nkaji profile preview < change.json\nCompare both snapshots with a base entry and desired entries for the project kaji server. Neither command writes settings."
+                "kaji profile inventory < snapshots.json\nCount declarations in user or project snapshots.\n\nkaji profile resolve < snapshots.json\nIdentify the source of the kaji declaration across both snapshots.\n\nkaji profile preview < change.json\nCompare both snapshots with a base entry and desired entries for the project kaji server. These commands never write settings."
             );
             return ExitCode::SUCCESS;
         }
