@@ -80,6 +80,207 @@ fn restore(vm: &Vm, image: &Image) -> Vm {
     restored
 }
 
+fn inspector_image(trace: &str) -> Image {
+    let source = format!("{{ Ok(kaji.duplicates({trace:?}).await?) }}");
+    crate::guest::check::compile_inspector(&source, Default::default(), trace).unwrap()
+}
+
+fn duplicates(trace: &str) -> Duplicates {
+    Duplicates {
+        trace: trace.to_owned(),
+        repeated: vec![42],
+        total: 1,
+        truncated: false,
+    }
+}
+
+#[test]
+fn duplicate_receipt_replays_without_redispatch_or_file_evidence() {
+    let trace = "a".repeat(64);
+    let image = inspector_image(&trace);
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    let calls = waiting(&mut vm, &image);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "duplicates");
+    assert_eq!(calls[0].arguments, json!({"trace":trace}).to_string());
+    assert_eq!(vm.charged(), 1);
+
+    vm = restore(&vm, &image);
+    assert_eq!(waiting(&mut vm, &image), calls);
+    let report = duplicates(&trace);
+    vm.settle_duplicates(0, report.clone()).unwrap();
+    vm = restore(&vm, &image);
+    assert_eq!(vm.unsettled().count(), 0);
+    let output = Step::Complete(Ok(json!(report)));
+    assert_eq!(vm.run(&image).unwrap(), output);
+    let mut replay = restore(&vm, &image);
+    assert_eq!(replay.run(&image).unwrap(), output);
+    assert!(replay.returned_report);
+    assert_eq!(vm.pages().count(), 0);
+}
+
+#[test]
+fn replay_rejects_a_report_marker_without_a_returned_report() {
+    let image = compile("{ Ok(true) }").unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(true))));
+    vm.returned_report = true;
+    let frame = vm.save().unwrap();
+    assert_eq!(
+        Vm::restore(&image, "fixture", &frame, || false),
+        Err("invalid_frame")
+    );
+}
+
+fn pending_inspector() -> (Vm, Duplicates) {
+    let trace = "a".repeat(64);
+    let image = inspector_image(&trace);
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    waiting(&mut vm, &image);
+    (vm, duplicates(&trace))
+}
+
+#[test]
+fn duplicate_receipt_requires_available_memory() {
+    let (mut vm, report) = pending_inspector();
+    vm.bytes_left = 0;
+    assert_eq!(vm.settle_duplicates(0, report), Err("memory_limit"));
+}
+
+#[test]
+fn duplicate_receipt_charges_retained_bytes_once() {
+    let (mut vm, report) = pending_inspector();
+    let before = vm.bytes_left;
+    let charged = serde_json::to_vec(&Ok::<_, String>(&report)).unwrap().len();
+    vm.settle_duplicates(0, report.clone()).unwrap();
+    assert_eq!(vm.bytes_left, before - charged);
+    vm.settle_duplicates(0, report).unwrap();
+    assert_eq!(vm.bytes_left, before - charged);
+}
+
+#[test]
+fn a_settled_receipt_cannot_be_replaced() {
+    let (mut vm, mut report) = pending_inspector();
+    vm.settle_duplicates(0, report.clone()).unwrap();
+    report.repeated = vec![43];
+    assert_eq!(vm.settle_duplicates(0, report), Err("receipt_conflict"));
+}
+
+#[test]
+fn duplicate_receipt_requires_matching_intent_and_valid_report() {
+    let trace = "a".repeat(64);
+    let image = inspector_image(&trace);
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    waiting(&mut vm, &image);
+    let report = duplicates(&trace);
+    assert_eq!(
+        vm.settle_duplicates(1, report.clone()),
+        Err("unknown_child")
+    );
+    assert_eq!(vm.settle(0, Ok(page("file", None))), Err("invalid_receipt"));
+
+    let mut wrong_trace = report.clone();
+    wrong_trace.trace = "b".repeat(64);
+    let mut duplicate_position = report.clone();
+    duplicate_position.repeated = vec![42, 42];
+    duplicate_position.total = 2;
+    let mut bad_total = report.clone();
+    bad_total.total = 2;
+    for invalid in [wrong_trace, duplicate_position, bad_total] {
+        assert_eq!(vm.settle_duplicates(0, invalid), Err("invalid_receipt"));
+        assert_eq!(vm.unsettled().count(), 1);
+    }
+    vm.settle_duplicates(0, report.clone()).unwrap();
+
+    let file_image = compile(r#"{ Ok(kaji.grep("x").await?) }"#).unwrap();
+    let mut file_vm = Vm::new(&file_image, "fixture", 1).unwrap();
+    waiting(&mut file_vm, &file_image);
+    assert_eq!(file_vm.settle_duplicates(0, report), Err("invalid_receipt"));
+    file_vm.settle(0, Ok(page("hit", None))).unwrap();
+}
+
+#[test]
+fn duplicate_receipt_is_revalidated_during_frame_restore() {
+    let trace = "a".repeat(64);
+    let image = inspector_image(&trace);
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    waiting(&mut vm, &image);
+    let report = duplicates(&trace);
+    vm.settle_duplicates(0, report.clone()).unwrap();
+
+    let mut wrong_trace = report.clone();
+    wrong_trace.trace = "b".repeat(64);
+    let mut bad_total = report;
+    bad_total.total = 2;
+    for invalid in [wrong_trace, bad_total] {
+        let mut corrupted = vm.clone();
+        corrupted.receipts[0] = Some(Ok(Success::Duplicates(invalid)));
+        assert_eq!(
+            Vm::restore(&image, "fixture", &corrupted.save().unwrap(), || false),
+            Err("invalid_receipt")
+        );
+    }
+    let mut corrupted = vm.clone();
+    corrupted.receipts[0] = Some(Ok(Success::Page(page("file", None))));
+    assert_eq!(
+        Vm::restore(&image, "fixture", &corrupted.save().unwrap(), || false),
+        Err("invalid_receipt")
+    );
+
+    let saved = vm.save().unwrap();
+    let mut wire: serde_json::Value = serde_json::from_slice(&saved[..saved.len() - 32]).unwrap();
+    wire["receipts"][0]["Ok"]["extra"] = json!(true);
+    let mut malformed = serde_json::to_vec(&wire).unwrap();
+    malformed.extend_from_slice(blake3::hash(&malformed).as_bytes());
+    assert_eq!(
+        Vm::restore(&image, "fixture", &malformed, || false),
+        Err("invalid_frame")
+    );
+}
+
+#[test]
+fn duplicate_value_survives_a_yield_and_restores_from_receipt() {
+    let trace = "a".repeat(64);
+    let source = format!(
+        "{{ let report = kaji.duplicates({trace:?}).await?; {} Ok(report) }}",
+        "1;".repeat(QUANTUM)
+    );
+    let image =
+        crate::guest::check::compile_inspector(&source, Default::default(), &trace).unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    waiting(&mut vm, &image);
+    let report = duplicates(&trace);
+    vm.settle_duplicates(0, report.clone()).unwrap();
+    let mut yielded = false;
+    loop {
+        match vm.run(&image).unwrap() {
+            Step::Yield => {
+                yielded = true;
+                vm = restore(&vm, &image);
+            }
+            step => {
+                assert_eq!(step, Step::Complete(Ok(json!(report))));
+                break;
+            }
+        }
+    }
+    assert!(yielded);
+}
+
+#[test]
+fn duplicate_failure_uses_the_existing_receipt_path() {
+    let image = inspector_image(&"a".repeat(64));
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    waiting(&mut vm, &image);
+    vm.settle(0, Err("denied".into())).unwrap();
+    vm = restore(&vm, &image);
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Err("denied".into()))
+    );
+    assert_eq!(vm.pages().count(), 0);
+}
+
 #[test]
 fn mixed_reverse_join_restores_only_the_missing_lane() {
     let image = compile(MIXED).unwrap();

@@ -28,6 +28,7 @@ pub(crate) struct Profile {
 pub(crate) struct Services {
     pub(crate) pause_after_tool: bool,
     scope: Scope,
+    pub(crate) grant: Option<crate::inspector::InspectorGrant>,
     pub(crate) model: Arc<dyn Model>,
     pub(crate) workspace: Arc<dyn Workspace>,
 }
@@ -39,6 +40,8 @@ impl Services {
             ("memory", "none")
         } else if self.model.guest() {
             ("repository", "fabric_exec")
+        } else if self.grant.is_some() {
+            ("repository", "find,grep,read,duplicates")
         } else {
             ("repository", "find,grep,read")
         };
@@ -91,7 +94,17 @@ impl Profile {
         scope.check_active()?;
         let model = scope.acquire(model(workspace.as_ref())).await?;
         scope.check_active()?;
+        let grant = if let Some(inspector) = workspace.inspector() {
+            inspector
+                .try_lock()
+                .map_err(|_| ActivationError::Failed("workspace busy"))?
+                .grant
+                .clone()
+        } else {
+            None
+        };
         Ok(Services {
+            grant,
             pause_after_tool: self.pause_after_tool,
             scope,
             model,

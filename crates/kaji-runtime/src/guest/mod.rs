@@ -65,11 +65,23 @@ pub(crate) fn fingerprint(raw: &str) -> Result<String, &'static str> {
     Ok(hash.finalize().to_hex().to_string())
 }
 
+#[cfg(test)]
+pub(crate) fn validate(raw: &str) -> Result<ir::Image, Option<crate::session::Diagnostic>> {
+    validate_for(raw, None)
+}
+
 /// Compile before accepting any sibling. Only bounded compiler-owned
 /// diagnostics can leave this boundary, never the submitted source.
-pub(crate) fn validate(raw: &str) -> Result<ir::Image, Option<crate::session::Diagnostic>> {
+pub(crate) fn validate_for(
+    raw: &str,
+    trace: Option<&str>,
+) -> Result<ir::Image, Option<crate::session::Diagnostic>> {
     let program = Program::parse(raw).ok_or(None)?;
-    check::compile_with_payloads(&program.source, program.payloads).map_err(|e| {
+    match trace {
+        Some(trace) => check::compile_inspector(&program.source, program.payloads, trace),
+        None => check::compile_with_payloads(&program.source, program.payloads),
+    }
+    .map_err(|e| {
         Some(crate::session::Diagnostic {
             code: e.code.into(),
             start: e.range.start,

@@ -154,6 +154,7 @@ pub struct Inspector {
     cancel: CancellationToken,
     scope: RandomState,
     model_pages: bool,
+    pub(crate) grant: Option<crate::inspector::InspectorGrant>,
     ledger: Ledger,
 }
 impl Inspector {
@@ -178,6 +179,7 @@ impl Inspector {
             cancel: CancellationToken::new(),
             scope: RandomState::new(),
             model_pages: false,
+            grant: None,
             ledger: Ledger::default(),
         }
     }
@@ -388,6 +390,7 @@ impl Inspector {
             cancel: self.cancel.clone(),
             scope: RandomState::new(),
             model_pages: self.model_pages,
+            grant: None,
             ledger: Ledger {
                 remaining: allowance,
                 ..Ledger::default()
@@ -445,7 +448,7 @@ impl Inspector {
         }
     }
 
-    pub fn execute(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
+    fn charge_call(&mut self) -> Result<(), Fault> {
         #[cfg(feature = "guest")]
         if self.has_reservation() {
             return Err(Fault::Denied);
@@ -454,6 +457,23 @@ impl Inspector {
             return Err(Fault::Limit);
         }
         self.ledger.calls += 1;
+        Ok(())
+    }
+
+    pub(crate) fn duplicates(&mut self, raw: &str) -> Result<crate::inspector::Duplicates, Fault> {
+        self.charge_call()?;
+        if self.cancel.is_cancelled() {
+            return Err(Fault::Cancelled);
+        }
+        self.grant
+            .as_ref()
+            .ok_or(Fault::Denied)?
+            .read(raw)
+            .map_err(|_| Fault::Denied)
+    }
+
+    pub fn execute(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {
+        self.charge_call()?;
         let request = self.ledger.prepare(name, raw)?;
         self.dispatch(request)
     }

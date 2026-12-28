@@ -152,13 +152,13 @@ fn zro_pins_one_revision_origin_and_credential_source() {
     ] {
         config.revision = revision.into();
         assert!(matches!(
-            Route::Zro.bind(config.clone()),
+            Route::Zro.bind(config.clone(), None),
             Err(Error::Denied)
         ));
     }
     config.revision = ZRO_MODEL.into();
     assert!(matches!(
-        Route::Native.bind(config.clone()),
+        Route::Native.bind(config.clone(), None),
         Err(Error::Denied)
     ));
     let model = DeepSeek::new(Route::Zro, config.clone(), client()).unwrap();
@@ -168,7 +168,7 @@ fn zro_pins_one_revision_origin_and_credential_source() {
     );
     assert_eq!(model.label(), "zro");
     config.approved_non_thinking_tools = false;
-    assert!(matches!(Route::Zro.bind(config), Err(Error::Denied)));
+    assert!(matches!(Route::Zro.bind(config, None), Err(Error::Denied)));
 }
 
 #[test]
@@ -431,7 +431,8 @@ async fn loopback_owner(model: DeepSeek) -> crate::session::Session {
             Box::pin(self.0.submit_prepared(request, credential))
         }
     }
-    let workspace = Inspector::simulated();
+    let mut workspace = Inspector::simulated();
+    workspace.grant = model.grant.clone();
     Session::start(Profile::new(
         Arc::new(Repository(Mutex::new(workspace))),
         Arc::new(Loopback(model)),
@@ -1109,6 +1110,7 @@ fn answer_after_seven_tool_free_steers_uses_the_last_request() {
         false,
         6912,
         None,
+        None,
     )
     .unwrap()
     .input;
@@ -1189,4 +1191,103 @@ fn direct_continuation_is_an_executable_line_read_and_keeps_the_exact_source() {
             )
             .is_err()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn zro_inspector_followup_contains_the_pinned_result_and_original_call_id() {
+    let (package, ..) = crate::inspector::tests::fixture().await;
+    for guest in [false, true]
+        .into_iter()
+        .filter(|g| !g || cfg!(feature = "guest"))
+    {
+        let (mut model, listener) = local(Route::Zro);
+        model.options.guest = guest;
+        let grant = package.grant().unwrap();
+        let trace = grant.trace().unwrap().to_owned();
+        model.grant = Some(grant.clone());
+        let next = listener.try_clone().unwrap();
+        let server = serve(&listener, move |socket, first| {
+            let request: Value = serde_json::from_str(&first).unwrap();
+            let (name, args) = if guest {
+                let source = format!(r#"{{ Ok(kaji.duplicates("{trace}").await?) }}"#);
+                assert!(
+                    request["tools"][0]["function"]["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&trace)
+                );
+                ("fabric_exec", json!({"source":source}))
+            } else {
+                assert_eq!(&request["tools"][3], grant.tool());
+                ("duplicates", json!({"trace":trace}))
+            };
+            let call = json!({"index":0,"type":"function","id":"check","function":{"name":name,"arguments":args.to_string()}});
+            zro_reply(socket, 1, json!({"tool_calls":[call]}), "tool_calls");
+            let (socket, second) = read_post(&next);
+            let wire: Value = serde_json::from_str(&second).unwrap();
+            assert_eq!(wire["tools"], request["tools"]);
+            let reply = &wire["messages"][3];
+            assert_eq!(reply["tool_call_id"], "check");
+            let report: Value = serde_json::from_str(reply["content"].as_str().unwrap()).unwrap();
+            let expected = json!({"trace":trace,"repeated":[1],"total":1,"truncated":false});
+            assert_eq!(
+                report,
+                if guest {
+                    json!({"Ok":expected})
+                } else {
+                    expected
+                }
+            );
+            zro_reply(socket, 2, json!({"content":"one repeat"}), "stop");
+        });
+        let changes = run_owner(model).await;
+        assert!(
+            matches!(changes.last(), Some(Change::Answer {text,cites}) if text == "one repeat" && cites.is_empty()),
+            "{changes:?}"
+        );
+        server.join().unwrap();
+        no_more(listener);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn inspector_revocation_after_preparation_prevents_submission() {
+    let (package, ..) = crate::inspector::tests::fixture().await;
+    let grant = package.grant().unwrap();
+    let (mut model, listener) = local(Route::Zro);
+    model.grant = Some(grant.clone());
+    let mut call = request(1);
+    let mut input: Value = serde_json::from_slice(&call.input).unwrap();
+    input["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(grant.tool().clone());
+    call.input = model
+        .prepare(1, serde_json::to_vec(&input).unwrap())
+        .unwrap();
+    grant.revoke();
+    let failure = model
+        .submit_prepared(call, || panic!("revoked before credential lookup"))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "binding_revoked");
+    no_more(listener);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn inspector_tool_name_alone_cannot_authorize_a_changed_schema() {
+    let (package, ..) = crate::inspector::tests::fixture().await;
+    let (mut model, listener) = local(Route::Zro);
+    model.grant = Some(package.grant().unwrap());
+    let mut input: Value = serde_json::from_slice(&request(1).input).unwrap();
+    input["tools"] = json!(crate::context::session_catalog(false, model.grant.as_ref()).unwrap());
+    input["tools"][3]["function"]["parameters"]["additionalProperties"] = json!(true);
+    assert_eq!(
+        model.prepare(1, serde_json::to_vec(&input).unwrap()),
+        Err("invalid_projection")
+    );
+    no_more(listener);
 }

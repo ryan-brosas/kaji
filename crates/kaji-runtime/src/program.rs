@@ -224,6 +224,7 @@ fn requirements_for(image: &Image) -> Requirements {
                 Request::Ls(_) => "ls",
                 Request::ReadAt(..) => "read_at",
                 Request::ReadNext(..) => "read_next",
+                Request::Duplicates(_) => "duplicates",
             }));
         }
     }
@@ -369,7 +370,7 @@ fn run_image(
         let (change, _) = changes.pop().ok_or(Error::Runtime("missing_guest_step"))?;
         match change {
             execute::Advance::Suspend(progress) => prior = Some(progress),
-            execute::Advance::Finish(output, evidence) => {
+            execute::Advance::Finish(output, evidence, _) => {
                 let result = serde_json::from_str(&output)
                     .map_err(|_| Error::Runtime("invalid_guest_output"))?;
                 return Ok(Report {

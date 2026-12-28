@@ -23,7 +23,11 @@ pub(crate) struct Progress {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Advance {
     Suspend(Progress),
-    Finish(String, Vec<Page>),
+    Finish(
+        String,
+        Vec<Page>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")] bool,
+    ),
 }
 
 impl Advance {
@@ -83,6 +87,15 @@ pub(crate) fn advance_with_query(
     // The accepted outer call pins one image for the entire invocation.
     // Legacy calls without it remain inspectable, but cannot start or resume.
     let image = image.ok_or("missing_guest_image")?;
+    if image.profile() == super::ir::Profile::InspectorV1 {
+        let trace = inspector
+            .grant
+            .as_ref()
+            .and_then(|grant| grant.trace().ok());
+        if trace.is_none() || trace != image.code.iter().find_map(super::ir::Op::inspector_handle) {
+            return Err("guest_inspector_denied");
+        }
+    }
     if image.source != program.source {
         return Err("guest_source_mismatch");
     }
@@ -146,7 +159,10 @@ pub(crate) fn advance_with_query(
             Step::Complete(result) => {
                 let output = serde_json::to_string(&result).map_err(|_| "invalid_guest_output")?;
                 let pages = vm.pages().cloned().collect();
-                return Ok(vec![(Advance::Finish(output, pages), inspector.ledger())]);
+                return Ok(vec![(
+                    Advance::Finish(output, pages, vm.returned_report),
+                    inspector.ledger(),
+                )]);
             }
         }
     };
@@ -156,6 +172,21 @@ pub(crate) fn advance_with_query(
             charged: vm.charged(),
             waiting: intents,
             settled: None,
+        };
+        return Ok(vec![(Advance::Suspend(frame), inspector.ledger())]);
+    }
+    if let [one] = intents.as_slice()
+        && one.name == "duplicates"
+    {
+        let report = inspector
+            .duplicates(&one.arguments)
+            .map_err(|_| "guest_inspector_denied")?;
+        vm.settle_duplicates(one.ordinal, report)?;
+        let frame = Progress {
+            frame: vm.snapshot()?,
+            charged: vm.charged(),
+            waiting: vec![],
+            settled: Some(one.ordinal),
         };
         return Ok(vec![(Advance::Suspend(frame), inspector.ledger())]);
     }
@@ -198,6 +229,14 @@ pub(crate) fn advance_with_query(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_completion_keeps_its_wire_shape_without_report_evidence() {
+        let legacy = r#"{"Finish":["{\"Ok\":true}",[]]}"#;
+        let change: Advance = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(change, Advance::Finish(_, _, false)));
+        assert_eq!(serde_json::to_string(&change).unwrap(), legacy);
+    }
 
     #[test]
     fn partial_join_requires_the_matching_dispatch_ledger() {
@@ -346,7 +385,7 @@ mod tests {
             Some(&image),
         )
         .unwrap();
-        let Advance::Finish(_, pages) = &done[0].0 else {
+        let Advance::Finish(_, pages, _) = &done[0].0 else {
             panic!("expected completion")
         };
         assert_eq!(pages[0].items[0].line, 2);
@@ -380,7 +419,7 @@ mod tests {
                 let (step, ledger) = steps.pop().unwrap();
                 let saved = match step {
                     Advance::Suspend(saved) => saved,
-                    Advance::Finish(output, _) => {
+                    Advance::Finish(output, _, _) => {
                         break serde_json::from_str::<serde_json::Value>(&output).unwrap();
                     }
                 };
@@ -488,7 +527,7 @@ mod tests {
             panic!("missing receipt")
         };
         let finished = advance(&mut resumed, &raw, "scope", Some(progress), Some(&image)).unwrap();
-        let Advance::Finish(_, pages) = &finished[0].0 else {
+        let Advance::Finish(_, pages, _) = &finished[0].0 else {
             panic!("expected completion")
         };
         assert_eq!(pages[2].items[0].line, 2);

@@ -19,6 +19,8 @@ pub mod profile;
 pub mod skills;
 
 #[cfg(feature = "local")]
+mod inspector;
+#[cfg(feature = "local")]
 pub mod session;
 
 #[cfg(feature = "local")]

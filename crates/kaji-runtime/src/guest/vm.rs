@@ -6,6 +6,7 @@ mod values;
 
 use super::ir::{Image, MAX_OWNED, Mask, Op, Reg, Tag};
 use crate::actions::Page;
+use crate::inspector::Duplicates;
 use serde::{Deserialize, Serialize};
 use values::Value;
 
@@ -14,7 +15,15 @@ const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_OUTPUT: usize = 256 * 1024;
 type Check<T> = Result<T, &'static str>;
 type Receipt = Result<Page, String>;
+type StoredReceipt = Result<Success, String>;
 type Output = Result<serde_json::Value, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Success {
+    Page(Page),
+    Duplicates(Duplicates),
+}
 
 pub(crate) fn validate_import_query(query: &str) -> Check<()> {
     if query.len() > 128
@@ -57,8 +66,12 @@ pub(crate) struct Vm {
     limit: u32,
     registers: Vec<Option<Value>>,
     pending: Vec<Intent>,
-    receipts: Vec<Option<Receipt>>,
+    receipts: Vec<Option<StoredReceipt>>,
     terminal: Option<Output>,
+    // Only conversion of a typed report in the final value sets this.
+    // Waiting frames have no output yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) returned_report: bool,
 }
 
 // Only a frame created by this VM can carry an in-memory continuation.
@@ -157,6 +170,7 @@ impl Vm {
             pending: Vec::new(),
             receipts: Vec::new(),
             terminal: None,
+            returned_report: false,
         })
     }
 
@@ -197,10 +211,10 @@ impl Vm {
     }
 
     pub(crate) fn pages(&self) -> impl Iterator<Item = &Page> {
-        self.receipts
-            .iter()
-            .flatten()
-            .filter_map(|r| r.as_ref().ok())
+        self.receipts.iter().flatten().filter_map(|r| match r {
+            Ok(Success::Page(page)) => Some(page),
+            _ => None,
+        })
     }
 
     pub(super) fn snapshot(&self) -> Check<Frame> {
@@ -268,7 +282,7 @@ impl Vm {
             if let Step::Waiting(intents) = vm.step(image)? {
                 for intent in intents {
                     if let Some(Some(receipt)) = saved.receipts.get(intent.ordinal as usize) {
-                        vm.settle(intent.ordinal, receipt.clone())?;
+                        vm.record(intent.ordinal, receipt.clone())?;
                     }
                 }
                 if vm.unsettled().next().is_some() && vm != saved {
@@ -279,6 +293,14 @@ impl Vm {
     }
 
     pub(crate) fn settle(&mut self, ordinal: u32, outcome: Receipt) -> Check<()> {
+        self.record(ordinal, outcome.map(Success::Page))
+    }
+
+    pub(crate) fn settle_duplicates(&mut self, ordinal: u32, report: Duplicates) -> Check<()> {
+        self.record(ordinal, Ok(Success::Duplicates(report)))
+    }
+
+    fn record(&mut self, ordinal: u32, outcome: StoredReceipt) -> Check<()> {
         let slot = self
             .receipts
             .get_mut(ordinal as usize)
@@ -290,11 +312,21 @@ impl Vm {
                 Err("receipt_conflict")
             };
         }
-        if !self.pending.iter().any(|i| i.ordinal == ordinal) {
-            return Err("unknown_child");
-        }
+        let intent = self
+            .pending
+            .iter()
+            .find(|i| i.ordinal == ordinal)
+            .ok_or("unknown_child")?;
         match &outcome {
-            Ok(page)
+            Ok(Success::Page(_)) if intent.name == "duplicates" => {
+                return Err("invalid_receipt");
+            }
+            Ok(Success::Duplicates(report))
+                if intent.name != "duplicates" || !report.matches(&intent.arguments) =>
+            {
+                return Err("invalid_receipt");
+            }
+            Ok(Success::Page(page))
                 if page.items.len() > 32 || page.text.as_ref().is_some_and(|t| t.len() > 8192) =>
             {
                 return Err("page_limit");
@@ -345,7 +377,7 @@ impl Vm {
 
     fn complete(&mut self, result: Value) -> Check<Step> {
         let output = match result {
-            Value::Tagged(Tag::Ok, Some(value)) => Ok(value.output()?),
+            Value::Tagged(Tag::Ok, Some(value)) => Ok(value.output(&mut self.returned_report)?),
             Value::Tagged(Tag::Err, Some(value)) => Err(value.text()?),
             _ => return Err("invalid_return"),
         };

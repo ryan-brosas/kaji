@@ -42,6 +42,7 @@ pub(crate) enum Mutation {
         Option<crate::session::Diagnostic>,
     ),
     Tool(TurnId, Page, Ledger),
+    Duplicates(TurnId, crate::inspector::Duplicates, Ledger),
     Steer(TurnId, Ledger),
     Failed(TurnId, String, Ledger),
     #[cfg(feature = "guest")]
@@ -129,6 +130,9 @@ impl Mutation {
                 j.feedback(*turn, terminal.clone(), error.clone())?
             }
             Self::Tool(turn, page, ledger) => j.tool(*turn, page.clone(), ledger.clone())?,
+            Self::Duplicates(turn, report, ledger) => {
+                j.duplicates(*turn, report, ledger.clone())?
+            }
             Self::Steer(turn, ledger) => {
                 j.turn_mut().ledger = ledger.clone();
                 j.apply_steering(crate::session::Revision(j.head().0 + 1), *turn);
@@ -604,7 +608,7 @@ mod tests {
 
         // A pending lane also rules out restarting the group or closing it
         // through either the guest or the direct tool path.
-        let Mutation::Guest(_, Advance::Finish(_, pages), ledger) = &finish.mutation else {
+        let Mutation::Guest(_, Advance::Finish(_, pages, _), ledger) = &finish.mutation else {
             panic!("missing guest result")
         };
         let direct = Mutation::Tool(turn, pages[0].clone(), ledger.clone());
@@ -613,6 +617,49 @@ mod tests {
             assert_eq!(mutation.apply(&mut partial), Err(Error::Conflict));
             assert_eq!(partial.snapshot(), before);
         }
+    }
+
+    #[test]
+    fn folded_report_cannot_support_an_answer_after_feedback() {
+        let root = tempfile::tempdir().unwrap();
+        let mut journal = prepare(&root.path().join("project"), 1);
+        let turn = journal.running().unwrap().0;
+        let report = crate::inspector::Duplicates {
+            trace: "a".repeat(64),
+            repeated: vec![1],
+            total: 1,
+            truncated: false,
+        };
+        let call = |name: &str, args: serde_json::Value| Terminal {
+            text: String::new(),
+            usage: None,
+            calls: vec![crate::model::stream::Call {
+                #[cfg(feature = "guest")]
+                image: None,
+                wire_id: name.into(),
+                name: name.into(),
+                arguments: args.to_string(),
+                wire_arguments: None,
+            }],
+        };
+        let inspect = call("duplicates", serde_json::json!({"trace":report.trace}));
+        let bad = call("read", serde_json::json!({"handle":"unknown","count":1}));
+        let prepared = |attempt, cut| {
+            Mutation::Prepared(turn, attempt, 5, "input".into(), Ledger::default(), cut)
+        };
+        for mutation in [
+            prepared(1, None),
+            Mutation::Terminal(turn, inspect),
+            Mutation::Duplicates(turn, report, Ledger::default()),
+            prepared(2, None),
+            Mutation::Feedback(turn, bad, None),
+        ] {
+            mutation.apply(&mut journal).unwrap();
+        }
+        assert!(journal.turn.has_answer_evidence());
+        assert!(journal.turn.citations().is_empty());
+        prepared(3, Some(1)).apply(&mut journal).unwrap();
+        assert!(!journal.turn.has_answer_evidence());
     }
 
     #[test]

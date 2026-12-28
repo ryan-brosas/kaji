@@ -124,12 +124,15 @@ impl Builder<'_> {
             let start = self.code.len();
             let (a, ta) = self.request(&join.args[0])?;
             let (b, tb) = self.request(&join.args[1])?;
-            if self.code[start..].iter().any(|op| {
-                matches!(
-                    op,
-                    Op::Call(..) | Op::ImportQuery(_) | Op::Push(..) | Op::Collector(..)
-                )
-            }) {
+            if matches!(&a, Request::Duplicates(_))
+                || matches!(&b, Request::Duplicates(_))
+                || self.code[start..].iter().any(|op| {
+                    matches!(
+                        op,
+                        Op::Call(..) | Op::ImportQuery(_) | Op::Push(..) | Op::Collector(..)
+                    )
+                })
+            {
                 return Err(self.err("S001"));
             }
             let item = ta
@@ -183,6 +186,25 @@ impl Builder<'_> {
             }
         };
         match (name.as_str(), args.len()) {
+            ("duplicates", 1) => {
+                let invalid = || error("S001", args[0].span().byte_range());
+                let Expr::Lit(lit) = &args[0] else {
+                    return Err(invalid());
+                };
+                let Lit::Str(handle) = &lit.lit else {
+                    return Err(invalid());
+                };
+                if !handle.suffix().is_empty() {
+                    return Err(invalid());
+                }
+                let handle = handle.value();
+                if self.inspector_trace != Some(handle.as_str())
+                    || !crate::inspector::valid_handle(&handle)
+                {
+                    return Err(error("A002", args[0].span().byte_range()));
+                }
+                Ok((Request::Duplicates(handle), Ty::Duplicates))
+            }
             ("file" | "ls", 1) => {
                 let invalid = || error("T009", args[0].span().byte_range());
                 let path = match &args[0] {

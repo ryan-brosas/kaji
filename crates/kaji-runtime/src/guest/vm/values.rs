@@ -1,6 +1,7 @@
-use super::{Check, Intent, Receipt, Tag, Vm};
+use super::{Check, Intent, StoredReceipt, Success, Tag, Vm};
 use crate::actions::{self, Page, Span};
 use crate::guest::ir::{Literal, Request, Transform};
+use crate::inspector::Duplicates;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeSet, VecDeque};
@@ -13,6 +14,7 @@ pub(super) enum Value {
     Unit,
     Handle(Span),
     Page(Page),
+    Duplicates(Duplicates),
     Pair(Box<(Value, Value)>),
     Record(Vec<(String, Value)>),
     Tagged(Tag, Option<Box<Value>>),
@@ -98,38 +100,54 @@ impl Value {
         }
     }
 
-    pub(super) fn output(self) -> Check<Json> {
+    pub(super) fn output(self, returned_report: &mut bool) -> Check<Json> {
         Ok(match self {
             Self::HitLine(_) | Self::TextLength(_) => return Err("invalid_output"),
             Self::Text(text) => Json::String(text),
             Self::Int(n) => n.into(),
             Self::Bool(b) => b.into(),
             Self::Unit | Self::Tagged(Tag::None, None) => Json::Null,
-            Self::Tagged(Tag::Some, Some(v)) => v.output()?,
-            Self::Tagged(Tag::Ok, Some(v)) => json!({"Ok":v.output()?}),
-            Self::Tagged(Tag::Err, Some(v)) => json!({"Err":v.output()?}),
-            Self::Tagged(Tag::Variant(name), Some(v)) => json!({name:v.output()?}),
+            Self::Tagged(Tag::Some, Some(v)) => v.output(returned_report)?,
+            Self::Tagged(Tag::Ok, Some(v)) => json!({"Ok":v.output(returned_report)?}),
+            Self::Tagged(Tag::Err, Some(v)) => json!({"Err":v.output(returned_report)?}),
+            Self::Tagged(Tag::Variant(name), Some(v)) => json!({name:v.output(returned_report)?}),
             Self::Tagged(Tag::UnitVariant(name), None) => Json::String(name),
             Self::Record(fields) => Json::Object(
                 fields
                     .into_iter()
-                    .map(|(name, value)| Ok((name, value.output()?)))
+                    .map(|(name, value)| Ok((name, value.output(returned_report)?)))
                     .collect::<Check<_>>()?,
             ),
             Self::Tagged(..) => return Err("invalid_tag"),
-            Self::List(items) | Self::Collector(_, items) => {
-                Json::Array(items.into_iter().map(Self::output).collect::<Check<_>>()?)
-            }
+            Self::List(items) | Self::Collector(_, items) => Json::Array(
+                items
+                    .into_iter()
+                    .map(|item| item.output(returned_report))
+                    .collect::<Check<_>>()?,
+            ),
             Self::Page(page) => serde_json::to_value(page).map_err(|_| "invalid_page")?,
+            Self::Duplicates(report) => {
+                *returned_report = true;
+                serde_json::to_value(report).map_err(|_| "invalid_receipt")?
+            }
             Self::Handle(span) => serde_json::to_value(span).map_err(|_| "invalid_span")?,
-            Self::Pair(pair) => Json::Array(vec![pair.0.output()?, pair.1.output()?]),
+            Self::Pair(pair) => Json::Array(vec![
+                pair.0.output(returned_report)?,
+                pair.1.output(returned_report)?,
+            ]),
         })
     }
 
-    pub(super) fn project(request: &Request, receipt: &Receipt) -> Self {
+    pub(super) fn project(request: &Request, receipt: &StoredReceipt) -> Self {
         let result = match receipt {
             Err(code) => Err(code.as_str()),
-            Ok(page) => Self::from_page(request, page),
+            Ok(Success::Page(page)) if !matches!(request, Request::Duplicates(_)) => {
+                Self::from_page(request, page)
+            }
+            Ok(Success::Duplicates(report)) if matches!(request, Request::Duplicates(_)) => {
+                Ok(Self::Duplicates(report.clone()))
+            }
+            Ok(_) => Err("invalid_receipt"),
         };
         match result {
             Ok(value) => Self::wrap(Tag::Ok, value),
@@ -221,6 +239,7 @@ impl Value {
 impl Vm {
     pub(super) fn intent(&mut self, ordinal: u32, request: &Request) -> Check<Option<Intent>> {
         let (name, args) = match *request {
+            Request::Duplicates(ref trace) => ("duplicates", json!({"trace":trace})),
             Request::File(ref path) => ("find", json!({"glob":path})),
             Request::Ls(ref path) => {
                 let glob = if path == "." {

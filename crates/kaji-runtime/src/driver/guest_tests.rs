@@ -896,6 +896,7 @@ async fn repeats_across_exchanges_warn_then_reject_the_whole_sixth_batch() {
             true,
             limit,
             None,
+            None,
         )
         .unwrap()
     };

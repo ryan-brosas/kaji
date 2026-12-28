@@ -635,6 +635,7 @@ async fn last_request_preserves_call_and_result_for_an_answer_without_more_tools
             false,
             6912,
             None,
+            None,
         )
         .unwrap();
         serde_json::from_slice::<serde_json::Value>(&input.input).unwrap()

@@ -6,8 +6,8 @@ use crate::{
     context::for_turn,
     model::{Failure, recorded::Recorded, stream::Terminal},
     session::{
-        Change, ContextFold, ContextProjection, DeliveryReport, ModelProfile, OpenOptions, Recall,
-        RecallPage, Response, Target, TurnId,
+        Change, ContextFold, ContextProjection, DeliveryReport, InspectorGrant, ModelProfile,
+        Recall, RecallPage, Response, SessionOptions, Target, TurnId,
     },
 };
 use std::path::PathBuf;
@@ -17,6 +17,7 @@ pub(super) enum Completion {
     Guest(Vec<(crate::guest::execute::Advance, Ledger)>),
     Prepared(ContextProjection, Ledger),
     Tool(Page, Ledger),
+    Duplicates(crate::inspector::Duplicates, Ledger),
     Failure(String, Ledger),
     Model(Result<Terminal, Failure>),
 }
@@ -30,20 +31,21 @@ impl Session {
         responses: Vec<Response>,
         state: Option<PathBuf>,
     ) -> Result<Self, Error> {
-        Self::workspace(
+        let bound = Self::bind(
             root,
             allowed,
             ModelProfile::Recorded(responses),
-            state,
-            None,
+            state.clone(),
             true,
-            false,
+            None,
         )
-        .await
+        .await?;
+        Self::workspace(bound, state, None, false).await
     }
 
     /// Open a new session or recover the specified incarnation without sending.
-    pub async fn open(options: OpenOptions) -> Result<Self, Error> {
+    pub async fn open(options: impl Into<SessionOptions>) -> Result<Self, Error> {
+        let SessionOptions { options, grant } = options.into();
         if options.pause_after_tool {
             let supported = match &options.profile {
                 ModelProfile::Recorded(_) | ModelProfile::Fixture { .. } => true,
@@ -56,13 +58,19 @@ impl Session {
                 return Err(Error::Denied);
             }
         }
-        Self::workspace(
+        let bound = Self::bind(
             options.root,
             options.allowed,
             options.profile,
+            Some(options.state_dir.clone()),
+            options.allow_directories,
+            grant,
+        )
+        .await?;
+        Self::workspace(
+            bound,
             Some(options.state_dir),
             Some(options.target),
-            options.allow_directories,
             options.pause_after_tool,
         )
         .await
@@ -190,8 +198,9 @@ impl Session {
     /// Check the binding and show the cost of replacing an uncertain request.
     /// Does not take ownership, use provider credentials or send a request.
     pub async fn review_replacement(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
     ) -> Result<crate::session::ReplacementReview, Error> {
+        let SessionOptions { options, grant } = options.into();
         let Target::Existing(id) = options.target else {
             return Err(Error::Denied);
         };
@@ -201,6 +210,7 @@ impl Session {
             options.profile,
             Some(options.state_dir.clone()),
             options.allow_directories,
+            grant,
         )
         .await?;
         Writer::view(options.state_dir, id, Some(binding), None, move |journal| {
@@ -238,10 +248,11 @@ impl Session {
     /// The caller must independently verify the report and its attribution.
     /// This never authorizes a retry or changes the amount reserved.
     pub async fn record_usage(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         id: CommandId,
         report: crate::session::ReviewedUsage,
     ) -> Result<Receipt, Error> {
+        let SessionOptions { options, grant } = options.into();
         if !matches!(options.target, Target::Existing(_)) || options.pause_after_tool {
             return Err(Error::Denied);
         }
@@ -251,6 +262,7 @@ impl Session {
             options.profile,
             Some(options.state_dir.clone()),
             options.allow_directories,
+            grant,
         )
         .await?;
         let (writer, mut journal) =
@@ -300,7 +312,7 @@ impl Session {
     /// The host budget is 1 to 262,144 bytes. Provider formatting and
     /// optional navigation hints are excluded. This never raises a live limit.
     pub async fn context(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         max_bytes: usize,
         expand: Option<ContextFold>,
     ) -> Result<ContextProjection, Error> {
@@ -312,7 +324,7 @@ impl Session {
     /// The cursor must identify the answer event, even if a queued follow-up
     /// started at the same revision. Never resumes the selected or latest turn.
     pub async fn context_at(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         answer: Cursor,
         max_bytes: usize,
         expand: Option<ContextFold>,
@@ -324,7 +336,7 @@ impl Session {
     /// Returns the assistant call and all replies as a bounded private JSON
     /// array. The answer cursor selects the original turn when inspecting history.
     pub async fn context_exchange(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         answer: Option<Cursor>,
         fold: ContextFold,
         exchange: usize,
@@ -333,7 +345,7 @@ impl Session {
         if !(1..=256 * 1024).contains(&max_bytes) || !(1..=fold.exchanges).contains(&exchange) {
             return Err(Error::Denied);
         }
-        Self::read_context(options, answer, move |journal, owner, prompt, _| {
+        Self::read_context(options, answer, move |journal, owner, prompt, _, _| {
             let turn = &journal.turn;
             if turn
                 .fold(owner, prompt, fold.exchanges)
@@ -350,7 +362,7 @@ impl Session {
     }
 
     async fn project_context(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         answer: Option<Cursor>,
         max_bytes: usize,
         expand: Option<ContextFold>,
@@ -358,17 +370,22 @@ impl Session {
         if !(1..=256 * 1024).contains(&max_bytes) {
             return Err(Error::Denied);
         }
-        Self::read_context(options, answer, move |journal, owner, prompt, guest| {
-            for_turn(
-                owner,
-                &journal.input_turn(),
-                prompt,
-                guest,
-                max_bytes,
-                expand.as_ref(),
-            )
-            .map_err(|_| Error::Conflict)
-        })
+        Self::read_context(
+            options,
+            answer,
+            move |journal, owner, prompt, guest, grant| {
+                for_turn(
+                    owner,
+                    &journal.input_turn(),
+                    prompt,
+                    guest,
+                    max_bytes,
+                    expand.as_ref(),
+                    grant,
+                )
+                .map_err(|_| Error::Conflict)
+            },
+        )
         .await
     }
 
@@ -377,7 +394,7 @@ impl Session {
     /// Each page or follow reopens the original binding and validates the
     /// entire turn. An old link fails after the head or query changes.
     pub async fn recall(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         query: &str,
         action: Recall,
     ) -> Result<RecallPage, Error> {
@@ -387,14 +404,14 @@ impl Session {
     /// Search or follow within one completed answer's input. Pass the same
     /// answer cursor for every page. None selects the active turn.
     pub async fn recall_at(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         answer: Option<Cursor>,
         query: &str,
         action: Recall,
     ) -> Result<RecallPage, Error> {
         action.validate(query)?;
         let query = query.to_owned();
-        Self::read_context(options, answer.clone(), move |journal, owner, _, _| {
+        Self::read_context(options, answer.clone(), move |journal, owner, _, _, _| {
             action.read(owner, journal, &query, answer.as_ref())
         })
         .await
@@ -404,7 +421,7 @@ impl Session {
     /// count UTF-8 bytes from the start of that read. The hit keeps absolute
     /// file coordinates. The budget (1–8,192 bytes) must fit one character.
     pub async fn recall_slice(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         answer: Option<Cursor>,
         query: &str,
         link: &str,
@@ -431,12 +448,19 @@ impl Session {
     }
 
     async fn read_context<T: Send + 'static>(
-        options: OpenOptions,
+        options: impl Into<SessionOptions>,
         answer: Option<Cursor>,
-        read: impl FnOnce(&Journal, (SessionId, TurnId), &str, bool) -> Result<T, Error>
+        read: impl FnOnce(
+            &Journal,
+            (SessionId, TurnId),
+            &str,
+            bool,
+            Option<&InspectorGrant>,
+        ) -> Result<T, Error>
         + Send
         + 'static,
     ) -> Result<T, Error> {
+        let SessionOptions { options, grant } = options.into();
         let Target::Existing(id) = options.target else {
             return Err(Error::Denied);
         };
@@ -446,6 +470,7 @@ impl Session {
             options.profile,
             Some(options.state_dir.clone()),
             options.allow_directories,
+            grant,
         )
         .await?;
         let guest = model.guest();
@@ -462,7 +487,11 @@ impl Session {
                 inspector
                     .revalidate(journal.turn.pages())
                     .map_err(|_| Error::Denied)?;
-                read(journal, (id, turn), prompt, guest)
+                let grant = inspector.grant.as_ref();
+                if let Some(grant) = grant {
+                    grant.trace()?;
+                }
+                read(journal, (id, turn), prompt, guest, grant)
             },
         )
         .await
@@ -481,7 +510,7 @@ impl Session {
             .chain(["fabric_exec"])
             .find(|&known| known == name)
             .ok_or(Error::Denied)?;
-        let (_, _, model) = Self::bind(root, allowed, profile, None, false).await?;
+        let (_, _, model) = Self::bind(root, allowed, profile, None, false, None).await?;
         let guest = model.guest();
         let entry = if guest { "fabric_exec" } else { tool };
         let catalog = crate::context::initial_catalog(guest).map_err(|_| Error::Denied)?;
@@ -500,6 +529,7 @@ impl Session {
         profile: ModelProfile,
         state: Option<PathBuf>,
         allow_directories: bool,
+        grant: Option<InspectorGrant>,
     ) -> Result<(Inspector, String, Arc<dyn crate::model::Model>), Error> {
         let (script, model): (Vec<u8>, Arc<dyn crate::model::Model>) = match profile {
             ModelProfile::Fixture {
@@ -519,9 +549,9 @@ impl Session {
                 Arc::new(Recorded(responses, Vec::new())),
             ),
             #[cfg(feature = "deepseek")]
-            ModelProfile::DeepSeek(options) => Route::Native.bind(options)?,
+            ModelProfile::DeepSeek(options) => Route::Native.bind(options, grant.as_ref())?,
             #[cfg(feature = "deepseek")]
-            ModelProfile::Zro(options) => Route::Zro.bind(options)?,
+            ModelProfile::Zro(options) => Route::Zro.bind(options, grant.as_ref())?,
         };
         if model.guest() && !cfg!(feature = "guest") {
             return Err(Error::Denied);
@@ -529,7 +559,7 @@ impl Session {
         let (inspector, binding) = tokio::task::spawn_blocking({
             move || {
                 let mut digest = blake3::Hasher::new_derive_key("kaji recorded profile v1");
-                let inspector = Inspector::open_bound(
+                let mut inspector = Inspector::open_bound(
                     &root,
                     allowed,
                     state.as_deref(),
@@ -538,6 +568,11 @@ impl Session {
                 )
                 .map_err(|_| Error::Denied)?;
                 digest.update(&script);
+                if let Some(grant) = grant {
+                    digest.update(b"\0inspector-v1:");
+                    digest.update(grant.trace()?.as_bytes());
+                    inspector.grant = Some(grant);
+                }
                 Ok::<_, Error>((
                     inspector.for_model(),
                     digest.finalize().to_hex().to_string(),
@@ -551,16 +586,11 @@ impl Session {
     }
 
     async fn workspace(
-        root: PathBuf,
-        allowed: Vec<String>,
-        profile: ModelProfile,
+        (inspector, binding, model): (Inspector, String, Arc<dyn crate::model::Model>),
         state: Option<PathBuf>,
         target: Option<Target>,
-        allow_directories: bool,
         pause_after_tool: bool,
     ) -> Result<Self, Error> {
-        let (inspector, binding, model) =
-            Self::bind(root, allowed, profile, state.clone(), allow_directories).await?;
         if let Some(dir) = state {
             let (writer, mut journal) = Writer::acquire(dir, binding, target).await?;
             if journal.needs_hold() {
@@ -589,7 +619,16 @@ fn prepare(
     model: &dyn crate::model::Model,
     owner: (SessionId, TurnId),
 ) -> Completion {
+    if inspector.grant.as_ref().is_some_and(|g| g.trace().is_err()) {
+        return Completion::Failure("evidence_revoked".into(), inspector.ledger());
+    }
     if let Some(call) = turn.pending() {
+        if call.name == "duplicates" {
+            return match inspector.duplicates(&call.arguments) {
+                Ok(report) => Completion::Duplicates(report, inspector.ledger()),
+                Err(_) => Completion::Failure("inspector_denied".into(), inspector.ledger()),
+            };
+        }
         #[cfg(feature = "guest")]
         if call.name == "fabric_exec" {
             return match crate::guest::execute::advance(
@@ -629,7 +668,15 @@ fn prepare(
     } else {
         limit
     };
-    let input = for_turn(owner, turn, prompt, model.guest(), limit, None);
+    let input = for_turn(
+        owner,
+        turn,
+        prompt,
+        model.guest(),
+        limit,
+        None,
+        inspector.grant.as_ref(),
+    );
     #[cfg(feature = "deepseek")]
     let input = input.and_then(|mut view| {
         if model.rust_outline() && !turn.batches.is_empty() {
@@ -683,10 +730,19 @@ impl Owner {
 
     fn admit_batch(&self, turn: TurnId, mut terminal: Terminal) -> Mutation {
         let journal = self.journal.borrow();
+        let Ok(trace) = self
+            .services
+            .grant
+            .as_ref()
+            .map(InspectorGrant::trace)
+            .transpose()
+        else {
+            return Mutation::RejectBatch(turn, terminal.usage, None);
+        };
         // A failed call cannot become a successful unsupported answer.
         if terminal.calls.is_empty()
             && journal.turn.repairs_left() < 2
-            && journal.turn.citations().is_empty()
+            && !journal.turn.has_answer_evidence()
         {
             return Mutation::RejectBatch(turn, terminal.usage, None);
         }
@@ -740,12 +796,12 @@ impl Owner {
                         }),
                     );
                 }
-                match crate::guest::validate(&call.arguments) {
+                match crate::guest::validate_for(&call.arguments, trace) {
                     Ok(image) => call.image = Some(Box::new(image)),
                     Err(Some(diagnostic))
                         if !matches!(
                             diagnostic.code.as_str(),
-                            "L001" | "L002" | "N003" | "T008" | "V001"
+                            "A002" | "L001" | "L002" | "N003" | "T008" | "V001"
                         ) =>
                     {
                         correction.get_or_insert(Some(diagnostic));
@@ -753,6 +809,14 @@ impl Owner {
                     Err(diagnostic) => {
                         return Mutation::RejectBatch(turn, terminal.usage, diagnostic);
                     }
+                }
+                continue;
+            }
+            if call.name == "duplicates" {
+                if trace.is_none()
+                    || crate::inspector::argument(&call.arguments).as_deref() != trace
+                {
+                    return Mutation::RejectBatch(turn, terminal.usage, None);
                 }
                 continue;
             }
@@ -800,10 +864,20 @@ impl Owner {
                     (code, None, _) => Mutation::Settle(turn, Err(code.into())),
                 }
             }
+            Some(Completion::Duplicates(report, ledger)) => {
+                Mutation::Duplicates(turn, report, ledger)
+            }
             Some(Completion::Tool(page, ledger)) => Mutation::Tool(turn, page, ledger),
             Some(Completion::Failure(code, ledger)) => Mutation::Failed(turn, code, ledger),
             Some(Completion::Prepared(view, ledger)) if !self.journal.borrow().is_stopping() => {
-                if self.journal.borrow().steering_pending() {
+                if self
+                    .services
+                    .grant
+                    .as_ref()
+                    .is_some_and(|g| g.trace().is_err())
+                {
+                    Mutation::Failed(turn, "evidence_revoked".into(), ledger)
+                } else if self.journal.borrow().steering_pending() {
                     Mutation::Steer(turn, ledger)
                 } else {
                     let (_, prompt) = self.journal.borrow().running().ok_or(Error::Conflict)?;

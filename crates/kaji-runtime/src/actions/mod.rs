@@ -120,6 +120,9 @@ pub(crate) fn valid(name: &str, raw: &str) -> bool {
     if name == "fabric_exec" {
         return crate::guest::execute::valid(raw);
     }
+    if name == "duplicates" {
+        return crate::inspector::argument(raw).is_some();
+    }
     Action::parse(name, raw).is_ok()
 }
 
