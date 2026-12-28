@@ -47,6 +47,21 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn verified(
+        &mut self,
+        summary: &kaji_runtime::session::Verification,
+    ) -> io::Result<()> {
+        self.write_record(
+            "verified",
+            None,
+            Some((summary.revision, &summary.cursor)),
+            json!({"commands":summary.commands,"events":summary.events,"checkpoints":summary.checkpoints}),
+            &format!("Verified revision {}  Commands {}  Events {}  Checkpoints {}",
+                summary.revision, summary.commands, summary.events, summary.checkpoints),
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn usage(
         &mut self,
         summary: &kaji_runtime::session::UsageSummary,

@@ -174,6 +174,15 @@ keeps its staged, unstaged and untracked changes.
 
 **A1–A6 and A8 scripted checks passed after review. The Zro live fixture passed in both modes. A9 remains opt-in pending operator review.** The root default remains replay. Use `cargo build --locked --release --features inspect` for the candidate. The library exposes `Session::open` with a trusted `ModelProfile`, `Target` and explicit grants. `Session::inspect` needs the private state directory and ID only. Both modes default to two files. Repeated `--file RELATIVE` arguments replace that grant list. An approved live configuration must be provided by the host. Never treat a recorded answer as live evidence.
 
+### Full journal replay in A3
+
+The [read-only verifier](../releases/inspect.md#verify-a-session-journal)
+compares 300 commits, 100 commands and two checkpoints in the
+[storage regression](../../crates/kaji-runtime/src/journal/writer.rs).
+The [CLI and owner cases](../../tests/inspect.rs) check deterministic
+reports on both branch modes and unchanged held and uncertain heads.
+Recovery from another authority remains open.
+
 ### Client snapshots in F
 
 The [offline parser](../../crates/kaji-runtime/src/profile.rs) inventories

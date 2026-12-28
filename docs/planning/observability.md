@@ -172,6 +172,13 @@ These pinned sources inform the design. The example is original Rust. Follow the
 
 ## Release evidence
 
+[Session verification](../releases/inspect.md#verify-a-session-journal)
+compares every event, receipt and checkpoint with replay from the origin.
+The [300-commit test](../../crates/kaji-runtime/src/journal/writer.rs)
+detects mismatches before the second checkpoint. It compares the final
+command map, feed and private state with ordinary recovery. It does not
+qualify exports, actor migration or external effects.
+
 The local [usage summary](../releases/inspect.md#check-session-usage)
 reduces reservations and reports from the retained event feed at one
 cursor. [Journal tests](../../crates/kaji-runtime/src/journal/tests.rs)

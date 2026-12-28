@@ -3,6 +3,7 @@
 use super::{Journal, sqlite::Store};
 use crate::session::{
     Command, CommandId, Committed, Cursor, Error, Receipt, SessionId, Snapshot, TurnId,
+    Verification,
 };
 use crate::{
     actions::{Ledger, Page},
@@ -11,6 +12,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, thread};
 use tokio::sync::{mpsc, oneshot};
+
+const CHECKPOINT_INTERVAL: usize = 128;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -146,14 +149,24 @@ impl Mutation {
             mutation: self,
             receipt,
             events: j.events[offset..].to_vec(),
-            checkpoint: (j.head().0.is_multiple_of(128)).then(|| Checkpoint::capture(j)),
+            checkpoint: (j.head().0.is_multiple_of(CHECKPOINT_INTERVAL as u64))
+                .then(|| Checkpoint::capture(j)),
         })
     }
 }
 
 fn restore(id: u128, rows: &[Vec<u8>]) -> Result<Journal, Error> {
+    replay(
+        id,
+        rows,
+        rows.len() / CHECKPOINT_INTERVAL * CHECKPOINT_INTERVAL,
+    )
+}
+
+// At zero, re-executing each mutation must reproduce its complete commit,
+// including any checkpoint that a normal restart would have skipped.
+fn replay(id: u128, rows: &[Vec<u8>], checkpoint: usize) -> Result<Journal, Error> {
     let mut journal = Journal::persistent(SessionId(id));
-    let checkpoint = rows.len() / 128 * 128;
     for (index, bytes) in rows.iter().enumerate() {
         let saved: Commit = serde_json::from_slice(bytes).map_err(|_| Error::Conflict)?;
         if !matches!(saved.version, 1 | 2) || saved.revision != index as u64 + 1 {
@@ -183,6 +196,27 @@ fn restore(id: u128, rows: &[Vec<u8>]) -> Result<Journal, Error> {
     }
     journal.commit_version = 2;
     Ok(journal)
+}
+
+fn verify(id: u128, rows: &[Vec<u8>]) -> Result<Verification, Error> {
+    let full = replay(id, rows, 0)?;
+    let checkpoints = rows.len() / CHECKPOINT_INTERVAL;
+    if checkpoints > 0 {
+        let fast = restore(id, rows)?;
+        if full.commands != fast.commands
+            || full.events != fast.events
+            || Checkpoint::capture(&full) != Checkpoint::capture(&fast)
+        {
+            return Err(Error::Conflict);
+        }
+    }
+    Ok(Verification {
+        revision: full.head(),
+        cursor: full.cursor(full.events.len()),
+        commands: full.commands.len(),
+        events: full.events.len(),
+        checkpoints,
+    })
 }
 
 // An Answer can promote a queued question in the very same commit.
@@ -259,6 +293,15 @@ impl Writer {
             .map_err(|_| Error::Closed)?;
         let journal = rx.await.map_err(|_| Error::Closed)??;
         Ok((Self { queue, thread }, journal))
+    }
+
+    pub(crate) async fn verify(dir: PathBuf, expected: SessionId) -> Result<Verification, Error> {
+        tokio::task::spawn_blocking(move || {
+            let (id, rows) = Store::view(&dir, None, Some(expected))?;
+            verify(id, &rows)
+        })
+        .await
+        .map_err(|_| Error::Closed)?
     }
 
     pub(crate) async fn view<T: Send + 'static>(
@@ -499,6 +542,40 @@ mod tests {
         record.checkpoint.as_mut().unwrap().view.revision = crate::session::Revision(0);
         rows[127] = serde_json::to_vec(&record).unwrap();
         assert!(matches!(restore(id, &rows), Err(Error::Conflict)));
+    }
+
+    #[tokio::test]
+    async fn full_replay_detects_inconsistencies_before_the_latest_checkpoint() {
+        use crate::session::Session;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("project");
+        let journal = prepare(&dir, 300);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let checked = Session::verify(dir.clone(), journal.id()).await.unwrap();
+        assert_eq!(checked.cursor, journal.snapshot().cursor);
+        assert_eq!(checked.revision, journal.head());
+        assert_eq!(
+            (checked.checkpoints, checked.commands, checked.events),
+            (2, 100, 300)
+        );
+        assert!(Session::verify(dir, SessionId(id ^ 1)).await.is_err());
+
+        // The storage checksum is independent. Change the already decoded
+        // rows here to exercise semantic verification without touching SQLite.
+        for index in [0, 2, 127] {
+            let mut record: Commit = serde_json::from_slice(&rows[index]).unwrap();
+            match index {
+                0 => record.receipt.as_mut().unwrap().turn = None,
+                2 => record.events[0].change = crate::session::Change::Stopped,
+                _ => record.checkpoint.as_mut().unwrap().prompt.push_str("extra"),
+            }
+            let original =
+                std::mem::replace(&mut rows[index], serde_json::to_vec(&record).unwrap());
+            assert!(restore(id, &rows).is_ok());
+            assert_eq!(verify(id, &rows), Err(Error::Conflict));
+            rows[index] = original;
+        }
+        assert_eq!(verify(id, &rows).unwrap(), checked);
     }
 
     #[tokio::test]

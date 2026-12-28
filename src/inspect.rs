@@ -10,6 +10,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OPENING: &str = "Where does this CLI reject extra arguments, and which test covers it?";
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
+       kaji session verify ID --state-dir DIR [--json]
        kaji session usage ID --state-dir DIR [--json]
        kaji session queue ID --state-dir DIR [--json]
        kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
@@ -37,11 +38,16 @@ struct Context {
     expand: bool,
 }
 
+enum Summary {
+    Usage,
+    Queue,
+    Verify,
+}
+
 struct Args<'a> {
     context: Option<Context>,
     branch: Option<(Cursor, Revision)>,
-    queue: bool,
-    usage: bool,
+    summary: Option<Summary>,
     withdraw: Option<(CommandId, CommandId, Revision)>,
     history: Option<History>,
     state: PathBuf,
@@ -59,8 +65,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut words = args.iter().map(|s| s.to_str());
     let command = words.next()??;
     let mut branch = false;
-    let mut queue = false;
-    let mut usage = false;
+    let mut summary = None;
     let mut withdraw = false;
     let (mut queued, mut request) = (None, None);
     let (mut from, mut expected) = (None, None);
@@ -71,8 +76,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "session" => {
             match words.next()?? {
                 "branch" => branch = true,
-                "queue" => queue = true,
-                "usage" => usage = true,
+                "queue" => summary = Some(Summary::Queue),
+                "usage" => summary = Some(Summary::Usage),
+                "verify" => summary = Some(Summary::Verify),
                 "withdraw" => withdraw = true,
                 "history" => history = Some(History::default()),
                 "context" => context = Some(Context::default()),
@@ -159,8 +165,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         kaji_runtime::program::validate_files(&files).ok()?;
     }
     Some(Args {
-        queue,
-        usage,
+        summary,
         withdraw: if withdraw {
             Some((queued?, request?, expected?))
         } else {
@@ -251,14 +256,15 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     if let Some(id) = args.id
         && args.context.is_none()
     {
-        if args.usage {
-            let usage = Session::usage(args.state, id).await?;
-            Renderer::new(output::stdout()?, args.json, id).usage(&usage)?;
-            return Ok(0);
-        }
-        if args.queue {
-            let queued = Session::pending_inputs(args.state, id).await?;
-            Renderer::new(output::stdout()?, args.json, id).queue(&queued)?;
+        if let Some(summary) = args.summary {
+            let mut renderer = Renderer::new(output::stdout()?, args.json, id);
+            match summary {
+                Summary::Usage => renderer.usage(&Session::usage(args.state, id).await?)?,
+                Summary::Queue => {
+                    renderer.queue(&Session::pending_inputs(args.state, id).await?)?
+                }
+                Summary::Verify => renderer.verified(&Session::verify(args.state, id).await?)?,
+            }
             return Ok(0);
         }
         if let Some(history) = args.history {

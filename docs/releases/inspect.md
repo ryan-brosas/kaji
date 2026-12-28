@@ -159,6 +159,29 @@ Source citations, user actions, answers, failures, charges and reported
 token usage stay visible. The view never changes the journal or the
 prompt sent to a model.
 
+## Verify a session journal
+
+```sh
+kaji session verify "$id" --state-dir "$state" --json
+```
+
+Use this local audit after copying a report, investigating an interruption
+or testing a reader upgrade. It reads the original session directory at
+one committed cursor. It needs no workspace, model credentials or writer.
+In Rust use `Session::verify(state_dir, id).await`.
+
+The reader decodes every retained mutation from the beginning, reproduces
+its receipt and events, and checks each stored checkpoint. For histories
+with checkpoints it also compares normal recovery against that replay.
+A successful `verified` record gives the cursor, revision, command count,
+event count and checkpoint count. Later commits require another check.
+Full verification takes more work and memory than opening a recent view.
+
+A failure yields no verified record. Preserve the journal and investigate
+using a compatible reader. Verification checks internal consistency only.
+It does not authenticate a backup, inspect current source files, resolve
+an uncertain request or authorize a retry.
+
 ## Check session usage
 
 Read the whole session, including earlier branches, from one committed
