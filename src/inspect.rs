@@ -18,7 +18,8 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand] [--json]
-       kaji resume ID [--command COMMAND_ID] --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
+       kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
+Resume accepts --command COMMAND_ID to require the latest execution command.
 Context --expand reads a private context JSON report from stdin.
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
 Use a separate private state directory per session, outside the checkout.
@@ -40,10 +41,10 @@ struct Context {
 }
 
 enum Summary {
-    Receipt(CommandId),
     Usage,
     Queue,
     Verify,
+    Receipt(CommandId),
 }
 
 struct Args<'a> {
@@ -67,9 +68,9 @@ struct Args<'a> {
 fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut words = args.iter().map(|s| s.to_str());
     let command = words.next()??;
+    let mut receipt = false;
     let mut branch = false;
     let mut summary = None;
-    let mut receipt = false;
     let mut withdraw = false;
     let (mut command_id, mut request) = (None, None);
     let (mut from, mut expected) = (None, None);
@@ -273,15 +274,15 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         if let Some(summary) = args.summary {
             let mut renderer = Renderer::new(output::stdout()?, args.json, id);
             match summary {
-                Summary::Receipt(command) => {
-                    let receipt = Session::receipt(args.state, id, command).await?;
-                    renderer.receipt(command, receipt.as_ref())?;
-                }
                 Summary::Usage => renderer.usage(&Session::usage(args.state, id).await?)?,
                 Summary::Queue => {
                     renderer.queue(&Session::pending_inputs(args.state, id).await?)?
                 }
                 Summary::Verify => renderer.verified(&Session::verify(args.state, id).await?)?,
+                Summary::Receipt(command) => {
+                    let receipt = Session::receipt(args.state, id, command).await?;
+                    renderer.receipt(command, receipt.as_ref())?;
+                }
             }
             return Ok(0);
         }
