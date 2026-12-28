@@ -40,7 +40,7 @@ cannot satisfy these checks.
 | A5 | [`driver::streaming_tests::rejected_turns_never_dispatch_even_a_valid_sibling`](../../crates/kaji-runtime/src/driver/streaming_tests.rs) | Reject the entire scripted response before dispatch. |
 | A6 | [`guest::vm::tests::mixed_reverse_join_restores_only_the_missing_lane`](../../crates/kaji-runtime/src/guest/vm/tests.rs) | Recover only outstanding guest work after reverse completion. |
 | A7 | [`model::deepseek::sse::tests::tool_usage_every_split_and_strict_prefix`](../../crates/kaji-runtime/src/model/deepseek/sse/tests.rs) | Synthetic SSE only. Captured frame replay and usage reconciliation remain open. |
-| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../tests/inspect.rs) | Reopen scripted sessions across CLI processes. Full qualification depends on A7. |
+| A8 | [`scripted_sessions_replay_the_same_two_sources_without_resending`](../../tests/inspect.rs) | Recover the original admission from the opening IDs and reopen completed direct and guest sessions without resending. See [lost replies](session-admission.md#recovering-an-opening-record). Full qualification depends on A7. |
 | A9 | [`paired_recordings_preserve_evidence_and_charges`](../../tests/inspect.rs) | Check recorded answers and charges. Keep inspect opt-in pending operator acceptance and candidate qualification. |
 | B | [`one_task_investigates_edits_tests_and_delegates_before_acceptance`](../../tests/work.rs) | Connect investigation, proposal, isolated test and delegated review with recorded replies. |
 | C | [`steering_and_replayed_delivery_produce_one_attributed_report`](../../tests/review.rs) | Narrow one local review and recover the report. VPS qualification is deferred. |

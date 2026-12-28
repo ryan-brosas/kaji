@@ -69,6 +69,27 @@ A reader returning with `c11` sees `resumed`. Filtering by `revision > 8` drops 
 
 Map unsupported input to usage 2, admission denial to failure 1, unresolved work or incomplete shutdown to 3, confirmed interruption to 130 and a completed answer to 0. For `session show`, success means the view was returned even if the turn is uncertain. Use structured reason codes. A broken output pipe drops the renderer. The foreground process must perform explicit shutdown if it exits.
 
+### Recovering an opening record
+
+The [inspect CLI](../releases/inspect.md#recover-a-lost-command-reply)
+flushes both IDs before submitting an ask, branch or resume. The
+[broken pipe test](../../src/inspect.rs) drops the opening or acceptance
+flush and checks the durable receipt after the owner shuts down.
+The [process tests](../../tests/inspect.rs) recover an admission in both
+modes. They reject a superseded ask after branching and refuse unrelated
+IDs without advancing a held turn. Each invocation chooses a fresh ID
+even when a previous rejection left the revision unchanged.
+
+`Session::receipt` reads one command. `Session::reconnect` returns the
+snapshot and latest execution receipt from the same committed prefix.
+The [journal](../../crates/kaji-runtime/src/journal/mod.rs) checks the
+retained events, including promoted follow-ups, beyond the snapshot's
+32-event window. The CLI rechecks the receipt after acquiring ownership.
+It accepts an unchanged position or one recovery transition for the same
+turn. A held turn needs a new resume command with the current revision.
+The CLI does not replay a lost prompt. Saving a viewer's processed cursor
+still belongs to the consumer.
+
 ## Rollback boundaries
 
 | Unit | First isolating check | Rollback |

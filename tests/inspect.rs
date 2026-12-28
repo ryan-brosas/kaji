@@ -80,6 +80,26 @@ fn rows(output: &str) -> Vec<Value> {
         .collect()
 }
 
+fn receipt(root: &Path, state: &str, session: &str, command: &str) -> Value {
+    let args = [
+        "session",
+        "receipt",
+        session,
+        "--command",
+        command,
+        "--state-dir",
+        state,
+        "--json",
+    ];
+    let mut records = rows(&run(root, &args));
+    assert_eq!(records.len(), 1);
+    let row = records.pop().unwrap();
+    assert_eq!(row["kind"], "receipt");
+    assert_eq!(row["session"], session);
+    assert_eq!(row["payload"]["command"], command);
+    row
+}
+
 fn history(events: &[Value]) -> Vec<&Value> {
     events
         .iter()
@@ -128,22 +148,23 @@ fn scripted_sessions_replay_the_same_two_sources_without_resending() {
     for mode in ["direct", "guest"] {
         let state = dir.path().join(mode);
         let state = state.to_str().unwrap();
-        let ask = rows(&run(
-            &root,
-            &[
-                "ask",
-                "--profile",
-                "scripted",
-                "--mode",
-                mode,
-                "--state-dir",
-                state,
-                "--json",
-                QUESTION,
-            ],
-        ));
+        let flags = [
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+            "--state-dir",
+            state,
+            "--json",
+        ];
+        let ask = rows(&run(&root, &[&["ask", QUESTION][..], &flags].concat()));
         assert_eq!(ask[0]["kind"], "opened");
         let id = ask[0]["session"].as_str().unwrap();
+        let command = ask[0]["payload"]["command"]
+            .as_str()
+            .expect("opened command");
+        let accepted = ask.iter().find(|r| r["kind"] == "accepted").unwrap();
+        assert_eq!(accepted["payload"]["command"], command);
         assert!(!id.is_empty());
         assert!(ask.iter().all(|r| r["session"] == id));
         let spans = sources(&ask);
@@ -166,22 +187,35 @@ fn scripted_sessions_replay_the_same_two_sources_without_resending() {
         }
         let answer = ask.iter().find(|r| r["kind"] == "answer").unwrap();
         assert!(terminal.contains(answer["payload"]["text"].as_str().unwrap()));
-        let replay = rows(&run(
-            &root,
-            &[
-                "resume",
-                id,
-                "--state-dir",
-                state,
-                "--profile",
-                "scripted",
-                "--mode",
-                mode,
-                "--json",
-            ],
-        ));
-        assert_eq!(history(&replay), history(&before));
-        assert!(replay.iter().all(|r| r["kind"] != "preview"));
+        // A disconnected client only retained the opening line.
+        let missing = "999";
+        for (cmd, admitted) in [(command, true), (missing, false)] {
+            let row = receipt(dir.path(), state, id, cmd);
+            assert_eq!(row["payload"]["admitted"], admitted);
+            if admitted {
+                for key in ["turn", "revision", "cursor"] {
+                    assert_eq!(row[key], accepted[key], "{key}");
+                }
+            } else {
+                assert_eq!(row.get("turn"), Some(&Value::Null));
+                assert!(row.get("revision").is_none());
+                assert!(row.get("cursor").is_none());
+            }
+        }
+        let resume = [&["resume", id][..], &flags].concat();
+        for guard in [&[][..], &["--command", command]] {
+            let replay = rows(&run(&root, &[&resume[..], guard].concat()));
+            assert_eq!(history(&replay), history(&before));
+            assert!(replay.iter().all(|r| r["kind"] != "preview"));
+        }
+        let rejected = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(&resume)
+            .args(["--command", missing])
+            .output()
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
         assert_eq!(rows(&run(&root, &show)), before);
         unchanged(&root);
     }
@@ -615,7 +649,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
     for mode in ["direct", "guest"] {
         let state = temp.path().join(mode);
         let state = state.to_str().unwrap();
-        let attempt = |cmd, arg: &str| {
+        let attempt = |cmd, arg: &str, extra: &[&str]| {
             let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
                 .current_dir(&root)
                 .env_clear()
@@ -630,6 +664,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
                     state,
                     "--json",
                 ])
+                .args(extra)
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(3), "{output:?}");
@@ -645,7 +680,7 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
             )));
             records
         };
-        let ask = attempt("ask", "Simulate a lost response.");
+        let ask = attempt("ask", "Simulate a lost response.", &[]);
         let id = ask[0]["session"].as_str().unwrap();
         let before = run(
             &root,
@@ -660,7 +695,8 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
                 "input_tokens":"0","output_tokens":"0","outstanding":"1","reconciliation_required":true,
             })
         );
-        let resume = attempt("resume", id);
+        let command = ask[0]["payload"]["command"].as_str().unwrap();
+        let resume = attempt("resume", id, &["--command", command]);
         assert_eq!(resume, rows(&before));
         assert_eq!(
             run(
@@ -1304,7 +1340,35 @@ fn branching_rechecks_the_head_and_rereads_evidence_after_restart() {
             &args,
         ]
         .concat();
+        // A rejected branch exposes its ID but never advances the head.
+        let mut invalid = branch.clone();
+        let admission = original.iter().find(|e| e["kind"] == "accepted").unwrap();
+        invalid[4] = admission["cursor"].as_str().unwrap();
+        let denied = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(invalid)
+            .output()
+            .unwrap();
+        assert_eq!(denied.status.code(), Some(1));
+        let opening: Value = serde_json::from_slice(&denied.stdout).unwrap();
+        let unused = opening["payload"]["command"].as_str().unwrap();
         let child = rows(&run(&root, &branch));
+        assert_ne!(child[0]["payload"]["command"], unused);
+        assert_eq!(
+            receipt(&root, state, id, unused)["payload"]["admitted"],
+            false
+        );
+        let guard = original[0]["payload"]["command"].as_str().unwrap();
+        let stale = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(["resume", id, "--command", guard])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(stale.status.code(), Some(1));
+        assert!(stale.stdout.is_empty());
         let link = child.iter().find(|e| e["kind"] == "branched").unwrap();
         assert_eq!(link["payload"]["from"], from);
         let answer = child.iter().find(|e| e["kind"] == "answer").unwrap();
@@ -1362,9 +1426,31 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
     let id = owner.id();
     let client = owner.handle();
     let mut feed = client.subscribe(None);
+    let original = u128::MAX.to_string();
+    // No question reached this session. Even a guarded resume may only show it.
+    let idle = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(&root)
+        .env_clear()
+        .args([
+            "resume",
+            &id.to_string(),
+            "--command",
+            &original,
+            "--state-dir",
+        ])
+        .arg(&state)
+        .args(["--profile", "scripted", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(idle.status.code(), Some(3));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&idle.stdout).unwrap()["payload"]["status"],
+        "idle"
+    );
+    assert_eq!(client.receipt(CommandId(u128::MAX)).await.unwrap(), None);
     let turn = client
         .submit(
-            CommandId(1),
+            CommandId(u128::MAX),
             Input::Ask {
                 text: QUESTION.into(),
             },
@@ -1424,7 +1510,7 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
         current["payload"],
         serde_json::json!({"steering":["2"],"follow_ups":["3"]})
     );
-    // Occupy both IDs a revision-based resume would otherwise use.
+    // Host requests can use arbitrary IDs.
     let next = current["revision"].as_u64().unwrap() + 3;
     let resume_id = next.to_string();
     let stop_id = (next + 1).to_string();
@@ -1466,18 +1552,46 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
             .count(),
         2
     );
-    let resumed = rows(&run(
-        &root,
-        &[
-            "resume",
-            &session,
-            "--state-dir",
-            path,
-            "--profile",
-            "scripted",
-            "--json",
-        ],
-    ));
+    let resume = [
+        "resume",
+        &session,
+        "--state-dir",
+        path,
+        "--profile",
+        "scripted",
+        "--json",
+        "--command",
+    ];
+    // A steering or stop receipt can name this turn but cannot stand in for its ask.
+    for other in ["2", "3", "4", &resume_id] {
+        let rejected = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(&root)
+            .env_clear()
+            .args(resume)
+            .arg(other)
+            .output()
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty());
+    }
+    assert_eq!(Session::inspect(state.clone(), id).await.unwrap(), head);
+    let resumed = rows(&run(&root, &[&resume[..], &[&original]].concat()));
+    let command = resumed[0]["payload"]["command"].as_str().unwrap();
+    let admitted = resumed.iter().find(|e| e["kind"] == "resumed").unwrap();
+    assert_eq!(admitted["payload"]["command"], command);
+    let row = receipt(&root, path, &session, command);
+    assert_eq!(row["cursor"], admitted["cursor"]);
+    assert_eq!(row["revision"], admitted["revision"]);
+    assert_eq!(
+        Session::reconnect(state, id)
+            .await
+            .unwrap()
+            .1
+            .unwrap()
+            .command
+            .to_string(),
+        command
+    );
     assert_eq!(resumed.iter().filter(|r| r["kind"] == "answer").count(), 1);
     assert!(
         !resumed

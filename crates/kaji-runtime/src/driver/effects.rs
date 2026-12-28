@@ -73,6 +73,32 @@ impl Session {
         Writer::view(dir, id, None, None, |journal| Ok(journal.snapshot())).await
     }
 
+    /// Look up an admission without opening a workspace, model or writer.
+    /// Absence applies only to the committed prefix read by this call.
+    pub async fn receipt(
+        dir: PathBuf,
+        id: SessionId,
+        command: CommandId,
+    ) -> Result<Option<Receipt>, Error> {
+        Writer::view(dir, id, None, None, move |journal| {
+            Ok(journal.receipt(command))
+        })
+        .await
+    }
+
+    /// Read the snapshot and the admission that most recently started or
+    /// resumed execution together. A promoted follow-up retains its original
+    /// turnless receipt. Only an idle session has no execution receipt.
+    pub async fn reconnect(
+        dir: PathBuf,
+        id: SessionId,
+    ) -> Result<(Snapshot, Option<Receipt>), Error> {
+        Writer::view(dir, id, None, None, |journal| {
+            Ok((journal.snapshot(), journal.execution_receipt()))
+        })
+        .await
+    }
+
     /// Replay the retained session from its origin and compare with checkpoint
     /// recovery. Never starts an owner, reopens files or resends a request.
     pub async fn verify(

@@ -228,6 +228,24 @@ impl Journal {
         self.commands.get(&id).map(|(_, receipt)| receipt.clone())
     }
 
+    // Use the retained feed, not the last 32 display events. Steering and
+    // stopping can share a turn with the command that started execution.
+    pub(crate) fn execution_receipt(&self) -> Option<Receipt> {
+        self.events
+            .iter()
+            .rev()
+            .find_map(|event| match event.change {
+                Change::Promoted(id) | Change::Resumed(id) => self.receipt(id),
+                Change::Accepted(id) => match self.commands.get(&id) {
+                    Some((Command::Ask { .. } | Command::Branch { .. }, receipt)) => {
+                        Some(receipt.clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+    }
+
     fn append(&mut self, revision: Revision, turn: Option<TurnId>, change: Change) {
         // Preserve pre-citation feed positions and derived evidence IDs on replay.
         if self.commit_version == 1 && matches!(change, Change::Source { .. }) {

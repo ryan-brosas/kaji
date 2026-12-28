@@ -59,7 +59,9 @@ These are the other exact recordings.
 - `Simulate a lost response.` exercises uncertainty and should exit 3.
 
 With `--json`, parse each stdout line as a version 1 JSON object. The
-`opened` record gives the `session` string. Treat IDs as strings and
+`opened` record gives the `session` string and `payload.command` before
+submission. Keep both IDs if you might lose the reply. The terminal prints
+them as `Session ID  Command ID`. Treat IDs as strings and
 cursors as opaque. Match `payload.cites` on the `answer` record to
 `payload.evidence` on each `source` record. Draft previews can disappear.
 Committed events carry durable cursors. A status record includes the snapshot
@@ -141,6 +143,39 @@ same state directory, profile, and mode. For a different recording, set
   before any new paid work. Resume cannot replace an unconfirmed request.
 - Exit 2 indicates usage errors. Exit 1 covers configuration, storage,
   output, and execution failures. Inspect existing state before retrying.
+
+### Recover a lost command reply
+
+If output stopped after `opened`, look up that exact session and command
+before deciding whether to continue. This reads the private journal without
+opening a workspace, loading credentials or sending a model request.
+
+```bash
+read -r -p 'Command ID: ' command
+"$bin" session receipt "$id" --state-dir "$state" --command "$command" --json
+```
+
+The `receipt` record echoes the command ID. When `payload.admitted` is true,
+the revision and cursor identify the original commit, even after later work.
+A queued follow-up has a null turn at admission. The cursor covers the whole
+commit and can be later than its `accepted` event. Keep using the last event
+you actually processed to resume reading history.
+
+When `admitted` is false, the command was absent at the time of lookup.
+Check again after a running writer exits. Never infer that a model request
+failed from a lost reply. A fresh `ask` starts a separate session.
+
+To continue only if the command still identifies the latest ask, branch,
+promoted follow-up or resume, supply its ID as a guard.
+
+```bash
+"$bin" resume "$id" --command "$command" --state-dir "$state" --profile scripted --json
+```
+
+Keep the original profile, mode, file grants and recording as above. A stale
+or unrelated command fails with exit 1. An empty session displays `idle`
+and exits 3 without reconstructing the question. A held turn continues
+under a new command ID. A completed or uncertain turn stays read-only.
 
 ## Page through a session
 
