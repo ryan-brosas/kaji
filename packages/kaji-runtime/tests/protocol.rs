@@ -253,6 +253,8 @@ mod control {
             json!({"op":"stop","session":session,"command":"3","turn":"1"}),
             json!({"op":"resume","session":session,"command":"4","turn":"1","expected":"0"}),
             json!({"op":"withdraw","session":session,"command":"5","queued":"2","expected":"0"}),
+            json!({"op":"steer","session":session,"command":"6","turn":"1","expected":"0","text":"secret"}),
+            json!({"op":"queued","session":session}),
             json!({"op":"status","session":session}),
         ] {
             assert_eq!(
@@ -373,6 +375,9 @@ mod control {
             json!({"op":"resume","session":session,"command":"1","turn":"1","expected":"18446744073709551616"}),
             json!({"op":"withdraw","session":session,"command":"1","queued":"+1","expected":"0"}),
             json!({"op":"steer","session":session,"command":"1","turn":"1","text":"x"}),
+            json!({"op":"steer","session":session,"command":"1","turn":"1","expected":"01","text":"x"}),
+            json!({"op":"steer","session":session,"command":"1","turn":"1","expected":"0","text":"  "}),
+            json!({"op":"queued","session":session,"command":"1"}),
         ] {
             assert_eq!(
                 request(&c, "q", body.clone()).await,
@@ -381,6 +386,44 @@ mod control {
             );
         }
         assert_eq!(owner.handle().snapshot().await.unwrap(), before);
+        close(owner, c).await;
+    }
+
+    #[tokio::test]
+    async fn queue_and_steering_require_control_of_the_selected_session() {
+        let (root, owner, c) = owner().await;
+        let session = owner.id().to_string();
+        let foreign = if session == "0" { "1" } else { "0" };
+        let requests = |target: &str| {
+            [
+                json!({"op":"queued","session":target}),
+                json!({"op":"steer","session":target,"command":"7","turn":"1","expected":"0","text":"secret"}),
+            ]
+        };
+        let before = owner.queued();
+        request(&c, "h", json!({"op":"hello","major":1,"minor":0})).await;
+        for body in requests(&session) {
+            assert_eq!(
+                request(&c, "f", body).await,
+                json!({"id":"f","error":"feature_required"})
+            );
+        }
+        drop(c);
+        let c = Connection::for_owner(root.path().join("state"), owner.clone(), INSTANCE.into())
+            .await
+            .unwrap();
+        hello(&c).await;
+        for body in requests(foreign) {
+            assert_eq!(
+                request(&c, "d", body).await,
+                json!({"id":"d","error":"denied"})
+            );
+        }
+        assert_eq!(
+            request(&c, "q", json!({"op":"queued","session":session})).await["ok"],
+            json!({"revision":"0","cursor":before.cursor.as_str(),"steering":[],"follow_ups":[]})
+        );
+        assert_eq!(owner.queued(), before);
         close(owner, c).await;
     }
 
@@ -563,6 +606,31 @@ mod control {
         let removed = request(&c, "w", withdraw.clone()).await;
         assert_eq!(removed["ok"]["admitted"], true);
         assert_eq!(request(&c, "w2", withdraw).await["ok"], removed["ok"]);
+        let steer = |command: &str| {
+            json!({
+                "op":"steer", "session":session, "command":command, "turn":turn,
+                "expected":removed["ok"]["revision"], "text":"Check the exit code"
+            })
+        };
+        let (a, b) = tokio::join!(
+            request(&c, "left", steer("7")),
+            request(&c, "right", steer("8"))
+        );
+        let (accepted, rejected) = if a.get("ok").is_some() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(rejected["error"], "conflict");
+        let id = accepted["ok"]["command"].as_str().unwrap();
+        let queue = request(&c, "q", json!({"op":"queued","session":session})).await;
+        assert_eq!(
+            queue["ok"],
+            json!({
+                "revision":accepted["ok"]["revision"], "cursor":owner.queued().cursor.as_str(),
+                "steering":[id], "follow_ups":[]
+            })
+        );
         let stop = json!({"op":"stop","session":session,"command":"5","turn":turn});
         let stopped = request(&c, "t", stop.clone()).await;
         assert_eq!(stopped["ok"]["admitted"], true);
@@ -588,8 +656,10 @@ mod control {
         let resumed = request(&c, "r", resume.clone()).await;
         assert_eq!(resumed["ok"]["admitted"], true);
         assert_eq!(request(&c, "r2", resume).await["ok"], resumed["ok"]);
+        let mut applied = Vec::new();
         loop {
             match next(&mut feed).await.change {
+                Change::Steered(command) => applied.push(command.to_string()),
                 Change::Answer { .. } => break,
                 change @ (Change::Failed { .. } | Change::ReconciliationRequired) => {
                     panic!("unexpected terminal: {change:?}")
@@ -597,6 +667,8 @@ mod control {
                 _ => {}
             }
         }
+        assert_eq!(applied, [id]);
+        assert_eq!(request(&c, "retry", steer(id)).await["ok"], accepted["ok"]);
         let finished = request(&c, "s", status()).await;
         assert_eq!(finished["ok"]["status"], "finished");
         assert_eq!(finished["ok"]["turn"], turn);
