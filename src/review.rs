@@ -24,7 +24,8 @@ pub fn run(args: &[OsString]) -> ExitCode {
         println!("{HELP}");
         #[cfg(feature = "fix")]
         println!(
-            "       kaji review start-message DIR CATALOG NAME BOARD_DIR BOARD_ID MESSAGE_REVISION --file RELATIVE ..."
+            "       kaji review start-message DIR CATALOG NAME BOARD_DIR BOARD_ID MESSAGE_REVISION --file RELATIVE ...
+       kaji review start-next DIR CATALOG NAME BOARD_DIR BOARD_ID BOARD_REVISION --file RELATIVE ..."
         );
         return ExitCode::SUCCESS;
     }
@@ -57,22 +58,28 @@ fn command(args: &[OsString]) -> io::Result<()> {
     }
     let review = match (op.to_str(), rest) {
         #[cfg(feature = "fix")]
-        (Some("start-message"), [catalog, name, board, id, revision, files @ ..]) => {
-            review::start_message(
-                dir,
-                &std::env::current_dir()?,
-                Path::new(catalog),
-                name.to_str().ok_or_else(usage)?,
+        (
+            Some("start-message" | "start-next"),
+            [catalog, name, board, id, revision, files @ ..],
+        ) => {
+            let root = std::env::current_dir()?;
+            let name = name.to_str().ok_or_else(usage)?;
+            let id = id.to_str().ok_or_else(usage)?;
+            let revision = revision
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(usage)?;
+            let files = super::program::files(files).ok_or_else(usage)?;
+            let message = if op == "start-next" {
+                review::Message::next(&root, name, Path::new(board), id, revision)?
+            } else {
                 review::Message {
                     dir: board.into(),
-                    board: id.to_str().ok_or_else(usage)?.into(),
-                    revision: revision
-                        .to_str()
-                        .and_then(|s| s.parse().ok())
-                        .ok_or_else(usage)?,
-                },
-                super::program::files(files).ok_or_else(usage)?,
-            )?
+                    board: id.into(),
+                    revision,
+                }
+            };
+            review::start_message(dir, &root, Path::new(catalog), name, message, files)?
         }
         (Some("start"), [catalog, name, files @ ..]) => review::start(
             dir,

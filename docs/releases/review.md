@@ -159,6 +159,19 @@ kaji review start-message "$dir" "$catalog" lint "$board_dir" "$board_id" "$mess
 kaji review show "$dir"
 ```
 
+To select the oldest visible message still marked `stored`, use
+`start-next` with the current **board revision** instead. Use a fresh
+directory for each selection.
+
+```sh
+kaji review start-next "$dir" "$catalog" lint "$board_dir" "$board_id" "$board_revision" --file lib.rs
+```
+
+A stale revision or an empty queue leaves the directory absent. Both
+commands pin one message without reserving it. If another session claims
+it first, this assignment cannot switch to a later message. Start a new
+selection with a fresh board revision.
+
 Review the assignment, sender, program and file grants. Use the current
 assignment digest to run or cancel. Steering may only narrow the grants.
 

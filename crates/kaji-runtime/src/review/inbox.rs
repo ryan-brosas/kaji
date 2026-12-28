@@ -19,7 +19,36 @@ pub(super) struct Delivery {
     image: String,
 }
 
+fn external(root: &Path, dir: &Path) -> Result<PathBuf> {
+    let dir = dir.canonicalize()?;
+    if dir.starts_with(root) {
+        return Err(denied("use an external board"));
+    }
+    Ok(dir)
+}
+
 impl Message {
+    /// Select a specific message from a known board snapshot. Starting and
+    /// running the review will recheck that message without selecting again.
+    pub fn next(root: &Path, name: &str, dir: &Path, board: &str, expected: u64) -> Result<Self> {
+        let dir = external(&root.canonicalize()?, dir)?;
+        let snapshot = team::show(&dir)?;
+        if snapshot.revision != expected {
+            return Err(denied("stale board revision"));
+        }
+        let revision = snapshot
+            .deliveries(name, board)?
+            .into_iter()
+            .find(|d| matches!(d.status, team::DeliveryStatus::Stored))
+            .ok_or_else(|| denied("no stored inbox message"))?
+            .message;
+        Ok(Self {
+            dir,
+            board: snapshot.board,
+            revision,
+        })
+    }
+
     fn load(&self, name: &str, source: &str) -> Result<(Board, String, program::Invocation)> {
         let board = team::show(&self.dir)?;
         if board.board != self.board {
@@ -38,10 +67,7 @@ impl Message {
     }
 
     pub(super) fn pin(mut self, root: &Path, name: &str, source: &str) -> Result<Delivery> {
-        self.dir = self.dir.canonicalize()?;
-        if self.dir.starts_with(root) {
-            return Err(denied("use an external board"));
-        }
+        self.dir = external(root, &self.dir)?;
         let (board, sender, invocation) = self.load(name, source)?;
         if board.log.iter().any(|r| matches!(r.request.action, team::Action::AdmitReview {message,..} if message == self.revision)) {
             return Err(denied("message already admitted"));
