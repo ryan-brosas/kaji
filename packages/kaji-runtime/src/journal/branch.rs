@@ -45,8 +45,13 @@ impl Journal {
             }
             for event in self.events[start + 1..end].iter().rev() {
                 if let Change::Steered(command) = event.change {
-                    let Some((Command::Steer { turn: target, text }, _)) =
-                        self.commands.get(&command)
+                    let Some((
+                        Command::Steer { turn: target, text }
+                        | Command::SteerAt {
+                            turn: target, text, ..
+                        },
+                        _,
+                    )) = self.commands.get(&command)
                     else {
                         return Err(Error::Conflict);
                     };

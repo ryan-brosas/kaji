@@ -145,6 +145,64 @@ fn replay_uses_the_original_receipt_before_comparing_heads() {
 }
 
 #[test]
+fn steering_at_a_revision_rejects_stale_competitors_and_replays_by_id() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    let before = journal.snapshot();
+    let pending = journal.pending_inputs();
+    let steer = |expected, text: &str| Command::SteerAt {
+        turn,
+        expected,
+        text: text.into(),
+    };
+
+    assert_eq!(
+        journal.submit(CommandId(2), steer(Revision(0), "stale")),
+        Err(Error::Conflict)
+    );
+    assert_eq!(journal.snapshot(), before);
+    assert_eq!(journal.pending_inputs(), pending);
+    assert_eq!(journal.receipt(CommandId(2)), None);
+
+    let first = steer(before.revision, "first");
+    let second = steer(before.revision, "second");
+    let receipt = journal.submit(CommandId(2), first.clone()).unwrap();
+    let accepted = journal.snapshot();
+    let pending = journal.pending_inputs();
+    assert_eq!(pending.steering, [CommandId(2)]);
+    assert_eq!(journal.submit(CommandId(3), second), Err(Error::Conflict));
+    assert_eq!(journal.receipt(CommandId(3)), None);
+    assert_eq!(journal.snapshot(), accepted);
+    assert_eq!(journal.pending_inputs(), pending);
+
+    journal
+        .submit(
+            CommandId(3),
+            Command::FollowUp {
+                text: "later".into(),
+            },
+        )
+        .unwrap();
+    let advanced = journal.snapshot();
+    assert_eq!(journal.submit(CommandId(2), first), Ok(receipt));
+    assert_eq!(
+        journal.submit(CommandId(2), steer(advanced.revision, "first")),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        journal.submit(
+            CommandId(2),
+            Command::Steer {
+                turn,
+                text: "first".into(),
+            },
+        ),
+        Err(Error::Conflict)
+    );
+    assert_eq!(journal.snapshot(), advanced);
+}
+
+#[test]
 fn execution_lookup_survives_the_recent_event_window() {
     let mut journal = Journal::new(SessionId(1));
     let turn = ask(&mut journal);
@@ -616,6 +674,17 @@ fn branch_paths_keep_only_selected_user_turns_and_applied_steering() {
             },
         )
         .unwrap();
+    journal
+        .submit(
+            CommandId(20),
+            Command::SteerAt {
+                turn: root,
+                expected: journal.head(),
+                text: "checked".into(),
+            },
+        )
+        .unwrap();
+    journal.settle(root, Ok("unused".into()));
     journal.settle(root, Ok("unused".into()));
     journal.settle(root, Ok("hidden model text".into()));
     let start = journal.snapshot();
@@ -641,7 +710,10 @@ fn branch_paths_keep_only_selected_user_turns_and_applied_steering() {
     }
     let left = branch(&start.cursor, start.revision, "left");
     let receipt = journal.submit(CommandId(3), left.clone()).unwrap();
-    assert_eq!(journal.running().unwrap().1, "question\ncorrected\nleft");
+    assert_eq!(
+        journal.running().unwrap().1,
+        "question\ncorrected\nchecked\nleft"
+    );
     assert!(matches!(
         journal.submit(
             CommandId(4),
@@ -649,6 +721,17 @@ fn branch_paths_keep_only_selected_user_turns_and_applied_steering() {
         ),
         Err(Error::Conflict)
     ));
+    journal
+        .submit(
+            CommandId(21),
+            Command::SteerAt {
+                turn: receipt.turn.unwrap(),
+                expected: journal.head(),
+                text: "left correction".into(),
+            },
+        )
+        .unwrap();
+    journal.settle(receipt.turn.unwrap(), Ok("unused".into()));
     journal.settle(receipt.turn.unwrap(), Ok("left answer".into()));
     let parent = journal.snapshot();
     let right = journal
@@ -657,7 +740,10 @@ fn branch_paths_keep_only_selected_user_turns_and_applied_steering() {
             branch(&start.cursor, parent.revision, "right"),
         )
         .unwrap();
-    assert_eq!(journal.running().unwrap().1, "question\ncorrected\nright");
+    assert_eq!(
+        journal.running().unwrap().1,
+        "question\ncorrected\nchecked\nright"
+    );
     journal.settle(right.turn.unwrap(), Ok("right answer".into()));
     assert_eq!(journal.submit(CommandId(3), left.clone()), Ok(receipt));
     assert_eq!(journal.submit(CommandId(5), left), Err(Error::Conflict));
@@ -669,7 +755,7 @@ fn branch_paths_keep_only_selected_user_turns_and_applied_steering() {
         .unwrap();
     assert_eq!(
         journal.running().unwrap().1,
-        "question\ncorrected\nleft\nnested"
+        "question\ncorrected\nchecked\nleft\nleft correction\nnested"
     );
     journal.hold();
     assert_eq!(
@@ -723,11 +809,17 @@ fn withdrawal_keeps_fifo_order_and_original_receipts_but_cannot_race_delivery() 
     let command = steer("remove");
     let original = journal.submit(CommandId(2), command.clone()).unwrap();
     journal.submit(CommandId(3), steer("keep")).unwrap();
+    let checked = Command::SteerAt {
+        turn,
+        expected: journal.head(),
+        text: "remove checked".into(),
+    };
+    let checked_receipt = journal.submit(CommandId(20), checked.clone()).unwrap();
     journal.submit(CommandId(4), follow("first")).unwrap();
     journal.submit(CommandId(5), follow("skip")).unwrap();
     journal.submit(CommandId(6), follow("last")).unwrap();
     let queue = journal.pending_inputs();
-    assert_eq!(queue.steering, [CommandId(2), CommandId(3)]);
+    assert_eq!(queue.steering, [CommandId(2), CommandId(3), CommandId(20)]);
     let remove = withdraw(2, queue.revision);
     let receipt = journal.submit(CommandId(7), remove.clone()).unwrap();
     assert_eq!(
@@ -737,11 +829,16 @@ fn withdrawal_keeps_fifo_order_and_original_receipts_but_cannot_race_delivery() 
     journal
         .submit(CommandId(8), withdraw(5, journal.head()))
         .unwrap();
+    journal
+        .submit(CommandId(21), withdraw(20, journal.head()))
+        .unwrap();
+    assert_eq!(journal.pending_inputs().steering, [CommandId(3)]);
     assert_eq!(
         journal.pending_inputs().follow_ups,
         [CommandId(4), CommandId(6)]
     );
     assert_eq!(journal.submit(CommandId(2), command), Ok(original));
+    assert_eq!(journal.submit(CommandId(20), checked), Ok(checked_receipt));
     assert_eq!(journal.submit(CommandId(7), remove), Ok(receipt));
     let before = journal.head();
     journal.settle(turn, Ok("answer".into()));

@@ -85,4 +85,10 @@ pub enum Command {
         attempt: u64,
         expected: Revision,
     },
+    /// Queue steering only while the journal remains at the observed revision.
+    SteerAt {
+        turn: TurnId,
+        expected: Revision,
+        text: String,
+    },
 }
