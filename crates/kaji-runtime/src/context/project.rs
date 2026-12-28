@@ -289,6 +289,21 @@ pub(crate) fn guest_request(
     .input)
 }
 
+pub(crate) fn initial_catalog(guest: bool) -> Result<&'static [Value], &'static str> {
+    if guest {
+        #[cfg(feature = "guest")]
+        {
+            Ok(GUEST_TOOLS.as_slice())
+        }
+        #[cfg(not(feature = "guest"))]
+        {
+            Err("invalid_exchange")
+        }
+    } else {
+        Ok(TOOLS.as_slice())
+    }
+}
+
 /// All pages have been revalidated on this pass before building the view.
 /// Re-project original typed batches every time, never a previous summary.
 pub(crate) fn for_turn(
@@ -304,18 +319,7 @@ pub(crate) fn for_turn(
     {
         return Err("invalid_fold");
     }
-    let catalog = if guest {
-        #[cfg(feature = "guest")]
-        {
-            GUEST_TOOLS.as_slice()
-        }
-        #[cfg(not(feature = "guest"))]
-        {
-            return Err("invalid_exchange");
-        }
-    } else {
-        TOOLS.as_slice()
-    };
+    let catalog = initial_catalog(guest)?;
     let groups = turn.exchanges().map_err(|_| "invalid_exchange")?;
     let mut system = instructions(guest);
     #[cfg(feature = "guest")]

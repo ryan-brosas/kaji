@@ -69,6 +69,7 @@ fn help() {
     #[cfg(feature = "inspect")]
     println!(
         "  ask              Ask a question about explicitly granted files
+  doctor           Explain tool visibility before starting a session
   session          Inspect a session or branch from an answer
   resume           Continue a held session"
     );
@@ -104,7 +105,7 @@ fn main() -> ExitCode {
         #[cfg(feature = "profiles")]
         [cmd, rest @ ..] if cmd == "profile" => return profile::run(rest),
         #[cfg(feature = "inspect")]
-        [cmd, ..] if cmd == "ask" || cmd == "session" || cmd == "resume" => {
+        [cmd, ..] if cmd == "ask" || cmd == "session" || cmd == "resume" || cmd == "doctor" => {
             return inspect::run(&args);
         }
         #[cfg(any(feature = "inspect", feature = "remote"))]

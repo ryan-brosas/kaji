@@ -1,7 +1,7 @@
 mod project;
 pub(crate) mod recall;
 
-pub(crate) use project::{DIRECT_REJECTION, Exchange, for_turn};
+pub(crate) use project::{DIRECT_REJECTION, Exchange, for_turn, initial_catalog};
 
 #[cfg(all(test, any(feature = "deepseek", target_os = "linux")))]
 pub(crate) use project::project;

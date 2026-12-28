@@ -34,6 +34,7 @@ fn shows_usage_by_default() {
         ("run", true),
         ("profile", cfg!(feature = "profiles")),
         ("ask", inspect),
+        ("doctor", inspect),
         ("session", inspect),
         ("resume", inspect),
         ("review", linux && (inspect || remote)),
