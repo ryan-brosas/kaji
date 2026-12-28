@@ -189,6 +189,47 @@ using a compatible reader. Verification checks internal consistency only.
 It does not authenticate a backup, inspect current source files, resolve
 an uncertain request or authorize a retry.
 
+## Export a structural trace
+
+Use a trace to check which tool settlements an answer cited or whether a
+queued command started a turn. Run this locally with access to the whole
+private session. Get the cursors from [history](#page-through-a-session).
+
+```sh
+kaji session trace "$id" --state-dir "$state" --json
+kaji session trace "$id" --state-dir "$state" --after "$start" --through "$end" --json
+```
+
+The command [verifies the entire snapshot](#verify-a-session-journal)
+before exporting events after the first cursor through and including the
+second. Omit either bound for the beginning or current end. A foreign or
+reversed range fails. Narrow the range if it exceeds 256 events or 64 KiB.
+There is no partial success. In Rust use
+`Session::trace_json(state_dir, id, after, through).await`.
+
+The single v1 JSON object has kind `trace`. Check `from_origin` and
+`through_head` to see which boundaries were included. Within `events`,
+`seq` numbers rows from one. Equal `commit` values group a single journal
+change. Turn aliases start at one in order of appearance. A null turn
+means the event has no associated turn. Links point to earlier sequence
+numbers in this export.
+
+| Event | Each entry in `links` refers to |
+| --- | --- |
+| `answer`, `source` | The corresponding `tool_settled` row |
+| `branched` | The selected answer |
+| `promoted`, `steered`, `withdrawn`, `resumed` | The original `accepted` command |
+
+A null link means the parent falls outside the range. `blake3` is the
+lowercase digest of the exact compact JSON array bytes, brackets included.
+It checks the rows only and cannot prove origin or authenticate the export.
+
+Unlike the private history format, this view excludes session IDs, cursors,
+paths, source text, prompts, answers, errors and raw usage. Activity patterns
+and branch relationships can still be sensitive. Review before sharing.
+This is a local diagnostic with no execution or import path. A range does
+not restrict access to a particular actor.
+
 ## Check session usage
 
 Read the whole session, including earlier branches, from one committed

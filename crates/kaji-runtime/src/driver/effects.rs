@@ -78,7 +78,23 @@ impl Session {
         dir: PathBuf,
         id: SessionId,
     ) -> Result<crate::session::Verification, Error> {
-        Writer::verify(dir, id).await
+        Writer::verified(dir, id, |summary, _| Ok(summary)).await
+    }
+
+    /// Export structural JSON for at most 256 events after an exclusive
+    /// cursor through an inclusive cursor. Both default to the full range.
+    /// Verifies one complete snapshot before projecting. The output omits
+    /// payloads and identifiers but still reveals activity and ordering.
+    pub async fn trace_json(
+        dir: PathBuf,
+        id: SessionId,
+        after: Option<Cursor>,
+        through: Option<Cursor>,
+    ) -> Result<Vec<u8>, Error> {
+        Writer::verified(dir, id, move |_, journal| {
+            journal.trace_json(after.as_ref(), through.as_ref())
+        })
+        .await
     }
 
     /// Sum recorded token counts across all turns and branches in a single

@@ -11,6 +11,7 @@ use std::{
 };
 
 mod branch;
+mod trace;
 mod turn;
 pub(crate) use turn::Turn;
 const QUEUE_LIMIT: usize = 32;

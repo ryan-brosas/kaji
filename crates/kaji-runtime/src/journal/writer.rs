@@ -198,7 +198,7 @@ fn replay(id: u128, rows: &[Vec<u8>], checkpoint: usize) -> Result<Journal, Erro
     Ok(journal)
 }
 
-fn verify(id: u128, rows: &[Vec<u8>]) -> Result<Verification, Error> {
+fn verify(id: u128, rows: &[Vec<u8>]) -> Result<(Verification, Journal), Error> {
     let full = replay(id, rows, 0)?;
     let checkpoints = rows.len() / CHECKPOINT_INTERVAL;
     if checkpoints > 0 {
@@ -210,13 +210,14 @@ fn verify(id: u128, rows: &[Vec<u8>]) -> Result<Verification, Error> {
             return Err(Error::Conflict);
         }
     }
-    Ok(Verification {
+    let summary = Verification {
         revision: full.head(),
         cursor: full.cursor(full.events.len()),
         commands: full.commands.len(),
         events: full.events.len(),
         checkpoints,
-    })
+    };
+    Ok((summary, full))
 }
 
 // An Answer can promote a queued question in the very same commit.
@@ -295,10 +296,15 @@ impl Writer {
         Ok((Self { queue, thread }, journal))
     }
 
-    pub(crate) async fn verify(dir: PathBuf, expected: SessionId) -> Result<Verification, Error> {
+    pub(crate) async fn verified<T: Send + 'static>(
+        dir: PathBuf,
+        expected: SessionId,
+        read: impl FnOnce(Verification, &Journal) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
         tokio::task::spawn_blocking(move || {
             let (id, rows) = Store::view(&dir, None, Some(expected))?;
-            verify(id, &rows)
+            let (summary, journal) = verify(id, &rows)?;
+            read(summary, &journal)
         })
         .await
         .map_err(|_| Error::Closed)?
@@ -485,7 +491,7 @@ mod tests {
                 rows.push(serde_json::to_vec(&commit).unwrap());
             }
         }
-        assert_eq!(verify(42, &rows).unwrap().checkpoints, 1);
+        assert_eq!(verify(42, &rows).unwrap().0.checkpoints, 1);
         let usage = restore(42, &rows).unwrap().usage().unwrap();
         assert_eq!((usage.input_tokens, usage.output_tokens), (5000, 350));
         assert_eq!(
@@ -656,10 +662,49 @@ mod tests {
             let original =
                 std::mem::replace(&mut rows[index], serde_json::to_vec(&record).unwrap());
             assert!(restore(id, &rows).is_ok());
-            assert_eq!(verify(id, &rows), Err(Error::Conflict));
+            assert!(matches!(verify(id, &rows), Err(Error::Conflict)));
             rows[index] = original;
         }
-        assert_eq!(verify(id, &rows).unwrap(), checked);
+        assert_eq!(verify(id, &rows).unwrap().0, checked);
+    }
+
+    #[tokio::test]
+    async fn trace_windows_cross_checkpoints_without_absolute_positions() {
+        use crate::session::Session;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("project");
+        let journal = prepare(&dir, 300);
+        let trace = |after, through| Session::trace_json(dir.clone(), journal.id(), after, through);
+        assert_eq!(trace(None, None).await, Err(Error::Denied));
+        let foreign = Journal::persistent(SessionId(journal.id().0 ^ 1)).cursor(0);
+        assert_eq!(trace(None, Some(foreign)).await, Err(Error::ExpiredCursor));
+        let json = trace(Some(journal.cursor(44)), None).await.unwrap();
+        let bundle: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(bundle["from_origin"], false);
+        assert_eq!(bundle["through_head"], true);
+        let rows = bundle["events"].as_array().unwrap();
+        assert_eq!(rows.len(), 256);
+        assert_eq!(rows[0]["commit"], 1);
+        assert_eq!(rows[0]["turn"], 1);
+        assert_eq!(rows[0]["kind"], "answer");
+        assert_eq!(rows[255]["seq"], 256);
+        let text = std::str::from_utf8(&json).unwrap();
+        let (_, payload) = text.split_once("\"events\":").unwrap();
+        let (bytes, _) = payload.rsplit_once(",\"blake3\":").unwrap();
+        assert_eq!(
+            bundle["blake3"],
+            blake3::hash(bytes.as_bytes()).to_hex().as_str()
+        );
+        let first = trace(None, Some(journal.cursor(3))).await.unwrap();
+        let last = trace(Some(journal.cursor(297)), None).await.unwrap();
+        let first: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        let last: serde_json::Value = serde_json::from_slice(&last).unwrap();
+        assert_eq!(first["events"], last["events"]);
+        assert_eq!(first["blake3"], last["blake3"]);
+        assert_eq!(
+            Session::verify(dir, journal.id()).await.unwrap().events,
+            300
+        );
     }
 
     #[tokio::test]

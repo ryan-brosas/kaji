@@ -11,6 +11,7 @@ const OPENING: &str = "Where does this CLI reject extra arguments, and which tes
 const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session show ID --state-dir DIR [--json]
        kaji session verify ID --state-dir DIR [--json]
+       kaji session trace ID --state-dir DIR [--after CURSOR] [--through CURSOR] --json
        kaji session usage ID --state-dir DIR [--json]
        kaji session queue ID --state-dir DIR [--json]
        kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
@@ -28,6 +29,8 @@ Zro requires an approved KAJI_ZRO_PROFILE and KAJI_ZRO_API_KEY.";
 #[derive(Default)]
 struct History {
     after: Option<Cursor>,
+    through: Option<Cursor>,
+    trace: bool,
     compact: bool,
 }
 
@@ -80,6 +83,12 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 "usage" => summary = Some(Summary::Usage),
                 "verify" => summary = Some(Summary::Verify),
                 "withdraw" => withdraw = true,
+                "trace" => {
+                    history = Some(History {
+                        trace: true,
+                        ..History::default()
+                    })
+                }
                 "history" => history = Some(History::default()),
                 "context" => context = Some(Context::default()),
                 "show" => {}
@@ -123,7 +132,12 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--after" if history.as_ref()?.after.is_none() => {
                 history.as_mut()?.after = Some(words.next()??.parse().ok()?);
             }
-            "--compact" if !history.as_ref()?.compact => history.as_mut()?.compact = true,
+            "--through" if history.as_ref()?.trace && history.as_ref()?.through.is_none() => {
+                history.as_mut()?.through = Some(words.next()??.parse().ok()?);
+            }
+            "--compact" if !history.as_ref()?.trace && !history.as_ref()?.compact => {
+                history.as_mut()?.compact = true
+            }
             "--profile" if profile.is_none() && profiled => profile = Some(words.next()??),
             "--mode" if mode.is_none() && profiled => mode = Some(words.next()??),
             "--pause-after-tool" if !pause && command == "ask" => pause = true,
@@ -143,6 +157,9 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         }
     }
     if (command == "ask" || branch) && question.is_none() {
+        return None;
+    }
+    if history.as_ref().is_some_and(|h| h.trace) && !json {
         return None;
     }
     if profiled && !matches!(profile, Some("scripted" | "deepseek" | "zro")) {
@@ -268,6 +285,17 @@ async fn execute(args: Args<'_>) -> Result<u8> {
             return Ok(0);
         }
         if let Some(history) = args.history {
+            if history.trace {
+                use std::io::Write;
+                // Bypass the normal renderer, which includes the session ID.
+                let mut bytes =
+                    Session::trace_json(args.state, id, history.after, history.through).await?;
+                bytes.push(b'\n');
+                let mut out = output::stdout()?;
+                out.write_all(&bytes)?;
+                out.flush()?;
+                return Ok(0);
+            }
             let page = Session::history(args.state, id, history.after).await?;
             Renderer::new(output::stdout()?, args.json, id).history(&page, history.compact)?;
             return Ok(0);
