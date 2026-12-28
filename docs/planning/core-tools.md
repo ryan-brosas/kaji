@@ -46,7 +46,8 @@ For reproducible pages bind a cursor to tool version, normalized query, authoriz
 The [standalone author](../releases/author.md#propose-a-new-file) can
 propose a new regular file. The [recorded CLI tests](../../tests/fix/author.rs)
 compare the private candidate with the exported patch and reject ignored
-collisions. [Git tests](../../crates/kaji-runtime/src/fix/git/tests.rs)
+collisions, including after pairing a fix with a new regression test.
+[Git tests](../../crates/kaji-runtime/src/fix/git/tests.rs)
 cover staged paths, symlinks and exact text bytes. The
 [restart test](../../crates/kaji-runtime/src/fix/workflow.rs) recovers
 the saved reply after a process exit. The operator still applies the patch.

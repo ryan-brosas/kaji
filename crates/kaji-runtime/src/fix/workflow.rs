@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Error, ErrorKind, Result},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -24,9 +25,9 @@ pub struct Proposal {
     /// Digest of the exact, operator-approved edit request, when model-authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
-    /// Create-only drafts require a fresh absence check through acceptance.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub create: Option<String>,
+    /// Model-created paths that must remain absent through acceptance.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub required_absent: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,15 +247,14 @@ impl Proposal {
 
     fn verify_source(&self) -> Result<()> {
         let m = fs::symlink_metadata(&self.source)?;
-        if m.dev() != self.device || m.ino() != self.inode {
+        if m.dev() != self.device
+            || m.ino() != self.inode
+            || git::snapshot(&self.source)? != self.base
+        {
             return Err(denied("source changed since preview"));
         }
-        let current = match &self.create {
-            Some(name) => git::create_target(&self.source, name)?.base,
-            None => git::snapshot(&self.source)?,
-        };
-        if current != self.base {
-            return Err(denied("source changed since preview"));
+        for name in &self.required_absent {
+            git::require_absent(&self.source, name)?;
         }
         Ok(())
     }
@@ -527,7 +527,7 @@ pub(super) enum Origin {
         create: Option<String>,
     },
     Fork(Parent),
-    Integration(Integration),
+    Integration(Integration, BTreeSet<String>),
 }
 
 pub(super) fn prepare(
@@ -551,18 +551,20 @@ pub(super) fn prepare(
     }
     let m = source.metadata()?;
     let (base, patch) = inputs(&source)?;
-    let (parent, draft, create, integration) = match origin {
-        Origin::Patch => (None, None, None, None),
+    let (parent, draft, required_absent, integration) = match origin {
+        Origin::Patch => (None, None, BTreeSet::new(), None),
         #[cfg(feature = "deepseek")]
-        Origin::Draft { digest, create } => (None, Some(digest), create, None),
-        Origin::Fork(parent) => (Some(parent), None, None, None),
-        Origin::Integration(inputs) => (None, None, None, Some(inputs)),
+        Origin::Draft { digest, create } => {
+            (None, Some(digest), create.into_iter().collect(), None)
+        }
+        Origin::Fork(parent) => (Some(parent), None, BTreeSet::new(), None),
+        Origin::Integration(inputs, paths) => (None, None, paths, Some(inputs)),
     };
     let p = Proposal {
         parent,
         integration,
         draft,
-        create,
+        required_absent,
         source,
         device: m.dev(),
         inode: m.ino(),
@@ -782,7 +784,7 @@ fn combine(
     if a.session == b.session || first == second {
         return Err(denied("expected two distinct changes"));
     }
-    let origin = Origin::Integration(Integration {
+    let integration = Integration {
         parents: [a.receipt(), b.receipt()],
         resolved: resolution.is_some(),
         regression: failure.map(|message| Regression {
@@ -790,10 +792,15 @@ fn combine(
             tree: second.to_owned(),
             expected_failure: message.to_owned(),
         }),
-    });
+    };
     let p = a.proposal();
+    let absent = &p.required_absent | &b.proposal().required_absent;
+    let origin = Origin::Integration(integration, absent);
     prepare(&p.source, child, p.argv.clone(), origin, |source| {
         p.verify_source()?;
+        if !b.proposal().required_absent.is_empty() {
+            b.proposal().verify_source()?;
+        }
         let patch = git::integrate(
             source,
             &p.base.head,
@@ -1012,7 +1019,7 @@ pub(super) mod tests {
                 2 => assert!(retry.is_err() && !fix.exists()),
                 3 if create => {
                     let recovered = retry.unwrap();
-                    assert_eq!(recovered.proposal().create.as_deref(), Some(file));
+                    assert!(recovered.proposal().required_absent.contains(file));
                     assert!(recovered.proposal().patch.ends_with("\n+right\n"));
                     assert!(!repo.join(file).exists());
                 }

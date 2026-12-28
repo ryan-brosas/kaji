@@ -445,10 +445,11 @@ pub(super) fn target(source: &Path, name: &str) -> Result<EditTarget> {
     })
 }
 
+#[cfg(any(feature = "deepseek", test))]
 pub(super) fn create_target(source: &Path, name: &str) -> Result<EditTarget> {
     require(edit_name(name))?;
     let (scratch, repo, head) = source_index(source)?;
-    let (parent, leaf) = name.rsplit_once('/').unwrap_or((".", name));
+    let parent = name.rsplit_once('/').map_or(".", |(parent, _)| parent);
     let files = repo.manifest("HEAD")?.0;
     if parent != "." {
         let prefix = format!("{parent}/");
@@ -467,13 +468,26 @@ pub(super) fn create_target(source: &Path, name: &str) -> Result<EditTarget> {
         require(!Path::new(path).starts_with(name) && !Path::new(name).starts_with(path))?;
     }
     let base = status(&repo, head, None)?;
+    require_absent(&repo.root, name)?;
+    Ok(EditTarget {
+        scratch,
+        repo,
+        base,
+        create_for: Some(name.into()),
+        executable: false,
+        text: String::new(),
+    })
+}
 
-    // Git status can omit ignored files. Only ENOENT on the final component
-    // of an independently opened directory proves the target is absent.
+// Git status can omit ignored files. Only ENOENT on the final component
+// of an independently opened directory proves the target is absent.
+pub(super) fn require_absent(source: &Path, name: &str) -> Result<()> {
+    require(edit_name(name))?;
+    let (parent, leaf) = name.rsplit_once('/').unwrap_or((".", name));
     let directory = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let root = openat2(
         CWD,
-        &repo.root,
+        source,
         directory,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
@@ -488,15 +502,7 @@ pub(super) fn create_target(source: &Path, name: &str) -> Result<EditTarget> {
     require(matches!(
         statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW),
         Err(Errno::NOENT)
-    ))?;
-    Ok(EditTarget {
-        scratch,
-        repo,
-        base,
-        create_for: Some(name.into()),
-        executable: false,
-        text: String::new(),
-    })
+    ))
 }
 
 impl EditTarget {

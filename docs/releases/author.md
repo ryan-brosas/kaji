@@ -53,7 +53,9 @@ Review the proposed addition with mode `100644`. Follow the
 Kaji checks for collisions again before generation, during verification
 and before acceptance. It cannot lock out other writers. Acceptance
 authorizes patch export only. Check the destination again before applying
-an exported patch. Creation is available in standalone drafts only.
+an exported patch. Only a standalone draft can request creation.
+Regression pairs and integrations retain both parents' `required_absent`
+paths. A fork starts a separate operator-supplied patch.
 
 ## Review multiple edits in one file
 

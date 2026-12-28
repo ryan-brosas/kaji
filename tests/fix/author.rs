@@ -317,7 +317,7 @@ fn draft_create_exports_only_the_verified_bytes_without_resending() {
     assert_eq!(f.ok("generate", &[digest, "--reply", &f.patch]), proposal);
     let change = &proposal["steps"][0]["proposal"];
     assert_eq!(change["draft"], digest);
-    assert_eq!(change["create"], "note.txt");
+    assert_eq!(change["required_absent"], serde_json::json!(["note.txt"]));
     let patch = change["patch"].as_str().unwrap();
     assert!(patch.contains("new file mode 100644\n--- /dev/null\n+++ b/note.txt\n"));
     assert!(patch.ends_with("+café\n\\ No newline at end of file\n"));
@@ -397,6 +397,61 @@ fn draft_create_rechecks_ignored_collisions_before_generation_and_acceptance() {
     assert_eq!(f.ok("show", &[]), tested);
     assert!(!f.call("patch", &[]).status.success());
     assert_eq!(fs::read(target).unwrap(), b"later");
+    f.original();
+}
+
+#[test]
+fn a_regression_pair_rechecks_the_new_test_path_before_acceptance() {
+    use kaji_runtime::fix::{self, Decision, Review};
+
+    let f = with_committed_file(".gitignore", "/regression.py\n");
+    let args = ["/usr/bin/python3", "-B", "regression.py"];
+    let left = f.root.with_file_name("solution");
+    let a = fix::propose(
+        &f.root,
+        &left,
+        PATCH.into(),
+        args.map(String::from).to_vec(),
+    )
+    .unwrap();
+    let draft = f.ok(
+        "draft-create",
+        &[
+            &[
+                "regression.py",
+                "--profile",
+                "recorded",
+                "Check the answer",
+                "--",
+            ][..],
+            &args,
+        ]
+        .concat(),
+    );
+    let test = "assert open('answer').read().strip() == 'right', 'expected right'\n";
+    fs::write(&f.patch, serde_json::json!({"content":test}).to_string()).unwrap();
+    let b = f.ok(
+        "generate",
+        &[draft["digest"].as_str().unwrap(), "--reply", &f.patch],
+    );
+    let right = PathBuf::from(&f.state).join("fix");
+    let pair = f.root.with_file_name("pair");
+    let plan = fix::regression(
+        (&left, &a.digest),
+        (&right, b["digest"].as_str().unwrap()),
+        &pair,
+        "AssertionError: expected right",
+    )
+    .unwrap();
+    let verified = fix::decide(&pair, &plan.digest, Decision::Verify).unwrap();
+    let path = f.root.join("regression.py");
+    fs::write(&path, "local").unwrap();
+    assert!(fix::decide(&pair, &verified.digest, Decision::Accept).is_err());
+    assert_eq!(Review::show(&pair).unwrap().digest, verified.digest);
+    fs::remove_file(&path).unwrap();
+    let accepted = fix::decide(&pair, &verified.digest, Decision::Accept).unwrap();
+    assert!(accepted.accepted_patch().unwrap().contains(test));
+    assert!(!path.exists());
     f.original();
 }
 
