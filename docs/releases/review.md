@@ -32,6 +32,9 @@ Use the latest JSON `digest` in place of DIGEST for each action.
   Repeating the same request after a lost reply returns the same report.
   A guest error is a report too. Check `view.outcome.result` for `Ok` or `Err`.
 - `kaji review cancel "$dir" DIGEST` closes a pending assignment.
+  If you lose the reply, repeat the command with the same assignment
+  digest. Kaji returns the cancellation receipt without adding a row.
+  Earlier assignments and the receipt's own digest fail this check.
   A reported or cancelled review is final.
 
 A trusted [MCP client](mcp.md#run-one-assigned-review) can start a single
@@ -174,5 +177,6 @@ inputs block fresh execution.
 After inspecting the report, the recipient can separately acknowledge
 processing or send a reply through the board. If recovery is impossible,
 cancel the pending review. A committed reservation stays with that
-session. A new assignment needs a new message. There is no automatic
+session, even if you repeat the cancellation. This leaves the message
+unacknowledged. A new assignment needs a new message. There is no automatic
 wake, reply or task approval.

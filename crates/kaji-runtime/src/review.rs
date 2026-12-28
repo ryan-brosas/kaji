@@ -313,11 +313,27 @@ fn writer(dir: &Path, id: u128) -> std::result::Result<Store, crate::session::Er
 }
 
 fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
-    let review = decode(store.incarnation(), &store.load().map_err(Error::other)?)?;
+    let rows = store.load().map_err(Error::other)?;
+    let review = decode(store.incarnation(), &rows)?;
     if matches!(action, Action::Run)
         && matches!(&review.view.outcome,Outcome::Reported{request,..} if request==digest)
     {
         return Ok(review);
+    }
+    // Cancelled rows have no request field. Only the immediately preceding
+    // Ready row for the same assignment can identify a lost cancellation.
+    if matches!(action, Action::Cancel)
+        && matches!(review.view.outcome, Outcome::Cancelled)
+        && let Some((_, previous)) = rows.split_last()
+    {
+        let ready = decode(store.incarnation(), previous)?;
+        if ready.digest == digest
+            && matches!(ready.view.outcome, Outcome::Ready)
+            && serde_json::to_vec(&ready.view.assignment)?
+                == serde_json::to_vec(&review.view.assignment)?
+        {
+            return Ok(review);
+        }
     }
     if review.digest != digest || !matches!(review.view.outcome, Outcome::Ready) {
         return Err(denied("stale or final review"));
@@ -351,4 +367,60 @@ fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
     }
     view.revision += 1;
     commit(store, view)
+}
+
+#[cfg(all(test, feature = "fix"))]
+#[test]
+fn cancelling_an_admitted_inbox_review_preserves_its_reservation() -> Result<()> {
+    use crate::fix::team;
+    use serde_json::{from_value, json};
+    use std::fs;
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let repo = root.join("repo");
+    let board = root.join("board");
+    let dir = root.join("review");
+    fs::create_dir(&repo)?;
+    fs::write(repo.join("file"), "input")?;
+    fs::write(
+        root.join("lint.kaji"),
+        r#"{Ok((kaji.payload("sender"),kaji.payload("message")))}"#,
+    )?;
+    let id = team::create(
+        &board,
+        from_value(json!({
+            "id":"init","lead":"lead","peers":["lint"],"attempts":1,
+            "tasks":[{"id":"task","requires":[]}]
+        }))?,
+    )?
+    .board;
+    team::send(
+        &board,
+        from_value(json!({
+            "id":"question","actor":"lead","board":id,"expected":1,
+            "action":{"type":"message","to":"lint","text":"private"}
+        }))?,
+    )?;
+    let message = Message {
+        dir: board.clone(),
+        board: id,
+        revision: 2,
+    };
+    let ready = start_message(&dir, &repo, root, "lint", message, vec!["file".into()])?;
+    // Lose the local result after board admission, before committing a report.
+    let assignment = &ready.view.assignment;
+    assignment.execute(&ready.view.session, &assignment.current()?)?;
+    let admitted = team::show(&board)?.log;
+    assert!(matches!(&admitted.last().unwrap().request.action,
+        team::Action::AdmitReview { message: 2, session } if session == &ready.view.session));
+    let cancelled = decide(&dir, &ready.digest, Action::Cancel)?;
+    assert_eq!(
+        decide(&dir, &ready.digest, Action::Cancel)?.digest,
+        cancelled.digest
+    );
+    assert!(decide(&dir, &ready.digest, Action::Run).is_err());
+    assert_eq!(history(&dir)?.len(), 2);
+    assert_eq!(team::show(&board)?.log, admitted);
+    Ok(())
 }

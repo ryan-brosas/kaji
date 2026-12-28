@@ -68,7 +68,47 @@ fn steering_and_replayed_delivery_produce_one_attributed_report() {
     run(root, "history", &[first], false);
     run(root, "run", &[first], false);
     assert_eq!(done, run(root, "show", &[], true));
+    run(root, "cancel", &[token], false);
     run(root, "cancel", &[done["digest"].as_str().unwrap()], false);
+}
+
+#[test]
+fn lost_cancellation_reply_replays_only_for_the_last_ready_assignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ready = setup(root);
+    let first = ready["digest"].as_str().unwrap();
+    let narrowed = run(root, "steer", &[first, "--file", "b"], true);
+    let digest = narrowed["digest"].as_str().unwrap();
+    // Fail the reply after the cancellation commits.
+    let lost = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .env_clear()
+        .current_dir(root.join("repo"))
+        .args(["review", "cancel", "../state", digest])
+        .stdout(fs::File::options().write(true).open("/dev/full").unwrap())
+        .output()
+        .unwrap();
+    assert!(!lost.status.success());
+    let cancelled = run(root, "show", &[], true);
+    assert_eq!(cancelled["view"]["outcome"]["status"], "cancelled");
+    fs::remove_file(root.join("catalog/lint.kaji")).unwrap();
+    assert_eq!(run(root, "cancel", &[digest], true), cancelled);
+    let other = tempfile::tempdir().unwrap();
+    let foreign = setup(other.path());
+    for wrong in [
+        first,
+        "wrong",
+        foreign["digest"].as_str().unwrap(),
+        cancelled["digest"].as_str().unwrap(),
+    ] {
+        run(root, "cancel", &[wrong], false);
+    }
+    run(root, "run", &[digest], false);
+    run(root, "steer", &[digest, "--file", "b"], false);
+    assert_eq!(
+        run(root, "history", &[], true),
+        serde_json::json!([ready, narrowed, cancelled])
+    );
 }
 
 #[test]
