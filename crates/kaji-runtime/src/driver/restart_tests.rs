@@ -1,11 +1,27 @@
 //! Crash the actual recorded owner on both sides of every SQLite commit.
 use super::*;
 use crate::session::{Change, Response, Revision, Status};
-use std::{env, fs, io::Write, path::Path, time::Duration};
+use std::{cell::Cell, env, fs, io::Write, path::Path, time::Duration};
 
 const ID: CommandId = CommandId(17);
 const ANSWER: &str = "The wildcard match arm in src/main.rs exits with 2. tests/cli.rs covers it in rejects_extra_arguments.";
 const PATHS: [&str; 2] = ["src/main.rs", "tests/cli.rs"];
+
+// These tests and their owners run on the same current-thread Tokio runtime.
+thread_local! {
+    static CANCEL_AFTER_RESERVE: Cell<bool> = const { Cell::new(false) };
+    static DISPATCHES: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn after_reserve(cancel: &tokio_util::sync::CancellationToken) {
+    if CANCEL_AFTER_RESERVE.replace(false) {
+        cancel.cancel();
+    }
+}
+
+pub(super) fn dispatch_started() {
+    DISPATCHES.set(DISPATCHES.get() + 1);
+}
 
 // Outside both the checkout and journal, so a killed transaction cannot erase
 // evidence that a provider or tool was actually dispatched.
@@ -125,6 +141,95 @@ async fn uninterrupted_recording_has_seven_revisions() {
     let snapshot = session.client.snapshot().await.unwrap();
     assert_eq!(snapshot.revision, Revision(7));
     session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_before_dispatch_after_durable_preparation() {
+    cancel_before_dispatch(true).await;
+}
+
+#[tokio::test]
+async fn cancel_before_dispatch_after_scripted_reservation() {
+    cancel_before_dispatch(false).await;
+}
+
+async fn cancel_before_dispatch(tools: bool) {
+    let root = fixture();
+    let state = root.path().join("state");
+    let launch = || async {
+        if tools {
+            open(root.path()).await
+        } else {
+            Session::scripted_at(state.clone(), ANSWER.into())
+                .await
+                .unwrap()
+        }
+    };
+    let session = launch().await;
+    let id = session.id();
+    let client = session.handle();
+    DISPATCHES.set(0);
+    CANCEL_AFTER_RESERVE.set(true);
+    let receipt = client.submit(ID, ask()).await.unwrap();
+    let turn = receipt.turn.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), session.cancel.cancelled())
+        .await
+        .expect("missed the durable reservation");
+    session.shutdown().await.unwrap();
+    assert_eq!(DISPATCHES.get(), 0);
+    let held = client.snapshot().await.unwrap();
+    assert_eq!(held.status, Status::Held(turn));
+    let [.., reservation, unsent, stopped] = held.recent.as_slice() else {
+        panic!("missing cancellation events");
+    };
+    if tools {
+        assert!(matches!(reservation.change, Change::Prepared { .. }));
+    } else {
+        assert_eq!(reservation.change, Change::Reserved(1));
+    }
+    assert_eq!(unsent.change, Change::NotSent(1));
+    assert_eq!(stopped.change, Change::Stopped);
+    assert_eq!(unsent.revision, stopped.revision);
+    assert_eq!((unsent.turn, stopped.turn), (Some(turn), Some(turn)));
+    let usage = Session::usage(state.clone(), id).await.unwrap();
+    assert_eq!(
+        (usage.reservations, usage.missing_reports, usage.reports),
+        (1, 1, 0)
+    );
+    assert_eq!(usage.first_missing, Some(1));
+    assert!(usage.outstanding.is_none() && !usage.reconciliation_required);
+
+    let reopened = launch().await;
+    let client = &reopened.client;
+    assert_eq!(client.snapshot().await.unwrap(), held);
+    if tools {
+        assert_eq!(client.view.borrow().turn.attempts, 1);
+    }
+    assert_eq!(client.submit(ID, ask()).await.unwrap(), receipt);
+    assert_eq!(client.snapshot().await.unwrap(), held);
+    assert_eq!(DISPATCHES.get(), 0);
+
+    let resume = Command::Resume {
+        turn,
+        expected: held.revision,
+    };
+    client.submit(CommandId(18), resume).await.unwrap();
+    finish(client).await;
+    let done = client.snapshot().await.unwrap();
+    assert_eq!(done.status, Status::Finished(turn));
+    assert!(
+        done.recent
+            .iter()
+            .any(|row| row.change == Change::Reserved(2))
+    );
+    assert_eq!(DISPATCHES.get(), if tools { 2 } else { 1 });
+    reopened.shutdown().await.unwrap();
+    let usage = Session::usage(state, id).await.unwrap();
+    assert_eq!(
+        (usage.reservations, usage.missing_reports, usage.reports),
+        if tools { (3, 1, 2) } else { (2, 2, 0) }
+    );
+    assert_eq!(usage.first_missing, Some(1));
 }
 
 async fn recover(root: &Path, committed: usize) {

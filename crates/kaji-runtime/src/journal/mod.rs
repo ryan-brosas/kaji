@@ -87,6 +87,26 @@ impl Journal {
         Ok(())
     }
 
+    // Only the live owner can attest to this cut. Recovery from a bare
+    // reservation cannot tell it apart from a send with a lost reply.
+    fn not_sent(&mut self, turn: TurnId, attempt: u64) -> Result<(), Error> {
+        if self.status != Status::Running(turn)
+            || self.stopping
+            || !self.reserved
+            || self.attempt != attempt
+            || !matches!(
+                self.events.last().map(|row| &row.change),
+                Some(Change::Reserved(_) | Change::Prepared { .. })
+            )
+        {
+            return Err(Error::Conflict);
+        }
+        let revision = Revision(self.head().0 + 1);
+        self.append(revision, Some(turn), Change::NotSent(attempt));
+        self.stop_at(turn, revision);
+        Ok(())
+    }
+
     pub(crate) fn needs_hold(&self) -> bool {
         matches!(self.status, Status::Running(_))
     }
@@ -507,13 +527,11 @@ impl Journal {
         if self.status != Status::Running(turn) {
             return;
         }
-        self.reserved = false;
         if self.stopping {
-            self.stopping = false;
-            self.status = Status::Held(turn);
-            self.append(revision, Some(turn), Change::Stopped);
+            self.stop_at(turn, revision);
             return;
         }
+        self.reserved = false;
         match result {
             Err(code) => {
                 self.status = Status::Held(turn);
@@ -540,11 +558,15 @@ impl Journal {
 
     pub(crate) fn hold(&mut self) {
         if let Status::Running(turn) = self.status {
-            self.stopping = false;
-            self.reserved = false;
-            self.status = Status::Held(turn);
-            self.append(Revision(self.head().0 + 1), Some(turn), Change::Stopped);
+            self.stop_at(turn, Revision(self.head().0 + 1));
         }
+    }
+
+    fn stop_at(&mut self, turn: TurnId, revision: Revision) {
+        self.stopping = false;
+        self.reserved = false;
+        self.status = Status::Held(turn);
+        self.append(revision, Some(turn), Change::Stopped);
     }
 }
 

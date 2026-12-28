@@ -434,6 +434,11 @@ impl<W: Write> Renderer<W> {
                 json!({"attempt":attempt.to_string()}),
                 format!("Reserved attempt {attempt}"),
             ),
+            Change::NotSent(attempt) => (
+                "not_sent",
+                json!({"attempt":attempt.to_string()}),
+                format!("Cancelled attempt {attempt} before dispatch"),
+            ),
             Change::Prepared { bytes, .. } => (
                 "prepared",
                 json!({"bytes":bytes}),

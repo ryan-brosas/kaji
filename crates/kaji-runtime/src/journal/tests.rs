@@ -14,6 +14,36 @@ fn ask(journal: &mut Journal) -> TurnId {
 }
 
 #[test]
+fn not_sent_requires_the_current_uninterrupted_reservation() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    assert_eq!(journal.not_sent(turn, 1), Err(Error::Conflict));
+    journal.reserve(turn, 1).unwrap();
+    let before = journal.snapshot();
+    assert_eq!(journal.not_sent(turn, 2), Err(Error::Conflict));
+    assert_eq!(journal.not_sent(TurnId(2), 1), Err(Error::Conflict));
+    assert_eq!(journal.snapshot(), before);
+
+    let mut stopped = journal.clone();
+    stopped.not_sent(turn, 1).unwrap();
+    assert_eq!(stopped.not_sent(turn, 1), Err(Error::Conflict));
+
+    journal
+        .submit(
+            CommandId(2),
+            Command::FollowUp {
+                text: "queued".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(journal.not_sent(turn, 1), Err(Error::Conflict));
+    journal.recover();
+    assert_eq!(journal.not_sent(turn, 1), Err(Error::Conflict));
+    assert_eq!(journal.snapshot().status, Status::Uncertain(turn));
+    assert_eq!(journal.outstanding().unwrap().unwrap().attempt, 1);
+}
+
+#[test]
 fn retained_turn_sees_only_the_state_at_dispatch() {
     let mut journal = Journal::new(SessionId(1));
     let turn = ask(&mut journal);

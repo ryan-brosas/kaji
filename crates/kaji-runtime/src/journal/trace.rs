@@ -92,6 +92,7 @@ impl Journal {
                 Change::GuestRejected(_) => "guest_rejected",
                 Change::BatchRejected { .. } => "batch_rejected",
                 Change::Reserved(_) => "reserved",
+                Change::NotSent(_) => "not_sent",
                 Change::Prepared { .. } => "prepared",
                 Change::CallsAccepted { .. } => "calls_accepted",
                 Change::Usage { .. } => "usage",

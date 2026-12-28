@@ -74,6 +74,14 @@ queued input pushes it out of recent history. The [checkpoint test](../../crates
 distinguishes missing counts from a zero report. The [restart test](../../crates/kaji-runtime/src/driver/restart_tests.rs)
 checks that the second attempt never inherits usage from the first.
 
+If the live owner sees shutdown after reserving an attempt but before
+dispatch, it can still record that it never started the model. The
+[cancellation tests](../../crates/kaji-runtime/src/driver/restart_tests.rs)
+count dispatches for both reservation paths. They require zero through
+reopen and duplicate delivery. Only an explicit resume starts a new attempt.
+A crash before the `not_sent` and `stopped` commit leaves the original
+reservation unresolved, as in revisions 2 and 6 above.
+
 Kaji keeps uncertain attempts on hold. Provider lookup, validated
 settlement and replacement approval remain design work. The following
 rules describe that target.

@@ -465,6 +465,8 @@ impl Owner {
         prompt: String,
         input: Vec<u8>,
     ) {
+        #[cfg(all(test, target_os = "linux"))]
+        super::restart_tests::dispatch_started();
         let model = self.services.model.clone();
         let request = Request {
             turn,
@@ -650,8 +652,11 @@ impl Owner {
                 Some(result) = tasks.join_next(), if active.is_some() => {
                     let turn = active.take().ok_or(Error::Conflict)?;
                     if let Some((prompt,input)) = self.complete(turn, result.ok(), tools).await? {
-                        if self.cancel.is_cancelled() { break }
                         attempt += 1;
+                        if self.cancel.is_cancelled() {
+                            self.commit(Mutation::NotSent(turn, attempt)).await?;
+                            break;
+                        }
                         self.send(tasks, turn, attempt, prompt, input);
                         active = Some(turn);
                     }
@@ -713,6 +718,7 @@ impl Owner {
                 if self.disk.is_some() {
                     self.commit(Mutation::Reserve(turn, attempt)).await?;
                     if self.cancel.is_cancelled() {
+                        self.commit(Mutation::NotSent(turn, attempt)).await?;
                         break;
                     }
                 }

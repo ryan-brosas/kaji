@@ -303,6 +303,11 @@ impl Owner {
         let mut result = Ok(None);
         self.journal
             .send_modify(|view| result = mutation.apply(view));
+        #[cfg(all(test, target_os = "linux"))]
+        if self.disk.is_some() && matches!(mutation, Mutation::Reserve(..) | Mutation::Prepared(..))
+        {
+            restart_tests::after_reserve(&self.cancel);
+        }
         result
     }
 
