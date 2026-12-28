@@ -4,6 +4,9 @@ This opt-in candidate supports private scripted and operator-approved live trial
 Replay remains the default build pending operator review. See the
 [qualification plan](../planning/qualification.md) for the outstanding checks.
 
+To keep a scripted session running after the client exits, use the
+[optional local daemon](daemon.md).
+
 ## Install a private copy
 
 Use Linux x86-64 with `openat2` support (Linux 5.6 or newer), accessible

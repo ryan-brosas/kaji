@@ -1,4 +1,6 @@
 //! The CLI owns process resources. Only the session owner may advance a turn.
+#[cfg(all(feature = "daemon", target_os = "linux"))]
+pub(crate) mod daemon;
 mod output;
 mod scripted;
 #[cfg(all(feature = "terminal", target_os = "linux"))]

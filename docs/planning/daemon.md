@@ -5,8 +5,10 @@
 **The terminal can disappear while a run continues.** Put scheduling and durable command handling in a resident Rust supervisor. Give the CLI, TUI and phone the same command semantics. Connect remote workers through a separate, narrower interface. Start local and require an explicit choice to expose a Hub.
 
 The [stdio reader](../releases/session-protocol.md) ships with the opt-in
-inspect build. It reads one existing session. The resident supervisor,
-network protocols and worker operations below are proposed. The
+inspect build. It reads one existing session. The optional
+[local daemon](../releases/daemon.md) owns one scripted session on
+Linux. Project scheduling, network protocols and worker operations
+below remain proposed. The
 [offline exercise](#try-the-protocol) simulates steering and delivery.
 
 ## One project, one authority
@@ -224,6 +226,30 @@ a multibyte request ID and the full 128-bit command ID. With the pipe open,
 a separate CLI owner added a branch. The reader saw the new revision and
 returned the original receipt, even after reconnecting. The browser check
 covers record encoding only. There is no browser transport for this codec.
+
+### Local evidence for gate 2
+
+The [launcher](../../apps/cli/src/inspect/daemon.rs) serializes
+competing starts on a private directory lock. The
+[server](../../apps/cli/src/inspect/daemon/server.rs) owns one session.
+It checks the Unix peer user and shares the existing journal writer
+across clients. [Control requests](../../packages/kaji-runtime/src/protocol/owner.rs)
+use the same admissions and receipts as the Rust API.
+
+The [process tests](../../apps/cli/tests/inspect/daemon.rs) race two
+launchers and drop a follow-up reply in both direct and guest modes.
+They kill the owner, reopen the same session, retry the command, reject
+a changed payload and count one promotion across the full history.
+They also drain with a partial request, keep the restarted owner alive
+for queued input and check idle exit after withdrawal. The
+[Rust API test](../../packages/kaji-runtime/tests/open.rs) keeps a
+paused turn stable as admissions push the tool result out of the
+recent event window.
+
+Gate 2 remains partial. The idle timer and a queued follow-up cover one
+session. Project-wide scheduling, durable wake timers, pending approval
+decisions across drain, IPC steering and live provider ownership still
+need independent evidence. The Hub remains read-only.
 
 ### Qualification order
 

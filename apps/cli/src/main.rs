@@ -82,6 +82,8 @@ fn help() {
         "  mcp              Serve operator-selected tools over stdio
   import           Inspect or call an approved local MCP tool"
     );
+    #[cfg(all(feature = "daemon", target_os = "linux"))]
+    println!("  daemon           Start or find a local scripted session owner");
     #[cfg(all(feature = "hub", target_os = "linux"))]
     println!("  hub              Share a read-only session view with an HTTPS gateway");
     #[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
@@ -124,6 +126,8 @@ fn main() -> ExitCode {
         [cmd, rest @ ..] if cmd == "mcp" => return mcp::run(rest),
         #[cfg(all(feature = "hub", target_os = "linux"))]
         [cmd, rest @ ..] if cmd == "hub" => return hub::run(rest),
+        #[cfg(all(feature = "daemon", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "daemon" => return inspect::daemon::run(rest),
         #[cfg(all(feature = "inspect", target_os = "linux"))]
         [cmd, rest @ ..] if cmd == "import" => return import::run(rest),
         #[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
