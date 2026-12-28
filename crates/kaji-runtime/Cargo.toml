@@ -8,6 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jsonc-parser = { version = "0.35", optional = true, features = ["serde"] }
+toml = { version = "1", optional = true, default-features = false, features = ["std", "parse", "serde"] }
 tempfile = { version = "3", optional = true }
 reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls","stream"] }
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
@@ -23,6 +25,7 @@ tokio-util = { version = "0.7", optional = true, default-features = false }
 serde = { version = "1", features = ["derive"] }
 
 [features]
+profiles = ["dep:jsonc-parser", "dep:toml", "dep:serde_json"]
 fix = ["local","dep:tempfile"]
 deepseek = ["local", "dep:proc-macro2", "dep:reqwest", "dep:futures-util"]
 guest = ["local", "dep:syn", "dep:proc-macro2"]

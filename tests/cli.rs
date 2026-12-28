@@ -20,7 +20,8 @@ fn shows_usage_by_default() {
     if !cfg!(any(
         feature = "inspect",
         feature = "fix",
-        feature = "remote"
+        feature = "remote",
+        feature = "profiles"
     )) {
         assert_eq!(usage, include_str!("fixtures/help.txt"));
     }
@@ -31,6 +32,7 @@ fn shows_usage_by_default() {
     let fix = cfg!(feature = "fix") && linux;
     for (name, enabled) in [
         ("run", true),
+        ("profile", cfg!(feature = "profiles")),
         ("ask", inspect),
         ("session", inspect),
         ("resume", inspect),

@@ -162,6 +162,18 @@ The fixture models one physical resource with synthetic values. It checks conver
 
 ## Release gates
 
+The opt-in [inventory command](../releases/profiles.md) implements part
+of gate 1. [Process tests](../../tests/profile.rs) supply synthetic user
+and project documents for all four clients. They check repeatability,
+private values in success and failure cases, duplicate keys, conflicting
+names, disable flags and unchanged inputs. Pi overrides follow its
+[pinned MCP guide](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/docs/mcp.md).
+OpenCode uses its [V2 guide](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/services/site/src/docs/content/mcp-servers.mdx).
+The Claude Code and Codex formats are local fixtures. No installed
+client has been qualified. Version detection, complete scope resolution,
+trust and approval checks, skills, agents and hooks remain open.
+[Single-resource updates](examples/profile_sync.rs) are still a simulation.
+
 1. **Read-only inventory.** Test versioned fixtures for all four clients with multiple scopes, conflicting names, disabled servers, malformed input and seeded private values. Require zero changes and no private content in previews, logs or reports.
 2. **Managed sandbox.** Generate isolated profiles and launch each qualified build. Verify exact tool availability, one discoverable skill, correct role constraints and optional hook behavior. Repeat apply and require zero file writes.
 3. **Existing installations.** Prove comment preservation, shared ownership, concurrent-edit detection, installation interruption after each rename, recovery and clean removal. Compare unrelated bytes and permissions before and after every run.

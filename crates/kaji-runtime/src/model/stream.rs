@@ -2,7 +2,7 @@
 //! protocol termination. Only a preview can escape before the stream closes.
 mod arguments;
 #[cfg(feature = "guest")]
-pub use arguments::decode_object;
+pub use crate::json::decode_object;
 #[cfg(test)]
 mod tests;
 

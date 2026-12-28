@@ -17,6 +17,7 @@ Run `kaji --help` to see the commands in your build.
 
 | Feature | Workflows |
 | --- | --- |
+| `profiles` | [Inventory supplied MCP declarations](docs/releases/profiles.md) without launching clients |
 | `inspect` | [Ask a question](docs/releases/inspect.md), [run a saved program](docs/releases/program.md), [review with a named program or skill](docs/releases/review.md), [publish programs and prompts](docs/releases/mcp.md), [call a registered MCP tool](docs/releases/import.md) |
 | `inspect,fix` | [Read a peer's assignments and inbox over local MCP](docs/releases/mcp.md#observe-one-team-peer) or [authorize one board message](docs/releases/mcp.md#authorize-one-local-message) |
 | `inspect,author` | [Investigate, edit, test and delegate review in one resumable task](docs/releases/work.md) |
