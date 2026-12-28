@@ -11,22 +11,30 @@ use std::{
 
 /// Facts the host saved at launch. The label alone cannot identify a program.
 pub struct Binding<'a> {
+    /// Expected Core identifier, 1 to 256 bytes.
     pub core_id: &'a str,
+    /// A local address such as `t7`. Named terminals and remote paths are invalid.
     pub address: &'a str,
+    /// Positive creation timestamp from the launch reply, in milliseconds.
     pub created_ms: u64,
-    /// Value of the host's `kaji_launch` label on this terminal.
+    /// Value of the host's `kaji_launch` label on this terminal, 1 to 256 bytes.
     pub launch: &'a str,
 }
 
+/// Program state reported on both sides of the screen read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
+    /// Core reports the original program is running.
     Live,
+    /// The program exited normally with this code.
     Exited(i32),
 }
 
-/// Avoid logging the screen through a derived Debug implementation.
+/// A complete zero-history screen for one launch. Keep this out of logs.
 pub struct Preview {
+    /// The program state observed before and after reading the screen.
     pub state: State,
+    /// Sensitive text. Escape it for the destination before display.
     pub text: String,
 }
 
@@ -36,7 +44,25 @@ fn invalid() -> Error {
 
 /// Consume a fresh plain-mode channel. The host must authenticate the endpoint,
 /// verify the session and authorize this exact launch before each call.
-/// A changed identity or state discards the entire preview.
+/// The absolute deadline bounds all socket waits together. This call consumes
+/// the stream even on failure. A retry requires a fresh authorized connection.
+///
+/// # Errors
+///
+/// Invalid [binding fields](Binding) fail before any write. Transport errors,
+/// an expired deadline, a changed launch or state, and malformed or incomplete
+/// replies return no preview. A record may occupy at most 64 KiB including LF.
+///
+/// # Examples
+///
+/// ```no_run
+/// use kaji_runtime::herdr::{Binding, State, preview};
+/// use std::time::{Duration, Instant};
+/// # fn observe(stream: std::os::unix::net::UnixStream, launch: &Binding<'_>) -> std::io::Result<bool> {
+/// let screen = preview(stream, launch, Instant::now() + Duration::from_secs(2))?;
+/// Ok(screen.state == State::Live)
+/// # }
+/// ```
 pub fn preview(
     stream: UnixStream,
     binding: &Binding<'_>,
