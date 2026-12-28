@@ -21,31 +21,41 @@ The [CLI replay test](../../apps/cli/tests/cli.rs) reads the root manifest with 
 
 ### Source layout
 
-```text
-Cargo.toml                        workspace defaults and shared settings
-apps/cli/
-  Cargo.toml                      kaji binary and optional features
-  src/main.rs                     command routing and offline replay
-  src/inspect.rs                  CLI session lifecycle and signals
-  src/render.rs                   terminal output and versioned JSON lines
-  src/hub.rs                      optional private Unix socket host
-  tests/                          CLI integration tests
-apps/hub/                         browser assets embedded by the host
-tests/fixtures/                   shared inputs for tests and evaluations
-packages/kaji-runtime/src/
-  lib.rs                          VERSION, existing exports, gated session API
-  agent.rs, fabric.rs             existing synchronous replay contract
-  session/{mod,command,event}.rs  public handle, typed IDs and client views
-  driver/{mod,reduce,owner}.rs    pure decisions and the single task applying them
-  composition.rs, scope.rs        compiled factories, activation and cleanup
-  journal/{mod,memory,sqlite}.rs  revision check, command receipts and recovery
-  context/{mod,project}.rs        deterministic prompt and omission manifest
-  model/{mod,stream,deepseek}.rs  private adapter interface and protocol conversion
-  actions/{mod,dispatch,workspace}.rs      descriptors, policy, dispatch, find/grep/read
-  guest/{mod,check,ir,vm}.rs      verified program, suspension and result projection
-```
+This map covers the current workspace. The design and interface sketches
+below describe the Release A target. Use [delivery coverage](PROGRESS.md#delivery-coverage)
+to check which workflows have shipped and what still needs qualification.
 
-These paths name responsibilities. Start a module as one file and split when the second implementation actually lands. Keep `agent::Provider::next`, `agent::run`, `fabric::Program::run`, existing bounds and `VERSION` compatible. [Replay](../../packages/kaji-runtime/src/agent.rs) counts provider calls. An interactive turn can have several attempts. Give the new adapter its own internal contract.
+Start with the [CLI entry point](../../apps/cli/src/main.rs) or the
+[runtime exports](../../packages/kaji-runtime/src/lib.rs). The columns
+list modules under each package's `src/` directory. Some modules serve
+several releases.
+
+| Work area | `apps/cli` | `packages/kaji-runtime` |
+| --- | --- | --- |
+| Default replay | `main.rs` parses the supplied program and input | `agent` runs the conversation. `fabric` runs the bounded text pipeline |
+| A · Inspect | `inspect`, `render` | `session`, `driver`, `journal`, `composition`, `scope`, `model`, `context`, `actions`, `guest` |
+| B · Fix | `fix`, `work` | `fix` owns the proposal, tests, and acceptance. `fix::work` tracks delegated edits |
+| C · Delegate | `review`, `remote` | `review` handles assignments and reports |
+| D · Collaborate | `team` | `fix::team` owns the board and shared budgets |
+| E · Run unattended | `job`, `inspect::daemon` | `fix::lease` tracks remote resources. `protocol` routes session control to the existing owner |
+| F · Extend | `program`, `mcp`, `import`, `hub`, `profile`, `skills` | `program`, `inspector`, `protocol`, `profile`, `skills` |
+| Shared support | [Process tests](../../apps/cli/tests) | `confined` resolves Linux files. `json` checks input bounds. [Interface tests](../../packages/kaji-runtime/tests) exercise the public library |
+
+The [Hub browser files](../../apps/hub) ship inside the optional CLI host.
+Rebuild it after changing those files. Both packages use the
+[shared fixtures](../../tests/fixtures). The [planning examples](examples)
+have their own workspaces.
+
+For a steering change, start in the [socket adapter](../../packages/kaji-runtime/src/protocol/owner.rs).
+The [journal](../../packages/kaji-runtime/src/journal/mod.rs) decides whether
+to accept the command. The [driver](../../packages/kaji-runtime/src/driver/effects.rs)
+applies pending input before sending the next request. The
+[daemon process tests](../../apps/cli/tests/inspect/daemon.rs) check recovery
+through the same socket.
+
+Keep `agent::Provider::next`, `agent::run`, `fabric::Program::run`, the replay
+bounds, and `VERSION` compatible. [Replay](../../packages/kaji-runtime/src/agent.rs)
+counts provider calls. An interactive turn can have several attempts.
 
 | Dependency direction | Ownership rule |
 |---|---|
@@ -61,7 +71,15 @@ Keep public commands and client events independent of private journal rows. Use 
 
 ## Public Rust interface
 
-An embedding application supplies its own Tokio runtime. The CLI builds one runtime only on the interactive path. Opening a session must never call `block_on` inside the caller's executor.
+For a local Rust application beside the Kaji checkout, add the library
+under `[dependencies]` in the application's `Cargo.toml`. Adjust the relative
+path for your checkout. Omit `features` for replay alone.
+
+```toml
+kaji-runtime = { path = "../kaji/packages/kaji-runtime", features = ["local"] }
+```
+
+An embedding application that opens a session supplies its own Tokio runtime. The CLI builds one runtime only on the interactive path. Opening a session must never call `block_on` inside the caller's executor.
 
 | Opt-in entry point in `kaji_runtime::session` | Contract |
 |---|---|

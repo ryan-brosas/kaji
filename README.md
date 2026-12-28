@@ -114,6 +114,9 @@ time when you enable `hub`.
 | [docs/releases](docs/releases) | Operator guides for available features |
 | [docs/planning](docs/planning) | Roadmap, release evidence, and [independent experiments](docs/planning/examples) |
 
+Use the [Rust module map](docs/planning/rust-architecture.md#source-layout)
+to trace a change from a CLI command to its runtime owner and tests.
+
 Run the core checks from the repository root. The combined test needs
 [Linux sandbox support](docs/releases/fix.md#scope-and-recovery) and an init
 or subreaper that collects [detached workers](docs/releases/job.md).
