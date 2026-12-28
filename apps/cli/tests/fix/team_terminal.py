@@ -6,6 +6,10 @@ command = [binary, "team", "view", board, board_id]
 
 def navigate(expect, send, resize):
     expect("initial tasks", b"Team", b"Tasks", b"rev 2", b"> alpha")
+    mark = resize(20, 5)
+    expect("undersized terminal", b"Resize", after=mark)
+    mark = resize(48, 14)
+    expect("first resize", b"Tasks", b"> alpha", after=mark)
     mark = send(b"\x1bOQ")
     expect("actors", b"Actors", after=mark)
     mark = send(b"\x1bOR")
@@ -24,9 +28,7 @@ def navigate(expect, send, resize):
     expect("refreshed offer", b"rev 3", b"Task zeta", b"Offer: ada", after=mark)
     mark = send(b"\x1b")
     expect("back to tasks", b"Tasks", b"> zeta", after=mark)
-    mark = resize(20, 5)
-    expect("undersized terminal", b"Resize", after=mark)
-    for width, height in [(48, 14), (80, 24), (140, 35)]:
+    for width, height in [(80, 24), (140, 35)]:
         mark = resize(width, height)
         expect(f"tasks at {width}x{height}", b"Team", b"rev 3", b"> zeta", after=mark)
     send(b"\x1b")

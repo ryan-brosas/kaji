@@ -13,6 +13,9 @@ impl Screen {
     pub(crate) fn open() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         let screen = Self;
+        // Register the resize listener before the first frame. Otherwise a
+        // resize between painting and the first read can go unnoticed.
+        crossterm::event::poll(std::time::Duration::ZERO)?;
         execute!(
             io::stdout(),
             EnterAlternateScreen,
