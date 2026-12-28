@@ -170,6 +170,18 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn exchange(&mut self, turn: TurnId, index: usize, bytes: &[u8]) -> io::Result<()> {
+        let messages: Value = serde_json::from_slice(bytes)?;
+        self.write_record(
+            "context_exchange",
+            Some(turn),
+            None,
+            json!({"exchange":index, "bytes":bytes.len(), "messages":messages}),
+            "",
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn context(
         &mut self,
         view: kaji_runtime::session::ContextProjection,

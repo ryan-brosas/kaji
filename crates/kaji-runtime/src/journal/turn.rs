@@ -53,31 +53,32 @@ impl Turn {
         batch.calls.get(batch.results.len())
     }
     pub fn exchanges(&self) -> Result<Vec<Exchange>, Error> {
-        self.batches
-            .iter()
-            .map(|batch| {
-                let calls = batch
-                    .calls
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.wire_id.clone(),
-                            c.name.clone(),
-                            c.arguments.clone(),
-                            c.wire_arguments.clone(),
-                        )
-                    })
-                    .collect();
-                let results = batch
-                    .calls
-                    .iter()
-                    .zip(&batch.results)
-                    .map(|(call, result)| (call.wire_id.clone(), result.content.clone()))
-                    .collect();
-                Ok(Exchange { calls, results })
-            })
-            .collect()
+        (0..self.batches.len()).map(|i| self.exchange(i)).collect()
     }
+
+    pub(crate) fn exchange(&self, index: usize) -> Result<Exchange, Error> {
+        let batch = self.batches.get(index).ok_or(Error::Conflict)?;
+        let calls = batch
+            .calls
+            .iter()
+            .map(|c| {
+                (
+                    c.wire_id.clone(),
+                    c.name.clone(),
+                    c.arguments.clone(),
+                    c.wire_arguments.clone(),
+                )
+            })
+            .collect();
+        let results = batch
+            .calls
+            .iter()
+            .zip(&batch.results)
+            .map(|(call, result)| (call.wire_id.clone(), result.content.clone()))
+            .collect();
+        Ok(Exchange { calls, results })
+    }
+
     /// Bind the whole cut, including applied steering, provider call IDs,
     /// original outcomes, page revisions and evidence IDs. A later cut
     /// cannot be substituted when the host asks to expand this range.

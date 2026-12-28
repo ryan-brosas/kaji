@@ -1094,6 +1094,37 @@ fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
                 serde_json::from_slice::<Value>(&expanded.stdout).unwrap(),
                 full
             );
+            // The omitted exchange contains both searches. The retained
+            // read calls begin at the next assistant message.
+            let messages = &payload["input"]["messages"].as_array().unwrap()[2..5];
+            let bytes = serde_json::to_vec(messages).unwrap().len();
+            let exchange = |source: &str, index: &str, limit: usize| {
+                let options = ["--exchange", index, "--max-bytes", &limit.to_string()];
+                expand(source, &[&selected[..], &options].concat())
+            };
+            let first = [&context[..], &["--exchange", "1"]].concat();
+            let missing_expand = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .env_clear()
+                .current_dir(&root)
+                .args(&first)
+                .output()
+                .unwrap();
+            assert_eq!(missing_expand.status.code(), Some(2));
+            assert!(missing_expand.stdout.is_empty());
+            for out in [expand(&folded, &first), exchange(&folded, "1", bytes)] {
+                assert!(out.status.success(), "{out:?}");
+                let group: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(group["kind"], "context_exchange");
+                assert_eq!(group["session"], id);
+                assert_eq!(
+                    group["payload"],
+                    serde_json::json!({"exchange":1,"bytes":bytes,"messages":messages})
+                );
+            }
+            let link: Value =
+                serde_json::from_str(record["payload"]["fold"]["link"].as_str().unwrap()).unwrap();
+            let digest = link["digest"].as_str().unwrap();
+            let forged = folded.replace(digest, &"0".repeat(digest.len()));
             let bad = folded.replace("digest", "bogus");
             let narrowed = [&context[..], &["--file", "src/main.rs"]].concat();
             let oversized = format!("{folded}{}", " ".repeat(1024 * 1024));
@@ -1102,15 +1133,26 @@ fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
                 expand(&folded, &small),
                 expand("{}", &context),
                 expand(&folded, &narrowed),
+                expand(&folded, &[&first[..], &["--file", "src/main.rs"]].concat()),
+                expand(&folded, &[&first[..], &["--exchange", "1"]].concat()),
                 expand(&oversized, &context),
+                expand(
+                    &folded,
+                    &[&selected[..], &["--max-bytes", &bytes.to_string()]].concat(),
+                ),
+                exchange(&folded, "1", bytes - 1),
+                exchange(&folded, "0", 262144),
+                exchange(&folded, "2", 262144),
+                exchange(&forged, "1", bytes),
             ] {
                 assert!(!out.status.success());
                 assert!(out.stdout.is_empty());
             }
             fs::write(root.join("src/main.rs"), "different").unwrap();
-            let stale = expand(&folded, &selected);
-            assert!(!stale.status.success());
-            assert!(stale.stdout.is_empty());
+            for stale in [expand(&folded, &selected), exchange(&folded, "1", bytes)] {
+                assert!(!stale.status.success());
+                assert!(stale.stdout.is_empty());
+            }
             fs::write(root.join("src/main.rs"), FILES[0].1).unwrap();
         }
         assert_eq!(run(&root, &show), before);

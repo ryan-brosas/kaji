@@ -138,6 +138,35 @@ impl Session {
         Self::project_context(options, Some(answer), max_bytes, expand).await
     }
 
+    /// Read one omitted exchange, numbered from one in chronological order.
+    /// Returns the assistant call and all replies as a bounded private JSON
+    /// array. The answer cursor selects the original turn when inspecting history.
+    pub async fn context_exchange(
+        options: OpenOptions,
+        answer: Option<Cursor>,
+        fold: ContextFold,
+        exchange: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, Error> {
+        if !(1..=256 * 1024).contains(&max_bytes) || !(1..=fold.exchanges).contains(&exchange) {
+            return Err(Error::Denied);
+        }
+        Self::read_context(options, answer, move |journal, owner, prompt, _| {
+            let turn = &journal.turn;
+            if turn
+                .fold(owner, prompt, fold.exchanges)
+                .map_err(|_| Error::Conflict)?
+                != fold
+            {
+                return Err(Error::Conflict);
+            }
+            turn.exchange(exchange - 1)?
+                .render(max_bytes)
+                .map_err(|_| Error::Conflict)
+        })
+        .await
+    }
+
     async fn project_context(
         options: OpenOptions,
         answer: Option<Cursor>,
