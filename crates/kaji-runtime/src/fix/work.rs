@@ -134,6 +134,9 @@ enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         additional_lines: Vec<(usize, usize)>,
     },
+    TeamApproved {
+        plan: u64,
+    },
     Verified {
         digest: String,
     },
@@ -181,7 +184,37 @@ fn text(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len() <= max && !s.contains('\0')
 }
 
+enum Admission {
+    Ready,
+    Wait,
+    Pin(u64),
+}
+
 impl Plan {
+    fn admission(&self, authorization: &str, fix: &Path, events: &[Event]) -> Result<Admission> {
+        let Some(team) = &self.team else {
+            return Ok(Admission::Ready);
+        };
+        if team.await_approval
+            && let Some((session, digest)) = proposal(events)
+        {
+            let pinned = events.iter().find_map(|event| match event {
+                Event::TeamApproved { plan } => Some(*plan),
+                _ => None,
+            });
+            let active = team.approval(authorization, fix, session, digest, pinned)?;
+            return match (pinned, active) {
+                (Some(prior), Some(current)) if prior == current => Ok(Admission::Ready),
+                (None, next) if matches!(events.last(), Some(Event::Proposed { .. })) => {
+                    Ok(next.map_or(Admission::Wait, Admission::Pin))
+                }
+                _ => Err(Error::other("missing pinned team approval")),
+            };
+        }
+        team.admit(authorization, events.is_empty())?;
+        Ok(Admission::Ready)
+    }
+
     fn check(&self) -> Result<()> {
         workflow::check_window(self.expires)?;
         let m = self.source.symlink_metadata()?;
@@ -233,7 +266,19 @@ pub fn plan_for_team(
     board: &Path,
     name: &str,
 ) -> Result<Work> {
-    prepare_plan(root, dir, task, edit_mode, Some((board, name)))
+    prepare_plan(root, dir, task, edit_mode, Some((board, name, false)))
+}
+
+/// Require board approval for this exact proposal before running tests.
+pub fn plan_for_team_approval(
+    root: &Path,
+    dir: &Path,
+    task: Task,
+    edit_mode: EditScope,
+    board: &Path,
+    name: &str,
+) -> Result<Work> {
+    prepare_plan(root, dir, task, edit_mode, Some((board, name, true)))
 }
 
 fn prepare_plan(
@@ -241,7 +286,7 @@ fn prepare_plan(
     dir: &Path,
     task: Task,
     edit_mode: EditScope,
-    board: Option<(&Path, &str)>,
+    board: Option<(&Path, &str, bool)>,
 ) -> Result<Work> {
     if edit_mode == EditScope::Files {
         require(
@@ -268,7 +313,11 @@ fn prepare_plan(
     workflow::validate_command(&task.argv)?;
     let binding = task.models.binding()?;
     let team = board
-        .map(|(dir, name)| Claim::pin(dir, name, task.models.budget(), &source))
+        .map(|(dir, name, await_approval)| -> Result<Claim> {
+            let mut claim = Claim::pin(dir, name, task.models.budget(), &source)?;
+            claim.await_approval = await_approval;
+            Ok(claim)
+        })
         .transpose()?;
     let meta = source.metadata()?;
     let base = git::snapshot(&source)?;
@@ -320,12 +369,9 @@ fn decode(dir: &Path, id: u128, rows: Vec<Vec<u8>>) -> Result<Work> {
         hash.update(row);
         events.push(serde_json::from_slice(row)?);
     }
-    let fix = if let Some(Event::Proposed { session, .. }) = events
-        .iter()
-        .find(|event| matches!(event, Event::Proposed { .. }))
-    {
+    let fix = if let Some((session, _)) = proposal(&events) {
         let review = Review::show(&dir.join("draft/fix"))?;
-        require(&review.session == session, "different fix session")?;
+        require(review.session == session, "different fix session")?;
         Some(review)
     } else {
         None
@@ -458,8 +504,14 @@ pub async fn run_with_revocation(
         }
         require(!revocation.is_cancelled(), "work cancelled")?;
         plan.check()?;
-        if let Some(team) = &plan.team {
-            team.admit(authorization, events.is_empty())?;
+        match plan.admission(authorization, &fix, &events)? {
+            Admission::Wait => break,
+            Admission::Pin(plan) => {
+                writer.append(Event::TeamApproved { plan })?;
+                events.push(Event::TeamApproved { plan });
+                continue;
+            }
+            Admission::Ready => (),
         }
         let event = match events.last() {
             None | Some(Event::Investigating { .. }) => {
@@ -563,11 +615,11 @@ pub async fn run_with_revocation(
                     additional_lines: rest.to_vec(),
                 }
             }
-            Some(Event::Proposed {
-                session, digest, ..
-            }) => {
+            Some(Event::Proposed { .. } | Event::TeamApproved { .. }) => {
+                let (session, digest) =
+                    proposal(&events).ok_or_else(|| Error::other("missing proposal"))?;
                 let review = Review::show(&fix)?;
-                require(&review.session == session, "different fix session")?;
+                require(review.session == session, "different fix session")?;
                 let tested = match review.steps().last() {
                     Some(Step::Proposed { .. }) => {
                         workflow::decide(&fix, digest, Decision::Verify)?
@@ -669,6 +721,15 @@ pub async fn run_with_revocation(
     show(dir)
 }
 
+fn proposal(events: &[Event]) -> Option<(&str, &str)> {
+    events.iter().find_map(|event| match event {
+        Event::Proposed {
+            session, digest, ..
+        } => Some((session.as_str(), digest.as_str())),
+        _ => None,
+    })
+}
+
 fn verification(events: &[Event]) -> Result<&str> {
     events
         .iter()
@@ -701,10 +762,15 @@ pub fn accept(dir: &Path, expected: &str) -> Result<Work> {
     } else {
         workflow::decide_with(&fix, digest, Decision::Accept, || {
             work.plan.check()?;
+            require(
+                matches!(
+                    work.plan
+                        .admission(&work.authorization, &fix, &work.events)?,
+                    Admission::Ready
+                ),
+                "team approval required",
+            )?;
             if starting {
-                if let Some(team) = &work.plan.team {
-                    team.admit(&work.authorization, false)?;
-                }
                 writer.append(Event::Accepting {
                     approval: expected.to_owned(),
                 })?;
@@ -719,13 +785,22 @@ pub fn accept(dir: &Path, expected: &str) -> Result<Work> {
     show(dir)
 }
 
-/// Discard a reviewed candidate even after a veto or an expired run grant.
-/// Only the original reviewed digest can resume interrupted cleanup.
+/// Discard a reviewed candidate or an untested team proposal, even after
+/// a veto or expiry. Only the original work digest can resume cleanup.
 pub fn discard(dir: &Path, expected: &str) -> Result<Work> {
     let (mut writer, work) = Writer::open(dir)?;
-    let verified = verification(&work.events)?;
+    let waiting = work
+        .plan
+        .team
+        .as_ref()
+        .is_some_and(|claim| claim.await_approval);
     let starting = match work.events.as_slice() {
         [.., Event::Reviewed { .. }] if work.digest == expected => true,
+        [.., Event::Proposed { .. } | Event::TeamApproved { .. }]
+            if waiting && work.digest == expected =>
+        {
+            true
+        }
         [.., Event::Discarding { approval }] if approval == expected => false,
         [.., Event::Discarding { approval }, Event::Discarded { .. }] if approval == expected => {
             return Ok(work);
@@ -734,12 +809,24 @@ pub fn discard(dir: &Path, expected: &str) -> Result<Work> {
     };
     let current = work.fix.ok_or_else(|| Error::other("missing fix"))?;
     let fix = dir.join("draft/fix");
+    let target = if waiting
+        && !work
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Verified { .. }))
+    {
+        proposal(&work.events)
+            .ok_or_else(|| Error::other("missing proposal"))?
+            .1
+    } else {
+        verification(&work.events)?
+    };
     let cleaned = match (starting, current.steps().last()) {
         (false, Some(Step::Cleaned)) => current,
         (false, Some(Step::Discarded)) => {
             workflow::decide(&fix, &current.digest, Decision::Discard)?
         }
-        _ => workflow::decide_with(&fix, verified, Decision::Discard, || {
+        _ => workflow::decide_with(&fix, target, Decision::Discard, || {
             if starting {
                 writer.append(Event::Discarding {
                     approval: expected.to_owned(),

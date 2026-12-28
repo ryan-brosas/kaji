@@ -159,8 +159,10 @@ acceptance. Releasing a claim cannot recall an in-flight request. Wait for
 it to settle before reassigning the task. The budget applies only to plans
 bound with `--team`. It cannot meter standalone commands or other hosts.
 Work runs still require the operator's independent approval for the editor
-and isolated tests. The board's verification limits apply to board approvals
-separately. A model reservation grants no task completion or publication.
+and isolated tests. A model reservation grants no task completion or publication.
+For a proposal that goes through board approval, add [`--await-approval`](work.md#require-board-approval-before-testing)
+after the task name. Only this mode waits for a plan decision before
+running the approved test command.
 
 ## Limit team verifications
 
@@ -193,8 +195,9 @@ A pending stop request is insufficient. Settlement frees capacity without
 refunding the credit, accepting a patch or completing a task. A verifier
 with unknown status keeps its reservation.
 
-The host still starts tests separately. Only start work covered by an
-active approval. These limits govern board approvals. They cannot meter
+The host starts tests with a separate command. For a work plan using
+`--await-approval`, resume the same work authorization after approval.
+Only start work covered by an active approval. These limits govern board approvals. They cannot meter
 independent host commands, workspace storage or provider spending.
 
 ## Require independent review

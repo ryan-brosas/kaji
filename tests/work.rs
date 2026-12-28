@@ -601,7 +601,9 @@ mod team_budget {
 
     fn board(dir: &Path) {
         let graph = json!({"id":"test","lead":"lee","peers":["ada","bob","cy"],"attempts":4,
-            "tasks":[{"id":"left","requires":[]},{"id":"right","requires":[]}]});
+            "verifications":{"total":1,"concurrent":1},
+            "tasks":[{"id":"left","requires":[],"reviewer":"bob"},{"id":"right","requires":[]},
+                     {"id":"followup","requires":["left"]}]});
         team::create(dir, serde_json::from_value(graph).unwrap()).unwrap();
         send(
             dir,
@@ -613,17 +615,20 @@ mod team_budget {
     }
 
     fn prepare(repo: &Repo, dir: &Path, name: &str, task: Value) -> String {
+        prepare_with(repo, dir, name, task, &[])
+    }
+
+    fn prepare_with(repo: &Repo, dir: &Path, name: &str, task: Value, flags: &[&str]) -> String {
         let path = repo.home.path().join("task.json");
         fs::write(&path, task.to_string()).unwrap();
-        let plan = repo.ok(
-            "plan-files",
-            &[
-                path.to_str().unwrap(),
-                "--team",
-                dir.to_str().unwrap(),
-                name,
-            ],
-        );
+        let mut args = vec![
+            path.to_str().unwrap(),
+            "--team",
+            dir.to_str().unwrap(),
+            name,
+        ];
+        args.extend_from_slice(flags);
+        let plan = repo.ok("plan-files", &args);
         assert_eq!(plan["plan"]["team"]["task"], name);
         assert_eq!(plan["plan"]["team"]["epoch"], 1);
         assert_eq!(plan["plan"]["edit_mode"], "files");
@@ -676,6 +681,134 @@ mod team_budget {
         assert_eq!(
             team::show(&dir).unwrap().remaining_models.unwrap().requests,
             0
+        );
+    }
+
+    #[test]
+    fn one_funded_proposal_waits_for_approval_and_completes_the_same_team_task() {
+        let repo = Repo::new();
+        let dir = repo.home.path().join("board");
+        let fix = repo.home.path().join("state/draft/fix");
+        board(&dir);
+        let auth = prepare_with(&repo, &dir, "left", multi_task(true), &["--await-approval"]);
+        let run = || repo.ok("run", &[&auth]);
+        let show = || team::show(&dir).unwrap();
+        let pending = run();
+        let proposal = pending["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(proposal["stage"], "proposed");
+        assert_eq!(pending["fix"]["digest"], proposal["digest"]);
+        assert_eq!(run()["events"], pending["events"]);
+        assert_eq!(show().remaining_models.unwrap().requests, 0);
+
+        send(
+            &dir,
+            "ada",
+            json!({"type":"plan","task":"left","epoch":1,
+            "text":"Verify both threshold changes","fix_dir":fix,"digest":proposal["digest"]}),
+        );
+        let plan = show().revision;
+        assert_eq!(run(), pending);
+        assert_eq!(show().verifications.unwrap().remaining, 1);
+        assert!(!repo.home.path().join("state/reviewer").exists());
+        send(
+            &dir,
+            "lee",
+            json!({"type":"approve","task":"left","epoch":1,"plan":plan}),
+        );
+        assert_eq!(show().verifications.unwrap().active, [plan]);
+        let reviewed = run();
+        let review = reviewed["events"].as_array().unwrap().last().unwrap();
+        assert_eq!(review["stage"], "reviewed");
+        assert_eq!(review["verdict"]["approved"], true);
+        assert_eq!(reviewed, run());
+        let accepted = repo.ok("accept", &[reviewed["digest"].as_str().unwrap()]);
+        let digest = &accepted["fix"]["digest"];
+        let decision =
+            |kind| json!({"type":kind,"task":"left","epoch":1,"plan":plan,"digest":digest});
+        send(&dir, "ada", decision("request_review"));
+        let slots = show().verifications.unwrap();
+        assert!(slots.active.is_empty());
+        assert_eq!(slots.remaining, 0);
+        send(&dir, "bob", decision("review"));
+        assert_eq!(show().tasks["followup"].status, team::Status::Blocked);
+        send(
+            &dir,
+            "ada",
+            json!({"type":"complete","task":"left","epoch":1,"fix_dir":fix,"digest":digest}),
+        );
+        let done = show();
+        let receipt = done.tasks["left"].completion.as_ref().unwrap();
+        assert_eq!(receipt.session, proposal["session"]);
+        assert_eq!(receipt.digest, *digest);
+        assert_eq!(done.tasks["followup"].status, team::Status::Ready);
+        assert_eq!(repo.ok("usage", &[])["total"]["reservations"], 5);
+    }
+
+    #[test]
+    fn a_different_plan_or_epoch_cannot_run_the_paused_verification() {
+        use kaji_runtime::fix::{Review, propose};
+        let repo = Repo::new();
+        let dir = repo.home.path().join("board");
+        let fix = repo.home.path().join("state/draft/fix");
+        let other = repo.home.path().join("other");
+        board(&dir);
+        let auth = prepare_with(
+            &repo,
+            &dir,
+            "left",
+            multi_task(false),
+            &["--await-approval"],
+        );
+        let pending = repo.ok("run", &[&auth]);
+        let review = Review::show(&fix).unwrap();
+        let p = review.proposal();
+        let foreign = propose(&repo.root, &other, p.patch.clone(), p.argv.clone()).unwrap();
+        let submit = |path: &Path, digest: &str| {
+            send(
+                &dir,
+                "ada",
+                json!({"type":"plan","task":"left","epoch":1,"text":"Check",
+                "fix_dir":path,"digest":digest}),
+            );
+            team::show(&dir).unwrap().revision
+        };
+        let plan = submit(&fix, &review.digest);
+        send(
+            &dir,
+            "lee",
+            json!({"type":"reject","task":"left","epoch":1,"plan":plan,"reason":"Revise"}),
+        );
+        assert_eq!(repo.ok("run", &[&auth]), pending);
+        let other_plan = submit(&other, &foreign.digest);
+        send(
+            &dir,
+            "lee",
+            json!({"type":"approve","task":"left","epoch":1,"plan":other_plan}),
+        );
+        assert!(!repo.call("run", &[&auth]).status.success());
+        send(
+            &dir,
+            "lee",
+            json!({"type":"release","task":"left","epoch":1}),
+        );
+        send(&dir, "ada", json!({"type":"claim","task":"left"}));
+        assert!(!repo.call("run", &[&auth]).status.success());
+        assert_eq!(repo.ok("show", &[]), pending);
+        assert_eq!(Review::show(&fix).unwrap().steps().len(), 2);
+        assert!(!repo.home.path().join("state/reviewer").exists());
+
+        // An obsolete authorization cannot start work, but the operator
+        // can still clean up the original untested proposal.
+        assert!(!repo.call("discard", &[&auth]).status.success());
+        let digest = pending["digest"].as_str().unwrap();
+        let discarded = repo.ok("discard", &[digest]);
+        assert_eq!(discarded, repo.ok("discard", &[digest]));
+        assert!(!fix.join("tree").exists());
+        assert!(other.join("tree").is_dir());
+        assert!(!repo.call("patch", &[]).status.success());
+        assert_eq!(
+            team::show(&dir).unwrap().verifications.unwrap().active,
+            [other_plan]
         );
     }
 

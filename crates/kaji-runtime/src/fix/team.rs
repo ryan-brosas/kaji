@@ -318,14 +318,18 @@ fn evidence(dir: &Path, required: Evidence) -> Result<Artifact> {
     } else {
         review.check_pending(dir)?;
     }
-    let proposal_hash = blake3::hash(&serde_json::to_vec(review.proposal())?)
-        .to_hex()
-        .to_string();
+    let proposal_hash = proposal_hash(&review)?;
     Ok(Artifact {
         session: review.session,
         digest: review.digest,
         proposal_hash,
     })
+}
+
+fn proposal_hash(review: &Review) -> Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(review.proposal())?)
+        .to_hex()
+        .to_string())
 }
 
 /// Create one immutable graph. Replaying the same creation returns the
