@@ -1,5 +1,7 @@
 //! Synthetic credentials and a loopback-only transport. No provider account,
 //! environment credential lookup, TLS override or live HTTP endpoint.
+mod replay;
+
 use super::*;
 use crate::session::{Change, TurnId};
 use std::{
