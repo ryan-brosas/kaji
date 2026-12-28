@@ -159,14 +159,41 @@ read's reservation and all four call charges.
 The test counts entries into the read action. Each read runs once before
 the crash. Neither runs during the interrupted resume. Only the read without
 a receipt runs again on the next resume. The test checks bytes charged for
-revalidation and both results in input order. Cancelling a paired worker
-in flight and comparing charges with Fabric remain open.
+revalidation and both results in input order.
 
 A separate offline test replayed the live guest responses on a 53-file
 shipping repository with 48 invoices. After a forced process exit at
 `verified`, the release CLI resumed delegated review and exported the same
 patch after acceptance. The lead, editor and test journals stayed unchanged
 during resume. A process trace showed no network connection or test launch.
+
+### Owner stop during paired reads
+
+The [Kaji owner test](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+and the pinned [QuickJS runtime][host] with its [execution journal][journal]
+agreed on which reads to repeat. Both workers entered before the stop.
+Each case ran twice, with the unfinished workers waiting before or after
+file access.
+
+| Finished before stop | Bytes if interrupted before file access | Bytes if interrupted after file access | Reads on explicit resume |
+| --- | ---: | ---: | --- |
+| Neither | 0 | 6,755 | Both |
+| `src/main.rs` | 2,550 | 6,755 | Only `tests/cli.rs` |
+| `tests/cli.rs` | 4,205 | 6,755 | Only `src/main.rs` |
+
+These counts cover the first pair of attempts on the two fixture files.
+Kaji also charges searches and evidence checks. The Node 24 fixture
+counted bytes in two local host callbacks under `Promise.all`.
+An abort signal stopped the run. Reopening the journal served each
+finished read and called the host for the rest. Twenty repetitions of
+each case returned both excerpts in input order after resume. Fabric
+billing and remote cancellation remain open.
+
+Run `cargo test -p kaji-runtime --features guest owner_stop_retries`
+on Linux. Kaji also stops the retries, resumes again in the same owner,
+and checks every byte charge. The original two searches and two reads
+still cost four logical calls. A terminal tool error keeps its receipt.
+An interrupted attempt leaves the request pending until explicit resume.
 
 ## Evidence for an integrated pass
 

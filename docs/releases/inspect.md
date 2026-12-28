@@ -155,6 +155,16 @@ Resume may repeat that computation from the last saved frame. It
 revalidates the recorded evidence before continuing. A scheduling
 pause does not itself create a checkpoint or reset a tool budget.
 
+If you stop a guest during a file operation, the owner saves completed
+results and holds interrupted requests. After you resume, Kaji checks
+the evidence and retries only the interrupted requests. A pair can have
+one or two requests left. Each keeps its original call charge. Every
+attempt and evidence check still spends the bytes it reads.
+
+Older builds could save `Cancelled` as a completed guest result.
+This build preserves those results. Keep this reader available for
+sessions stopped with prepaid requests before rolling back.
+
 New guest invocations save [version 2 frames](../planning/guest-release-a.md#frame-compatibility)
 that omit values the program can no longer read. This build also resumes
 version 1 frames under their original rules. Keep a version 2 reader

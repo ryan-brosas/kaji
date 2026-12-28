@@ -97,10 +97,19 @@ pub(crate) fn advance_with_query(
             if saved.charged != vm.charged() || !vm.unsettled().eq(&saved.waiting) {
                 return Err("guest_intent_mismatch");
             }
-            let (remaining, reserved) = vm.dispatch_state(saved.settled)?;
-            let lane = reserved.map(|i| (i.name.as_str(), i.arguments.as_str()));
-            if remaining != inspector.remaining_calls() || !inspector.matches_reservation(lane) {
+            let reserved = inspector.has_reservation();
+            if vm.dispatch_state(saved.settled, reserved)? != inspector.remaining_calls() {
                 return Err("guest_ledger_mismatch");
+            }
+            if reserved {
+                let calls: Vec<_> = saved
+                    .waiting
+                    .iter()
+                    .map(|i| (i.name.as_str(), i.arguments.as_str()))
+                    .collect();
+                if !inspector.matches_reservation(&calls) {
+                    return Err("guest_ledger_mismatch");
+                }
             }
             vm
         }
@@ -152,11 +161,10 @@ pub(crate) fn advance_with_query(
     }
     let replies = match intents.as_slice() {
         [one] => {
-            let outcome = if inspector.has_reservation() {
-                inspector.resume_lane(&one.name, &one.arguments)
-            } else {
-                inspector.execute(&one.name, &one.arguments)
-            };
+            let outcome = inspector.guest_call(&one.name, &one.arguments);
+            if inspector.has_reservation() {
+                return Err("guest_cancelled");
+            }
             vec![(0, outcome, inspector.ledger())]
         }
         [a, b] => inspector
@@ -164,6 +172,9 @@ pub(crate) fn advance_with_query(
             .map_err(|_| "join_denied")?,
         _ => return Err("guest_fanout"),
     };
+    if replies.is_empty() {
+        return Err("guest_cancelled");
+    }
     let mut changes = Vec::new();
     let mut waiting = intents.clone();
     for (index, result, ledger) in replies {

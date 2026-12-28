@@ -1065,16 +1065,224 @@ pub(crate) fn pause_partial_join(inspector: &crate::actions::Inspector) {
     }
 }
 
-pub(crate) fn trace_read(path: &str) {
+async fn stop_paused_worker(
+    client: &Client,
+    turn: crate::session::TurnId,
+    id: u128,
+    release: impl FnOnce(),
+) -> Snapshot {
+    let stop = client
+        .submit(CommandId(id), Command::Stop { turn })
+        .await
+        .unwrap();
+    // A subsequent admission runs only after the owner has cancelled the
+    // active worker, so the gate does not race the stop request.
+    assert_eq!(
+        client
+            .submit(
+                CommandId(id + 1),
+                Command::Resume {
+                    turn,
+                    expected: stop.revision,
+                }
+            )
+            .await,
+        Err(Error::Busy)
+    );
+    release();
+    let mut feed = client.subscribe(Some(stop.cursor));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while feed.next().await.unwrap().unwrap().change != Change::Stopped {}
+    })
+    .await
+    .unwrap();
+    let stopped = client.snapshot().await.unwrap();
+    assert_eq!(stopped.status, Status::Held(turn));
+    stopped
+}
+
+struct ActiveRead {
+    path: String,
+    release: std::sync::mpsc::Sender<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+static ACTIVE_READS: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ActiveRead>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn trace_read(path: &str, loaded: bool) {
     use std::io::Write;
 
-    if let Some(trace) = env::var_os("KAJI_READ_TRACE") {
+    if let Some(reads) = ACTIVE_READS.get() {
+        if loaded != (env::var("KAJI_ACTIVE_PAIR").unwrap() == "loaded") {
+            return;
+        }
+        // A scoped lane exits only after it queues its result. Dropping this
+        // sender lets the owner test stop at that point without a timer.
+        thread_local! {
+            static EXIT: std::cell::OnceCell<tokio::sync::oneshot::Sender<()>> = const { std::cell::OnceCell::new() };
+        }
+        let (release, gate) = std::sync::mpsc::channel();
+        reads
+            .send(ActiveRead {
+                path: path.into(),
+                release,
+            })
+            .unwrap();
+        if let Some(sender) = gate.recv_timeout(Duration::from_secs(10)).unwrap() {
+            EXIT.with(|slot| slot.set(sender).unwrap());
+        }
+    }
+    if !loaded && let Some(trace) = env::var_os("KAJI_READ_TRACE") {
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(trace)
             .unwrap();
         file.write_all(format!("{path}\n").as_bytes()).unwrap();
+    }
+}
+
+async fn paused_reads(
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<ActiveRead>,
+    paths: &[&str],
+) -> Vec<ActiveRead> {
+    let mut active = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut active = Vec::new();
+        for _ in paths {
+            active.push(reads.recv().await.unwrap());
+        }
+        active
+    })
+    .await
+    .unwrap();
+    active.sort_by(|a, b| a.path.cmp(&b.path));
+    assert!(
+        active
+            .iter()
+            .map(|r| r.path.as_str())
+            .eq(paths.iter().copied())
+    );
+    active
+}
+
+fn release_reads(active: Vec<ActiveRead>) {
+    for read in active {
+        read.release.send(None).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn owner_stop_retries_only_interrupted_reads_on_explicit_resume() {
+    let Ok(stage) = env::var("KAJI_ACTIVE_PAIR") else {
+        let test =
+            "driver::guest_tests::owner_stop_retries_only_interrupted_reads_on_explicit_resume";
+        for point in ["entered", "loaded"] {
+            let status = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env("KAJI_ACTIVE_PAIR", point)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{point}");
+        }
+        return;
+    };
+    let (sender, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    ACTIVE_READS.set(sender).unwrap();
+    let paths = ["src/main.rs", "tests/cli.rs"];
+    let remaining = |ledger: &Ledger| {
+        serde_json::to_value(ledger).unwrap()["remaining"]
+            .as_u64()
+            .unwrap()
+    };
+    for first in [None, Some(0), Some(1)] {
+        let dir = fixture();
+        let root = dir.path();
+        let session = open(root, true, Some(MIXED)).await;
+        let client = &session.client;
+        let turn = client
+            .submit(CommandId(1), ask(true))
+            .await
+            .unwrap()
+            .turn
+            .unwrap();
+        let mut active = paused_reads(&mut reads, &paths).await;
+        let mut pending = paths.to_vec();
+        let mut receipts = vec![0, 1];
+        if let Some(index) = first {
+            pending.remove(index);
+            receipts.push(2 + index as u32);
+            let (sender, exited) = tokio::sync::oneshot::channel();
+            active.remove(index).release.send(Some(sender)).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), exited)
+                .await
+                .unwrap()
+                .unwrap_err();
+        }
+        let held = stop_paused_worker(client, turn, 2, || release_reads(active)).await;
+        assert_eq!(history(&held), (vec![1, 2, 4], receipts));
+        assert_eq!(operations(client), 4);
+        assert_eq!(client.view.borrow().turn.attempts, 1);
+        let saved = client.view.borrow().turn.ledger.clone();
+        assert!(saved.has_reservation());
+        let bytes = paths.map(|path| fs::metadata(root.join("repo").join(path)).unwrap().len());
+        let tree = bytes[0] + bytes[1];
+        let completed = first.map_or(0, |index| bytes[index]);
+        // Two searches and four revalidation scans precede the pair.
+        let charged = if stage == "loaded" { tree } else { completed };
+        assert_eq!(
+            remaining(&Ledger::default()) - remaining(&saved),
+            6 * tree + charged
+        );
+        session.shutdown().await.unwrap();
+
+        let session = open(root, true, Some(MIXED)).await;
+        let client = &session.client;
+        assert_eq!(client.snapshot().await.unwrap(), held);
+        assert_eq!(client.view.borrow().turn.ledger, saved);
+        let resume = |expected| Command::Resume { turn, expected };
+        assert!(reads.try_recv().is_err());
+        client
+            .submit(CommandId(4), resume(held.revision))
+            .await
+            .unwrap();
+        let active = paused_reads(&mut reads, &pending).await;
+        let stopped = stop_paused_worker(client, turn, 5, || release_reads(active)).await;
+        assert_eq!(history(&stopped), history(&held));
+        assert_eq!(operations(client), 4);
+        let again = client.view.borrow().turn.ledger.clone();
+        assert!(again.has_reservation());
+        assert_eq!(remaining(&saved) - remaining(&again), tree + charged);
+
+        client
+            .submit(CommandId(7), resume(stopped.revision))
+            .await
+            .unwrap();
+        release_reads(paused_reads(&mut reads, &pending).await);
+        let answer = terminal(client).await;
+        assert!(matches!(answer, Change::Answer { .. }), "{answer:?}");
+        let done = client.snapshot().await.unwrap();
+        let (calls, mut settled) = history(&done);
+        settled.sort_unstable();
+        assert_eq!((calls, settled), (vec![1, 2, 4], vec![0, 1, 2, 3]));
+        assert_eq!(operations(client), 4);
+        let state = client.view.borrow().turn.clone();
+        assert_eq!(state.attempts, 2);
+        assert!(!state.ledger.has_reservation());
+        // Revalidate, finish only pending reads, then check all evidence twice.
+        assert_eq!(remaining(&again) - remaining(&state.ledger), 6 * tree);
+        let pages: Vec<_> = state.pages().collect();
+        assert_eq!(pages.len(), 4);
+        let exchanges = state.exchanges().unwrap();
+        let result: serde_json::Value = serde_json::from_str(&exchanges[0].results[0].1).unwrap();
+        for lane in 0..2 {
+            assert_eq!(pages[2 + lane].items[0].path, paths[lane]);
+            assert_eq!(
+                result["Ok"][lane]["text"],
+                pages[2 + lane].text.as_deref().unwrap()
+            );
+        }
+        session.shutdown().await.unwrap();
+        assert!(reads.try_recv().is_err());
     }
 }
 
@@ -1156,33 +1364,7 @@ async fn stop_after_one_join_receipt_preserves_it_and_only_repeats_the_missing_r
     tokio::time::timeout(Duration::from_secs(10), gate.ready.notified())
         .await
         .unwrap();
-    let stop = client
-        .submit(CommandId(3), Command::Stop { turn })
-        .await
-        .unwrap();
-    // A subsequent admission runs only after the owner has cancelled the
-    // active worker, so the gate does not race the stop request.
-    assert_eq!(
-        client
-            .submit(
-                CommandId(4),
-                Command::Resume {
-                    turn,
-                    expected: checkpoint.revision
-                }
-            )
-            .await,
-        Err(Error::Busy)
-    );
-    release.send(()).unwrap();
-    let mut feed = client.subscribe(Some(stop.cursor));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while feed.next().await.unwrap().unwrap().change != Change::Stopped {}
-    })
-    .await
-    .unwrap();
-    let stopped = client.snapshot().await.unwrap();
-    assert_eq!(stopped.status, Status::Held(turn));
+    let stopped = stop_paused_worker(client, turn, 3, || release.send(()).unwrap()).await;
     assert_eq!(history(&stopped), history(&checkpoint));
     let stopped_ledger = ledger();
     for key in ["calls", "pages", "refs", "reserved_lane"] {

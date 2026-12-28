@@ -276,14 +276,46 @@ mod pair {
     fn cancellation_after_right_settlement_preserves_its_page_and_both_charges() {
         let (mut i, [left, right], _) = prepared(1, [Some(Fault::Cancelled), None], 1);
         let replies = i.pair([("read", &left), ("read", &right)]).unwrap();
-        assert!(matches!(
-            replies.as_slice(),
-            [(1, Ok(_), _), (0, Err(Fault::Cancelled), _)]
-        ));
+        assert!(matches!(replies.as_slice(), [(1, Ok(_), _)]));
         assert_eq!(i.calls(), 3);
         assert_eq!(i.bytes_read(), 2 * DATA.len());
         assert_eq!(i.ledger.pages.len(), 2);
-        assert!(!i.has_reservation());
+        assert!(i.matches_reservation(&[("read", &left)]));
+    }
+
+    #[test]
+    fn interrupted_pair_reserves_both_requests_in_input_order_at_the_call_limit() {
+        let mut i = inspector(DATA, "v1");
+        i.ledger.calls = CALLS - 2;
+        let calls = [("grep", GREP), ("find", r#"{"glob":"*.rs"}"#)];
+        i.cancel.cancel();
+        assert!(i.pair(calls).unwrap().is_empty());
+        let saved = i.ledger();
+        let mut resumed = inspector(DATA, "v1");
+        resumed.restore(saved.clone()).unwrap();
+        assert_eq!(resumed.pair([calls[1], calls[0]]), Err(Fault::Denied));
+        assert_eq!(resumed.guest_call("grep", GREP), Err(Fault::Denied));
+        assert_eq!(resumed.ledger(), saved);
+        let results = resumed.pair(calls).unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|(_, result, _)| result.is_ok()));
+        assert!(!resumed.has_reservation());
+        assert_eq!(resumed.calls(), CALLS);
+        assert_eq!(resumed.pair(calls), Err(Fault::Limit));
+    }
+
+    #[test]
+    fn cancelled_first_search_reopens_with_one_prepaid_call() {
+        let mut i = inspector(DATA, "v1");
+        i.cancel.cancel();
+        assert_eq!(i.guest_call("grep", GREP), Err(Fault::Cancelled));
+        let mut resumed = inspector(DATA, "v1");
+        resumed.restore(i.ledger()).unwrap();
+        assert!(resumed.matches_reservation(&[("grep", GREP)]));
+        assert_eq!(resumed.guest_call("grep", GREP).unwrap().items.len(), 2);
+        assert_eq!(resumed.calls(), 1);
+        assert_eq!(resumed.bytes_read(), DATA.len());
+        assert!(!resumed.has_reservation());
     }
 
     #[test]
