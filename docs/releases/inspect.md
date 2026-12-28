@@ -210,7 +210,9 @@ The three decimal strings `cache.cached_tokens`, `cache.uncached_tokens` and
 `cache.unclassified_tokens` sum to `input_tokens`. A report with zero hits
 and a known input counts as classified. A missing split leaves all of that
 input unclassified. Conflicting counters also increment `disputed_reports`.
-Use `classified_reports` to check coverage before comparing hit rates.
+The terminal shows `Cache split unknown` when there are no classified reports.
+Otherwise it shows `classified_reports` over all reservations. Check this
+coverage before comparing hit rates.
 For example, 40 reported input tokens with 8 hits and 35 misses contribute
 40 unclassified tokens and one disputed report. No discount is inferred.
 

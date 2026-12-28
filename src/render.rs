@@ -80,12 +80,20 @@ impl<W: Write> Renderer<W> {
             summary.input_tokens, summary.output_tokens
         ));
         let cache = summary.cache;
+        if cache.classified_reports == 0 {
+            line.push_str("\nCache split unknown");
+        } else {
+            line.push_str(&format!(
+                "\nCache split  {}/{} reservations  {} cached, {} uncached,",
+                cache.classified_reports,
+                summary.reservations,
+                cache.cached_tokens,
+                cache.uncached_tokens
+            ));
+        }
         line.push_str(&format!(
-            "\nInput breakdown  {} cached, {} uncached, {} unclassified  ({} disputed reports)",
-            cache.cached_tokens,
-            cache.uncached_tokens,
-            cache.unclassified_tokens,
-            cache.disputed_reports
+            " {} unclassified  ({} disputed reports)",
+            cache.unclassified_tokens, cache.disputed_reports
         ));
         if let Some(n) = &outstanding {
             line.push_str(&format!("  Outstanding attempt  {n}"));

@@ -183,3 +183,43 @@ fn flush_failure_is_reported_before_acknowledgment() {
         io::ErrorKind::BrokenPipe
     );
 }
+
+#[test]
+fn cache_coverage_distinguishes_unknown_from_zero_hits() {
+    use kaji_runtime::session::{CacheSummary, UsageSummary};
+    let head = event("head", Change::Stopped);
+    let mut summary = UsageSummary {
+        revision: head.revision,
+        cursor: head.cursor,
+        reservations: 2,
+        reports: 0,
+        missing_reports: 2,
+        first_missing: Some(1),
+        input_tokens: 0,
+        output_tokens: 0,
+        cache: CacheSummary::default(),
+        outstanding: None,
+        reconciliation_required: false,
+    };
+    let plain = |s: &UsageSummary| render(false, |r| r.usage(s).unwrap());
+    let absent = plain(&summary);
+    assert!(absent.contains("Cache split unknown"));
+    assert!(!absent.contains("0 cached"));
+    summary.reports = 2;
+    summary.missing_reports = 0;
+    summary.first_missing = None;
+    summary.input_tokens = 60;
+    summary.cache = CacheSummary {
+        classified_reports: 1,
+        disputed_reports: 1,
+        cached_tokens: 0,
+        uncached_tokens: 50,
+        unclassified_tokens: 10,
+    };
+    let partial = plain(&summary);
+    assert!(partial.contains("Cache split  1/2 reservations"));
+    assert!(partial.contains("0 cached, 50 uncached, 10 unclassified"));
+    summary.cache.cached_tokens = 20;
+    summary.cache.uncached_tokens = 30;
+    assert!(plain(&summary).contains("20 cached, 30 uncached, 10 unclassified"));
+}
