@@ -466,7 +466,8 @@ before returning. If the source is unavailable, the report remains
 readable and expansion fails. On revocation, discard any displayed
 details. The host cannot retract copies it already sent.
 
-These reads submit no commands. The Hub still needs an authorized viewer.
+These reads submit no commands. To view a report in a browser, run the
+[read-only Hub](hub.md) behind an authenticated HTTPS gateway.
 
 ### Inspect repeated events in the terminal
 

@@ -82,6 +82,8 @@ fn help() {
         "  mcp              Serve operator-selected tools over stdio
   import           Inspect or call an approved local MCP tool"
     );
+    #[cfg(all(feature = "hub", target_os = "linux"))]
+    println!("  hub              Share a read-only session view with an HTTPS gateway");
     #[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
     println!("  work             Investigate, edit, test and delegate a review");
     #[cfg(all(feature = "fix", target_os = "linux"))]
@@ -120,6 +122,8 @@ fn main() -> ExitCode {
         [cmd, rest @ ..] if cmd == "review" => return review::run(rest),
         #[cfg(all(feature = "inspect", target_os = "linux"))]
         [cmd, rest @ ..] if cmd == "mcp" => return mcp::run(rest),
+        #[cfg(all(feature = "hub", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "hub" => return hub::run(rest),
         #[cfg(all(feature = "inspect", target_os = "linux"))]
         [cmd, rest @ ..] if cmd == "import" => return import::run(rest),
         #[cfg(all(feature = "inspect", feature = "author", target_os = "linux"))]
@@ -161,6 +165,9 @@ mod remote;
 
 #[cfg(all(feature = "inspect", target_os = "linux"))]
 mod mcp;
+
+#[cfg(all(feature = "hub", target_os = "linux"))]
+mod hub;
 
 #[cfg(all(feature = "inspect", target_os = "linux"))]
 mod import;

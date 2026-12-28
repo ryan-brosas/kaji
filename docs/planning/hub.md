@@ -2,7 +2,7 @@
 
 [Interactive offline mockup](examples/hub.html) · [Session continuity](continuity.md) · [Component contracts](components.md) · [Runtime design](design.md) · [Approval protocol](security.md#approval-protocol) · [Storage and sync](storage.md) · [Daemon protocol](daemon.md) · [Environment lifecycle](environments.md) · [Herdr terminals](herdr.md)
 
-**One project, one workflow history, many execution environments.** Start from the terminal, inspect progress on a phone, send a test to another VPS and review the resulting patch on a laptop. The phone can disconnect without interrupting the run. This is a design proposal. The standalone HTML demo uses simulated data and sends no requests to providers.
+**One project, one workflow history, many execution environments.** Start from the terminal, inspect progress on a phone, send a test to another VPS and review the resulting patch on a laptop. The phone can disconnect without interrupting the run. The opt-in Linux [viewer](../releases/hub.md) supports read-only access to one local CLI session. The standalone HTML demo uses simulated data. Remote control and placement remain proposals.
 
 ## Mobile first
 
@@ -91,6 +91,26 @@ Adding a step creates a new graph revision. Check for cycles and stale edits bef
 - Require secure sessions, origin and CSRF checks, project-level role checks, redacted logs and short-lived artifact grants. Revoke access on device loss. Never let untrusted repository config enroll machines or route uploads.
 
 ## Release gates
+
+Gate 1 has a bounded local implementation. The [host](../../src/hub.rs)
+serves a [browser client](../../src/hub/app.js) through a private Unix
+socket. A trusted HTTPS gateway must authenticate each request. The
+[socket tests](../../tests/inspect/hub.rs) check the viewer identity,
+origin, exact trace bytes, and Inspector revocation in both modes.
+
+A local Chromium check used two viewport sizes and a loopback HTTPS
+gateway. One client disconnected after a tool settled. After CLI
+recovery, both clients showed the same history with one answer in each
+mode. The check also covered keyboard focus and loss of viewer access.
+
+A separate local check held a read open in the [runtime test owner](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+and disconnected a browser from the Hub. In both modes the browser
+recovered the same event history with one answer and no repeated read.
+This used a temporary test driver. A physical phone, a production
+gateway, and an in-flight disconnect with the ordinary CLI owner still
+need qualification. The browser polls for a fresh
+snapshot of at most 256 events. Cursor streaming and gates 2 through 5
+remain open.
 
 1. **Read-only hub.** Show one live CLI session on a phone and desktop. Disconnect during a tool call and recover the same history without duplicate outcomes.
 2. **Control.** Add steering, approval and scope-limited stop. Race two devices on one decision, expire a session and verify a revoked viewer loses event access.

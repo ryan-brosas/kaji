@@ -424,6 +424,15 @@ fn observations() -> Result<Vec<Cursor>> {
     serde_json::from_slice(&bytes).map_err(|_| "invalid cursor list".into())
 }
 
+#[cfg(all(any(feature = "terminal", feature = "hub"), target_os = "linux"))]
+pub(crate) async fn inspector(state: PathBuf, id: SessionId) -> Result<InspectorGrant> {
+    let mut package = InspectorPackage::default();
+    package
+        .install(state, id, observations()?, |_| Ok(()))
+        .await?;
+    Ok(package.grant()?)
+}
+
 fn read_usage() -> Result<ReviewedUsage> {
     let bytes = read_report(4096, "redirect a reviewed usage report into record-usage")?;
     serde_json::from_slice(&bytes).map_err(|_| "invalid usage report".into())
@@ -494,11 +503,7 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 }
                 #[cfg(all(feature = "terminal", target_os = "linux"))]
                 Summary::Inspector => {
-                    let mut package = InspectorPackage::default();
-                    package
-                        .install(state, id, observations()?, |_| Ok(()))
-                        .await?;
-                    let grant = package.grant()?;
+                    let grant = inspector(state, id).await?;
                     if !args.json {
                         terminal::show(&grant).await?;
                     }

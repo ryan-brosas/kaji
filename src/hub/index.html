@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Session activity · Kaji</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" aria-label="Kaji">
+        <span class="brand-mark" aria-hidden="true">K</span>
+        <span>Kaji</span>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="brand-section">Session</span>
+      </div>
+      <div class="top-actions">
+        <div class="connection" id="connection" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connection-label">Connecting</span>
+        </div>
+        <button class="refresh-button" id="refresh" type="button">
+          <span class="refresh-icon" aria-hidden="true">↻</span>
+          <span id="refresh-label">Refresh</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="page-heading">
+      <div>
+        <h1>Session activity</h1>
+        <p class="intro">Follow the session as Kaji records each event.</p>
+      </div>
+      <div class="heading-meta">
+        <span class="readonly-badge"><span aria-hidden="true">●</span> Read only</span>
+        <span id="checked" class="checked"></span>
+      </div>
+    </div>
+
+    <section class="notice card" id="notice" aria-labelledby="notice-title">
+      <span class="notice-icon" aria-hidden="true">↻</span>
+      <div>
+        <h2 id="notice-title" tabindex="-1">Connecting to the session</h2>
+        <p id="notice-copy">Waiting for the latest activity.</p>
+      </div>
+    </section>
+
+    <div id="content" hidden>
+      <section class="latest card" aria-labelledby="latest-heading">
+        <div class="latest-label">
+          <h2 id="latest-heading">Latest activity</h2>
+        </div>
+        <div class="latest-event">
+          <span class="activity-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M1 12h5l4-9 4 18 4-9h5"/></svg></span>
+          <div>
+            <p class="latest-kind" id="latest-kind"></p>
+            <p class="latest-meta" id="latest-meta"></p>
+          </div>
+        </div>
+        <div class="coverage">
+          <span class="coverage-label">TRACE COVERAGE</span>
+          <strong>Full session history</strong>
+          <span>Through the latest commit</span>
+        </div>
+      </section>
+
+      <div class="columns">
+        <section class="card timeline-card" aria-labelledby="timeline-heading">
+          <div class="card-heading">
+            <div>
+              <p class="section-kicker">SESSION HISTORY</p>
+              <h2 id="timeline-heading" tabindex="-1">Activity timeline</h2>
+            </div>
+            <span class="count-badge" id="event-count"></span>
+          </div>
+          <ol class="timeline" id="timeline"></ol>
+          <p class="empty-state" id="timeline-empty" hidden>No activity has been recorded yet.</p>
+        </section>
+
+        <aside class="card inspector-card" aria-labelledby="inspector-heading">
+          <div class="card-heading inspector-heading">
+            <div>
+              <p class="section-kicker">DELIVERY CHECK</p>
+              <h2 id="inspector-heading" tabindex="-1">Inspector</h2>
+              <p>Find events delivered more than once.</p>
+            </div>
+            <span class="inspector-symbol" aria-hidden="true">⌁</span>
+          </div>
+          <div id="inspector-content"></div>
+          <p class="inspector-note">A single action can produce multiple deliveries.</p>
+        </aside>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="event-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description">
+    <div class="dialog-inner">
+      <div class="dialog-top">
+        <p class="section-kicker">INSPECTOR <span aria-hidden="true">/</span> EVENT</p>
+        <button class="icon-button" id="close-dialog" type="button" aria-label="Close event details">×</button>
+      </div>
+      <h2 id="dialog-title">Event details</h2>
+      <p class="dialog-description" id="dialog-description">Loading event details.</p>
+      <div id="event-detail" aria-live="polite"></div>
+      <div class="dialog-footer"><button class="done-button" id="done-dialog" type="button">Close</button></div>
+    </div>
+  </dialog>
+</body>
+</html>

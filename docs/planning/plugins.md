@@ -193,8 +193,12 @@ cover replacement and revocation during expansion. The local
 [terminal command](../releases/inspect.md#inspect-repeated-events-in-the-terminal)
 shows the same report in a panel, plain text, or JSON. The
 [keyboard test](../../tests/inspect/terminal.py) checks selection recovery
-and closing a focused panel. The Hub, replacement inside a running
-client, and revocation across clients remain open.
+and closing a focused panel. The [Hub](../releases/hub.md) opens an
+optional Inspector report for one viewer. The [socket tests](../../tests/inspect/hub.rs)
+check the report handle and revoke the grant with SIGHUP. Connected
+browsers drop the panel details on refresh. Replacing a report requires
+a restart. Live replacement and coordinated revocation across independent
+hosts remain open.
 Gate 4 still needs distribution under a live lease.
 
 1. **Content only.** Discover explicitly enabled skills, inspect provenance and expand by digest. Test duplicate aliases, path escapes, excessive size, unsupported kernels and invocation through a child. Measure prompt cost with 100 user-only skills installed.
