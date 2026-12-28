@@ -1,5 +1,5 @@
-//! Offline comparisons of supplied MCP declarations. A snapshot carries no
-//! installation authority. No paths, commands or server names leave this module.
+//! Offline comparisons and isolated generations of MCP declarations.
+//! A snapshot grants no installation authority. Reports omit private settings.
 use crate::json::{Checked, decode_object};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,6 +12,12 @@ pub use scan::scan;
 
 mod exposure;
 pub use exposure::exposure;
+#[cfg(target_os = "linux")]
+mod render;
+#[cfg(target_os = "linux")]
+mod sandbox;
+#[cfg(target_os = "linux")]
+pub use sandbox::{SandboxAction, sandbox};
 
 pub const MAX_INPUT: usize = 256 * 1024;
 

@@ -197,10 +197,23 @@ changes by category. It withholds the requested list when consumers
 disagree. The comparison covers supplied declarations only.
 [CLI tests](../../tests/profile.rs) cover conflicting consumers, prospective
 user-scope collisions, unowned entries, local edits and deletion, Pi wildcard
-order and clean changes. No client settings are written. The caller supplies
+order and clean changes. Preview and diff never write settings. The caller supplies
 the base and consumer set. [Enrollment and approval decisions](examples/profile_sync.rs)
 remain simulated. The preview cannot verify ownership, authorize installation,
 publish a revision or confirm activation.
+
+The Linux [sandbox](../releases/profiles.md#stage-an-isolated-project)
+implements the configuration part of gate 2. The
+[renderer](../../crates/kaji-runtime/src/profile/render.rs) emits one local
+MCP declaration for each supported format. The
+[publisher](../../crates/kaji-runtime/src/profile/sandbox.rs) verifies the
+history, publishes a new generation and checks its receipt before reporting
+success. [Process tests](../../tests/profile/sandbox.rs) cover scans of
+generated projects, unchanged retries, stale updates, pending receipts,
+local edits and rollback. A separate offline check used the generated
+arguments to start Kaji in a synthetic workspace and read one approved
+file through MCP. No installed client loaded these projects. Activation,
+skill discovery, role limits and hook behavior still need qualification.
 
 1. **Read-only inventory.** Test versioned fixtures for all four clients with multiple scopes, conflicting names, disabled servers, malformed input and seeded private values. Require zero changes and no private content in previews, logs or reports.
 2. **Managed sandbox.** Generate isolated profiles and launch each qualified build. Verify exact tool availability, one discoverable skill, correct role constraints and optional hook behavior. Repeat apply and require zero file writes.
