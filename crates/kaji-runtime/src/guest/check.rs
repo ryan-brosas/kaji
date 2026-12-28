@@ -341,9 +341,9 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     preflight(tokens.clone(), 1, &mut 1024)?;
     // Accept a Rust block body as well as an explicitly braced block.
     // Parsing the original token stream keeps source bytes and spans intact.
-    let mut block = if matches!(tokens.clone().into_iter().next(), Some(TokenTree::Group(g))
-        if g.delimiter()==proc_macro2::Delimiter::Brace)
-    {
+    let braced = matches!(tokens.clone().into_iter().next(), Some(TokenTree::Group(g))
+        if g.delimiter() == proc_macro2::Delimiter::Brace);
+    let mut block = if braced {
         syn::parse2::<Block>(tokens)
     } else {
         Block::parse_within.parse2(tokens).map(|stmts| Block {
@@ -351,7 +351,16 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
             stmts,
         })
     }
-    .map_err(|e| error("P001", e.span().byte_range()))?;
+    .map_err(|e| {
+        // A bare body has no closing brace. At EOF syn uses the synthetic
+        // call site (0..0). Lexing errors above can genuinely point at zero.
+        let range = e.span().byte_range();
+        if !braced && range == (0..0) {
+            error("P001", source.len()..source.len())
+        } else {
+            error("P001", range)
+        }
+    })?;
     let mut shape = Shape::default();
     shape.visit_block(&block);
     if let Some(e) = shape.problem {

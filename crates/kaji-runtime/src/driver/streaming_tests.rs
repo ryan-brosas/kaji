@@ -467,6 +467,32 @@ async fn correction_limit_stops_repeated_bad_references_and_malformed_streams_st
 #[cfg(feature = "guest")]
 #[tokio::test]
 async fn correction_recompiles_fresh_rust_and_preserves_the_rejected_source() {
+    let bad =
+        r#"{ let f = kaji.file("tests/cli.rs").await?; Ok(vec![kaji.read_at(f, 1, 2).await?]) }"#;
+    let bang = bad.find('!').unwrap();
+    check_guest_correction(bad, "S001", bang..bang + 1).await;
+}
+
+#[cfg(feature = "guest")]
+#[tokio::test]
+async fn correction_points_to_the_second_consumed_handle_in_utf8_bytes() {
+    let prefix = concat!(
+        "// 🦀 cafe\u{301}\r\n\tlet h = kaji.grep(\"a\").await?;\r\n",
+        "let _a = kaji.join2(\r\n\tkaji.read(h,1),\r\n\tkaji.read(",
+    );
+    let bad = format!("{prefix}h,1)).await?; Ok(true)");
+    check_guest_correction(&bad, "T004", prefix.len()..prefix.len() + 1).await;
+}
+
+#[cfg(feature = "guest")]
+#[tokio::test]
+async fn correction_points_to_eof_after_a_truncated_bare_body() {
+    let bad = "// 🦀\r\n\tlet f = kaji.file(\"tests/cli.rs\").await?;\r\nlet x = ";
+    check_guest_correction(bad, "P001", bad.len()..bad.len()).await;
+}
+
+#[cfg(feature = "guest")]
+async fn check_guest_correction(bad: &str, code: &str, range: std::ops::Range<usize>) {
     let call = |id, source: &str| {
         response(
             "",
@@ -477,8 +503,6 @@ async fn correction_recompiles_fresh_rust_and_preserves_the_rejected_source() {
             )],
         )
     };
-    let bad =
-        r#"{ let f = kaji.file("tests/cli.rs").await?; Ok(vec![kaji.read_at(f, 1, 2).await?]) }"#;
     let good = r#"{ let f = kaji.file("tests/cli.rs").await?; Ok(kaji.read_at(f, 1, 2).await?) }"#;
     let (snapshot, turn, sent) = run(
         &[("tests/cli.rs", CLI)],
@@ -493,6 +517,20 @@ async fn correction_recompiles_fresh_rust_and_preserves_the_rejected_source() {
     assert_eq!(sent.len(), 3);
     assert_eq!(turn.pages().count(), 2);
     assert_eq!(turn.repairs_left(), 1);
+    let rejected = snapshot
+        .recent
+        .iter()
+        .position(|event| {
+            matches!(
+                &event.change,
+                Change::GuestRejected(d) if d.code == code && (d.start..d.end) == range
+            )
+        })
+        .unwrap();
+    assert!(!snapshot.recent[..rejected].iter().any(|event| matches!(
+        event.change,
+        Change::GuestWaiting { .. } | Change::GuestSettled { .. }
+    )));
     let wire: serde_json::Value = serde_json::from_slice(&sent[1]).unwrap();
     let original: serde_json::Value = serde_json::from_str(
         wire["messages"][2]["tool_calls"][0]["function"]["arguments"]
@@ -502,11 +540,12 @@ async fn correction_recompiles_fresh_rust_and_preserves_the_rejected_source() {
     .unwrap();
     assert_eq!(original["source"], bad);
     assert_eq!(wire["messages"][3]["tool_call_id"], "bad");
+    let feedback: serde_json::Value =
+        serde_json::from_str(wire["messages"][3]["content"].as_str().unwrap()).unwrap();
+    let error = feedback["Err"].as_str().unwrap();
     assert!(
-        wire["messages"][3]["content"]
-            .as_str()
-            .unwrap()
-            .contains("No calls ran")
+        error.starts_with(&format!("No calls ran. {code} at bytes {range:?} ")),
+        "{error}"
     );
     assert!(matches!(
         snapshot.recent.last().unwrap().change,
