@@ -7,7 +7,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use super::{Review, Step};
+use super::{Report, Review, Step};
 use crate::{
     journal::sqlite::Store,
     session::{SessionId, Target},
@@ -292,37 +292,45 @@ fn evidence(dir: &Path, required: Evidence) -> Result<Artifact> {
             "verification has no confirmed stop, cleanup or acceptance",
         )?;
     } else if matches!(required, Evidence::Accepted) {
-        review.accepted_patch()?;
-        let [
-            Step::Preparing { .. },
-            Step::Proposed { .. },
-            Step::TestingBase,
-            Step::Baseline { report: base },
-            Step::Applying,
-            Step::TestingCandidate,
-            Step::Candidate { report: candidate },
-            Step::Accepted,
-        ] = review.steps()
-        else {
-            return Err(denied("incomplete fix verification"));
-        };
-        require(
-            !base.success
-                && !base.timed_out
-                && matches!(base.code, Some(1..=124))
-                && candidate.success
-                && !candidate.timed_out
-                && candidate.code == Some(0),
-            "fix verification failed",
-        )?;
+        verified_tests(&review)?;
     } else {
         review.check_pending(dir)?;
     }
-    let proposal_hash = proposal_hash(&review)?;
+    artifact(&review)
+}
+
+fn verified_tests(review: &Review) -> Result<(&Report, &Report)> {
+    review.accepted_patch()?;
+    let [
+        Step::Preparing { .. },
+        Step::Proposed { .. },
+        Step::TestingBase,
+        Step::Baseline { report: base },
+        Step::Applying,
+        Step::TestingCandidate,
+        Step::Candidate { report: candidate },
+        Step::Accepted,
+    ] = review.steps()
+    else {
+        return Err(denied("incomplete fix verification"));
+    };
+    require(
+        !base.success
+            && !base.timed_out
+            && matches!(base.code, Some(1..=124))
+            && candidate.success
+            && !candidate.timed_out
+            && candidate.code == Some(0),
+        "fix verification failed",
+    )?;
+    Ok((base, candidate))
+}
+
+fn artifact(review: &Review) -> Result<Artifact> {
     Ok(Artifact {
-        session: review.session,
-        digest: review.digest,
-        proposal_hash,
+        session: review.session.clone(),
+        digest: review.digest.clone(),
+        proposal_hash: proposal_hash(review)?,
     })
 }
 
@@ -455,6 +463,17 @@ pub(crate) fn admit_review(
     Ok(())
 }
 
+fn locked_board(dir: &Path, expected: &str) -> Result<(Store, Board)> {
+    let id = expected
+        .parse::<u128>()
+        .map_err(|_| denied("invalid board"))?;
+    let store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
+        .map_err(Error::other)?;
+    let board = replay(id, store.load().map_err(Error::other)?)?;
+    require(board.board == expected, "invalid board")?;
+    Ok((store, board))
+}
+
 fn submit(
     dir: &Path,
     request: Request,
@@ -462,13 +481,7 @@ fn submit(
     observe: impl FnOnce(&Path, Evidence) -> Result<Artifact>,
 ) -> Result<Receipt> {
     let bytes = bounded(&request)?;
-    let id = request
-        .board
-        .parse::<u128>()
-        .map_err(|_| denied("invalid board"))?;
-    let mut store = Store::acquire(dir, PROFILE, Some(Target::Existing(SessionId(id))))
-        .map_err(Error::other)?;
-    let mut board = replay(id, store.load().map_err(Error::other)?)?;
+    let (mut store, mut board) = locked_board(dir, &request.board)?;
     authorize(&board)?;
     if let Some(prior) = board.log.iter().find(|r| r.request.id == request.id) {
         require(
@@ -483,4 +496,73 @@ fn submit(
         .append(receipt.request.expected, &row)
         .map_err(Error::other)?;
     Ok(receipt.clone())
+}
+
+/// Identity of one outstanding, independent review from the reviewer's inbox.
+#[derive(Debug, Serialize)]
+pub struct ReviewKey<'a> {
+    pub board: &'a str,
+    pub task: &'a str,
+    pub epoch: u32,
+    pub plan: u64,
+    pub reviewer: &'a str,
+    pub digest: &'a str,
+}
+
+/// The patch is private. Test logs, commands and host paths stay with the operator.
+#[derive(Debug, Serialize)]
+pub struct ReviewEvidence<'a> {
+    #[serde(flatten)]
+    pub request: ReviewKey<'a>,
+    pub proposal_hash: String,
+    pub patch: String,
+    pub baseline: TestOutcome,
+    pub candidate: TestOutcome,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TestOutcome {
+    pub success: bool,
+    pub timed_out: bool,
+    pub code: Option<i32>,
+    pub truncated: bool,
+}
+
+impl From<&Report> for TestOutcome {
+    fn from(report: &Report) -> Self {
+        Self {
+            success: report.success,
+            timed_out: report.timed_out,
+            code: report.code,
+            truncated: report.truncated,
+        }
+    }
+}
+
+/// Prepare a snapshot for private delivery by the local operator. This neither
+/// records a decision nor grants a peer access to another member's directory.
+pub fn review_evidence<'a>(
+    dir: &Path,
+    fix: &Path,
+    request: ReviewKey<'a>,
+) -> Result<ReviewEvidence<'a>> {
+    // Keep the board stable until the evidence has been checked and copied.
+    let (_lock, mut board) = locked_board(dir, request.board)?;
+    let (path, expected) = board.task(request.task)?.pending_review(
+        request.reviewer,
+        request.epoch,
+        request.plan,
+        request.digest,
+    )?;
+    require(path == fix, "wrong fix location")?;
+    let review = Review::show(fix)?;
+    let (base, candidate) = verified_tests(&review)?;
+    require(artifact(&review)? == *expected, "review evidence changed")?;
+    Ok(ReviewEvidence {
+        request,
+        proposal_hash: expected.proposal_hash.clone(),
+        patch: review.proposal().patch.clone(),
+        baseline: base.into(),
+        candidate: candidate.into(),
+    })
 }

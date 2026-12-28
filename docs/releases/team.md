@@ -224,8 +224,9 @@ Omitting `reviewer` preserves the original workflow.
    {"type":"request_review","task":"parser","epoch":1,"plan":3,"digest":"ACCEPTED_DIGEST"}
    ```
 
-3. The operator shares the exact diff and test reports privately with Bob.
-   Bob checks the digest against his inbox and inspects the evidence.
+3. The operator [exports the tested patch](#export-review-evidence) and
+   shares it privately with Bob. Bob checks the digest against his inbox
+   and inspects the evidence.
    To approve, Bob sends the same fields with `"type":"review"`. The status
    becomes `reviewed`. This records Bob's decision. The board cannot verify
    how he reviewed the patch.
@@ -237,6 +238,33 @@ Bob can reject a submitted plan or withdraw his decision with `reject`
 until completion. Rejection and release both invalidate pending reviews
 and approvals. A revised plan requires fresh decisions, even within the
 same claim. Use a new fix session if the old proposal was already tested.
+
+## Export review evidence
+
+During `awaiting_review`, the local operator can prepare a private snapshot.
+Use the absolute fix directory from the approved plan. Take the board ID,
+task, claim epoch, plan revision, reviewer and accepted digest from the
+current assignment and review request.
+
+```sh
+kaji team evidence "$board" "$fix" BOARD_ID parser 1 3 bob ACCEPTED_DIGEST
+```
+
+Check for success before sharing the JSON. It contains the request identity,
+proposal hash, exact accepted patch and two test outcomes. Each outcome
+includes the exit code, success, timeout and output truncation flags. The
+export omits captured output, command arguments, host directory fields,
+messages and other tasks. **The diff itself can contain private data.**
+Check it before sharing. If Bob needs more context, inspect the original
+test logs locally and release only the necessary excerpts.
+
+The Rust API is `fix::team::review_evidence`. It holds the board writer lock
+while checking the assignment and reopening the fix at the supplied path.
+A changed journal, stale plan or closed request prevents a fresh export.
+Reading the snapshot neither approves the patch nor changes the board.
+The operator handles private delivery. SSH and MCP peers receive no new
+access. A previous copy can outlive a rejection, so Bob should check his
+current inbox before acting.
 
 ## Recovery and limits
 

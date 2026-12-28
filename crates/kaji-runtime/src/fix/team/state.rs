@@ -52,6 +52,28 @@ impl Work {
         require(self.owner.as_deref() == Some(actor), "wrong task owner")
     }
 
+    pub(super) fn pending_review(
+        &mut self,
+        reviewer: &str,
+        epoch: u32,
+        plan: u64,
+        digest: &str,
+    ) -> Result<(&Path, &Artifact)> {
+        require(
+            self.reviewer.as_deref() == Some(reviewer) && self.status == Status::AwaitingReview,
+            "assigned reviewer and review request required",
+        )?;
+        // Peer decisions attest to the recorded evidence without opening
+        // a fix through another member's path.
+        let pending = self.current_plan(epoch, plan)?;
+        let proof = pending
+            .verified
+            .as_ref()
+            .filter(|proof| proof.digest == digest)
+            .ok_or_else(|| denied("wrong review digest"))?;
+        Ok((&pending.fix_dir, proof))
+    }
+
     fn current_plan(&mut self, epoch: u32, plan: u64) -> Result<&mut Plan> {
         self.active(epoch)?;
         self.plan
@@ -241,7 +263,7 @@ impl Board {
             .any(|r| matches!(r.request.action, Action::Processed { message: id } if id == message))
     }
 
-    fn task(&mut self, id: &str) -> Result<&mut Work> {
+    pub(super) fn task(&mut self, id: &str) -> Result<&mut Work> {
         self.tasks.get_mut(id).ok_or_else(|| denied("unknown task"))
     }
 
@@ -589,20 +611,7 @@ impl Board {
                 digest,
             } => {
                 let work = self.task(task)?;
-                require(
-                    work.reviewer.as_ref() == Some(actor) && work.status == Status::AwaitingReview,
-                    "assigned reviewer and review request required",
-                )?;
-                // A reviewer attests to the owner's recorded evidence. Only
-                // the owner can read a fix through its pinned peer binding.
-                let pending = work.current_plan(*epoch, *plan)?;
-                require(
-                    pending
-                        .verified
-                        .as_ref()
-                        .is_some_and(|proof| proof.digest == *digest),
-                    "wrong review digest",
-                )?;
+                work.pending_review(actor, *epoch, *plan, digest)?;
                 work.status = Status::Reviewed;
             }
             Action::Complete {
