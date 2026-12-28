@@ -209,9 +209,13 @@ both the queued receipt and the later operator report. The [operator tests](../.
 reject stale execution and replay cancellation. The [local helper tests](../../apps/cli/tests/remote.rs)
 keep queued requests and their reports off the SSH route.
 
-The operator still runs the program. Automatic scheduling, multi-step
-templates, external delivery, remote execution and vendor-client
-qualification remain open.
+An operator can also [watch one queued review](../releases/review.md#watch-one-queued-review).
+The [foreground watcher](../../packages/kaji-runtime/src/review/grant.rs)
+waits for a matching queue entry and checks the deadline before admitting
+the run. The stdio tests interrupt the watcher after commit and recover
+the same private report after removing a required input. A host must
+restart the watcher. Resident scheduling, multi-step templates, external
+delivery, remote execution and vendor-client qualification remain open.
 
 | Stage | Required evidence |
 |---|---|

@@ -1,5 +1,6 @@
 #![cfg(all(feature = "inspect", target_os = "linux"))]
 use serde_json::Value;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, path::Path, process::Command};
 
 const SOURCE: &str = r#"{ let hit=kaji.grep("target").await?; Ok(kaji.read(hit,1).await?) }"#;
@@ -72,24 +73,54 @@ fn steering_and_replayed_delivery_produce_one_attributed_report() {
     run(root, "cancel", &[done["digest"].as_str().unwrap()], false);
 }
 
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn watch_never_starts_a_ready_review_or_accepts_a_synchronous_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ready = setup(root);
+    let digest = ready["digest"].as_str().unwrap();
+    let until = now() + 1;
+    run(
+        root,
+        "watch",
+        &[digest, "--until", &until.to_string()],
+        false,
+    );
+    assert!(now() >= until);
+    assert_eq!(run(root, "show", &[], true), ready);
+    let direct = run(root, "run", &[digest], true);
+    run(
+        root,
+        "watch",
+        &[digest, "--until", &(now() + 10).to_string()],
+        false,
+    );
+    assert_eq!(run(root, "show", &[], true), direct);
+}
+
 #[test]
 fn queued_review_requires_the_new_digest_and_cancel_retries_are_idempotent() {
     use kaji_runtime::review::RunGrant;
-    use std::time::{SystemTime, UNIX_EPOCH};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let ready = setup(root);
     let original = ready["digest"].as_str().unwrap();
-    let until = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 300;
+    let until = now() + 300;
     let open = |digest| RunGrant::open(&root.join("state"), digest, until);
     let grant = open(original).unwrap();
     let queued = grant.queue().unwrap();
     let key = &queued.digest;
     assert!(open(key).is_err());
+    let deadline = until.to_string();
+    run(root, "watch", &[key, "--until", &deadline], false);
+    run(root, "watch", &[original, "--until", "0"], false);
     assert!(grant.run().is_err());
     run(root, "run", &[original], false);
     run(root, "cancel", &[original], false);
@@ -99,8 +130,10 @@ fn queued_review_requires_the_new_digest_and_cancel_retries_are_idempotent() {
     // admission so the operator knows which request needs cancellation.
     fs::write(root.join("repo/a"), "changed").unwrap();
     assert_eq!(open(original).unwrap().queue().unwrap().digest, *key);
+    run(root, "watch", &[original, "--until", &deadline], false);
     run(root, "run", &[key], false);
     let cancelled = run(root, "cancel", &[key], true);
+    run(root, "watch", &[original, "--until", &deadline], false);
     assert_eq!(cancelled["view"]["outcome"]["status"], "cancelled");
     assert_eq!(run(root, "cancel", &[key], true), cancelled);
     assert!(grant.get().is_err());

@@ -7,7 +7,7 @@ mod inbox;
 #[cfg(feature = "fix")]
 pub use inbox::Message;
 mod skill;
-pub use grant::RunGrant;
+pub use grant::{RunGrant, watch};
 pub use skill::{Preview, Skill, SkillOrigin, skill};
 
 use crate::{

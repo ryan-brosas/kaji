@@ -1,7 +1,43 @@
 //! Short-lived authority for a single reviewed assignment. A receipt
 //! survives removal of its inputs, but never authorizes a second run.
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// As the operator, wait for one local queue request and run its assignment.
+///
+/// Supply the original assignment digest and an absolute Unix deadline at
+/// most one hour away. The deadline limits admission to the writer. Once
+/// admitted, a run can finish after expiry. Restart with the same digest
+/// and a fresh deadline to recover a queued report after a lost reply.
+/// Cancellation, reassignment, inbox work and direct reports are refused.
+pub fn watch(dir: &Path, digest: &str, until: u64) -> Result<Review> {
+    let grant = RunGrant::open(dir, digest, until)?;
+    loop {
+        grant.active()?;
+        // Observe the journal only. Idle polls must not acquire a writer
+        // epoch or keep reopening the assigned program and source files.
+        let (id, rows) =
+            Store::view(dir, Some(PROFILE), Some(SessionId(grant.id))).map_err(Error::other)?;
+        let review = decode(id, &rows)?;
+        match &review.view.outcome {
+            Outcome::Ready if review.digest == digest => {}
+            Outcome::Queued { request } if request == digest => match grant.acquire() {
+                // Recheck the queued row under the writer, just like a manual run.
+                Ok(store) => return decide_locked(store, &review.digest, Action::Run),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            },
+            Outcome::Reported {
+                queued_by: Some(request),
+                ..
+            } if request == digest => {
+                return Ok(review);
+            }
+            _ => return Err(denied("expected the assigned queue request")),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
 
 pub struct RunGrant {
     dir: PathBuf,

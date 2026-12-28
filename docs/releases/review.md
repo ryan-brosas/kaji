@@ -39,8 +39,9 @@ Use the latest JSON `digest` in place of DIGEST for each action.
 
 A trusted [MCP client](mcp.md#run-one-assigned-review) can start a single
 assignment and recover its receipt. With [queue mode](mcp.md#queue-a-review-for-the-operator)
-the client records a request and the operator runs or cancels it with the
-queued digest. The report stays in this journal.
+the client records a request. The operator can run or cancel it with the
+queued digest or [authorize execution in advance](#watch-one-queued-review).
+The report stays in this journal.
 
 Keep a queue-aware reader for these journals. Rust callers matching
 `Outcome` must handle `Queued`. On a queued report, `request` identifies
@@ -65,6 +66,34 @@ current outcome of eligible assignments and excludes queued reviews.
 A crash before commit may require repeating local reads.
 The journal admits only one committed report. Separate VPS qualification
 remains deferred.
+
+## Watch one queued review
+
+After checking the program and narrowing the file list, copy the digest
+of the **ready assignment**. Use the same absolute, canonical directory
+and assignment digest as the [queue adapter](mcp.md#queue-a-review-for-the-operator).
+Keep the output private. The operator receives the full report.
+
+```sh
+kaji review watch "$dir" ASSIGNMENT_DIGEST --until "$(( $(date +%s) + 300 ))"
+```
+
+This foreground command authorizes one local run. Start it before or
+after the request arrives. It waits for that assignment to enter the queue,
+then uses the queued digest under the same writer lock as a manual run.
+Changing the assignment or cancelling it invalidates the watch. A changed
+program or input blocks execution. Inbox reviews and synchronous reports
+are ineligible.
+
+The Unix deadline must be one second to one hour ahead. It limits when
+the watcher can take the writer lock. An admitted run can finish later.
+The client's deadline is independent. Stopping the watcher leaves any
+pending request in the journal. To revoke it, cancel with the current digest.
+
+After interruption, repeat the command with the original assignment digest
+and a fresh deadline. If the report committed, Kaji returns it without reading
+the inputs again. A crash before commit can repeat local reads. Rust hosts
+can call `kaji_runtime::review::watch`.
 
 ## Select a review skill
 
