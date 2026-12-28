@@ -354,6 +354,30 @@ and review session. It is absent from peer inboxes. `team send` rejects
 this action. The recipient still owns the processing and reply decisions.
 Keep a current reader for boards using these admissions.
 
+After an interruption, run `kaji team deliveries DIR MEMBER BOARD_ID` on
+the host. Rust callers can use `Board::deliveries`. Both return the
+recipient's visible direct messages in the order they arrived. For example,
+this review reserved message 7 before message 10 arrived.
+
+```json
+[
+  {"message":7,"status":"admitted","revision":9,"session":"123"},
+  {"message":10,"status":"stored","revision":10}
+]
+```
+
+| Latest board status | How to proceed |
+|---|---|
+| `stored` | Read the inbox. The board has no review admission or acknowledgment for this message. |
+| `admitted` | Match `session` against `view.session` from `kaji review show DIR` in the original review directory. Check the private outcome before retrying. |
+| `processed` | The recipient acknowledged the message. A reply is optional. |
+| `replied` | The board recorded the reply. Send a new message for follow-up. |
+
+`revision` identifies the receipt for that status. A review session ID
+stays visible after acknowledgment. A private report alone leaves the
+board at `admitted`. Keep these IDs on the host. This read returns no
+message text, reply text or report and never advances the inbox cursor.
+
 These receipts record the recipient's statements. They never verify an
 external action, start a model turn, approve a plan or complete a task.
 After using these actions, keep a runtime that understands them for replay.

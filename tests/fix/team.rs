@@ -139,6 +139,77 @@ fn verification_slots_survive_replay_and_release_until_the_fix_settles() {
 }
 
 #[test]
+fn deliveries_track_the_recipient_without_repeating_private_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let created = ok(
+        &dir,
+        "create",
+        Some(&json!({
+            "id":"start","lead":"lee","peers":["ada","bob"],"attempts":1,
+            "tasks":[{"id":"test","requires":[]}]
+        })),
+    );
+    let board = created["board"].as_str().unwrap();
+    let send = |actor: &str, expected: u64, action: Value| {
+        ok(
+            &dir,
+            "send",
+            Some(&json!({
+                "id":format!("r{expected}"),"board":board,"actor":actor,"expected":expected,"action":action
+            })),
+        )
+    };
+    let read = |member: &str| {
+        let out = cli(&dir, "deliveries", None)
+            .args([member, board])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    send(
+        "lee",
+        1,
+        json!({"type":"message","to":"ada","text":"private question"}),
+    );
+    send(
+        "lee",
+        2,
+        json!({"type":"message","to":"bob","text":"other mail"}),
+    );
+    assert_eq!(
+        read("ada"),
+        json!([{"message":2,"status":"stored","revision":2}])
+    );
+    send("ada", 3, json!({"type":"processed","message":2}));
+    assert_eq!(
+        read("ada"),
+        json!([{"message":2,"status":"processed","revision":4}])
+    );
+    send(
+        "ada",
+        4,
+        json!({"type":"reply","message":2,"text":"private reply"}),
+    );
+    assert_eq!(
+        read("ada"),
+        json!([{"message":2,"status":"replied","revision":5}])
+    );
+    assert_eq!(
+        read("bob"),
+        json!([{"message":3,"status":"stored","revision":3}])
+    );
+    assert_eq!(read("lee"), json!([]));
+    for args in [["ada", "0"], ["unknown", board]] {
+        let out = cli(&dir, "deliveries", None).args(args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert_eq!(ok(&dir, "show", None)["revision"], 5);
+}
+
+#[test]
 fn peers_race_then_one_verified_completion_unlocks_the_dependent_task() {
     let f = Fixture::new();
     let dir = f.root.with_file_name("team");

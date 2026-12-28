@@ -637,8 +637,16 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
             .output().unwrap();
         assert_eq!(out.status.code(), Some(71), "{at} {out:?}");
     };
+    let deliveries = |board: &Board| {
+        serde_json::to_value(board.deliveries("ada", &initial.board).unwrap()).unwrap()
+    };
     cut("before-3");
-    assert_eq!(show(&dir).unwrap().revision, 2);
+    let stored = show(&dir).unwrap();
+    assert_eq!(stored.revision, 2);
+    assert_eq!(
+        deliveries(&stored),
+        json!([{"message":2,"status":"stored","revision":2}])
+    );
     cut("after-3");
     assert!(matches!(
         review::show(&state).unwrap().view.outcome,
@@ -646,6 +654,9 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
     ));
     let admitted = show(&dir).unwrap();
     assert_eq!(admitted.revision, 3);
+    let admission =
+        json!({"message":2,"status":"admitted","revision":3,"session":first.view.session});
+    assert_eq!(deliveries(&admitted), json!([admission]));
     assert!(
         matches!(&admitted.log[1].request.action,Action::AdmitReview{message:2,session} if session==&first.view.session)
     );
@@ -653,10 +664,13 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
     assert!(review::decide(&second, &other.digest, Run).is_err());
     assert!(stage(&tmp.path().join("third")).is_err());
     send(&dir, command(&admitted, "bob", message)).unwrap();
+    let both = json!([admission, {"message":4,"status":"stored","revision":4}]);
     cut("before-2");
+    assert_eq!(deliveries(&show(&dir).unwrap()), both);
     cut("after-2");
     let board = show(&dir).unwrap();
     assert_eq!(board.revision, 4);
+    assert_eq!(deliveries(&board), both);
     assert!(
         !serde_json::to_string(&board)
             .unwrap()
@@ -672,6 +686,18 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
             .unwrap()
             .entries
             .is_empty()
+    );
+    send(
+        &dir,
+        command(&board, "ada", json!({"type":"processed","message":2})),
+    )
+    .unwrap();
+    assert_eq!(
+        deliveries(&show(&dir).unwrap()),
+        json!([
+            {"message":2,"status":"processed","revision":5,"session":first.view.session},
+            {"message":4,"status":"stored","revision":4}
+        ])
     );
     fs::rename(&dir, tmp.path().join("offline")).unwrap();
     fs::remove_file(repo.join("index")).unwrap();

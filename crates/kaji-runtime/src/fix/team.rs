@@ -401,6 +401,65 @@ pub struct Inbox<'a> {
     pub entries: Vec<&'a Receipt>,
 }
 
+/// The latest board receipt for one direct message. A local review can
+/// produce a private report without advancing the board past admission.
+#[derive(Debug, Serialize)]
+pub struct Delivery<'a> {
+    pub message: u64,
+    pub status: DeliveryStatus,
+    pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<&'a str>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    Stored,
+    Admitted,
+    Processed,
+    Replied,
+}
+
+impl Board {
+    /// Local operator view in message order. Keep review session IDs out
+    /// of peer projections. Reading this snapshot never acknowledges mail.
+    pub fn deliveries(&self, actor: &str, board: &str) -> Result<Vec<Delivery<'_>>> {
+        let mut visible = BTreeMap::new();
+        for row in self.inbox(actor, board, 0)?.entries {
+            if matches!(row.request.action, Action::Message { .. }) {
+                visible.insert(
+                    row.revision,
+                    Delivery {
+                        message: row.revision,
+                        status: DeliveryStatus::Stored,
+                        revision: row.revision,
+                        session: None,
+                    },
+                );
+            }
+        }
+        // Acknowledgments and replies go to the sender's inbox. Correlate
+        // them only with messages still visible to the recipient.
+        for row in &self.log {
+            let (message, status, session) = match &row.request.action {
+                Action::AdmitReview { message, session } => {
+                    (message, DeliveryStatus::Admitted, Some(session.as_str()))
+                }
+                Action::Processed { message } => (message, DeliveryStatus::Processed, None),
+                Action::Reply { message, .. } => (message, DeliveryStatus::Replied, None),
+                _ => continue,
+            };
+            if let Some(item) = visible.get_mut(message) {
+                item.session = session.or(item.session);
+                item.status = status;
+                item.revision = row.revision;
+            }
+        }
+        Ok(visible.into_values().collect())
+    }
+}
+
 impl Receipt {
     fn proof(&self) -> Option<&Artifact> {
         self.completion

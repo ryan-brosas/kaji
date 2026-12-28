@@ -211,6 +211,10 @@ The [local inbox reviewer](../releases/review.md#review-one-inbox-message)
 binds an operator-selected direct message to a named guest program.
 [Crash tests](../../crates/kaji-runtime/src/fix/team/tests.rs) stop before
 and after the board reservation and before and after the review report.
+The [operator delivery view](../releases/team.md#read-an-inbox-after-restarting)
+identifies which session reserved each visible direct message. A private
+report does not acknowledge the message. [CLI tests](../../tests/fix/team.rs)
+check processing and replies separately without exposing their text.
 A competing session fails. Restart uses the same reservation even after
 another message arrives. Only the operator can release the private result.
 [CLI tests](../../tests/review.rs) check processing before dispatch,
