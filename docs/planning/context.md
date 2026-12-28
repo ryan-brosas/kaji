@@ -266,4 +266,17 @@ The fixture uses UTF-8 byte limits, immutable test records and caller-supplied s
 | D • Collaborate | Fan out to 1, 5 and 20 actors. Add duplicate reports, contradictory findings, a superseded patch and a revoked member | Unrelated activity leaves an unaffected actor's rendered input stable. New direct evidence appears once. Revoked content is absent from future renders and searches |
 | E • Recover | Drop caches, rebuild the index, reconnect on a phone and move the session to a smaller model window | Required evidence remains accessible or the handoff explicitly pauses. No old branch, purged source or previous approval resurfaces |
 
+### Actor context on a local board
+
+For D, the [CLI test](../../tests/fix/team.rs) sends addressed messages
+to 1, 5 and 20 peers. It checks one delivery after an identical retry,
+byte-stable output during other peers' traffic, conflicting statements
+from different senders and exclusion after revocation. The [board tests](../../crates/kaji-runtime/src/fix/team/tests.rs)
+replace a rejected patch within the same claim, check the reviewer's
+current request and bound whole messages after JSON escaping. An
+[open MCP client](../../tests/mcp/team_reader.rs) loses access on revocation.
+The [rendered context](../releases/team.md#render-a-members-context)
+is an operator or pinned client read. Automatic model input, cross-host
+delivery and measured fan-out costs remain open.
+
 Benchmark against full transcript sharing and task-only delegation on identical snapshots with the same model and root budget. Record per-turn input and p95 request size, total team tokens including retries, model calls triggered by messages, evidence retrieval latency, omitted required facts, stale citations, task success and cost per accepted fix. Count cached tokens separately. Treat unauthorized disclosure and false acceptance as release blockers even if average cost improves.
