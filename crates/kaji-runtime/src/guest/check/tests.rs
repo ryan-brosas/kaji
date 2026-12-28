@@ -739,6 +739,43 @@ fn terminal_errors_can_propagate_with_a_second_join_pending() {
 }
 
 #[test]
+fn indexed_reads_require_owned_items_or_copyable_scalars_and_settled_lanes() {
+    for (source, code) in [
+        ("{ let x=[1]; Ok(x.nth(0)) }", "S001"),
+        ("{ let x=[1]; Ok(x.get(0)) }", "A001"),
+        ("{ let x=[1]; Ok(x.get(true).copied()) }", "T002"),
+        ("{ let x=[1]; Ok(x.into_iter().nth(65536)) }", "T008"),
+        ("{ let x=[1]; Ok(x.into_iter().nth(0u64)) }", "S001"),
+        (
+            "{ let x=[1]; let y=x.into_iter().nth(0); Ok(x.len()) }",
+            "T004",
+        ),
+        (
+            r#"{ let x=kaji.grep_all("a").await?; Ok(x.get(0).copied()) }"#,
+            "T005",
+        ),
+        (
+            r#"{ let x=kaji.join2(kaji.grep("a"),kaji.grep("b")).await?;
+            Ok(x.into_iter().nth(0)) }"#,
+            "T003",
+        ),
+        (
+            r#"{ let x=kaji.join2(kaji.grep("a"),kaji.grep("b")).await?;
+            Ok([Some(x)].into_iter().nth(9)) }"#,
+            "T003",
+        ),
+        (
+            r#"{ let numbers=[1,65]; let h=kaji.grep("x").await?;
+            if let Some(n)=numbers.get(0).copied() { Ok(Some(kaji.read(h,n).await?)) }
+            else { Ok(None) } }"#,
+            "T002",
+        ),
+    ] {
+        assert_eq!(compile(source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
 fn sequence_lengths_preserve_ownership_and_positive_read_bounds() {
     for (source, code) in [
         (r#"{ let xs=[1,2]; let moved=xs; Ok(xs.len()) }"#, "T004"),

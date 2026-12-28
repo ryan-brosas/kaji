@@ -351,10 +351,39 @@ impl Vm {
                 Bool(dst, b) => (dst, Value::Bool(b)),
                 Unit(dst) => (dst, Value::Unit),
                 Move(dst, src) => (dst, self.take(src)?),
-                Copy(dst, src) => match self.get(src)? {
-                    v @ (Value::Bool(_) | Value::Int(_)) => (dst, v.clone()),
-                    _ => return Err("invalid_copy"),
-                },
+                Copy(dst, src) => (dst, self.get(src)?.copied()?),
+                Index {
+                    dst,
+                    src,
+                    index,
+                    copy,
+                } => {
+                    let Value::Int(index) = self.take(index)? else {
+                        return Err("expected_integer");
+                    };
+                    let index = usize::try_from(index).unwrap_or(usize::MAX);
+                    let item = if copy {
+                        let (Value::List(items) | Value::Collector(_, items)) = self.get(src)?
+                        else {
+                            return Err("expected_sequence");
+                        };
+                        items.get(index).map(Value::copied).transpose()?
+                    } else {
+                        let (Value::List(items) | Value::Collector(_, items)) = self.take(src)?
+                        else {
+                            return Err("expected_sequence");
+                        };
+                        self.fuel = self.fuel.checked_sub(items.len()).ok_or("fuel_exhausted")?;
+                        items.into_iter().nth(index)
+                    };
+                    (
+                        dst,
+                        match item {
+                            Some(value) => Value::wrap(Tag::Some, value),
+                            None => Value::Tagged(Tag::None, None),
+                        },
+                    )
+                }
                 Require(ref regs) => {
                     for &r in regs {
                         self.get(r)?;

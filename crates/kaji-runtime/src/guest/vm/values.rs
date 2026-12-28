@@ -24,6 +24,12 @@ impl Value {
     pub(super) fn wrap(tag: Tag, item: Value) -> Self {
         Self::Tagged(tag, Some(Box::new(item)))
     }
+    pub(super) fn copied(&self) -> Check<Self> {
+        match self {
+            Self::Bool(_) | Self::Int(_) => Ok(self.clone()),
+            _ => Err("invalid_copy"),
+        }
+    }
     pub(super) fn text(self) -> Check<String> {
         match self {
             Self::Text(text) => Ok(text),

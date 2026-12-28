@@ -54,6 +54,20 @@ impl Slots {
                 self.require(r)?;
                 self.put(d)?;
             }
+            Index {
+                dst,
+                src,
+                index,
+                copy,
+            } => {
+                self.take(index)?;
+                if copy {
+                    self.require(src)?;
+                } else {
+                    self.take(src)?;
+                }
+                self.put(dst)?;
+            }
             Drop(r) => *self.0.get_mut(r).ok_or("V001")? = EMPTY,
             Record(d, ref fields) => {
                 for (_, r) in fields {
@@ -187,7 +201,12 @@ pub(in crate::guest) fn ownership(
             Op::Unwrap(_, _, _, fail) if *fail >= code.len() => return Err((pc, "V001")),
             _ => {}
         }
-        if let Op::Drop(r) = *op
+        if let Op::Drop(r)
+        | Op::Index {
+            src: r,
+            copy: false,
+            ..
+        } = *op
             && must_handle.get(r) == Some(&true)
             && slots.0[r] & OWNED != 0
         {

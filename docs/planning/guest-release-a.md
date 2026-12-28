@@ -367,5 +367,22 @@ The second begins at the exact end byte on the same line. A
 [recovery test](../../crates/kaji-runtime/src/guest/execute.rs) restores
 the pending offset from a saved ledger and rejects a changed source before
 another read. [Image checks](../../crates/kaji-runtime/src/guest/ir.rs)
-require compiler and image 12 for `read_next`, including alongside a fold.
+require at least compiler and image 12 for `read_next`, including alongside a fold.
 Earlier programs retain their profile and checksum domain.
+
+## IndexedV1
+
+[Position selection](../releases/program.md#read-one-match-by-position)
+uses compiler and image 13. The [checker](../../crates/kaji-runtime/src/guest/check/control.rs)
+lowers `.into_iter().nth(i)` after any bounded adapters and charges for
+consuming the resulting collection. It rejects an element type that could
+hide an unhandled result. A zero index is valid even though a read count
+must be positive. `.get(i).copied()` reads a boolean or number from a local
+collection without moving it. The copy never authorizes a second file handle.
+
+The [CLI test](../../tests/program.rs) compares a selected match with a
+direct read under the same grants. The [VM tests](../../crates/kaji-runtime/src/guest/vm/tests.rs)
+restore the selected request before settlement, check the exact handle
+and retain one charge for search and one for read. The
+[image tests](../../crates/kaji-runtime/src/guest/ir.rs) reject a downgrade
+even when the program also continues a read.
