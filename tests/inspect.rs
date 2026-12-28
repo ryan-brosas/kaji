@@ -242,6 +242,76 @@ fn check_pages(root: &Path, state: &str, id: &str, snapshot: &[Value]) {
 }
 
 #[test]
+fn diagnostic_backup_verifies_offline_without_becoming_a_live_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let root = home.join("repo");
+    checkout(&root);
+    let state = home.join("state");
+    let state = state.to_str().unwrap();
+    let copy = home.join("backup");
+    let db = copy.join("diagnostic.sqlite3");
+    let to = copy.to_str().unwrap();
+    let flags = ["--profile", "scripted", "--state-dir", state, "--json"];
+    let ask = rows(&run(&root, &[&["ask", QUESTION][..], &flags].concat()));
+    let id = ask[0]["session"].as_str().unwrap();
+    let verify = ["session", "verify", id, "--state-dir", state, "--json"];
+    let original = rows(&run(home, &verify));
+    let base = ["session", "backup", id, "--state-dir", state];
+    let backup = [&base[..], &["--to", to, "--json"]].concat();
+    let report = run(home, &backup);
+    let private = [
+        QUESTION,
+        FILES[0].0,
+        FILES[1].0,
+        "Invalid arguments",
+        "rejects_extra_arguments",
+    ];
+    assert!(private.iter().all(|text| !report.contains(text)));
+    let records = rows(&report);
+    assert_eq!(records.len(), 1);
+    let record = &records[0];
+    assert_eq!(record["kind"], "backup");
+    for key in ["session", "cursor", "revision"] {
+        assert_eq!(record[key], original[0][key]);
+    }
+    for key in ["commands", "events", "checkpoints"] {
+        assert_eq!(record["payload"][key], original[0]["payload"][key]);
+    }
+    let digest = record["payload"]["digest"].as_str().unwrap();
+    assert!(digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let denied = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .current_dir(home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{args:?} {out:?}"
+        );
+    };
+    let bytes = fs::read(&db).unwrap();
+    denied(&backup);
+    assert!(fs::read(&db).unwrap() == bytes);
+    denied(&[&base[..], &["--json"]].concat());
+    assert_eq!(rows(&run(home, &verify)), original);
+
+    fs::remove_dir_all(root).unwrap();
+    fs::rename(state, home.join("moved")).unwrap();
+    let verify_backup = |id| ["session", "verify-backup", id, "--state-dir", to, "--json"];
+    let check = verify_backup(id);
+    assert_eq!(run(home, &check), report);
+    denied(&["session", "verify", id, "--state-dir", to, "--json"]);
+    denied(&verify_backup(if id == "1" { "2" } else { "1" }));
+    denied(&[&check[..], &["--to", state]].concat());
+    fs::write(db, "corrupted backup").unwrap();
+    denied(&check);
+}
+
+#[test]
 fn session_trace_is_deterministic_redacted_and_cursor_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repo");

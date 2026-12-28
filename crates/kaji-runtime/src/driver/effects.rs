@@ -98,6 +98,38 @@ impl Session {
         .await
     }
 
+    /// Capture and verify a private SQLite snapshot, including committed WAL
+    /// entries. The destination must be new and on operator-protected storage.
+    /// A successful copy is for diagnosis only and cannot start an owner.
+    pub async fn backup(
+        dir: PathBuf,
+        id: SessionId,
+        destination: PathBuf,
+    ) -> Result<crate::session::Backup, Error> {
+        #[cfg(target_os = "linux")]
+        return Writer::backup(dir, id, Some(destination)).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (dir, id, destination);
+            Err(Error::Denied)
+        }
+    }
+
+    /// Audit a diagnostic copy without access to the original session.
+    /// Compare the returned digest and cursor against an independent record.
+    pub async fn verify_backup(
+        dir: PathBuf,
+        id: SessionId,
+    ) -> Result<crate::session::Backup, Error> {
+        #[cfg(target_os = "linux")]
+        return Writer::backup(dir, id, None).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (dir, id);
+            Err(Error::Denied)
+        }
+    }
+
     /// Sum recorded token counts across all turns and branches in a single
     /// read-only journal view. Never resumes a turn or accesses a provider.
     pub async fn usage(dir: PathBuf, id: SessionId) -> Result<crate::session::UsageSummary, Error> {

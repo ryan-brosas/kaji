@@ -40,6 +40,16 @@ pub struct Verification {
     pub checkpoints: usize,
 }
 
+/// A verified, non-runnable copy of one session journal. Keep the digest
+/// separately to distinguish generations. It does not authenticate a sender.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Backup {
+    pub verified: Verification,
+    pub started_unix_sec: u64,
+    pub digest: String,
+}
+
 /// Session-wide model accounting at one committed cursor. Totals include
 /// only reported usage. A reservation is neither a send nor an invoice.
 #[derive(Debug, Clone, PartialEq, Eq)]
