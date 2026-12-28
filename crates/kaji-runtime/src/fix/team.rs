@@ -566,3 +566,44 @@ pub fn review_evidence<'a>(
         candidate: candidate.into(),
     })
 }
+
+/// Preview two completed board tasks in order. The operator selects a trusted
+/// local board and a fresh destination. The board and parents stay unchanged.
+pub fn integrate(
+    dir: &Path,
+    expected_board: &str,
+    tasks: [&str; 2],
+    child: &Path,
+    resolution: Option<String>,
+) -> Result<Review> {
+    // Completion is terminal. We only need a board snapshot, even if other
+    // tasks advance while Git builds the new candidate.
+    let board = show(dir)?;
+    require(board.board == expected_board, "wrong board")?;
+    require(tasks[0] != tasks[1], "expected two distinct tasks")?;
+    let target = std::path::absolute(child)?;
+    let parent = target.parent().ok_or_else(|| denied("missing parent"))?;
+    require(
+        !parent.canonicalize()?.starts_with(dir.canonicalize()?),
+        "choose an integration directory outside the board",
+    )?;
+    let completed = |id: &str| {
+        let work = board.tasks.get(id).ok_or_else(|| denied("unknown task"))?;
+        let (Status::Completed, Some(plan), Some(proof)) =
+            (work.status, &work.plan, &work.completion)
+        else {
+            return Err(denied("task is not complete"));
+        };
+        require(
+            evidence(&plan.fix_dir, Evidence::Accepted)? == *proof,
+            "completed fix changed",
+        )?;
+        Ok((plan.fix_dir.as_path(), proof.digest.as_str()))
+    };
+    super::integrate(
+        completed(tasks[0])?,
+        completed(tasks[1])?,
+        child,
+        resolution,
+    )
+}

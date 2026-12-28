@@ -11,6 +11,7 @@ const USAGE: &str = "Usage: kaji team create DIR REQUEST.json
        kaji team send DIR REQUEST.json
        kaji team show DIR
        kaji team evidence DIR FIX_DIR BOARD_ID TASK EPOCH PLAN REVIEWER DIGEST
+       kaji team integrate DIR BOARD_ID LEFT_TASK RIGHT_TASK NEW_DIR [--resolve PATCH]
        kaji team inbox DIR MEMBER BOARD_ID AFTER_REVISION
 
 Create a local team, submit a revision-bound request or inspect the board.
@@ -56,6 +57,27 @@ fn command(args: &[OsString]) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     match args {
+        [op, dir, board, left, right, child, rest @ ..] if op == "integrate" => {
+            let resolution = match rest {
+                [] => None,
+                [flag, file] if flag == "--resolve" => {
+                    Some(super::read(Path::new(file), kaji_runtime::fix::MAX_PATCH)?)
+                }
+                _ => return Err(invalid()),
+            };
+            let tasks = [
+                left.to_str().ok_or_else(invalid)?,
+                right.to_str().ok_or_else(invalid)?,
+            ];
+            let proposal = team::integrate(
+                Path::new(dir),
+                board.to_str().ok_or_else(invalid)?,
+                tasks,
+                Path::new(child),
+                resolution,
+            )?;
+            serde_json::to_writer(&mut out, &proposal)?;
+        }
         [op, dir, fix, board, task, epoch, plan, reviewer, digest] if op == "evidence" => {
             let request = team::ReviewKey {
                 board: board.to_str().ok_or_else(invalid)?,
