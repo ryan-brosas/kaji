@@ -378,6 +378,16 @@ fn comparable(client: Dialect, value: &Value) -> bool {
 /// Preview the project `kaji` entry against a caller-supplied base. Neither
 /// the base nor this report establishes ownership or grants write access.
 pub fn preview(bytes: &[u8]) -> Option<Value> {
+    compare(bytes, false)
+}
+
+/// Include redacted change categories from base to project and from project
+/// to the requested entry. Disagreeing consumers have no single requested diff.
+pub fn diff(bytes: &[u8]) -> Option<Value> {
+    compare(bytes, true)
+}
+
+fn compare(bytes: &[u8], show_changes: bool) -> Option<Value> {
     let envelope = envelope(bytes)?;
     let fields = envelope.as_object()?;
     if fields.len() != 5 {
@@ -409,7 +419,8 @@ pub fn preview(bytes: &[u8]) -> Option<Value> {
         return None;
     }
     let desired = consumers.first();
-    let action = if consumers.iter().any(|entry| Some(entry) != desired) {
+    let disagreement = consumers.iter().any(|entry| Some(entry) != desired);
+    let action = if disagreement {
         "consumer_conflict"
     } else if conflict
         || user.entry.is_some()
@@ -429,5 +440,59 @@ pub fn preview(bytes: &[u8]) -> Option<Value> {
     } else {
         "replace"
     };
-    Some(json!({"dialect":client, "action":action}))
+    let mut report = json!({"dialect":client, "action":action});
+    if show_changes {
+        report["local_changes"] = json!(changes(client, base, live));
+        report["requested_changes"] =
+            json!((!disagreement).then(|| changes(client, live, desired)));
+    }
+    Some(report)
+}
+
+// Only fixed labels can leave this comparison, including for unknown keys.
+fn changes(client: Dialect, from: Option<&Value>, to: Option<&Value>) -> BTreeSet<&'static str> {
+    use Dialect::{CodexV1, OpencodeV2, PiV1};
+
+    let mut labels = BTreeSet::new();
+    if from.is_some() != to.is_some() {
+        labels.insert("presence");
+    }
+    let empty = serde_json::Map::new();
+    let before = from.and_then(Value::as_object).unwrap_or(&empty);
+    let after = to.and_then(Value::as_object).unwrap_or(&empty);
+    let added = after.keys().filter(|key| !before.contains_key(*key));
+    for key in before.keys().chain(added) {
+        let (old, new) = (before.get(key), after.get(key));
+        if old == new {
+            continue;
+        }
+        let category = match (client, key.as_str()) {
+            (OpencodeV2, "command") => {
+                let mut left = old.and_then(Value::as_array).into_iter().flatten();
+                let mut right = new.and_then(Value::as_array).into_iter().flatten();
+                if left.next() != right.next() {
+                    labels.insert("command");
+                }
+                if left.ne(right) {
+                    labels.insert("arguments");
+                }
+                continue;
+            }
+            (_, "command") => "command",
+            (_, "args") if client != OpencodeV2 => "arguments",
+            (_, "url") => "endpoint",
+            (_, "type") => "transport",
+            (_, "enabled" | "disabled") => "enablement",
+            (OpencodeV2, "environment") | (CodexV1, "env_vars") => "environment",
+            (_, "env") if client != OpencodeV2 => "environment",
+            (CodexV1, "http_headers" | "env_http_headers") => "headers",
+            (_, "headers") if client != CodexV1 => "headers",
+            (PiV1, "exposure" | "toolExposure") | (CodexV1, "enabled_tools" | "disabled_tools") => {
+                "tools"
+            }
+            _ => "other",
+        };
+        labels.insert(category);
+    }
+    labels
 }

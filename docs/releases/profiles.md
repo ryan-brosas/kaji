@@ -1,7 +1,7 @@
 # Inventory MCP declarations and preview changes
 
 Build with `cargo build --locked --features profiles`. The `inventory`,
-`resolve` and `preview` commands read snapshots from stdin. On Linux,
+`resolve`, `preview` and `diff` commands read snapshots from stdin. On Linux,
 `scan` reads files you name. None of these commands looks for installed
 clients, expands variables, writes settings or starts a server. Keep
 snapshots private and remove credentials before use.
@@ -128,6 +128,18 @@ target/debug/kaji profile preview <<'JSON'
 }
 JSON
 ```
+
+Use `profile diff` with the same input to see which settings changed.
+The example adds `"local_changes":[]` and `"requested_changes":["enablement"]`
+to the preview. The first list compares the base with the current project.
+The second compares the project with the requested entry. If consumers
+disagree, `requested_changes` is null.
+
+Each list contains distinct categories in alphabetical order. Adding or
+removing an entry includes `presence`. For OpenCode, the first command
+element is the executable and the remaining elements are arguments.
+Unrecognized fields appear together as `other`. Kaji omits the field
+names and values. Inspect the private snapshots before approving a change.
 
 All five fields are required. Supply both native documents as strings.
 Use an empty TOML document or `"{}"` for JSON only when the corresponding
