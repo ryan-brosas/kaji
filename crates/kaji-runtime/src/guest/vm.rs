@@ -296,6 +296,14 @@ impl Vm {
             .ok_or("invalid_move")
     }
 
+    fn comparison_operand(&mut self, operand: Option<Reg>) -> Check<u64> {
+        let Some(reg) = operand else { return Ok(0) };
+        match self.take(reg)? {
+            Value::Int(n) => Ok(n),
+            _ => Err("expected_integer"),
+        }
+    }
+
     fn get(&self, r: Reg) -> Check<&Value> {
         self.registers
             .get(r)
@@ -507,6 +515,18 @@ impl Vm {
                 }
                 Equal(dst, a, b, negated) => {
                     (dst, Value::Bool((self.take(a)? == self.take(b)?) ^ negated))
+                }
+                Compare(dst, left, relation, right) => {
+                    use super::ir::Relation;
+                    let a = self.comparison_operand(left)?;
+                    let b = self.comparison_operand(right)?;
+                    let result = match relation {
+                        Relation::Lt => a < b,
+                        Relation::Le => a <= b,
+                        Relation::Gt => a > b,
+                        Relation::Ge => a >= b,
+                    };
+                    (dst, Value::Bool(result))
                 }
                 Jump(target) => {
                     self.pc = target;

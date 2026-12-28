@@ -103,10 +103,14 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
     }
 }
 
-fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> {
+fn preflight(tokens: TokenStream, depth: usize, left: &mut usize, type_group: bool) -> Result<()> {
     let mut stream = tokens.into_iter().peekable();
     let mut run = 0;
     let mut angles = 0usize;
+    let mut types = type_group;
+    let mut enum_body = false;
+    let mut operand = false;
+    let mut previous_punct = None;
     let mut pipes = 0;
     while let Some(token) = stream.next() {
         let span = token.span();
@@ -117,15 +121,38 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
         } else {
             run += 1;
         }
-        // Commas reset the token run, but nested generic arguments can
-        // still recurse into the parser without entering a token group.
+        // In an expression, a generic argument list needs `::`. A bare
+        // `<` after an operand compares values. Keep counting in declarations
+        // and type positions, including grouped types and comma-separated args.
+        if let TokenTree::Ident(id) = &token {
+            match id.to_string().as_str() {
+                "enum" => {
+                    types = true;
+                    enum_body = true;
+                }
+                "union" if matches!(stream.peek(), Some(TokenTree::Ident(_))) => types = true,
+                "fn" | "struct" | "type" | "as" | "impl" | "trait" | "where" => types = true,
+                _ => {}
+            }
+        }
         if let TokenTree::Punct(p) = &token {
+            let mut joint = |ch| {
+                p.spacing() == proc_macro2::Spacing::Joint
+                    && matches!(stream.peek(), Some(TokenTree::Punct(next)) if next.as_char() == ch)
+            };
             match p.as_char() {
                 // Each adapter takes a single closure in its own group.
                 // Bound recursive closure syntax before syn handles commas.
                 '|' => pipes += 1,
-                '<' => angles += 1,
-                '>' => angles = angles.saturating_sub(1),
+                ';' => {
+                    angles = 0;
+                    types = type_group;
+                }
+                ':' if previous_punct != Some(':') && !joint(':') => types = true,
+                '-' => types = true,
+                '<' if joint('=') => {}
+                '<' if types || angles != 0 || !operand => angles += 1,
+                '>' if previous_punct != Some('-') => angles = angles.saturating_sub(1),
                 _ => {}
             }
         }
@@ -133,8 +160,29 @@ fn preflight(tokens: TokenStream, depth: usize, left: &mut usize) -> Result<()> 
             return Err(error("L001", span.byte_range()));
         }
         *left -= 1;
+        previous_punct = match &token {
+            TokenTree::Punct(p) => Some(p.as_char()),
+            _ => None,
+        };
+        operand = matches!(previous_punct, None | Some('?'));
         match token {
-            TokenTree::Group(g) => preflight(g.stream(), depth + angles + 1, left)?,
+            TokenTree::Group(g) => {
+                let block = g.delimiter() == proc_macro2::Delimiter::Brace;
+                preflight(
+                    g.stream(),
+                    depth + angles + 1,
+                    left,
+                    if block {
+                        enum_body
+                    } else {
+                        types || angles > 0
+                    },
+                )?;
+                if block {
+                    types = type_group;
+                    enum_body = false;
+                }
+            }
             // Permit the return arrow, never a recursive unary minus.
             TokenTree::Punct(p)
                 if p.as_char() == '-'
@@ -347,7 +395,7 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     let tokens = source
         .parse::<TokenStream>()
         .map_err(|e| error("P001", e.span().byte_range()))?;
-    preflight(tokens.clone(), 1, &mut 1024)?;
+    preflight(tokens.clone(), 1, &mut 1024, false)?;
     // Accept a Rust block body as well as an explicitly braced block.
     // Parsing the original token stream keeps source bytes and spans intact.
     let braced = matches!(tokens.clone().into_iter().next(), Some(TokenTree::Group(g))
@@ -389,7 +437,9 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {
+    if b.code.iter().any(|op| matches!(op, Op::Compare(..))) {
+        b.profile = ir::Profile::OrderedV1;
+    } else if b.code.iter().any(|op| matches!(op, Op::Peek { .. })) {
         b.profile = ir::Profile::BorrowedV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Index { .. })) {
         b.profile = ir::Profile::IndexedV1;
@@ -655,6 +705,18 @@ impl Builder<'_> {
         Err(error("T010", call.span().byte_range()))
     }
 
+    fn comparison_operand(&mut self, expr: &Expr) -> Result<Option<Reg>> {
+        if matches!(expr, Expr::Lit(syn::ExprLit { lit: Lit::Int(i), .. }) if i.suffix().is_empty() && i.base10_digits() == "0")
+        {
+            return Ok(None);
+        }
+        let reg = self.expr(expr)?;
+        if !matches!(self.ty(reg), Ty::Int(_) | Ty::Length) {
+            return Err(error("T002", expr.span().byte_range()));
+        }
+        Ok(Some(reg))
+    }
+
     fn expr(&mut self, expr: &Expr) -> Result<Reg> {
         if self.expr_depth >= 32 || self.types.len() >= ir::MAX_REGISTERS || self.code.len() >= 4096
         {
@@ -827,6 +889,20 @@ impl Builder<'_> {
                     right,
                     matches!(b.op, syn::BinOp::Ne(_)),
                 ));
+                Ok(dst)
+            }
+            Expr::Binary(b) => {
+                let relation = match b.op {
+                    syn::BinOp::Lt(_) => ir::Relation::Lt,
+                    syn::BinOp::Le(_) => ir::Relation::Le,
+                    syn::BinOp::Gt(_) => ir::Relation::Gt,
+                    syn::BinOp::Ge(_) => ir::Relation::Ge,
+                    _ => return Err(self.err("S001")),
+                };
+                let left = self.comparison_operand(&b.left)?;
+                let right = self.comparison_operand(&b.right)?;
+                let dst = self.reg(Ty::Bool);
+                self.emit(Op::Compare(dst, left, relation, right));
                 Ok(dst)
             }
             Expr::Await(_) if !self.calls.is_empty() => Err(self.err("S001")),

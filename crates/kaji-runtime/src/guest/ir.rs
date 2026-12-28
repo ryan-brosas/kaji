@@ -8,6 +8,14 @@ pub(super) const MAX_REGISTERS: usize = 1024;
 pub(crate) const HANDLE_LIST_LIMIT: usize = 8;
 pub(super) const MAX_OWNED: usize = 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) enum Relation {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum Tag {
     Ok,
@@ -114,6 +122,8 @@ pub(crate) enum Op {
     Unpack(Reg, Vec<Reg>),
     Split(Reg, Reg, Reg),
     Equal(Reg, Reg, Reg, bool),
+    // A missing operand denotes literal zero. It never enters a register.
+    Compare(Reg, Option<Reg>, Relation, Option<Reg>),
     Jump(usize),
     Unless(Reg, usize),
     Next(Reg, Reg, usize),
@@ -171,6 +181,7 @@ pub enum Profile {
     ContinuationsV1,
     IndexedV1,
     BorrowedV1,
+    OrderedV1,
 }
 
 impl Profile {
@@ -215,7 +226,7 @@ impl Profile {
     }
 
     fn indexed(self) -> bool {
-        matches!(self, Self::IndexedV1 | Self::BorrowedV1)
+        matches!(self, Self::IndexedV1 | Self::BorrowedV1 | Self::OrderedV1)
     }
 }
 
@@ -288,6 +299,7 @@ impl Image {
             Profile::ContinuationsV1 => "kaji-rust/1 continuations-v1 compiler 12 image 12",
             Profile::IndexedV1 => "kaji-rust/1 indexed-v1 compiler 13 image 13",
             Profile::BorrowedV1 => "kaji-rust/1 borrowed-v1 compiler 14 image 14",
+            Profile::OrderedV1 => "kaji-rust/1 ordered-v1 compiler 15 image 15",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -325,6 +337,7 @@ impl Image {
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
             && match self.profile {
+                Profile::OrderedV1 => self.code.iter().any(|op| matches!(op, Op::Compare(..))),
                 Profile::BorrowedV1 => self.code.iter().any(|op| matches!(op, Op::Peek { .. })),
                 Profile::IndexedV1 => self.code.iter().any(|op| matches!(op, Op::Index { .. })),
                 Profile::ContinuationsV1 => self.code.iter().any(Op::continues_read),
@@ -421,7 +434,13 @@ impl Op {
             }
             Line(d, r) | IsEmpty(d, r) => profile.shared() && d < n && r < n,
             Measure { dst, src, .. } => profile.lengths() && dst < n && src < n,
-            Peek { .. } if profile != Profile::BorrowedV1 => false,
+            Compare(d, a, _, b) => {
+                profile == Profile::OrderedV1
+                    && d < n
+                    && a.is_none_or(|r| r < n)
+                    && b.is_none_or(|r| r < n)
+            }
+            Peek { .. } if !matches!(profile, Profile::BorrowedV1 | Profile::OrderedV1) => false,
             Peek { dst, src, index }
             | Index {
                 dst, src, index, ..
@@ -681,6 +700,36 @@ mod tests {
         }
         invalid.digest = invalid.checksum().unwrap();
         assert!(!invalid.verify());
+    }
+
+    #[test]
+    fn ordered_comparisons_require_their_profile_and_valid_operands() {
+        use crate::guest::check::compile;
+        let source = "{let xs=[1,2]; let n=match xs.get(0){None=>1,Some(x)=>*x}; Ok(n>=1)}";
+        let image = compile(source).unwrap();
+        assert_eq!(image.profile, Profile::OrderedV1);
+        assert!(image.verify());
+        let mut downgrade = image.clone();
+        downgrade.profile = Profile::BorrowedV1;
+        downgrade.digest = downgrade.checksum().unwrap();
+        assert!(!downgrade.verify());
+        let mut previous = compile(&source.replace("n>=1", "n==1")).unwrap();
+        assert_eq!(previous.profile, Profile::BorrowedV1);
+        previous.profile = Profile::OrderedV1;
+        previous.digest = previous.checksum().unwrap();
+        assert!(!previous.verify());
+        let mut corrupt = image;
+        let op = corrupt
+            .code
+            .iter_mut()
+            .find(|op| matches!(op, Op::Compare(..)))
+            .unwrap();
+        let Op::Compare(_, left, _, _) = op else {
+            unreachable!()
+        };
+        *left = Some(corrupt.must_handle.len());
+        corrupt.digest = corrupt.checksum().unwrap();
+        assert!(!corrupt.verify());
     }
 
     #[test]

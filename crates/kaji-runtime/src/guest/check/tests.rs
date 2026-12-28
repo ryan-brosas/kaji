@@ -417,6 +417,29 @@ fn declared_fields_constrain_empty_options_and_remain_independently_owned() {
 }
 
 #[test]
+fn independent_comparisons_do_not_nest_like_type_arguments() {
+    for op in ["<", "<=", ">", ">="] {
+        let bindings: String = (0..32).map(|i| format!("let a{i} = 1 {op} 2;")).collect();
+        let block = format!("{{ {bindings} Ok(a31) }}");
+        assert!(compile(&block).unwrap().verify(), "{op}");
+        let array = format!(
+            "{{ let x=1; let y=2; Ok([{}]) }}",
+            format!("x {op} y,").repeat(32)
+        );
+        assert!(compile(&array).unwrap().verify(), "{op}");
+    }
+    for source in [
+        format!(
+            "{{ enum E {{ A }} match E::A {{ E::A => Ok([{}]) }} }}",
+            "1<2,".repeat(32)
+        ),
+        format!("{{ let union = 1; Ok([{}]) }}", "union<2,".repeat(32)),
+    ] {
+        assert!(compile(&source).unwrap().verify(), "{source}");
+    }
+}
+
+#[test]
 fn nested_type_syntax_and_expanded_layouts_are_bounded() {
     let nested = format!(
         "{{ fn f(a:{}bool{})->bool {{true}} Ok(1) }}",
@@ -424,6 +447,20 @@ fn nested_type_syntax_and_expanded_layouts_are_bounded() {
         ">".repeat(36)
     );
     assert_eq!(compile(&nested).unwrap_err().code, "L001");
+    let lower = format!("{}bool{}", "x<y,".repeat(36), ">".repeat(36));
+    for source in [
+        format!("{{ fn f(a:[{lower};1]) {{}} Ok(1) }}"),
+        format!("{{ enum E {{ Value({lower}) }} Ok(1) }}"),
+        format!("{{ let x = f::<{lower}>(); Ok(1) }}"),
+        format!("{{ fn f(a:{}) {{}} Ok(1) }}", "x<y,".repeat(36)),
+        format!(
+            "{{ fn f(a:{}bool{}) {{}} Ok(1) }}",
+            "x<fn()->y,".repeat(36),
+            ">".repeat(36)
+        ),
+    ] {
+        assert_eq!(compile(&source).unwrap_err().code, "L001", "{source}");
+    }
     let mut defs = "struct R0 { x:u64 }".to_owned();
     for i in 1..=8 {
         let prev = i - 1;
