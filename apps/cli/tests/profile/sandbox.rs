@@ -243,6 +243,14 @@ fn pending_skill_needs_an_exact_retry_and_later_edits_block_the_history() {
     success(run(&["apply", "1"], &plain));
 
     let package = root.join("1/project/.agents/skills/kaji-review");
+    let renamed = package.with_file_name("different-name");
+    fs::rename(&package, &renamed).unwrap();
+    refuse(run(&["status"], ""));
+    fs::rename(&renamed, &package).unwrap();
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o755)).unwrap();
+    refuse(run(&["status"], ""));
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o700)).unwrap();
+    success(run(&["status"], ""));
     let extra = package.join("run.sh");
     fs::write(&extra, PRIVATE).unwrap();
     refuse(run(&["status"], ""));
@@ -480,14 +488,30 @@ fn skill_only_updates_can_be_rolled_back_and_omitted() {
     check_skill_report(&three, "pi-v1", 3, json!(1));
     assert_eq!(three["digest"], one["digest"]);
     assert_eq!(three["skill_digest"], one["skill_digest"]);
-    let four = success(run(&["apply", "3"], &request("pi-v1", "src/lib.rs")));
+    let plain = request("pi-v1", "src/lib.rs");
+    let four = success(run(&["apply", "3"], &plain));
     check_report(&four, "pi-v1", 4, Value::Null);
     assert_eq!(four["digest"], one["digest"]);
     assert_eq!(success(run(&["status"], "")), four);
     assert!(!root.join("4/project/.agents/skills").exists());
 
+    let five = success(run(&["rollback", "4", "1"], ""));
+    check_skill_report(&five, "pi-v1", 5, json!(1));
+    assert_eq!(five["skill_digest"], one["skill_digest"]);
+    let six = success(run(&["rollback", "5", "4"], ""));
+    check_report(&six, "pi-v1", 6, json!(4));
+    fs::rename(root.join("6.json"), root.join("6/pending.json")).unwrap();
+    let pending = tree(parent.path());
+    // Identical output bytes cannot turn an interrupted rollback into an apply.
+    refuse(run(&["apply", "5"], &plain));
+    refuse(run(&["rollback", "5", "1"], ""));
+    assert_eq!(tree(parent.path()), pending);
+    assert_eq!(success(run(&["rollback", "5", "4"], "")), six);
+    assert_eq!(success(run(&["status"], "")), six);
+    assert!(!root.join("6/project/.agents").exists());
+
     let config = fs::read(root.join("1/project/.pi/mcp.json")).unwrap();
-    for (generation, skill) in [(1, SKILL), (2, UPDATED_SKILL), (3, SKILL)] {
+    for (generation, skill) in [(1, SKILL), (2, UPDATED_SKILL), (3, SKILL), (5, SKILL)] {
         let project = root.join(format!("{generation}/project"));
         assert_eq!(fs::read(project.join(".pi/mcp.json")).unwrap(), config);
         assert_eq!(
