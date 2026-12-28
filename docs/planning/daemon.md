@@ -246,10 +246,17 @@ for queued input and check idle exit after withdrawal. The
 paused turn stable as admissions push the tool result out of the
 recent event window.
 
-Gate 2 remains partial. The idle timer and a queued follow-up cover one
-session. Project-wide scheduling, durable wake timers, pending approval
-decisions across drain, IPC steering and live provider ownership still
-need independent evidence. The Hub remains read-only.
+The [work supervisor](../releases/work.md#wait-for-approval-in-one-process)
+handles a separate local case. It waits for the lead to approve one
+recorded proposal under its original deadline. It can exit while waiting
+and observe the same decision on restart. The [CLI tests](../../apps/cli/tests/work.rs)
+exercise the approval wait. The [runtime checks](../../packages/kaji-runtime/src/fix/work/tests.rs)
+cover the work journal and the authorization window.
+
+Gate 2 remains partial. The socket owner and the foreground work
+supervisor each manage one task. Project-wide scheduling, durable wake
+timers across tasks, IPC steering and live provider ownership still need
+independent evidence. The Hub remains read-only.
 
 ### Qualification order
 

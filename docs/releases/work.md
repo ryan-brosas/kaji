@@ -186,6 +186,38 @@ stages. It cannot stop work already in flight. If an acceptance already
 committed in the child, repeat the original acceptance to recover its
 parent receipt.
 
+### Wait for approval in one process
+
+For a task with `models.route` set to `recorded`, you can automate step 3.
+After `work run` reaches `proposed`, run the following command in a
+foreground process. Send the plan and lead approval from another terminal.
+
+```sh
+kaji work supervise "$state" "$authorization"
+```
+
+The process checks the board once per second. While waiting it prints
+the original work deadline in Unix seconds to stderr. It leaves the
+work and board journals available to other processes. Restarting the
+supervisor does not extend the 15-minute authorization.
+
+When the lead approves the matching plan, the normal work runner rechecks
+the claim, fix, source and deadline before running the isolated tests
+and delegated review. Read the JSON result on stdout as you would for
+`work run`. Acceptance and board completion still require separate
+decisions. A released claim or a changed proposal blocks verification.
+
+While waiting, Ctrl-C exits with code 130 and SIGTERM exits with code
+143. Either leaves the proposal pending. Run `work supervise` again with
+the same arguments to check for approval, including an approval sent
+while the process was down. Once verification starts, let it finish.
+For an interrupted test, follow [recovery instructions](#run-and-recover)
+before trying again.
+
+This command watches one existing team proposal. It cannot start a new
+investigation, grant approval, accept a patch or run a live model.
+The [session daemon](daemon.md) runs independently.
+
 ## Run and recover
 
 ```sh
@@ -277,6 +309,8 @@ Use `plan` for one edit or `plan_with_mode` with `author::EditMode::Batch`
 for several edits in one file. Use `plan_files` for all editable files.
 Use `plan_for_team` for model funding or `plan_for_team_approval` for
 funding and the board approval pause. Both take an `EditScope`.
+Use `approval_status` to observe an existing recorded proposal.
+`Ready` tells the caller to try `run`. It grants no permission by itself.
 All plans use `run`, `show`, `accept`, `discard` and
 `Work::accepted_patch`.
 To revoke live requests, supply a fresh process-local cancellation token to
