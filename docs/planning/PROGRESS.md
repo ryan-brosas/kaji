@@ -144,6 +144,10 @@ keeps its staged, unstaged and untracked changes.
 - [Local job tests](../../tests/job.rs) stop a reserved job before launch,
   then exercise both test phases. A detached process holds a lock on the
   staged file. The lock must be free when the worker reports `stopped`.
+  A separate Linux test loses the start reply to `/dev/full`, retries the
+  same approval and counts detached children with a subreaper. Exactly one
+  worker exits successfully before acceptance and repeated export. Remote
+  process counts and live VPS qualification remain open.
 - [Authoring recovery](../../crates/kaji-runtime/src/fix/workflow.rs)
   interrupts the process after reserving a send, recording a reply and
   starting a preview. [Remote job tests](../../tests/remote_job.rs)
