@@ -200,6 +200,30 @@ fn only_the_original_request_can_finish_an_interrupted_publication() {
 }
 
 #[test]
+fn unpublished_stages_do_not_count_toward_the_generation_limit() {
+    let cwd = tempfile::tempdir().unwrap();
+    let parent = private_parent();
+    for i in 0..65 {
+        let stage = parent.path().join(format!(".kaji-stage-{i:016x}"));
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("keep"), PRIVATE).unwrap();
+    }
+    let original = tree(parent.path());
+    let root = parent.path().join("sandbox");
+    let report = success(sandbox(
+        cwd.path(),
+        &root,
+        &["apply", "0"],
+        &request("pi-v1", "lib.rs"),
+    ));
+    assert_eq!(report["generation"], 1);
+    let current = tree(parent.path());
+    for file in original.iter().filter(|file| file.path != parent.path()) {
+        assert!(current.contains(file));
+    }
+}
+
+#[test]
 fn a_new_sandbox_cannot_change_an_existing_generation_or_share_its_parent() {
     let cwd = tempfile::tempdir().unwrap();
     let parent = private_parent();

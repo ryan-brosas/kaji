@@ -92,7 +92,12 @@ pub(super) fn create(parent: &File, name: &str) -> Option<File> {
 // A new root must never add a file to another sandbox or its projects.
 // Interrupted stages are private siblings. Never open or remove them.
 pub(super) fn unused(parent: &File) -> Option<()> {
-    for name in names(parent, super::LIMIT)? {
+    for entry in Dir::read_from(parent).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name().to_str().ok()?;
+        if matches!(name, "." | "..") {
+            continue;
+        }
         let id = name.strip_prefix(STAGE)?;
         if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
