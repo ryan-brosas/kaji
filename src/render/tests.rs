@@ -23,6 +23,17 @@ fn records(text: &str) -> Vec<Value> {
 }
 
 #[test]
+fn not_sent_identifies_the_cancelled_reservation_before_stop() {
+    let rows = records(&render(true, |r| {
+        r.event(&event("c11", Change::NotSent(u64::MAX))).unwrap();
+        r.event(&event("c12", Change::Stopped)).unwrap();
+    }));
+    assert_eq!(rows[0]["kind"], "not_sent");
+    assert_eq!(rows[0]["payload"], json!({"attempt":u64::MAX.to_string()}));
+    assert_eq!(rows[1]["kind"], "stopped");
+}
+
+#[test]
 fn http_429_distinguishes_unknown_delay_from_zero_without_promising_a_retry() {
     for seconds in [None, Some(0), Some(u64::MAX)] {
         let change = Change::Http429(kaji_runtime::session::Http429 {

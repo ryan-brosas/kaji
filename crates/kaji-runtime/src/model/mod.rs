@@ -37,7 +37,8 @@ pub(crate) trait Model: Send + Sync {
         "injected"
     }
 
-    /// Freeze the exact body before the owner records a reservation.
+    /// Freeze the exact body locally before the owner records a reservation.
+    /// Only `run` may submit it. Shutdown can still certify no dispatch here.
     fn prepare(&self, _attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {
         Ok(projection)
     }

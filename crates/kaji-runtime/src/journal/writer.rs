@@ -20,6 +20,7 @@ const CHECKPOINT_INTERVAL: usize = 128;
 pub(crate) enum Mutation {
     Submit(CommandId, Command),
     Reserve(TurnId, u64),
+    NotSent(TurnId, u64),
     Settle(TurnId, Result<String, String>),
     Prepared(
         TurnId,
@@ -104,6 +105,7 @@ impl Mutation {
         match self {
             Self::Submit(id, cmd) => return j.submit(*id, cmd.clone()).map(Some),
             Self::Reserve(turn, attempt) => j.reserve(*turn, *attempt)?,
+            Self::NotSent(turn, attempt) => j.not_sent(*turn, *attempt)?,
             Self::Settle(turn, result) => j.settle(*turn, result.clone()),
             Self::Prepared(turn, attempt, bytes, digest, ledger, omitted) => j.prepared(
                 *turn,

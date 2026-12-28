@@ -169,6 +169,8 @@ pub enum Change {
     Withdrawn(CommandId),
     Resumed(CommandId),
     Reserved(u64),
+    /// The live owner cancelled this reserved attempt before dispatch.
+    NotSent(u64),
     Prepared {
         bytes: usize,
         digest: String,
