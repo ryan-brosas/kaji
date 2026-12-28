@@ -67,6 +67,12 @@ h1 { margin: 8px 0 5px; font-size: clamp(29px, 4vw, 38px); line-height: 1.14; le
 .timeline-card, .inspector-card { min-width: 0; }
 .card-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 23px 25px 20px; }
 .count-badge { flex: none; padding: 4px 8px; border: 1px solid #e1eae3; border-radius: 6px; background: #f7f9f7; color: var(--muted); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.timeline-navigation { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 0 25px 18px; }
+.timeline-navigation p { flex: 1 1 190px; margin: 0; color: var(--muted); font-size: 11px; }
+.page-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.page-button { min-height: 38px; padding: 0 11px; border: 1px solid #cfe1d5; border-radius: 7px; background: #f7faf8; color: var(--green-dark); font-size: 12px; font-weight: 700; cursor: pointer; }
+.page-button:hover:not(:disabled) { border-color: #9fc8ac; background: #edf7ef; }
+.page-button:disabled { color: #81938a; background: #f7f9f7; cursor: default; }
 .timeline { list-style: none; margin: 0; padding: 0 25px 8px; }
 .event-row { position: relative; display: flex; gap: 14px; padding: 16px 0; border-top: 1px solid #edf1ee; }
 .event-row::before { content: ""; position: absolute; top: 46px; bottom: -16px; left: 14px; width: 1px; background: #e1ebe4; }
@@ -138,6 +144,7 @@ dialog h2 { margin: 0 0 5px; font-size: 23px; letter-spacing: -.035em; }
   .latest-label { grid-column: auto; }
   .coverage { min-height: 0; padding: 13px 0 0; border-top: 1px solid var(--line); border-left: 0; }
   .card-heading { padding: 21px 20px 18px; }
+  .timeline-navigation { padding-right: 20px; padding-left: 20px; }
   .timeline { padding-right: 20px; padding-left: 20px; }
   .inspector-summary, .repeat-heading, .inspector-note { margin-right: 20px; margin-left: 20px; }
   .repeat-list { padding-right: 20px; padding-left: 20px; }

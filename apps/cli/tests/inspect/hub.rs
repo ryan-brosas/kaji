@@ -1,4 +1,5 @@
-use super::{Recording, run, unchanged};
+use super::super::rows;
+use super::{QUESTION, Recording, history, run, run_scripted, unchanged};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -301,4 +302,113 @@ fn hub_without_inspector_shows_only_the_session_trace() {
     hub.stop();
     assert_eq!(run(root, &show), before);
     unchanged(&root.join("repo"));
+}
+
+#[test]
+fn hub_walks_pinned_history_while_the_cli_appends() {
+    for mode in ["direct", "guest"] {
+        let session = Recording::new(mode);
+        let root = session.dir.path();
+        let id = session.id.as_str();
+        let flags = ["--state-dir", "state", "--json"];
+        let mut log = rows(&run(root, &[&["session", "show", id][..], &flags].concat()));
+        let parent = log.iter().find(|e| e["kind"] == "answer").unwrap()["cursor"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut revision = log.last().unwrap()["revision"].to_string();
+        let mut append = || {
+            let child = run_scripted(
+                &root.join("repo"),
+                "../state",
+                mode,
+                &[
+                    "session",
+                    "branch",
+                    id,
+                    "--from",
+                    &parent,
+                    "--expected",
+                    &revision,
+                    QUESTION,
+                ],
+                0,
+            );
+            revision = child.last().unwrap()["revision"].to_string();
+            child
+        };
+        for _ in 0..16 {
+            log.extend(append());
+        }
+        let events = history(&log);
+        assert!((300..=512).contains(&events.len()));
+        let through = events.last().unwrap()["cursor"].as_str().unwrap();
+        let split = events[events.len() - 257]["cursor"].as_str().unwrap();
+        let trace = |range: &[&str]| {
+            run(
+                root,
+                &[&["session", "trace", id][..], &flags, range].concat(),
+            )
+        };
+        let hub = Hub::start(&session, None);
+        let tail = hub.request("GET", "/api/session", &AUTH);
+        assert!(tail.body.contains(trace(&["--after", split]).trim()));
+        let page = tail.json();
+        let older = page["page"]["older"].as_str().unwrap();
+        let current = page["page"]["current"].as_str().unwrap();
+        assert_ne!(current, older);
+        let headers = |key| {
+            let mut headers = AUTH.to_vec();
+            headers.push(("X-Kaji-Page", key));
+            headers
+        };
+        append();
+        let verify = || run(root, &[&["session", "verify", id][..], &flags].concat());
+        let before = verify();
+        let pinned = hub.request("GET", "/api/session", &headers(current));
+        assert!(
+            pinned
+                .body
+                .contains(trace(&["--after", split, "--through", through]).trim())
+        );
+        assert_eq!(pinned.json()["page"], page["page"]);
+        let previous = hub.request("GET", "/api/session", &headers(older));
+        assert!(previous.body.contains(trace(&["--through", split]).trim()));
+        assert_eq!(
+            previous.json()["page"],
+            json!({"current":older,"older":null})
+        );
+        for event in &events {
+            let cursor = event["cursor"].as_str().unwrap();
+            assert!(!previous.body.contains(cursor) && !tail.body.contains(cursor));
+        }
+        let latest = hub.request("GET", "/api/session", &AUTH).json();
+        assert_ne!(latest["page"]["current"], current);
+        assert_eq!(latest["trace"]["through_head"], true);
+        let mut unauthorized = headers(older);
+        unauthorized[1].1 = "other";
+        assert_eq!(
+            hub.request("GET", "/api/session", &unauthorized).status,
+            403
+        );
+        let mut duplicates = headers(older);
+        duplicates.push(("X-Kaji-Page", current));
+        assert_eq!(hub.request("GET", "/api/session", &duplicates).status, 400);
+        hub.stop();
+
+        let restarted = Hub::start(&session, None);
+        assert_eq!(
+            restarted
+                .request("GET", "/api/session", &headers(older))
+                .status,
+            410
+        );
+        assert_eq!(
+            restarted.request("GET", "/api/session", &AUTH).json()["trace"],
+            latest["trace"]
+        );
+        restarted.stop();
+        assert_eq!(verify(), before);
+        unchanged(&root.join("repo"));
+    }
 }
