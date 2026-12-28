@@ -1,6 +1,9 @@
 //! Protocol v1 for one local session. The launcher chooses the state directory
-//! and session. No frame can change that scope or start a writer.
+//! and session. No frame can change that scope or start a writer. A launcher
+//! may explicitly bind a resident owner to enable control of that session.
 mod frame;
+#[cfg(all(feature = "daemon", target_os = "linux"))]
+mod owner;
 pub use frame::{Frame, MAX_BYTES, read_frame};
 
 use crate::session::{CommandId, Error, Session, SessionId};
@@ -36,11 +39,19 @@ enum Body {
     Verify {},
 }
 
+enum Request {
+    Read(Body),
+    #[cfg(all(feature = "daemon", target_os = "linux"))]
+    Control(owner::Body),
+}
+
 fn identifier(s: &str) -> bool {
     (1..=64).contains(&s.len()) && !s.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-fn decode(frame: Frame) -> Option<(String, Result<Body, &'static str>)> {
+fn decode(frame: Frame, allow_control: bool) -> Option<(String, Result<Request, &'static str>)> {
+    #[cfg(not(all(feature = "daemon", target_os = "linux")))]
+    let _ = allow_control;
     let raw = str::from_utf8(&frame.0).ok()?;
     if !crate::json::bounded(raw, 3, 32) {
         return None;
@@ -55,7 +66,13 @@ fn decode(frame: Frame) -> Option<(String, Result<Body, &'static str>)> {
     let body = fields
         .remove("body")
         .filter(|body| body.is_object() && fields.is_empty())
-        .and_then(|v| serde_json::from_value(v).ok());
+        .and_then(|v| {
+            #[cfg(all(feature = "daemon", target_os = "linux"))]
+            if allow_control && let Ok(body) = serde_json::from_value::<owner::Body>(v.clone()) {
+                return Some(Request::Control(body));
+            }
+            serde_json::from_value(v).ok().map(Request::Read)
+        });
     Some((id, body.ok_or("invalid_record")))
 }
 
@@ -66,6 +83,8 @@ pub struct Connection {
     session: SessionId,
     features: OnceCell<Vec<&'static str>>,
     pending: RefCell<HashSet<String>>,
+    #[cfg(all(feature = "daemon", target_os = "linux"))]
+    owner: Option<owner::Owner>,
 }
 
 // Hold the ID across lookup and flush, including cancellation and failed writes.
@@ -90,12 +109,38 @@ impl Connection {
             session,
             features: OnceCell::new(),
             pending: RefCell::default(),
+            #[cfg(all(feature = "daemon", target_os = "linux"))]
+            owner: None,
         })
+    }
+
+    /// Bind a verified journal to its resident owner and launcher instance.
+    #[cfg(all(feature = "daemon", target_os = "linux"))]
+    pub async fn for_owner(
+        dir: PathBuf,
+        owner: std::sync::Arc<Session>,
+        instance: String,
+    ) -> Result<Self, Error> {
+        let owner = owner::Owner::new(dir.clone(), owner, instance).await?;
+        Ok(Self {
+            dir,
+            session: owner.id(),
+            features: OnceCell::new(),
+            pending: RefCell::default(),
+            owner: Some(owner),
+        })
+    }
+
+    fn supports_control(&self) -> bool {
+        #[cfg(all(feature = "daemon", target_os = "linux"))]
+        return self.owner.is_some();
+        #[cfg(not(all(feature = "daemon", target_os = "linux")))]
+        false
     }
 
     /// Send and flush one terminal response. Close on framing or I/O failure.
     pub async fn respond(&self, frame: Frame, out: &mut impl Write) -> io::Result<()> {
-        let Some((id, body)) = decode(frame) else {
+        let Some((id, body)) = decode(frame, self.supports_control()) else {
             return send(out, None, Err("invalid_record"));
         };
         let pending = {
@@ -122,13 +167,23 @@ impl Connection {
         send(out, Some(&pending.id), result)
     }
 
-    async fn dispatch(&self, body: Body) -> Result<Value, &'static str> {
+    async fn dispatch(&self, request: Request) -> Result<Value, &'static str> {
         let enabled = |name| {
             let features = self.features.get().ok_or("hello_required")?;
             features
                 .contains(&name)
                 .then_some(())
                 .ok_or("feature_required")
+        };
+        let body = match request {
+            Request::Read(body) => body,
+            #[cfg(all(feature = "daemon", target_os = "linux"))]
+            Request::Control(body) => {
+                let owner = self.owner.as_ref().ok_or("invalid_record")?;
+                let action = owner.prepare(body)?;
+                enabled("control")?;
+                return owner.dispatch(action).await;
+            }
         };
         match body {
             Body::Hello {
@@ -146,19 +201,34 @@ impl Connection {
                 if !features.iter().chain(&required).all(|s| identifier(s)) {
                     return Err("invalid_record");
                 }
-                if required.iter().any(|s| !FEATURES.contains(&s.as_str())) {
+                if required.iter().any(|s| {
+                    !FEATURES.contains(&s.as_str()) && !(s == "control" && self.supports_control())
+                }) {
                     return Err("unsupported_feature");
                 }
                 let selected = FEATURES
                     .into_iter()
+                    .chain(self.supports_control().then_some("control"))
                     .filter(|name| features.iter().chain(&required).any(|s| s == name))
                     .collect();
                 self.features.set(selected).map_err(|_| "already_ready")?;
                 let instance = RandomState::new().hash_one(std::process::id());
-                Ok(json!({
+                let reply = json!({
                     "major": 1, "minor": 0, "features": self.features.get(),
                     "max_bytes": MAX_BYTES, "instance": format!("{instance:016x}")
-                }))
+                });
+                #[cfg(all(feature = "daemon", target_os = "linux"))]
+                let reply = {
+                    let mut reply = reply;
+                    if let Some(owner) = &self.owner {
+                        reply["instance"] = json!(owner.instance());
+                        if self.features.get().is_some_and(|f| f.contains(&"control")) {
+                            reply["session"] = json!(owner.id().to_string());
+                        }
+                    }
+                    reply
+                };
+                Ok(reply)
             }
             Body::Receipt { command } => {
                 enabled("receipt")?;

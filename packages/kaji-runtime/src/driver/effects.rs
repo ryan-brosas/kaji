@@ -76,6 +76,25 @@ impl Session {
         .await
     }
 
+    /// Check a resident owner's session, repository, grants and model binding
+    /// without taking the writer lock, migrating state or submitting work.
+    #[cfg(feature = "daemon")]
+    pub async fn check_binding(options: crate::session::OpenOptions) -> Result<(), Error> {
+        let Target::Existing(id) = options.target else {
+            return Err(Error::Denied);
+        };
+        let (_, binding, _) = Self::bind(
+            options.root,
+            options.allowed,
+            options.profile,
+            Some(options.state_dir.clone()),
+            options.allow_directories,
+            None,
+        )
+        .await?;
+        Writer::view(options.state_dir, id, Some(binding), None, |_| Ok(())).await
+    }
+
     /// Load a snapshot without activating a workspace, model, or writer.
     pub async fn inspect(dir: PathBuf, id: SessionId) -> Result<Snapshot, Error> {
         Writer::view(dir, id, None, None, |journal| Ok(journal.snapshot())).await
@@ -927,6 +946,7 @@ impl Owner {
 
     pub(super) async fn dispatch(&mut self, tasks: &mut JoinSet<Completion>) -> Result<(), Error> {
         let mut active = None;
+        let mut paused = false;
         let mut previous = match self.journal.borrow().snapshot().status {
             crate::session::Status::Finished(id) | crate::session::Status::Held(id) => Some(id),
             _ => None,
@@ -974,14 +994,18 @@ impl Owner {
             let Some((turn, prompt)) = running else {
                 continue;
             };
+            // Latch the first settlement. Later admissions can push it out
+            // of the snapshot before the operator issues a stop.
             if self.services.pause_after_tool
-                && self.journal.borrow().snapshot().recent.iter().any(|e| {
-                    matches!(
-                        e.change,
-                        Change::ToolSettled { .. } | Change::GuestSettled { .. }
-                    )
-                })
+                && (paused
+                    || self.journal.borrow().snapshot().recent.iter().any(|e| {
+                        matches!(
+                            e.change,
+                            Change::ToolSettled { .. } | Change::GuestSettled { .. }
+                        )
+                    }))
             {
+                paused = true;
                 continue;
             }
             if self.services.check_active().is_err() {

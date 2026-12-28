@@ -351,6 +351,26 @@ async fn drill_pause_is_disarmed_by_stop_on_the_same_owner() {
     let mut feed = client.subscribe(None);
     let turn = client.submit(ASK, ask()).await.unwrap().turn.unwrap();
     while !matches!(next(&mut feed).await.change, Change::ToolSettled { .. }) {}
+    // Queue traffic can push the settlement out of the recent events.
+    // Only a stop should release the pause, even after the snapshot rolls over.
+    for id in 10..30 {
+        let command = CommandId(id);
+        let input = Command::FollowUp {
+            text: "later".into(),
+        };
+        let expected = client.submit(command, input).await.unwrap().revision;
+        let withdraw = Command::Withdraw { command, expected };
+        client.submit(CommandId(id + 100), withdraw).await.unwrap();
+    }
+    assert!(
+        client
+            .snapshot()
+            .await
+            .unwrap()
+            .recent
+            .iter()
+            .all(|e| matches!(e.change, Change::Accepted(_) | Change::Withdrawn(_)))
+    );
     client.submit(STOP, Command::Stop { turn }).await.unwrap();
     while next(&mut feed).await.change != Change::Stopped {}
     let expected = client.snapshot().await.unwrap().revision;
