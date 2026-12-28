@@ -11,7 +11,7 @@ const QUERY: &str = r#"{"query":"fn rejects_extra_arguments"}"#;
 // Tokio's current-thread test runtime sends on the same thread as the test.
 // Only tests opting into capture retain request bytes.
 thread_local! {
-    static SENT: RefCell<Option<Vec<Vec<u8>>>> = const {RefCell::new(None)};
+    pub(super) static SENT: RefCell<Option<Vec<Vec<u8>>>> = const {RefCell::new(None)};
 }
 pub(super) fn sent(input: &[u8]) {
     SENT.with_borrow_mut(|trace| {

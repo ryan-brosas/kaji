@@ -89,7 +89,11 @@ pub(crate) enum Op {
     Require(Vec<Reg>),
     Line(Reg, Reg),
     IsEmpty(Reg, Reg),
-    Measure { dst: Reg, src: Reg, empty: bool },
+    Measure {
+        dst: Reg,
+        src: Reg,
+        empty: bool,
+    },
     Drop(Reg),
     Array(Reg, Vec<Reg>),
     Pair(Reg, Reg, Reg),
@@ -100,6 +104,14 @@ pub(crate) enum Op {
     Jump(usize),
     Unless(Reg, usize),
     Next(Reg, Reg, usize),
+    // Only consume the accumulator when the cursor actually yields an item.
+    FoldNext {
+        item: Reg,
+        list: Reg,
+        accumulator: Reg,
+        current: Reg,
+        exit: usize,
+    },
     Transform(Reg, Reg, Transform),
     Try(Reg, Reg),
     Wrap(Reg, Tag, Option<Reg>),
@@ -142,6 +154,7 @@ pub enum Profile {
     LengthsV1,
     MatchesV1,
     ListingV1,
+    FoldsV1,
 }
 
 impl Profile {
@@ -170,7 +183,7 @@ impl Profile {
     }
 
     fn match_lists(self) -> bool {
-        matches!(self, Self::MatchesV1 | Self::ListingV1)
+        matches!(self, Self::MatchesV1 | Self::ListingV1 | Self::FoldsV1)
     }
 }
 
@@ -239,6 +252,7 @@ impl Image {
             Profile::LengthsV1 => "kaji-rust/1 lengths-v1 compiler 8 image 8",
             Profile::MatchesV1 => "kaji-rust/1 matches-v1 compiler 9 image 9",
             Profile::ListingV1 => "kaji-rust/1 listing-v1 compiler 10 image 10",
+            Profile::FoldsV1 => "kaji-rust/1 folds-v1 compiler 11 image 11",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -265,6 +279,7 @@ impl Image {
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
             && match self.profile {
+                Profile::FoldsV1 => self.code.iter().any(|op| matches!(op, Op::FoldNext { .. })),
                 Profile::ListingV1 => self.code.iter().any(Op::lists_directory),
                 Profile::MatchesV1 => self.code.iter().any(Op::lists_hits),
                 Profile::LengthsV1 => self.code.iter().any(|op| matches!(op, Op::Measure { .. })),
@@ -368,9 +383,24 @@ impl Op {
                     && fields.iter().all(|d| *d < n)
             }
             Pair(d, a, b) | Split(d, a, b) | Equal(d, a, b, _) => d < n && a < n && b < n,
-            Jump(t) => forward(t) || (t < pc && matches!(code[t], Next(..))),
+            Jump(t) => forward(t) || (t < pc && matches!(code[t], Next(..) | FoldNext { .. })),
             Unless(r, t) => r < n && forward(t),
             Next(d, r, t) => d < n && r < n && forward(t),
+            FoldNext {
+                item,
+                list,
+                accumulator,
+                current,
+                exit,
+            } => {
+                profile == Profile::FoldsV1
+                    && list != accumulator
+                    && list < item
+                    && accumulator < item
+                    && item < current
+                    && current < n
+                    && forward(exit)
+            }
             Transform(d, r, transform) => {
                 profile != Profile::ReleaseA
                     && d < n
@@ -404,7 +434,10 @@ impl Op {
                     && (1..=2).contains(&requests.len())
                     && requests.iter().all(|req| match *req {
                         Request::File(ref path) => profile.exact() && exact_path(path),
-                        Request::Ls(ref path) => profile == Profile::ListingV1 && directory(path),
+                        Request::Ls(ref path) => {
+                            matches!(profile, Profile::ListingV1 | Profile::FoldsV1)
+                                && directory(path)
+                        }
                         Request::ReadAt(a, b, c) => profile.exact() && a < n && b < n && c < n,
                         Request::GrepAll(q) => profile.match_lists() && q < n,
                         Request::GrepAllIn(file, q) => profile.match_lists() && file < n && q < n,
@@ -556,6 +589,29 @@ mod tests {
             bad.digest = bad.checksum().unwrap();
             assert!(!bad.verify());
         }
+    }
+
+    #[test]
+    fn folds_reject_downgrade_and_aliasing_even_with_a_new_digest() {
+        let image = crate::guest::check::compile(
+            r#"{ let names=kaji.ls(".").await?;
+            Ok(names.into_iter().fold("", |_,name| name)) }"#,
+        )
+        .unwrap();
+        assert_eq!(image.profile, Profile::FoldsV1);
+        assert!(image.verify());
+        let mut old = image.clone();
+        old.profile = Profile::ListingV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+        let mut alias = image;
+        for op in &mut alias.code {
+            if let Op::FoldNext { item, current, .. } = op {
+                *current = *item;
+            }
+        }
+        alias.digest = alias.checksum().unwrap();
+        assert!(!alias.verify());
     }
 
     #[test]

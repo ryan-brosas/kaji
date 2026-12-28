@@ -64,7 +64,7 @@ fn error(code: &'static str, range: Range<usize>) -> Diagnostic {
         ),
         "T006" => (
             "synchronous callback",
-            "Use one inline closure in a for-loop map or filter. Keep tools and control transfers outside it.",
+            "Use one inline closure with map, filter or fold. Keep tools and control transfers outside it.",
         ),
         "T007" => (
             "repeatable callback",
@@ -371,7 +371,9 @@ pub(crate) fn compile_with_payloads(source: &str, payloads: super::Payloads) -> 
     };
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
-    if b.code.iter().any(Op::lists_directory) {
+    if b.code.iter().any(|op| matches!(op, Op::FoldNext { .. })) {
+        b.profile = ir::Profile::FoldsV1;
+    } else if b.code.iter().any(Op::lists_directory) {
         b.profile = ir::Profile::ListingV1;
     } else if b.code.iter().any(Op::lists_hits) {
         b.profile = ir::Profile::MatchesV1;
@@ -834,6 +836,7 @@ impl Builder<'_> {
                 }
                 Ok(dst)
             }
+            Expr::MethodCall(c) if c.method == "fold" => self.fold(c),
             Expr::MethodCall(_) => Err(self.err("A001")),
             Expr::If(i) => self.conditional(i),
             Expr::ForLoop(f) if f.label.is_none() => self.iterate(f),

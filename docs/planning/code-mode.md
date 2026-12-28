@@ -163,6 +163,15 @@ This fixture is intentionally outside the main workspace. It is **not safe for u
 
 ## Delivery gates
 
+The [recorded driver comparison](../../crates/kaji-runtime/src/driver/guest_tests.rs)
+covers gate 1 in the local runtime. Both modes run two searches and two
+reads on the same granted files. All four pages match, including revisions
+and byte ranges. The selected page reaches both models. A marker on the
+other page reaches the direct follow-up. The guest discards that page and
+its follow-up omits the marker. Both journals retain the underlying reads.
+This comparison uses recorded responses. The QuickJS experiment above
+is separate.
+
 1. Compare a real read-only program with direct calls on identical inputs. Verify the same scoped results and that intermediate log sentinels never enter the next model request.
 2. Require a semantic type error to cause zero host calls. Run worker cancellation, heap, stack, wall-time and teardown tests on each supported OS. Demonstrate that a failed isolation setup disables untrusted execution.
 3. Add the MCP fixture above. Verify server identity and transcript parity, schema updates, cancellation, content limits and cross-actor isolation.

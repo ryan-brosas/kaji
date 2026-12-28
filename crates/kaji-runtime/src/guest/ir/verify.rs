@@ -91,6 +91,18 @@ impl Slots {
                 self.require(r)?;
                 self.put(d)?;
             }
+            FoldNext {
+                item,
+                list,
+                accumulator,
+                current,
+                ..
+            } => {
+                self.require(list)?;
+                self.take(accumulator)?;
+                self.put(item)?;
+                self.put(current)?;
+            }
             Test(r, ..) => self.require(r)?,
             Wrap(d, ref tag, r) => {
                 if let Some(r) = r {
@@ -167,7 +179,9 @@ pub(in crate::guest) fn ownership(
             Ok(())
         };
         match op {
-            Op::Next(_, _, fail) | Op::Test(_, _, _, fail) => edge(*fail, &slots)?,
+            Op::Next(_, _, fail) | Op::FoldNext { exit: fail, .. } | Op::Test(_, _, _, fail) => {
+                edge(*fail, &slots)?
+            }
             // Unwrap is dominated by a successful whole-pattern Test.
             Op::Unwrap(_, _, _, fail) if *fail >= code.len() => return Err((pc, "V001")),
             _ => {}

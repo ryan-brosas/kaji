@@ -13,9 +13,11 @@ impl Builder<'_> {
     pub(super) fn patch(&mut self, pc: usize) {
         let target = self.code.len();
         match &mut self.code[pc] {
-            Op::Jump(t) | Op::Unless(_, t) | Op::Next(_, _, t) | Op::Test(_, _, _, t) => {
-                *t = target
-            }
+            Op::Jump(t)
+            | Op::Unless(_, t)
+            | Op::Next(_, _, t)
+            | Op::FoldNext { exit: t, .. }
+            | Op::Test(_, _, _, t) => *t = target,
             _ => unreachable!("only branch fixups are recorded"),
         }
     }
@@ -159,7 +161,7 @@ impl Builder<'_> {
         Ok(self.reg(Ty::Never))
     }
 
-    // Only a for-loop may consume these adapters. Evaluate the collection
+    // For-loops and folds evaluate the collection
     // once, then lower the chain in source order with an upper bound per step.
     fn iterable(&mut self, expr: &Expr) -> Result<(Reg, Ty, usize)> {
         let mut steps = Vec::new();
@@ -252,19 +254,16 @@ impl Builder<'_> {
         Ok((list, item, n))
     }
 
-    // Eagerly fill an internal queue. The closure never exists at runtime,
-    // and neither its registers nor its queue alias the caller's collector.
-    fn callback(
+    fn check_callback(
         &mut self,
-        list: Reg,
-        item: Ty,
-        n: usize,
-        filter: bool,
         closure: &syn::ExprClosure,
-    ) -> Result<(Reg, Ty)> {
+        arity: usize,
+        item: &Ty,
+    ) -> Result<()> {
         self.origin = closure.span().byte_range();
         if !self.calls.is_empty()
-            || closure.inputs.len() != 1
+            || self.callback_first.is_some()
+            || closure.inputs.len() != arity
             || closure.lifetimes.is_some()
             || closure.constness.is_some()
             || closure.movability.is_some()
@@ -281,6 +280,82 @@ impl Builder<'_> {
             return Err(self.err("T008"));
         }
         self.expansions += 1;
+        Ok(())
+    }
+
+    pub(super) fn fold(&mut self, call: &syn::ExprMethodCall) -> Result<Reg> {
+        if self.callback_first.is_some()
+            || !self.calls.is_empty()
+            || call.turbofish.is_some()
+            || call.args.len() != 2
+            || !matches!(*call.receiver, Expr::MethodCall(_))
+        {
+            return Err(self.err("T006"));
+        }
+        let Expr::Closure(closure) = &call.args[1] else {
+            return Err(self.err("T006"));
+        };
+        let (list, item, n) = self.iterable(&call.receiver)?;
+        let accumulator = self.expr(&call.args[0])?;
+        self.check_callback(closure, 2, &item)?;
+        // A literal seed cannot prove that later values satisfy a request
+        // bound. Keep one invariant type for the entire loop.
+        let ty = match self.ty(accumulator) {
+            Ty::Int(_) => Ty::Length,
+            Ty::Text { .. } => Ty::Text {
+                find: false,
+                grep: false,
+            },
+            ty if ty.concrete() => ty.clone(),
+            _ => return Err(self.err("T001")),
+        };
+        if ty.may_hide_result() || item.may_hide_result() {
+            return Err(self.err("T003"));
+        }
+        self.types[accumulator] = ty.clone();
+        let outer = std::mem::take(&mut self.cost);
+        let first = self.reg(item);
+        let current = self.reg(ty.clone());
+        let header = self.emit(Op::FoldNext {
+            item: first,
+            list,
+            accumulator,
+            current,
+            exit: 0,
+        });
+        let names = self.names.clone();
+        let mut bound = HashSet::new();
+        self.bind_part(&closure.inputs[0], current, &mut bound)?;
+        self.bind_part(&closure.inputs[1], first, &mut bound)?;
+        self.callback_first = Some(first);
+        let result = self.expr(&closure.body)?;
+        self.callback_first = None;
+        self.names = names;
+        if self.ty(result).may_hide_result() {
+            return Err(self.err("T003"));
+        }
+        if ty.unify(self.ty(result)).as_ref() != Some(&ty) {
+            return Err(error("T002", closure.body.span().byte_range()));
+        }
+        self.emit(Op::Move(accumulator, result));
+        self.clean(first);
+        self.emit(Op::Jump(header));
+        self.patch(header);
+        self.finish_loop(list, n, outer)?;
+        Ok(accumulator)
+    }
+
+    // Eagerly fill an internal queue. The closure never exists at runtime,
+    // and neither its registers nor its queue alias the caller's collector.
+    fn callback(
+        &mut self,
+        list: Reg,
+        item: Ty,
+        n: usize,
+        filter: bool,
+        closure: &syn::ExprClosure,
+    ) -> Result<(Reg, Ty)> {
+        self.check_callback(closure, 1, &item)?;
         let dst = self.reg(Ty::Unknown);
         self.emit(Op::Collector(dst, n.max(1)));
         let outer = std::mem::take(&mut self.cost);

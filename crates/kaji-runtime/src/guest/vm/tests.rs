@@ -969,3 +969,42 @@ fn a_resumed_listing_reuses_one_scoped_search_and_rejects_off_prefix_or_partial_
         assert_eq!(vm.run(&image).unwrap(), Step::Complete(expected));
     }
 }
+
+#[test]
+fn folds_restore_owned_accumulators_and_charge_every_iteration() {
+    let words = ["\"one\"", "\"two\"", "\"three\"", "\"four\""]
+        .repeat(8)
+        .join(",");
+    for (steps, expected) in [
+        ("", "four"),
+        (".skip(32)", "seed"),
+        (".rev().take(2).map(|s|s)", "three"),
+    ] {
+        let src = format!(
+            r#"{{
+            let last = [{words}].into_iter(){steps}.fold("seed", |_, word| word);
+            Ok(last)
+        }}"#
+        );
+        let image = compile(&src).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 0).unwrap();
+        let mut yields = 0;
+        loop {
+            match vm.run(&image).unwrap() {
+                Step::Yield => {
+                    yields += 1;
+                    vm = restore(&vm, &image);
+                }
+                Step::Complete(Ok(output)) => {
+                    assert_eq!(output, json!(expected));
+                    assert_eq!(vm.fuel, 0);
+                    if steps.is_empty() {
+                        assert!(yields > 1);
+                    }
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+}
