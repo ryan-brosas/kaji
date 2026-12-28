@@ -1,15 +1,13 @@
 use super::{CancellationToken, Fault, Path, Source};
+use crate::confined::{self, identity};
 use rustix::{
-    fs::{CWD, Dir, Mode, OFlags, ResolveFlags, fstatfs, openat, openat2},
+    fs::{CWD, Dir, Mode, OFlags, ResolveFlags, openat2},
     io::Errno,
 };
 use std::{
     fs::{File, Metadata},
     io::Read,
-    os::{
-        fd::{AsRawFd, OwnedFd},
-        unix::fs::MetadataExt,
-    },
+    os::{fd::OwnedFd, unix::fs::MetadataExt},
     time::{Duration, Instant},
 };
 
@@ -17,10 +15,6 @@ const MAX_FILE: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 16;
 const MAX_ENTRIES: usize = 10_000;
 const DIRECTORY: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC);
-const CONFINED: ResolveFlags = ResolveFlags::BENEATH
-    .union(ResolveFlags::NO_SYMLINKS)
-    .union(ResolveFlags::NO_XDEV);
-
 pub(crate) struct Local {
     root: File,
     proc_fds: File,
@@ -83,18 +77,6 @@ fn check(cancel: &CancellationToken, start: Instant) -> Result<(), Fault> {
     }
 }
 
-fn identity(meta: &Metadata) -> [u64; 7] {
-    [
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.ctime() as u64,
-        meta.ctime_nsec() as u64,
-        meta.mtime() as u64,
-        meta.mtime_nsec() as u64,
-    ]
-}
-
 impl Local {
     pub(crate) fn open(root: &Path, allowed: Vec<String>) -> Result<Self, Fault> {
         if allowed.is_empty() || allowed.iter().any(|path| !safe_path(path)) {
@@ -110,25 +92,7 @@ impl Local {
             )
             .map_err(resolve_error)?,
         );
-        // ext, XFS, Btrfs and overlay. Unqualified filesystems fail closed.
-        if !matches!(
-            fstatfs(&root).map_err(|_| Fault::Unsupported)?.f_type as u32,
-            0xef53 | 0x58465342 | 0x9123683e | 0x794c7630
-        ) {
-            return Err(Fault::Unsupported);
-        }
-        let proc_fds = File::from(
-            openat(
-                CWD,
-                "/proc/self/fd",
-                DIRECTORY | OFlags::PATH,
-                Mode::empty(),
-            )
-            .map_err(|_| Fault::Unsupported)?,
-        );
-        if fstatfs(&proc_fds).map_err(|_| Fault::Unsupported)?.f_type != 0x9fa0 {
-            return Err(Fault::Unsupported);
-        }
+        let proc_fds = confined::proc_fds(&root).ok_or(Fault::Unsupported)?;
         let mut local = Self {
             root,
             proc_fds,
@@ -202,14 +166,7 @@ impl Local {
     }
 
     fn resolve_fd(&self, path: &str, flags: OFlags) -> rustix::io::Result<File> {
-        openat2(
-            &self.root,
-            path,
-            flags | OFlags::CLOEXEC,
-            Mode::empty(),
-            CONFINED,
-        )
-        .map(File::from)
+        confined::resolve(&self.root, path, flags)
     }
 
     fn resolve(&self, path: &str, flags: OFlags) -> Result<File, Fault> {
@@ -345,15 +302,7 @@ impl Local {
         if size > MAX_FILE || size > *remaining {
             return Err(Fault::Limit);
         }
-        let mut file = File::from(
-            openat(
-                &self.proc_fds,
-                pin.as_raw_fd().to_string(),
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-                Mode::empty(),
-            )
-            .map_err(|_| Fault::Denied)?,
-        );
+        let mut file = confined::reopen(&self.proc_fds, &pin).map_err(|_| Fault::Denied)?;
         let original = identity(&meta);
         self.recheck(path, &file, original)?;
         let mut data = vec![0; size];

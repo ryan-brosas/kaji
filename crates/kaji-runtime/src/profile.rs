@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+#[cfg(target_os = "linux")]
+mod scan;
+#[cfg(target_os = "linux")]
+pub use scan::scan;
+
 pub const MAX_INPUT: usize = 256 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -245,10 +250,14 @@ fn envelope(bytes: &[u8]) -> Option<Value> {
     decode_object(bytes)
 }
 
-fn snapshots(envelope: &Value) -> Option<Snapshots> {
+fn dialect(envelope: &Value) -> Option<Dialect> {
     let dialect = envelope.get("dialect")?;
     dialect.as_str()?;
-    let client = Dialect::deserialize(dialect).ok()?;
+    Dialect::deserialize(dialect).ok()
+}
+
+fn snapshots(envelope: &Value) -> Option<Snapshots> {
+    let client = dialect(envelope)?;
     let mut names = BTreeSet::new();
     let mut conflict = false;
     let mut read = |key: &str, project| match envelope.get(key) {
@@ -284,16 +293,19 @@ fn inventory_input(bytes: &[u8]) -> Option<Snapshots> {
 
 /// Count declarations without disclosing commands, names or credentials.
 pub fn inventory(bytes: &[u8]) -> Option<Value> {
-    let input = inventory_input(bytes)?;
-    Some(json!({
-        "dialect": input.client,
-        "user": input.user.map(|s| s.report),
-        "project": input.project.map(|s| s.report),
-        "name_conflict": input.conflict,
-    }))
+    Some(inventory_input(bytes)?.inventory())
 }
 
 impl Snapshots {
+    fn inventory(&self) -> Value {
+        json!({
+            "dialect": self.client,
+            "user": self.user.as_ref().map(|s| &s.report),
+            "project": self.project.as_ref().map(|s| &s.report),
+            "name_conflict": self.conflict,
+        })
+    }
+
     fn source(&self) -> (&'static str, Option<Declaration>) {
         use Declaration::{Absent, Declared, Disabled, DisabledOverride, Override};
 

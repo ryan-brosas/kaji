@@ -10,9 +10,15 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         [cmd] if cmd == "inventory" => inventory,
         [cmd] if cmd == "resolve" => resolve,
         [cmd] if cmd == "preview" => preview,
+        #[cfg(target_os = "linux")]
+        [cmd] if cmd == "scan" => kaji_runtime::profile::scan,
         [arg] if arg == "-h" || arg == "--help" => {
             println!(
                 "kaji profile inventory < snapshots.json\nCount declarations in user or project snapshots.\n\nkaji profile resolve < snapshots.json\nIdentify the source of the kaji declaration across both snapshots.\n\nkaji profile preview < change.json\nCompare both snapshots with a base entry and desired entries for the project kaji server. These commands never write settings."
+            );
+            #[cfg(target_os = "linux")]
+            println!(
+                "\nkaji profile scan < request.json\nRead explicitly named snapshots beneath the current directory and report inventory and source."
             );
             return ExitCode::SUCCESS;
         }

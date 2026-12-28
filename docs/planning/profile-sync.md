@@ -168,6 +168,13 @@ and project documents for all four clients. They check repeatability,
 private values in success and failure cases, duplicate keys, conflicting
 names, disable flags and unchanged inputs. Pi overrides follow its
 [pinned MCP guide](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/docs/mcp.md).
+The Linux [staged scan](../releases/profiles.md#scan-staged-files)
+reads only the files the operator names. [CLI tests](../../tests/profile/scan.rs)
+compare the four formats with inline reports and check path confinement,
+read limits and missing files. A [runtime test](../../crates/kaji-runtime/src/profile/scan.rs)
+checks that an edit or replacement invalidates a read. Staged files
+cannot establish which sources an installed client would load.
+
 The [scope report](../releases/profiles.md#resolve-the-kaji-declaration)
 distinguishes missing snapshots, full Pi replacements and partial overrides.
 It leaves other same-name declarations unresolved. Pi's
