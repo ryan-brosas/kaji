@@ -218,11 +218,7 @@ impl DeepSeek {
     fn render(&self, attempt: u64, input: &[u8]) -> Result<Vec<u8>, &'static str> {
         // Attempt numbers are monotonically reserved in the session journal.
         // Never refund a previous hold from estimated or missing usage.
-        if attempt == 0
-            || attempt
-                .checked_mul(self.options.request_bound_microusd)
-                .is_none_or(|cost| cost > self.options.max_cost_microusd)
-        {
+        if attempt == 0 || self.budget_after(attempt).is_none() {
             return Err("cost_limit");
         }
         if input.len() > INPUT as usize {
@@ -475,6 +471,15 @@ impl DeepSeek {
 }
 
 impl Model for DeepSeek {
+    fn budget_after(&self, reservations: u64) -> Option<(u64, u64)> {
+        let bound = self.options.request_bound_microusd;
+        let remaining = self
+            .options
+            .max_cost_microusd
+            .checked_sub(reservations.checked_mul(bound)?)?;
+        Some((bound, remaining))
+    }
+
     fn label(&self) -> &'static str {
         match self.route {
             Route::Native => "deepseek",

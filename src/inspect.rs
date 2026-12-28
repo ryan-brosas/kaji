@@ -17,13 +17,15 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session trace ID --state-dir DIR [--after CURSOR] [--through CURSOR] --json
        kaji session usage ID --state-dir DIR [--json]
        kaji session outstanding ID --state-dir DIR [--json]
+       kaji session review-replacement ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session queue ID --state-dir DIR [--json]
        kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand [--exchange N]] [--json]
        kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] --query TEXT [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
-       kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
+       kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--replace-uncertain ATTEMPT --expected REVISION] [--json]
+Replacing an uncertain request can incur a second charge. Check the original with the provider first.
 Resume accepts --command COMMAND_ID to require the latest execution command.
 Context --expand reads a private context JSON report from stdin.
 Add --exchange N --json to read one omitted call group, starting at 1.
@@ -62,7 +64,9 @@ enum Summary {
 }
 
 struct Args<'a> {
+    review_replacement: bool,
     resume_command: Option<CommandId>,
+    replace_uncertain: Option<(u64, Revision)>,
     context: Option<Context>,
     branch: Option<(Cursor, Revision)>,
     summary: Option<Summary>,
@@ -87,8 +91,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut summary = None;
     let mut backup = false;
     let mut withdraw = false;
+    let mut review_replacement = false;
     let (mut command_id, mut request) = (None, None);
     let (mut from, mut expected) = (None, None);
+    let mut replace = None;
     let mut history = None;
     let mut context = None;
     let mut recall = false;
@@ -102,6 +108,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 "queue" => summary = Some(Summary::Queue),
                 "usage" => summary = Some(Summary::Usage),
                 "outstanding" => summary = Some(Summary::Outstanding),
+                "review-replacement" => review_replacement = true,
                 "verify" => summary = Some(Summary::Verify),
                 "backup" => backup = true,
                 "verify-backup" => summary = Some(Summary::VerifyBackup),
@@ -126,7 +133,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "resume" => Some(words.next()??.parse().ok()?),
         _ => return None,
     };
-    let profiled = command != "session" || context.is_some() || branch || withdraw;
+    let profiled =
+        command != "session" || context.is_some() || branch || withdraw || review_replacement;
     let (mut state, mut profile, mut case, mut mode, mut question) = (None, None, None, None, None);
     let mut files = Vec::new();
     let (mut json, mut pause) = (false, false);
@@ -145,7 +153,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--request" if withdraw && request.is_none() => {
                 request = Some(words.next()??.parse().ok()?)
             }
-            "--expected" if (branch || withdraw) && expected.is_none() => {
+            "--replace-uncertain" if command == "resume" && replace.is_none() => {
+                replace = Some(words.next()??.parse().ok()?)
+            }
+            "--expected" if (branch || withdraw || command == "resume") && expected.is_none() => {
                 expected = Some(words.next()??.parse().ok()?)
             }
             "--query" if recall && query.is_none() => query = Some(words.next()??.to_owned()),
@@ -181,7 +192,11 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--mode" if mode.is_none() && profiled => mode = Some(words.next()??),
             "--pause-after-tool" if !pause && command == "ask" => pause = true,
             "--case"
-                if case.is_none() && (command == "resume" || context.is_some() || withdraw) =>
+                if case.is_none()
+                    && (command == "resume"
+                        || context.is_some()
+                        || withdraw
+                        || review_replacement) =>
             {
                 case = Some(words.next()??)
             }
@@ -246,7 +261,12 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     if receipt {
         summary = Some(Summary::Receipt(command_id?));
     }
+    if command == "resume" && replace.is_some() != expected.is_some() {
+        return None;
+    }
     Some(Args {
+        review_replacement,
+        replace_uncertain: replace.zip(expected),
         resume_command: if command == "resume" {
             command_id
         } else {
@@ -343,6 +363,7 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     let mut previous = None;
     if let Some(id) = args.id
         && args.context.is_none()
+        && !args.review_replacement
     {
         if let Some(summary) = args.summary {
             let mut renderer = Renderer::new(output::stdout()?, args.json, id);
@@ -406,7 +427,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
             if args.resume_command.is_some_and(|id| id != receipt.command) {
                 return Err(Error::Conflict.into());
             }
-            if matches!(view.status, Status::Finished(_) | Status::Uncertain(_)) {
+            if let Some((_, expected)) = args.replace_uncertain {
+                if !matches!(view.status, Status::Uncertain(_)) || expected != view.revision {
+                    return Err(Error::Conflict.into());
+                }
+            } else if matches!(view.status, Status::Finished(_) | Status::Uncertain(_)) {
                 Renderer::new(output::stdout()?, args.json, id).snapshot(&view)?;
                 return Ok(if matches!(view.status, Status::Uncertain(_)) {
                     3
@@ -437,6 +462,12 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         profile,
         pause_after_tool: args.pause,
     };
+    if args.review_replacement {
+        let review = Session::review_replacement(options).await?;
+        Renderer::new(output::stdout()?, args.json, args.id.ok_or(Error::Denied)?)
+            .replacement(&review)?;
+        return Ok(0);
+    }
     if let Some(context) = args.context {
         let id = args.id.ok_or(Error::Denied)?;
         if let Some((query, action)) = context.recall {
@@ -488,7 +519,15 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         output.queue(&queue)?;
         return Ok(0);
     }
-    let result = drive(&session, output, args.question, args.branch, previous).await;
+    let result = drive(
+        &session,
+        output,
+        args.question,
+        args.branch,
+        previous,
+        args.replace_uncertain,
+    )
+    .await;
     session.shutdown().await?;
     result
 }
@@ -499,6 +538,7 @@ async fn drive(
     question: Option<&str>,
     branch: Option<(Cursor, Revision)>,
     previous: Option<(Snapshot, Receipt)>,
+    replacement: Option<(u64, Revision)>,
 ) -> Result<u8> {
     let handle = session.handle();
     let view = handle.snapshot().await?;
@@ -519,9 +559,16 @@ async fn drive(
             turn: *turn,
             expected: view.revision,
         },
-        (None, Status::Uncertain(_), None) => {
-            output.snapshot(&view)?;
-            return Ok(3);
+        (None, Status::Uncertain(turn), None) => {
+            let Some((attempt, expected)) = replacement else {
+                output.snapshot(&view)?;
+                return Ok(3);
+            };
+            Command::ReplaceUncertain {
+                turn: *turn,
+                attempt,
+                expected,
+            }
         }
         _ => return Err(Error::Conflict.into()),
     };
@@ -705,7 +752,7 @@ mod tests {
                 ..Output::default()
             };
             let output = Renderer::new(&mut sink, true, id);
-            let error = drive(&session, output, Some("question"), None, None)
+            let error = drive(&session, output, Some("question"), None, None, None)
                 .await
                 .unwrap_err();
             assert_eq!(

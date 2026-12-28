@@ -324,10 +324,20 @@ impl Owner {
     }
 
     async fn admit(&mut self, request: Admission) -> Result<(), Error> {
-        let result = self
-            .commit(Mutation::Submit(request.id, request.command))
-            .await
-            .and_then(|receipt| receipt.ok_or(Error::Unconfirmed));
+        // Keep the old hold intact when even the next reservation cannot
+        // fit. Preparation checks the same ceiling again before dispatch.
+        let result = if let Command::ReplaceUncertain { attempt, .. } = &request.command
+            && attempt
+                .checked_add(1)
+                .and_then(|n| self.services.model.budget_after(n))
+                .is_none()
+        {
+            Err(Error::Denied)
+        } else {
+            self.commit(Mutation::Submit(request.id, request.command))
+                .await
+                .and_then(|receipt| receipt.ok_or(Error::Unconfirmed))
+        };
         let fatal = matches!(result, Err(Error::Closed | Error::Unconfirmed));
         let _ = request.reply.send(Some(result));
         if let Ok(mut pending) = self.pending.lock() {

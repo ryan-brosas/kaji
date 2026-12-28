@@ -300,10 +300,62 @@ async fn recover(root: &Path, committed: usize) {
     fs::File::create_new(root.join("recovered")).unwrap();
 }
 
+async fn replace_after_restart(root: &Path) {
+    let session = open(root).await;
+    let state = root.join("state");
+    let id = session.id();
+    let view = Session::outstanding(state.clone(), id).await.unwrap();
+    let pending = view.outstanding.unwrap();
+    let replacement = Command::ReplaceUncertain {
+        turn: pending.turn,
+        attempt: pending.attempt,
+        expected: view.revision,
+    };
+    let command = CommandId(19);
+    let receipt = session
+        .client
+        .submit(command, replacement.clone())
+        .await
+        .unwrap();
+    finish(&session.client).await;
+    assert_counts(&session.client, 3, 2, 1);
+    session.shutdown().await.unwrap();
+
+    let again = open(root).await;
+    let before = again.client.snapshot().await.unwrap();
+    assert_eq!(before.status, Status::Finished(pending.turn));
+    assert_eq!(
+        again
+            .client
+            .submit(command, replacement.clone())
+            .await
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(
+        again.client.submit(CommandId(20), replacement).await,
+        Err(Error::Conflict)
+    );
+    assert_eq!(again.client.snapshot().await.unwrap(), before);
+    again.shutdown().await.unwrap();
+    let usage = Session::usage(state.clone(), id).await.unwrap();
+    assert_eq!((usage.reservations, usage.reports), (3, 2));
+    assert_eq!(usage.first_missing, Some(pending.attempt));
+    assert!(usage.outstanding.is_none() && usage.reconciliation_required);
+    assert_eq!(
+        Session::verify(state, id).await.unwrap().cursor,
+        before.cursor
+    );
+}
+
 #[tokio::test]
 async fn recorded_restart_matrix() {
     if let Some(root) = env::var_os("KAJI_MATRIX_ROOT") {
         let root = Path::new(&root);
+        if env::var_os("KAJI_MATRIX_REPLACE").is_some() {
+            replace_after_restart(root).await;
+            return;
+        }
         if let Ok(count) = env::var("KAJI_MATRIX_COMMITTED") {
             recover(root, count.parse().unwrap()).await;
             return;
@@ -364,6 +416,22 @@ async fn recorded_restart_matrix() {
                 format!("{prefix}{suffix}"),
                 "{cut}"
             );
+            // Recovery alone sent nothing. A separate operator decision
+            // may start a fresh attempt without repeating either saved read.
+            if matches!(committed, 2 | 6) {
+                let status = child().env("KAJI_MATRIX_REPLACE", "1").status().unwrap();
+                assert!(status.success(), "{cut}");
+                let fresh = if committed == 2 {
+                    "send-2\nbranch\ntest\n"
+                } else {
+                    ""
+                };
+                assert_eq!(
+                    fs::read_to_string(&effects).unwrap(),
+                    format!("{prefix}{fresh}send-3\n"),
+                    "{cut}"
+                );
+            }
         }
     }
 }

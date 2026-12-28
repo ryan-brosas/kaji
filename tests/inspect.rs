@@ -755,6 +755,107 @@ fn uncertain_attempt_survives_a_fresh_process_without_replacement() {
 }
 
 #[test]
+fn replacing_an_uncertain_attempt_requires_the_same_revision_and_a_fresh_budget_slot() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    checkout(&root);
+    for mode in ["direct", "guest"] {
+        let state = temp.path().join(mode);
+        let state = state.to_str().unwrap();
+        let question = "Simulate a lost response.";
+        let invoke = |args: &[&str], code| {
+            let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(&root)
+                .env_clear()
+                .args(args)
+                .args([
+                    "--profile",
+                    "scripted",
+                    "--mode",
+                    mode,
+                    "--state-dir",
+                    state,
+                    "--json",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+            rows(&String::from_utf8(out.stdout).unwrap())
+        };
+        let first = invoke(&["ask", question], 3);
+        let id = first[0]["session"].as_str().unwrap();
+        let before = outstanding(&root, id, state);
+        let rev = before["revision"].to_string();
+        let review = invoke(
+            &["session", "review-replacement", id, "--case", question],
+            0,
+        );
+        assert_eq!(review.len(), 1);
+        assert_eq!(review[0]["kind"], "replacement_review");
+        assert_eq!(review[0]["revision"], before["revision"]);
+        assert_eq!(review[0]["cursor"], before["cursor"]);
+        assert_eq!(
+            review[0]["payload"],
+            serde_json::json!({
+                "route":"recorded", "attempt":"1", "mode":mode, "remaining_attempts":7,
+                "request_bound_microusd":"0", "remaining_microusd":"0",
+                "fits_budget":true, "possible_duplicate_charge":false
+            })
+        );
+        invoke(
+            &["session", "review-replacement", id, "--case", QUESTION],
+            1,
+        );
+        let replace = |n: &str, rev: &str, code| {
+            invoke(
+                &[
+                    "resume",
+                    id,
+                    "--case",
+                    question,
+                    "--replace-uncertain",
+                    n,
+                    "--expected",
+                    rev,
+                ],
+                code,
+            )
+        };
+        invoke(&["resume", id, "--replace-uncertain", "1"], 2);
+        invoke(&["resume", id, "--expected", &rev], 2);
+        replace("2", &rev, 1);
+        replace("1", "0", 1);
+        assert_eq!(outstanding(&root, id, state), before);
+
+        // The same scripted recording loses the replacement reply too.
+        let second = replace("1", &rev, 3);
+        let event = |kind| second.iter().find(|r| r["kind"] == kind).unwrap();
+        assert_eq!(event("replacement_approved")["payload"]["attempt"], "1");
+        assert_eq!(event("reserved")["payload"]["attempt"], "2");
+        assert_eq!(event("status")["payload"]["status"], "uncertain");
+        assert!(!second.iter().any(|r| matches!(
+            r["kind"].as_str(),
+            Some("tool_settled" | "guest_waiting" | "answer")
+        )));
+        let after = outstanding(&root, id, state);
+        assert_eq!(after["payload"]["outstanding"]["attempt"], "2");
+        replace("1", &rev, 1);
+        replace("1", &after["revision"].to_string(), 1);
+        invoke(&["resume", id], 3);
+        assert_eq!(outstanding(&root, id, state), after);
+        let totals = usage(&root, id, state);
+        assert_eq!(totals["reservations"], 2);
+        assert_eq!(totals["missing_reports"], 2);
+        assert_eq!(totals["reconciliation_required"], true);
+        run(
+            &root,
+            &["session", "verify", id, "--state-dir", state, "--json"],
+        );
+    }
+    unchanged(&root);
+}
+
+#[test]
 fn approved_shape_without_a_key_holds_and_never_falls_back() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");

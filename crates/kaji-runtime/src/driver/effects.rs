@@ -173,6 +173,46 @@ impl Session {
         .await
     }
 
+    /// Check the binding and show the cost of replacing an uncertain request.
+    /// Does not take ownership, use provider credentials or send a request.
+    pub async fn review_replacement(
+        options: OpenOptions,
+    ) -> Result<crate::session::ReplacementReview, Error> {
+        let Target::Existing(id) = options.target else {
+            return Err(Error::Denied);
+        };
+        let (_, binding, model) = Self::bind(
+            options.root,
+            options.allowed,
+            options.profile,
+            Some(options.state_dir.clone()),
+            options.allow_directories,
+        )
+        .await?;
+        Writer::view(options.state_dir, id, Some(binding), None, move |journal| {
+            let attempt = journal
+                .outstanding()?
+                .filter(|a| a.reconciliation_required)
+                .ok_or(Error::Conflict)?;
+            let view = journal.snapshot();
+            let (bound, remaining) = model.budget_after(attempt.attempt).ok_or(Error::Conflict)?;
+            let remaining_attempts =
+                crate::journal::Turn::MAX_ATTEMPTS.saturating_sub(journal.turn.attempts);
+            Ok(crate::session::ReplacementReview {
+                revision: view.revision,
+                cursor: view.cursor,
+                turn: attempt.turn,
+                attempt: attempt.attempt,
+                route: model.label(),
+                guest: model.guest(),
+                remaining_attempts,
+                request_bound_microusd: bound,
+                remaining_microusd: remaining,
+            })
+        })
+        .await
+    }
+
     /// Sum recorded token counts across all turns and branches in a single
     /// read-only journal view. Never resumes a turn or accesses a provider.
     pub async fn usage(dir: PathBuf, id: SessionId) -> Result<crate::session::UsageSummary, Error> {

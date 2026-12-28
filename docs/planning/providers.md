@@ -151,6 +151,14 @@ A model switch does not move a workspace. A [workspace move](continuity.md) does
 
 ## Retry and fallback policy
 
+For an uncertain inspect request, the operator can
+[review a replacement](../releases/inspect.md#review-a-replacement).
+The same route and account remain pinned. Approval keeps the original
+cost reservation and requires room for a fresh one. The
+[loopback tests](../../crates/kaji-runtime/src/model/deepseek/tests/replacement.rs)
+count native and Zro requests. They cover a second charge within the
+limit and refusal at the limit. They cannot confirm provider billing.
+
 The inspect driver retains a validated usage report when a stop or session
 shutdown interrupts a DeepSeek stream. It commits the counts and the
 reconciliation request together. The native and Zro

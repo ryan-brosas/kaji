@@ -173,6 +173,41 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn replacement(
+        &mut self,
+        review: &kaji_runtime::session::ReplacementReview,
+    ) -> io::Result<()> {
+        let mode = if review.guest { "guest" } else { "direct" };
+        let bound = review.request_bound_microusd;
+        let remaining = review.remaining_microusd;
+        let available = review.remaining_attempts > 0 && remaining >= bound;
+        let mut line = format!(
+            "Attempt {}  revision {}  {} ({mode})\n{} turn slots left. Request bound {bound} micro-USD, session budget remaining {remaining} micro-USD.",
+            review.attempt, review.revision, review.route, review.remaining_attempts
+        );
+        if !available {
+            line.push_str("\nNo replacement fits the remaining limits.");
+        }
+        if bound > 0 {
+            line.push_str(
+                "\nThe provider may bill both attempts. Check the original before deciding.",
+            );
+        }
+        self.write_record(
+            "replacement_review",
+            Some(review.turn),
+            Some((review.revision, &review.cursor)),
+            json!({
+                "attempt": review.attempt.to_string(), "route": review.route, "mode": mode,
+                "remaining_attempts": review.remaining_attempts,
+                "request_bound_microusd": bound.to_string(), "remaining_microusd": remaining.to_string(),
+                "fits_budget": available, "possible_duplicate_charge": bound > 0
+            }),
+            &line,
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn usage(
         &mut self,
         summary: &kaji_runtime::session::UsageSummary,
@@ -451,6 +486,13 @@ impl<W: Write> Renderer<W> {
                 "not_sent",
                 json!({"attempt":attempt.to_string()}),
                 format!("Cancelled attempt {attempt} before dispatch"),
+            ),
+            Change::ReplacementApproved(attempt) => (
+                "replacement_approved",
+                json!({"attempt":attempt.to_string()}),
+                format!(
+                    "Replacement approved for attempt {attempt}. Original charge still uncertain."
+                ),
             ),
             Change::Prepared { bytes, .. } => (
                 "prepared",

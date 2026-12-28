@@ -82,9 +82,23 @@ reopen and duplicate delivery. Only an explicit resume starts a new attempt.
 A crash before the `not_sent` and `stopped` commit leaves the original
 reservation unresolved, as in revisions 2 and 6 above.
 
-Kaji keeps uncertain attempts on hold. Provider lookup, validated
-settlement and replacement approval remain design work. The following
-rules describe that target.
+Plain resume leaves an uncertain attempt on hold. The operator can
+[review and approve a replacement](../releases/inspect.md#review-a-replacement)
+on the original binding. The [owner](../../crates/kaji-runtime/src/driver/mod.rs)
+checks the next reservation against the session limit. The
+[journal](../../crates/kaji-runtime/src/journal/mod.rs) requires the
+uncertain turn, attempt and current revision. The original reservation
+continues to count against the budget. The usage report still flags it
+for reconciliation after a successful replacement.
+
+The [restart matrix](../../crates/kaji-runtime/src/driver/restart_tests.rs)
+counts dispatches before and after a separate replacement decision at
+both reservation cuts. The [CLI test](../../tests/inspect.rs) loses a
+second reply in both modes and checks that an old decision cannot start
+a third attempt. These tests use recorded replies.
+
+Provider lookup, validated settlement and late cost reports remain open.
+The following rules describe the target.
 
 Pin the attempt ID, route and account scope, request digest, catalog revision and usage reservation before sending. Keep secrets out of the journal. Run inference outside the transaction. The owner accepts one validated terminal event for the current attempt. Preview text and partial tool arguments can never settle it.
 

@@ -41,6 +41,12 @@ pub(crate) trait Model: Send + Sync {
         "injected"
     }
 
+    /// Single request bound and unreserved budget in millionths of a dollar.
+    /// Recordings are free. A missing result indicates an exceeded ceiling.
+    fn budget_after(&self, _reservations: u64) -> Option<(u64, u64)> {
+        Some((0, 0))
+    }
+
     /// Freeze the exact body locally before the owner records a reservation.
     /// Only `run` may submit it. Shutdown can still certify no dispatch here.
     fn prepare(&self, _attempt: u64, projection: Vec<u8>) -> Result<Vec<u8>, &'static str> {

@@ -59,6 +59,23 @@ pub struct AttemptView {
     pub outstanding: Option<OutstandingAttempt>,
 }
 
+/// Read-only estimate under the original binding. This does not settle
+/// the previous request or authorize a replacement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReplacementReview {
+    pub revision: Revision,
+    pub cursor: Cursor,
+    pub turn: TurnId,
+    pub attempt: u64,
+    pub route: &'static str,
+    pub guest: bool,
+    pub remaining_attempts: usize,
+    /// The request ceiling and unreserved budget are both zero for recordings.
+    pub request_bound_microusd: u64,
+    pub remaining_microusd: u64,
+}
+
 /// Local evidence only. A reservation can commit before provider dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -102,6 +119,7 @@ pub struct UsageSummary {
     /// The latest reservation if still outstanding. A partial stream can
     /// report usage before losing the final confirmation.
     pub outstanding: Option<u64>,
+    /// Includes earlier uncertain attempts replaced with explicit approval.
     pub reconciliation_required: bool,
 }
 
@@ -171,6 +189,9 @@ pub enum Change {
     Reserved(u64),
     /// The live owner cancelled this reserved attempt before dispatch.
     NotSent(u64),
+    /// The user accepted possible duplicate billing for this old attempt.
+    /// A new reservation still requires successful preparation.
+    ReplacementApproved(u64),
     Prepared {
         bytes: usize,
         digest: String,

@@ -1,5 +1,6 @@
 //! Synthetic credentials and a loopback-only transport. No provider account,
 //! environment credential lookup, TLS override or live HTTP endpoint.
+mod replacement;
 mod replay;
 
 use super::*;
@@ -371,6 +372,9 @@ async fn loopback_owner(model: DeepSeek) -> crate::session::Session {
     use std::sync::{Arc, Mutex};
     struct Loopback(DeepSeek);
     impl Model for Loopback {
+        fn budget_after(&self, reservations: u64) -> Option<(u64, u64)> {
+            self.0.budget_after(reservations)
+        }
         fn rust_outline(&self) -> bool {
             self.0.rust_outline()
         }
