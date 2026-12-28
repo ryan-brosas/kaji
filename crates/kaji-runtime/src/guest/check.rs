@@ -482,7 +482,7 @@ impl Builder<'_> {
 
     fn verify_moves(&self) -> Result<Vec<bool>> {
         if self.code.len() > 4096
-            || self.types.len() > 1024
+            || self.types.len() > ir::MAX_REGISTERS
             || self.cost.children > 32
             || self.cost.fuel > 100_000
         {
@@ -645,7 +645,8 @@ impl Builder<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Reg> {
-        if self.expr_depth >= 32 || self.types.len() >= 1024 || self.code.len() >= 4096 {
+        if self.expr_depth >= 32 || self.types.len() >= ir::MAX_REGISTERS || self.code.len() >= 4096
+        {
             return Err(error("T008", expr.span().byte_range()));
         }
         self.expr_depth += 1;

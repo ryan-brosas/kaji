@@ -239,25 +239,161 @@ fn incomplete_or_ambiguous_search_never_dispatches_a_read() {
 fn rejected_join_and_failed_lane_keep_distinct_charges() {
     let image = compile(MIXED).unwrap();
     let mut vm = Vm::new(&image, "fixture", 4).unwrap();
-    for ordinal in 0..2 {
+    let hits = [page("branch", None), page("test", None)];
+    for (ordinal, hit) in (0..).zip(&hits) {
         waiting(&mut vm, &image);
-        vm.settle(ordinal, Ok(page("hit", None))).unwrap();
+        vm.settle(ordinal, Ok(hit.clone())).unwrap();
     }
     let mut refused = vm.clone();
     refused.limit = 3;
     assert_eq!(refused.run(&image), Err("child_limit"));
     assert_eq!(refused.charged(), 2);
+
     let calls = waiting(&mut vm, &image);
-    vm.settle(2, Err("revoked".to_owned())).unwrap();
-    assert_eq!(waiting(&mut vm, &image), calls[1..]);
-    vm.settle(3, Ok(page("other", Some("survives")))).unwrap();
-    let mut vm = restore(&vm, &image);
-    assert_eq!(
-        vm.run(&image).unwrap(),
-        Step::Complete(Err("revoked".to_owned()))
-    );
+    assert_eq!(calls.len(), 2);
     assert_eq!(vm.charged(), 4);
-    assert_eq!(vm.pages().count(), 3);
+    let left = page("l", Some("left"));
+    let right = page("r", Some("right"));
+    let revoked = Err("revoked".to_owned());
+    let missing = Err("missing".to_owned());
+    for (receipts, error, survivor) in [
+        (
+            [revoked.clone(), Ok(right.clone())],
+            "revoked",
+            Some(&right),
+        ),
+        ([Ok(left.clone()), missing.clone()], "missing", Some(&left)),
+        ([revoked, missing], "revoked", None),
+    ] {
+        for (first, second) in [(0, 1), (1, 0)] {
+            let mut resumed = vm.clone();
+            resumed
+                .settle(calls[first].ordinal, receipts[first].clone())
+                .unwrap();
+            resumed = restore(&resumed, &image);
+            assert_eq!(waiting(&mut resumed, &image), calls[second..=second]);
+            assert_eq!(resumed.charged(), 4);
+            resumed
+                .settle(calls[second].ordinal, receipts[second].clone())
+                .unwrap();
+            resumed = restore(&resumed, &image);
+            assert_eq!(
+                resumed.run(&image).unwrap(),
+                Step::Complete(Err(error.into()))
+            );
+            assert_eq!(resumed.charged(), 4);
+            assert!(resumed.pages().eq(hits.iter().chain(survivor)));
+        }
+    }
+}
+
+#[test]
+fn suspension_drops_a_conditional_owner_on_either_edge() {
+    for flag in [false, true] {
+        let source = format!(
+            r#"{{
+            let unused = "dead";
+            let retained = "live";
+            if {flag} {{ unused; }}
+            let hit = kaji.grep("lookup").await?;
+            Ok((retained, hit))
+        }}"#
+        );
+        let image = compile(&source).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+        let calls = waiting(&mut vm, &image);
+        assert_eq!(calls.len(), 1);
+        let values: Vec<_> = vm.registers.iter().flatten().collect();
+        assert_eq!(values, [&Value::Text("live".into())]);
+        let mut forged = vm.clone();
+        forged.registers[0] = Some(Value::Text("dead".into()));
+        assert_eq!(
+            Vm::restore(&image, "fixture", &forged.save().unwrap(), || false),
+            Err("invalid_frame")
+        );
+        vm = restore(&vm, &image);
+        assert_eq!(waiting(&mut vm, &image), calls);
+        vm.settle(0, Ok(page("hit", None))).unwrap();
+        let mut resumed = restore(&vm, &image);
+        assert!(
+            matches!(resumed.run(&image).unwrap(), Step::Complete(Ok(value))
+            if value[0] == "live" && value[1]["handle"] == "hit")
+        );
+        assert!(resumed.registers.iter().all(Option::is_none));
+        assert_eq!(resumed.charged(), 1);
+    }
+}
+
+#[test]
+fn a_wait_inside_a_branch_keeps_only_the_selected_owner() {
+    for (flag, expected) in [(true, "left"), (false, "right")] {
+        // Each discarded literal takes two instructions. End the third
+        // quantum at Unless and place both owners beyond register 64.
+        let padding = "1;".repeat((3 * QUANTUM - 4) / 2);
+        let source = format!(
+            r#"{{
+            {padding}
+            let left = "left";
+            let right = "right";
+            let selected = if {flag} {{
+                kaji.grep("left lookup").await?;
+                left
+            }} else {{
+                kaji.grep("right lookup").await?;
+                right
+            }};
+            Ok(selected)
+        }}"#
+        );
+        let image = compile(&source).unwrap();
+        let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+        assert!(matches!(image.code[3 * QUANTUM - 1], Op::Unless(..)));
+        for _ in 0..3 {
+            assert_eq!(vm.run(&image).unwrap(), Step::Yield);
+            vm = restore(&vm, &image);
+        }
+        let yielded: Vec<_> = vm.registers.iter().flatten().collect();
+        assert_eq!(yielded, [&Value::Text(expected.into())]);
+        let calls = waiting(&mut vm, &image);
+        assert_eq!(
+            calls[0].arguments,
+            json!({"query":format!("{expected} lookup")}).to_string()
+        );
+        let values: Vec<_> = vm.registers.iter().flatten().collect();
+        assert_eq!(values, [&Value::Text(expected.into())]);
+        vm = restore(&vm, &image);
+        vm.settle(0, Ok(page("hit", None))).unwrap();
+        assert_eq!(vm.run(&image).unwrap(), Step::Complete(Ok(json!(expected))));
+    }
+}
+
+#[test]
+fn old_frames_keep_their_original_registers_after_one_lane_settles() {
+    let source = MIXED.replacen('{', r#"{ let extra = "old"; if false { extra; }"#, 1);
+    let image = compile(&source).unwrap();
+    let mut vm = Vm::start(&image, "fixture", 4, fingerprint(&image).unwrap(), 1).unwrap();
+    for (ordinal, handle) in [(0, "a"), (1, "b")] {
+        waiting(&mut vm, &image);
+        vm.settle(ordinal, Ok(page(handle, None))).unwrap();
+    }
+    let pair = waiting(&mut vm, &image);
+    let right = page("r", Some("right"));
+    vm.settle(3, Ok(right.clone())).unwrap();
+    let saved = vm.save().unwrap();
+    // Captured at bcf7b95 with the right receipt committed and the left pending.
+    assert_eq!(
+        blake3::hash(&saved).to_hex().as_str(),
+        "f32a0800a2227752d1d95eae044fc364f1dc4e29f6a0a49c984c2d0aef1ee2c0"
+    );
+    let mut resumed = restore(&vm, &image);
+    assert_eq!(waiting(&mut resumed, &image), pair[..1]);
+    let left = page("l", Some("left"));
+    resumed.settle(2, Ok(left.clone())).unwrap();
+    assert_eq!(
+        resumed.run(&image).unwrap(),
+        Step::Complete(Ok(json!([left, right])))
+    );
+    assert_eq!(resumed.registers[0], Some(Value::Text("old".into())));
 }
 
 #[test]

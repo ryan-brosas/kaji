@@ -4,7 +4,7 @@
 mod tests;
 mod values;
 
-use super::ir::{Image, MAX_OWNED, Op, Reg, Tag};
+use super::ir::{Image, MAX_OWNED, Mask, Op, Reg, Tag};
 use crate::actions::Page;
 use serde::{Deserialize, Serialize};
 use values::Value;
@@ -35,6 +35,9 @@ pub(crate) enum Step {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Vm {
     version: u8,
+    // Derived from the verified image. Never trust or persist a caller's map.
+    #[serde(skip)]
+    drops: std::sync::Arc<[Mask]>,
     image: [u8; 32],
     scope: String,
     pc: usize,
@@ -104,13 +107,25 @@ fn fingerprint(image: &Image) -> Check<[u8; 32]> {
 
 impl Vm {
     pub(crate) fn new(image: &Image, scope: &str, remaining: u32) -> Check<Self> {
-        Self::start(image, scope, remaining, fingerprint(image)?)
+        Self::start(image, scope, remaining, fingerprint(image)?, 2)
     }
 
-    fn start(image: &Image, scope: &str, remaining: u32, digest: [u8; 32]) -> Check<Self> {
-        if !image.verify() || scope.is_empty() || scope.len() > 1024 {
+    fn start(
+        image: &Image,
+        scope: &str,
+        remaining: u32,
+        digest: [u8; 32],
+        version: u8,
+    ) -> Check<Self> {
+        if scope.is_empty() || scope.len() > 1024 {
             return Err("invalid_image");
         }
+        // V1 replay must reproduce every register, even after its last use.
+        let drops = match version {
+            1 if image.verify() => Vec::new(),
+            2 => image.register_drops().ok_or("invalid_image")?,
+            _ => return Err("invalid_image"),
+        };
         if remaining > 32
             || image.cost.children > remaining as usize
             || image.cost.parallel > 2
@@ -119,7 +134,8 @@ impl Vm {
             return Err("guest_budget");
         }
         Ok(Self {
-            version: 1,
+            version,
+            drops: drops.into(),
             image: digest,
             scope: scope.to_owned(),
             pc: 0,
@@ -185,8 +201,8 @@ impl Vm {
         if blake3::hash(bytes).as_bytes() != sum {
             return Err("invalid_frame");
         }
-        let saved: Self = serde_json::from_slice(bytes).map_err(|_| "invalid_frame")?;
-        if saved.version != 1
+        let mut saved: Self = serde_json::from_slice(bytes).map_err(|_| "invalid_frame")?;
+        if !matches!(saved.version, 1 | 2)
             || saved.image != fingerprint(image)?
             || saved.scope != scope
             || saved.receipts.len() > 32
@@ -195,7 +211,8 @@ impl Vm {
         }
         // The image stays immutably borrowed throughout this replay. Its
         // fingerprint was checked above, including all bytecode and origins.
-        let mut vm = Self::start(image, scope, saved.limit, saved.image)?;
+        let mut vm = Self::start(image, scope, saved.limit, saved.image, saved.version)?;
+        saved.drops = vm.drops.clone();
         loop {
             if cancelled() {
                 return Err("guest_cancelled");
@@ -289,6 +306,9 @@ impl Vm {
         {
             return Err("output_limit");
         }
+        if self.version == 2 {
+            self.registers.fill(None);
+        }
         self.terminal = Some(output.clone());
         Ok(Step::Complete(output))
     }
@@ -331,9 +351,20 @@ impl Vm {
         self.execute(image)
     }
 
+    fn enter(&mut self) -> Check<()> {
+        if self.version == 2 {
+            self.drops
+                .get(self.pc)
+                .ok_or("invalid_pc")?
+                .clear(&mut self.registers);
+        }
+        Ok(())
+    }
+
     fn execute(&mut self, image: &Image) -> Check<Step> {
         use Op::*;
         for _ in 0..QUANTUM {
+            self.enter()?;
             self.fuel = self.fuel.checked_sub(1).ok_or("fuel_exhausted")?;
             let op = image.code.get(self.pc).ok_or("invalid_pc")?;
             self.bytes_left = self
@@ -586,6 +617,8 @@ impl Vm {
             self.put(dst, value)?;
             self.pc = next;
         }
+        // A yield can be saved before the next instruction executes.
+        self.enter()?;
         Ok(Step::Yield)
     }
 }

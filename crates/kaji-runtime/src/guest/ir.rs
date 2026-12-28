@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 pub(crate) type Reg = usize;
+pub(super) const MAX_REGISTERS: usize = 1024;
 pub(crate) const HANDLE_LIST_LIMIT: usize = 8;
 pub(super) const MAX_OWNED: usize = 1024 * 1024;
 
@@ -298,6 +299,17 @@ impl Image {
 
     /// Validate the allocated code, including untaken paths, before replay.
     pub(crate) fn verify(&self) -> bool {
+        self.valid_image() && ownership(&self.code, &self.must_handle).is_ok()
+    }
+
+    pub(super) fn register_drops(&self) -> Option<Vec<Mask>> {
+        if !self.valid_image() {
+            return None;
+        }
+        verify::drops(&self.code, &self.must_handle)
+    }
+
+    fn valid_image(&self) -> bool {
         let n = self.must_handle.len();
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
@@ -312,7 +324,7 @@ impl Image {
                 _ => self.payloads.is_empty(),
             }
             && super::valid_payloads(&self.payloads)
-            && (1..=1024).contains(&n)
+            && (1..=MAX_REGISTERS).contains(&n)
             && (1..=4096).contains(&self.code.len())
             && matches!(self.code.last(), Some(Op::Return(_)))
             && self.origins.len() == self.code.len()
@@ -333,7 +345,6 @@ impl Image {
                 .enumerate()
                 .all(|(pc, op)| op.valid(pc, &self.code, n, self.profile, &self.payloads))
             && self.checksum() == Some(self.digest)
-            && ownership(&self.code, &self.must_handle).is_ok()
     }
 }
 
@@ -539,7 +550,7 @@ impl Cost {
 }
 
 mod verify;
-pub(super) use verify::ownership;
+pub(super) use verify::{Mask, ownership};
 
 #[cfg(test)]
 mod tests {
