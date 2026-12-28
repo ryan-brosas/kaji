@@ -8,17 +8,14 @@ use super::Route;
 use crate::model::stream::{Assembler, Frame, Terminal, TokenUsage};
 use wire::{Chunk, Usage};
 
-const MAX_RECORD: usize = 64 * 1024;
-const MAX_RESPONSE: usize = 1024 * 1024;
+use crate::model::stream::sse::Framing;
+#[cfg(test)]
+use crate::model::stream::sse::MAX_RECORD;
 
 pub(crate) struct Decoder {
     attempt: u64,
     assembler: Assembler,
-    total: usize,
-    record: usize,
-    line: Vec<u8>,
-    after_cr: bool,
-    data: String,
+    framing: Framing,
     response: Option<String>,
     model: Option<String>,
     slots: Vec<u32>,
@@ -27,7 +24,6 @@ pub(crate) struct Decoder {
     // Even a rejected choice can be followed by a Zro usage trailer.
     outcome: Option<Result<(), &'static str>>,
     done: bool,
-    failed: bool,
     route: Route,
 }
 
@@ -36,11 +32,7 @@ impl Decoder {
         Self {
             attempt,
             assembler: Assembler::new(attempt),
-            total: 0,
-            record: 0,
-            line: Vec::new(),
-            after_cr: false,
-            data: String::new(),
+            framing: Framing::default(),
             response: None,
             model: None,
             slots: Vec::new(),
@@ -48,7 +40,6 @@ impl Decoder {
             progress: 0,
             outcome: None,
             done: false,
-            failed: false,
             route: Route::Native,
         }
     }
@@ -76,56 +67,17 @@ impl Decoder {
         bytes: &[u8],
         mut preview: impl FnMut(&str),
     ) -> Result<(), &'static str> {
-        if std::mem::replace(&mut self.failed, true) {
-            return Err("closed_stream");
-        }
-        if bytes.len() > MAX_RESPONSE - self.total {
-            return Err("response_limit");
-        }
-        self.total += bytes.len();
-        for &b in bytes {
-            if std::mem::take(&mut self.after_cr) && b != b'\n' {
-                self.end_line(&mut preview)?;
-            }
-            if self.done {
-                return Err("after_done");
-            }
-            if self.record == MAX_RECORD {
-                return Err("record_limit");
-            }
-            self.record += 1;
-            match b {
-                b'\r' => self.after_cr = true,
-                b'\n' => self.end_line(&mut preview)?,
-                _ => self.line.push(b),
-            }
-        }
-        self.failed = false;
-        Ok(())
+        let mut framing = std::mem::take(&mut self.framing);
+        let result = framing.push(bytes, false, |_, data| {
+            self.event(data, &mut preview)?;
+            Ok(self.done)
+        });
+        self.framing = framing;
+        result
     }
 
-    fn end_line(&mut self, preview: &mut impl FnMut(&str)) -> Result<(), &'static str> {
-        let line = str::from_utf8(&self.line).map_err(|_| "invalid_utf8")?;
-        if line.is_empty() {
-            self.record = 0;
-            if self.data.pop().is_some() {
-                self.event(preview)?;
-                self.data.clear();
-            }
-        } else if let Some(value) = line.strip_prefix("data:") {
-            self.data.push_str(value.strip_prefix(' ').unwrap_or(value));
-            self.data.push('\n');
-        } else if line == "data" {
-            self.data.push('\n');
-        } else if !line.starts_with(':') {
-            return Err("unsupported_sse_field");
-        }
-        self.line.clear();
-        Ok(())
-    }
-
-    fn event(&mut self, preview: &mut impl FnMut(&str)) -> Result<(), &'static str> {
-        if self.data == "[DONE]" {
+    fn event(&mut self, data: &str, preview: &mut impl FnMut(&str)) -> Result<(), &'static str> {
+        if data == "[DONE]" {
             if self.outcome.is_none() {
                 return Err("missing_finish");
             }
@@ -133,7 +85,7 @@ impl Decoder {
             self.done = true;
             return Ok(());
         }
-        let chunk: Chunk = serde_json::from_str(&self.data).map_err(|_| "invalid_chunk")?;
+        let chunk: Chunk = serde_json::from_str(data).map_err(|_| "invalid_chunk")?;
         if self
             .model
             .as_ref()
@@ -245,15 +197,10 @@ impl Decoder {
     }
 
     pub(crate) fn finish(
-        mut self,
+        self,
         validate: impl Fn(&str, &str) -> bool,
     ) -> Result<Terminal, &'static str> {
-        if !self.failed && self.after_cr && self.line.is_empty() && self.data == "[DONE]\n" {
-            self.end_line(&mut |_| {})?;
-        }
-        if self.failed || !self.done {
-            return Err("interrupted");
-        }
+        self.framing.finish()?;
         self.outcome.ok_or("interrupted")??;
         self.assembler.eof(validate)
     }

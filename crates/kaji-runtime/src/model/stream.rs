@@ -1,6 +1,7 @@
 //! One normalized attempt. The adapter accounts for wire bytes and verifies
 //! protocol termination. Only a preview can escape before the stream closes.
 mod arguments;
+pub(super) mod sse;
 #[cfg(feature = "guest")]
 pub use crate::json::decode_object;
 #[cfg(test)]
