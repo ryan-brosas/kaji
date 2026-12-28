@@ -4,7 +4,8 @@
 
 **A developer should be able to share a specialist by committing a few files.** For example, a team investigating duplicate completions can give Kaji a trace inspector, an instruction sheet and a panel showing repeated IDs. A second team can reuse the same tool in a headless workflow. Neither needs to fork the agent loop.
 
-This is a proposal. The standalone Rust experiment below implements a deliberately small slice.
+The [Linux skill catalog](../releases/skills.md) ships behind `profiles`.
+The standalone Rust experiment below explores the proposed plugin lifecycle.
 
 ## Choose what to build
 
@@ -157,6 +158,19 @@ Both inspected roots carry MIT licenses. Follow the [reuse ledger](upstream.md) 
 Start upstream collaboration with shared behavioral fixtures for skill visibility, relative resources and child selection. Keep the Rust lifecycle and host authorization local. Record upstream revisions and expected differences so an upstream change produces a reviewable test diff.
 
 ## Delivery gates
+
+Gate 1 works for the [documented content format](../releases/skills.md#supported-files).
+The [catalog](../../crates/kaji-runtime/src/skills.rs) pins local content.
+[Process tests](../../tests/profile/skills.rs) cover qualified collisions,
+edits, limits, links, and unsupported kernels. The
+[MCP client test](../../tests/mcp/skills.rs) tries a valid private digest
+and a false operator claim. Neither reveals the body. The
+[recorded request test](../../crates/kaji-runtime/src/driver/streaming_tests.rs)
+adds the model projection to a question. With 100 user-only skills the
+request bytes match the empty catalog. One public skill increases the size.
+This measures the local request, without provider billing or automatic
+prompt insertion. The [Inspector example](examples/plugins/src/main.rs)
+still simulates tool activation. Gates 2 through 4 remain open.
 
 1. **Content only.** Discover explicitly enabled skills, inspect provenance and expand by digest. Test duplicate aliases, path escapes, excessive size, unsupported kernels and invocation through a child. Measure prompt cost with 100 user-only skills installed.
 2. **Trusted package.** Run Inspector in a real session through direct and code mode. Compare schema, grant denial and journal outcome. Fail staging after each contribution and verify the old generation still serves calls.

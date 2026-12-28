@@ -94,6 +94,8 @@ fn help() {
     println!("  remote           Request a preapproved SSH review");
     #[cfg(all(feature = "profiles", target_os = "linux"))]
     println!("  profile          Inspect client settings and manage offline sandboxes");
+    #[cfg(all(feature = "profiles", target_os = "linux"))]
+    println!("  skills           Inspect and select local instructions by digest");
     #[cfg(all(feature = "profiles", not(target_os = "linux")))]
     println!("  profile          Inspect client settings and preview changes offline");
     println!("{OPTIONS}");
@@ -106,6 +108,8 @@ fn main() -> ExitCode {
         [arg] if arg == "-h" || arg == "--help" => help(),
         #[cfg(feature = "profiles")]
         [cmd, rest @ ..] if cmd == "profile" => return profile::run(rest),
+        #[cfg(all(feature = "profiles", target_os = "linux"))]
+        [cmd, rest @ ..] if cmd == "skills" => return skills::run(rest),
         #[cfg(feature = "inspect")]
         [cmd, ..] if cmd == "ask" || cmd == "session" || cmd == "resume" || cmd == "doctor" => {
             return inspect::run(&args);
@@ -184,3 +188,6 @@ mod work;
 
 #[cfg(feature = "profiles")]
 mod profile;
+
+#[cfg(all(feature = "profiles", target_os = "linux"))]
+mod skills;

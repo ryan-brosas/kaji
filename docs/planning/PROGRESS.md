@@ -199,6 +199,15 @@ The [CLI and owner cases](../../tests/inspect.rs) check deterministic
 reports on both branch modes and unchanged held and uncertain heads.
 Recovery from another authority remains open.
 
+### Content skills in F
+
+The [operator catalog](../releases/skills.md) reads explicitly enabled
+roots and pins each selection by qualified name and digest. The
+[MCP server](../../src/mcp/skills.rs) checks access on discovery and
+retrieval. [Plugin gate 1](plugins.md#delivery-gates) covers the Linux
+content format. Trusted executable packages, additional renderers, and
+live distribution remain open.
+
 ### Client snapshots in F
 
 The [offline parser](../../crates/kaji-runtime/src/profile.rs) inventories

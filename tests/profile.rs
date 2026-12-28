@@ -15,6 +15,10 @@ mod scan;
 #[path = "profile/sandbox.rs"]
 mod sandbox;
 
+#[cfg(target_os = "linux")]
+#[path = "profile/skills.rs"]
+mod skills;
+
 #[path = "profile/exposure.rs"]
 mod exposure;
 
