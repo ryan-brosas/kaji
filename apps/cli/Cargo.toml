@@ -11,6 +11,7 @@ tempfile = { version = "3", optional = true }
 kaji-runtime = { path = "../../packages/kaji-runtime" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"], optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"], optional = true }
 url = { version = "2", optional = true }
@@ -19,6 +20,7 @@ url = { version = "2", optional = true }
 workspace = true
 
 [features]
+daemon = ["inspect", "kaji-runtime/daemon", "dep:rustix", "tokio/net", "tokio/io-util", "tokio/sync"]
 profiles = ["kaji-runtime/profiles"]
 fix = ["kaji-runtime/fix"]
 author = ["fix", "kaji-runtime/deepseek", "dep:tokio"]

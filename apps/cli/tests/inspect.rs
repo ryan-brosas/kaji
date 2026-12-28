@@ -1,6 +1,9 @@
 //! Drive each CLI command in a fresh process on a copy of the A1 Git tree.
 #![cfg(all(feature = "inspect", target_os = "linux"))]
 
+#[cfg(feature = "daemon")]
+#[path = "inspect/daemon.rs"]
+mod daemon;
 #[path = "inspect/deliveries.rs"]
 mod deliveries;
 #[path = "inspect/protocol.rs"]
