@@ -460,6 +460,15 @@ impl Owner {
                 return Err(Error::Conflict);
             };
             match completion {
+                effects::Completion::Prepared(_, ledger)
+                | effects::Completion::Failure(_, ledger) => {
+                    // Only a returned projection belongs to this preparation. A worker
+                    // cancelled before it started may not have reset the prior inspector.
+                    let hold = Mutation::hold_check(&self.journal.borrow(), &ledger);
+                    if let Some(hold) = hold {
+                        self.commit(hold).await?;
+                    }
+                }
                 effects::Completion::ReadSlot(wire, page, ledger) => {
                     self.commit(Mutation::ReadSlot(turn, wire, page, ledger))
                         .await?;

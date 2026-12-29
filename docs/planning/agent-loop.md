@@ -154,7 +154,7 @@ A stop racing a model terminal is decided by the journal. Stop first prevents ne
 
 | Durable state | On reopening |
 |---|---|
-| Preparation with no reservation | Rebuild from the branch and pending input |
+| Preparation with no reservation | Keep committed recheck costs and rebuild from the branch and pending input |
 | Attempt reserved with no terminal | Check provider status where supported. Otherwise mark interrupted and require a retry decision if acceptance or cost is uncertain |
 | Batch committed, slot ready | Recheck the descriptor, grant, snapshot and stop state before admission |
 | Tool started, no receipt | Identify the original operation. Retry only a proven repeatable read on the same snapshot. Reconcile any uncertain mutation |

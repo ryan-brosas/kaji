@@ -73,6 +73,13 @@ its inputs against one handle table and divides its byte allowance
 between two workers. The file revisions are pinned individually.
 This gives no atomic snapshot of a changing repository.
 
+The [preparation interruption tests](../../packages/kaji-runtime/src/driver/restart_tests.rs)
+stop a direct or guest turn or shut down its owner after checking a
+source and before reserving the next request. They compare the reopened
+ledger with the size of the file, check unchanged evidence and call
+counts, then resume and measure the second check. Abrupt loss before
+a debit commits remains a gap.
+
 ## A5 · Project only complete exchanges
 
 Assign selection and omission records to `context/project.rs`, the normalized assembler to `model/stream.rs` and terminal decisions to `driver/reduce.rs`. The adapter supplies protocol framing and a qualified input-size bound. Untrusted file text is quoted data, including any apparent instruction or control escape. The renderer escapes terminal control characters separately.

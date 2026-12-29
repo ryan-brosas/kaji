@@ -47,6 +47,7 @@ pub(crate) enum Mutation {
     ReadSlot(TurnId, String, Page, Ledger),
     Duplicates(TurnId, crate::inspector::Duplicates, Ledger),
     Steer(TurnId, Ledger),
+    HoldCheck(TurnId, usize),
     Failed(TurnId, String, Ledger),
     HoldRead {
         calls: usize,
@@ -115,6 +116,19 @@ impl Checkpoint {
 }
 
 impl Mutation {
+    pub(crate) fn hold_check(j: &Journal, after: &Ledger) -> Option<Self> {
+        let crate::session::Status::Running(turn) = j.status else {
+            return None;
+        };
+        if j.turn.pending().is_some() || j.reserved {
+            return None;
+        }
+        j.turn
+            .ledger
+            .recheck_bytes(after)
+            .map(|bytes| Self::HoldCheck(turn, bytes))
+    }
+
     pub(crate) fn apply(&self, j: &mut Journal) -> Result<Option<Receipt>, Error> {
         match self {
             Self::Submit(id, cmd) => return j.submit(*id, cmd.clone()).map(Some),
@@ -169,6 +183,10 @@ impl Mutation {
             Self::Steer(turn, ledger) => {
                 j.turn_mut().ledger = ledger.clone();
                 j.apply_steering(crate::session::Revision(j.head().0 + 1), *turn);
+            }
+            Self::HoldCheck(turn, bytes) => {
+                j.charge_preparation(*turn, *bytes)?;
+                j.hold();
             }
             Self::Failed(turn, code, ledger) => {
                 j.turn_mut().ledger = ledger.clone();
@@ -589,6 +607,23 @@ mod tests {
             db.append(i, &serde_json::to_vec(&commit).unwrap()).unwrap();
         }
         journal
+    }
+
+    #[test]
+    fn preparation_without_a_read_has_no_recheck_debit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut journal = prepare(&root.path().join("project"), 1);
+        let turn = journal.running().unwrap().0;
+        let before = journal.turn.ledger.clone();
+        assert!(journal.turn.pages().next().is_none());
+        assert!(Mutation::hold_check(&journal, &before).is_none());
+        // Even a well-formed debit cannot be replayed without saved evidence.
+        assert_eq!(
+            Mutation::HoldCheck(turn, 1).apply(&mut journal),
+            Err(Error::Conflict)
+        );
+        assert_eq!(journal.turn.ledger, before);
+        assert_eq!(journal.running().unwrap().0, turn);
     }
 
     #[test]
