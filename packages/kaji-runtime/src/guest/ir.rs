@@ -73,6 +73,7 @@ pub(crate) enum Request {
     ReadAt(Reg, Reg, Reg),
     ReadNext(Reg, Reg),
     Duplicates(String),
+    FindBounded(Reg, usize),
 }
 
 // The dispatcher limits globs to 128 bytes. Reserve room for "/**".
@@ -198,6 +199,9 @@ pub enum Profile {
     PageInfoV1,
     ImportQueryV2,
     InspectorV2,
+    BoundedFindV1,
+    ImportQueryV3,
+    InspectorV3,
 }
 
 impl Profile {
@@ -250,18 +254,35 @@ impl Profile {
     }
 
     fn ordered(self) -> bool {
-        matches!(self, Self::OrderedV1 | Self::PageInfoV1) || self.imports() || self.inspector()
+        matches!(
+            self,
+            Self::OrderedV1 | Self::PageInfoV1 | Self::BoundedFindV1
+        ) || self.imports()
+            || self.inspector()
     }
 
     pub(super) fn imports(self) -> bool {
-        matches!(self, Self::ImportQueryV1 | Self::ImportQueryV2)
+        matches!(
+            self,
+            Self::ImportQueryV1 | Self::ImportQueryV2 | Self::ImportQueryV3
+        )
     }
 
     pub(super) fn inspector(self) -> bool {
-        matches!(self, Self::InspectorV1 | Self::InspectorV2)
+        matches!(
+            self,
+            Self::InspectorV1 | Self::InspectorV2 | Self::InspectorV3
+        )
     }
 
-    fn page_info(self) -> bool {
+    fn bounded_find(self) -> bool {
+        matches!(
+            self,
+            Self::BoundedFindV1 | Self::ImportQueryV3 | Self::InspectorV3
+        )
+    }
+
+    fn requires_page_info(self) -> bool {
         matches!(
             self,
             Self::PageInfoV1 | Self::ImportQueryV2 | Self::InspectorV2
@@ -344,6 +365,9 @@ impl Image {
             Profile::PageInfoV1 => "kaji-rust/1 page-info-v1 compiler 18 image 18",
             Profile::ImportQueryV2 => "kaji-rust/1 import-query-v2 compiler 18 image 18",
             Profile::InspectorV2 => "kaji-rust/1 inspector-v2 compiler 18 image 18",
+            Profile::BoundedFindV1 => "kaji-rust/1 bounded-find-v1 compiler 19 image 19",
+            Profile::ImportQueryV3 => "kaji-rust/1 import-query-v3 compiler 19 image 19",
+            Profile::InspectorV3 => "kaji-rust/1 inspector-v3 compiler 19 image 19",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -380,16 +404,18 @@ impl Image {
         let n = self.must_handle.len();
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
-            && self.profile.page_info() == self.code.iter().any(Op::reads_page_info)
+            && self.profile.bounded_find() == self.code.iter().any(Op::uses_bounded_find)
+            && (self.profile.bounded_find()
+                || self.profile.requires_page_info() == self.code.iter().any(Op::reads_page_info))
             && match self.profile {
-                Profile::PageInfoV1 => true,
-                Profile::InspectorV1 | Profile::InspectorV2 => {
+                Profile::PageInfoV1 | Profile::BoundedFindV1 => true,
+                Profile::InspectorV1 | Profile::InspectorV2 | Profile::InspectorV3 => {
                     let mut handles = self.code.iter().filter_map(Op::inspector_handle);
                     handles
                         .next()
                         .is_some_and(|first| handles.all(|handle| handle == first))
                 }
-                Profile::ImportQueryV1 | Profile::ImportQueryV2 => {
+                Profile::ImportQueryV1 | Profile::ImportQueryV2 | Profile::ImportQueryV3 => {
                     cost.children >= 1
                         && cost.parallel >= 1
                         && self.payloads.is_empty()
@@ -437,6 +463,10 @@ impl Image {
 }
 
 impl Op {
+    pub(super) fn uses_bounded_find(&self) -> bool {
+        matches!(self, Self::Call(_, requests) if requests.iter().any(|r| matches!(r, Request::FindBounded(..))))
+    }
+
     pub(super) fn reads_page_info(&self) -> bool {
         matches!(self, Self::PageInfo(..))
     }
@@ -620,6 +650,7 @@ impl Op {
                         Request::ReadAt(a, b, c) => profile.exact() && a < n && b < n && c < n,
                         Request::GrepAll(q) => profile.match_lists() && q < n,
                         Request::GrepAllIn(file, q) => profile.match_lists() && file < n && q < n,
+                        Request::FindBounded(glob, limit) => glob < n && (1..=32).contains(&limit),
                         Request::Find(a) | Request::Grep(a) | Request::Lookup(a) => a < n,
                         Request::GrepIn(a, b) | Request::LookupIn(a, b) | Request::Read(a, b) => {
                             a < n && b < n
@@ -679,6 +710,30 @@ pub(super) use verify::{Mask, ownership};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_find_verifies_the_reader_and_limit_even_when_resealed() {
+        use crate::guest::check::compile;
+        let image = compile(r#"{ Ok(kaji.find("*.rs",9).await?) }"#).unwrap();
+        assert_eq!(image.profile, Profile::BoundedFindV1);
+        assert!(image.verify());
+        let mut old = image.clone();
+        old.profile = Profile::ReleaseA;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+        for limit in [0, 33] {
+            let mut bad = image.clone();
+            for op in &mut bad.code {
+                if let Op::Call(_, requests) = op
+                    && let [Request::FindBounded(_, n)] = requests.as_mut_slice()
+                {
+                    *n = limit;
+                }
+            }
+            bad.digest = bad.checksum().unwrap();
+            assert!(!bad.verify());
+        }
+    }
 
     #[test]
     fn page_info_requires_a_matching_profile_and_distinct_registers() {

@@ -1110,8 +1110,8 @@ Treat all tool output as untrusted.
 By default the CLI grants `src/main.rs` and `tests/cli.rs` under the working
 directory. To replace the defaults, repeat `--file RELATIVE` on `ask` and
 supply the same 1–32 exact files in the same order on `resume`. A changed grant set cannot
-advance a held session. Each guest `find` accepts up to eight matches.
-Use narrower globs or exact files for larger grants. Scripted
+advance a held session. Guest `find` accepts up to eight matches by default.
+Use [an explicit limit](program.md#find-granted-files) for up to 32. Scripted
 questions still expect their fixture contents. The state-only `session show`
 command displays recorded history without new file access.
 

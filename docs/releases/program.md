@@ -384,6 +384,31 @@ resets the count. Display IDs, key order and explicit empty maps do
 not affect it. The counter uses the original batches, including any
 exchanges omitted to fit the context limit. Each new turn starts fresh.
 
+## Find granted files
+
+Use `kaji.find("**/*.rs").await?` for up to eight files. To count a larger
+set of granted files, pass an integer literal from 1 through 32.
+
+```rust
+{
+    let files = kaji.find("**/*.rs", 32).await?;
+    Ok(files.len())
+}
+```
+
+Both forms return file handles in direct Find order. An incomplete search
+returns `incomplete_search`. A complete result above the chosen limit
+returns `find_limit`. Narrow the glob to reduce the match count.
+
+Find costs one child call. A lookup for each of 32 files would exceed the
+32-call turn budget. Iterate over `files.into_iter().take(2)` to budget for
+two lookups. This limits subsequent work, leaving the search unchanged.
+
+A saved program can return the whole list. In a model session, every
+returned handle takes space in the next request. Prefer a count or a few
+selected results. If the latest exchange cannot fit, the turn fails with
+`context_limit` instead of sending a partial result.
+
 ## List granted names
 
 To see the immediate entries in the workspace root and one directory,

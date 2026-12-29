@@ -301,6 +301,93 @@ async fn uninterrupted_guest_matches_direct_pages() {
 }
 
 #[tokio::test]
+async fn explicit_find_bound_returns_complete_granted_files_in_direct_order() {
+    for count in [9, 32] {
+        let source = if count == 9 {
+            r#"{ Ok(kaji.find("**/*.rs", 32).await?) }"#
+        } else {
+            r#"{ let files = kaji.find("**/*.rs", 32).await?; Ok(files.len()) }"#
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let expected: Vec<_> = (0..count).map(|i| format!("src/f{i:02}.rs")).collect();
+        let allowed: Vec<_> = expected.iter().rev().cloned().collect();
+        for path in &allowed {
+            fs::write(repo.join(path), "fn example() {}\n").unwrap();
+        }
+        fs::write(repo.join("src/ungranted.rs"), "fn private() {}\n").unwrap();
+
+        let mut inspector = crate::actions::Inspector::open(&repo, allowed.clone()).unwrap();
+        let mut direct = inspector.execute("find", r#"{"glob":"**/*.rs"}"#).unwrap();
+        assert!(direct.complete, "{direct:?}");
+        assert!(direct.partial.is_empty());
+        assert!(direct.next.is_none());
+        assert_eq!(
+            direct
+                .items
+                .iter()
+                .map(|span| &span.path)
+                .collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+        for span in &mut direct.items {
+            span.handle.clear();
+        }
+
+        let session = Session::recorded(
+            repo,
+            allowed,
+            vec![
+                batch(vec![(
+                    "block".into(),
+                    "fabric_exec".into(),
+                    json!({"source":source}).to_string(),
+                )]),
+                Response {
+                    text: "Found the files.".into(),
+                    ..batch(vec![])
+                },
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        let client = &session.client;
+        client
+            .submit(
+                CommandId(1),
+                Command::Ask {
+                    text: "List Rust files.".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let change = terminal(client).await;
+        assert!(matches!(change, Change::Answer { .. }), "{change:?}");
+
+        assert_eq!(evidence(client), vec![direct.clone()]);
+        let exchanges = client.view.borrow().turn.exchanges().unwrap();
+        let [(wire, raw)] = exchanges[0].results.as_slice() else {
+            panic!("expected one outer result")
+        };
+        assert_eq!(wire, "block");
+        let output: serde_json::Value = serde_json::from_str(raw).unwrap();
+        if count == 32 {
+            assert_eq!(output["Ok"], json!(32));
+        } else {
+            let mut returned: Vec<crate::actions::Span> =
+                serde_json::from_value(output["Ok"].clone()).unwrap();
+            for span in &mut returned {
+                span.handle.clear();
+            }
+            assert_eq!(returned, direct.items);
+        }
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn guest_keeps_intermediate_reads_private_and_returns_the_same_page_as_direct() {
     use serde_json::Value;
     use streaming_tests::SENT;

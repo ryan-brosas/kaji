@@ -800,6 +800,35 @@ fn guest_listing_projects_only_immediate_granted_names_under_the_selected_direct
 }
 
 #[test]
+fn bounded_find_returns_all_thirty_two_handles_in_one_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files: Vec<_> = (0..32).map(|i| format!("{i:02}.rs")).collect();
+    let mut args = vec!["run", "files.kaji"];
+    for path in files.iter().rev() {
+        fs::write(root.join(path), "UNGRANTED").unwrap();
+        args.extend(["--file", path]);
+    }
+    fs::write(root.join("private.rs"), "UNGRANTED").unwrap();
+    fs::write(
+        root.join("files.kaji"),
+        r#"{ Ok(kaji.find("*.rs", 32).await?) }"#,
+    )
+    .unwrap();
+    let check = report(root, &["check", "files.kaji"], 0);
+    assert_eq!(check["profile"], "BoundedFindV1");
+    assert_eq!(check["operations"], serde_json::json!(["find"]));
+    let run = report(root, &args, 0);
+    assert_eq!(run["calls"], 1);
+    let items = run["result"]["Ok"].as_array().unwrap();
+    assert_eq!(items.len(), files.len());
+    for (item, path) in items.iter().zip(files) {
+        assert_eq!(item["path"], path);
+        assert!(!item["handle"].as_str().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn listing_accepts_thirty_two_grants_without_issuing_file_handles_to_the_program() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
