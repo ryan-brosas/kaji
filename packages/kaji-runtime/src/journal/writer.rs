@@ -32,6 +32,8 @@ pub(crate) enum Mutation {
         // Legacy records cite every read. Only a fold extends the tuple.
         #[serde(default, skip_serializing_if = "Option::is_none")] Option<usize>,
     ),
+    Guided(TurnId, u64, usize, String, Ledger, Option<usize>, CommandId),
+    DiscardPreparation(TurnId, usize),
     Terminal(TurnId, Terminal),
     Feedback(TurnId, Terminal, Option<crate::session::Diagnostic>),
     ModelFailure(TurnId, String, TokenUsage),
@@ -122,14 +124,21 @@ impl Mutation {
                 j.bind_response(*turn, *attempt, *digest)?
             }
             Self::Settle(turn, result) => j.settle(*turn, result.clone()),
-            Self::Prepared(turn, attempt, bytes, digest, ledger, omitted) => j.prepared(
-                *turn,
-                *attempt,
-                *bytes,
-                digest.clone(),
-                ledger.clone(),
-                *omitted,
-            )?,
+            Self::Prepared(turn, attempt, bytes, digest, ledger, omitted)
+            | Self::Guided(turn, attempt, bytes, digest, ledger, omitted, _) => {
+                let steer = match self {
+                    Self::Guided(.., id) => Some(*id),
+                    _ => None,
+                };
+                j.prepared(
+                    *turn,
+                    *attempt,
+                    (*bytes, digest.clone()),
+                    ledger.clone(),
+                    *omitted,
+                    steer,
+                )?;
+            }
             Self::ModelFailure(turn, code, usage) => j.model_failure(*turn, code, *usage)?,
             Self::Http429(turn, observation) => j.http_429(*turn, *observation)?,
             Self::RejectBatch(turn, usage, diagnostic) => {
@@ -145,6 +154,17 @@ impl Mutation {
             }
             Self::Duplicates(turn, report, ledger) => {
                 j.duplicates(*turn, report, ledger.clone())?
+            }
+            Self::DiscardPreparation(turn, bytes) => {
+                if j.is_stopping() {
+                    return Err(Error::Conflict);
+                }
+                j.charge_preparation(*turn, *bytes)?;
+                j.append(
+                    crate::session::Revision(j.head().0 + 1),
+                    Some(*turn),
+                    crate::session::Change::PreparationDiscarded,
+                );
             }
             Self::Steer(turn, ledger) => {
                 j.turn_mut().ledger = ledger.clone();
@@ -856,6 +876,112 @@ mod tests {
     }
 
     #[test]
+    fn discarded_preparation_keeps_recheck_cost_and_queued_steering_on_reopen() {
+        use crate::session::Change;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let text = "left\nright\n";
+        std::fs::write(root.path().join("demo"), text).unwrap();
+        let mut journal = prepare(&dir, 1);
+        let turn = journal.running().unwrap().0;
+        let mut db = Store::open(&dir, "benchmark").unwrap();
+        let mut save = |journal: &mut Journal, mutation: Mutation| {
+            let commit = mutation.commit(journal).unwrap();
+            db.append(commit.revision - 1, &serde_json::to_vec(&commit).unwrap())
+                .unwrap();
+            commit
+        };
+        let query = r#"{"query":"left"}"#;
+        let reply = Terminal {
+            text: String::new(),
+            usage: None,
+            calls: vec![crate::model::stream::Call {
+                #[cfg(feature = "guest")]
+                image: None,
+                wire_id: "search".into(),
+                name: "grep".into(),
+                arguments: query.into(),
+                wire_arguments: None,
+            }],
+        };
+        save(
+            &mut journal,
+            Mutation::Prepared(turn, 1, 5, "input".into(), Ledger::default(), None),
+        );
+        save(&mut journal, Mutation::Terminal(turn, reply));
+        let mut inspector =
+            crate::actions::Inspector::open(root.path(), vec!["demo".into()]).unwrap();
+        let page = inspector.execute("grep", query).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(inspector.bytes_read(), text.len());
+        save(
+            &mut journal,
+            Mutation::Tool(turn, page.clone(), inspector.ledger()),
+        );
+        save(
+            &mut journal,
+            Mutation::Submit(
+                CommandId(2),
+                Command::Steer {
+                    turn,
+                    text: "later".into(),
+                },
+            ),
+        );
+        assert!(journal.turn.pending().is_none());
+        assert!(journal.outstanding().unwrap().is_none());
+
+        let before = Checkpoint::capture(&journal);
+        for bytes in [0, usize::MAX] {
+            assert_eq!(
+                Mutation::DiscardPreparation(turn, bytes).commit(&mut journal),
+                Err(Error::Conflict)
+            );
+            assert_eq!(Checkpoint::capture(&journal), before);
+        }
+        let mut reserved = journal.clone();
+        Mutation::Reserve(turn, 2).commit(&mut reserved).unwrap();
+        let reserved_before = Checkpoint::capture(&reserved);
+        assert_eq!(
+            Mutation::DiscardPreparation(turn, 1).commit(&mut reserved),
+            Err(Error::Conflict)
+        );
+        assert_eq!(Checkpoint::capture(&reserved), reserved_before);
+
+        let original = inspector.ledger();
+        inspector.revalidate(journal.turn.pages()).unwrap();
+        let spent = inspector.bytes_read() - text.len();
+        assert_eq!(spent, text.len());
+        let expected = inspector.ledger();
+        let old = serde_json::to_value(&original).unwrap();
+        let new = serde_json::to_value(&expected).unwrap();
+        assert_eq!(
+            new["remaining"].as_u64().unwrap() + spent as u64,
+            old["remaining"].as_u64().unwrap()
+        );
+        for key in ["refs", "pages", "calls"] {
+            assert_eq!(new[key], old[key]);
+        }
+        let discarded = save(&mut journal, Mutation::DiscardPreparation(turn, spent));
+        assert_eq!(discarded.events.len(), 1);
+        assert_eq!(discarded.events[0].change, Change::PreparationDiscarded);
+        drop(db);
+
+        let (id, rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let (_, verified) = verify(id, &rows).unwrap();
+        let restored = restore(id, &rows).unwrap();
+        assert_eq!(restored.snapshot(), verified.snapshot());
+        assert_eq!(restored.turn.ledger, expected);
+        assert_eq!(restored.turn.pages().cloned().collect::<Vec<_>>(), [page]);
+        assert_eq!(restored.pending_inputs().steering, [CommandId(2)]);
+        assert_eq!(restored.running().unwrap().1, "inspect");
+        assert_eq!(restored.attempt, 1);
+        assert!(!restored.reserved);
+        assert!(restored.outstanding().unwrap().is_none());
+    }
+
+    #[test]
     fn answer_navigation_survives_a_checkpoint_and_an_uncertain_head() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
@@ -959,6 +1085,159 @@ mod tests {
         let fresh = restore(id, &rows).unwrap();
         assert_eq!(fresh.running().unwrap().1, "inspect\nold\nnew");
         assert!(fresh.pending_inputs().steering.is_empty());
+    }
+
+    #[test]
+    fn guided_preparation_replays_one_steer_at_a_time_across_a_checkpoint() {
+        use crate::session::Change;
+
+        fn save(db: &mut Store, journal: &mut Journal, mutation: Mutation) -> Commit {
+            let commit = mutation.commit(journal).unwrap();
+            db.append(commit.revision - 1, &serde_json::to_vec(&commit).unwrap())
+                .unwrap();
+            commit
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let mut journal = prepare(&dir, 124);
+        let turn = journal.running().unwrap().0;
+        let attempt = journal.attempt + 1;
+        let mut db = Store::open(&dir, "benchmark").unwrap();
+        for (id, command) in [
+            (
+                500,
+                Command::Steer {
+                    turn,
+                    text: "first".into(),
+                },
+            ),
+            (
+                501,
+                Command::Steer {
+                    turn,
+                    text: "second".into(),
+                },
+            ),
+            (
+                502,
+                Command::FollowUp {
+                    text: "follow-up".into(),
+                },
+            ),
+        ] {
+            save(
+                &mut db,
+                &mut journal,
+                Mutation::Submit(CommandId(id), command),
+            );
+        }
+
+        let guided = |id| {
+            Mutation::Guided(
+                turn,
+                attempt,
+                42,
+                "input".into(),
+                Ledger::default(),
+                None,
+                id,
+            )
+        };
+        let before = Checkpoint::capture(&journal);
+        assert_eq!(
+            guided(CommandId(501)).commit(&mut journal),
+            Err(Error::Conflict)
+        );
+        assert_eq!(Checkpoint::capture(&journal), before);
+        let commit = save(&mut db, &mut journal, guided(CommandId(500)));
+        assert_eq!(commit.revision, 128);
+        assert!(commit.checkpoint.is_some());
+        assert_eq!(
+            commit
+                .events
+                .iter()
+                .map(|event| event.change.clone())
+                .collect::<Vec<_>>(),
+            [
+                Change::Reserved(attempt),
+                Change::Steered(CommandId(500)),
+                Change::Prepared {
+                    bytes: 42,
+                    digest: "input".into()
+                },
+            ]
+        );
+        assert!(
+            commit
+                .events
+                .iter()
+                .all(|event| { event.revision.0 == commit.revision && event.turn == Some(turn) })
+        );
+        drop(db);
+
+        let (id, rows) = Store::inspect(&dir, "benchmark").unwrap();
+        assert_eq!(verify(id, &rows).unwrap().0.checkpoints, 1);
+        let mut recovered = restore(id, &rows).unwrap();
+        assert_eq!(recovered.running().unwrap().1, "inspect\nfirst");
+        assert_eq!(
+            recovered.outstanding().unwrap().unwrap().prepared_bytes,
+            Some(42)
+        );
+        assert_eq!(recovered.pending_inputs().steering, [CommandId(501)]);
+        assert_eq!(recovered.pending_inputs().follow_ups, [CommandId(502)]);
+
+        let mut db = Store::open(&dir, "benchmark").unwrap();
+        save(
+            &mut db,
+            &mut recovered,
+            Mutation::Settle(turn, Ok("answer".into())),
+        );
+        assert_eq!(recovered.running().unwrap().1, "inspect\nfirst\nsecond");
+        assert!(recovered.pending_inputs().steering.is_empty());
+        assert_eq!(recovered.pending_inputs().follow_ups, [CommandId(502)]);
+        save(
+            &mut db,
+            &mut recovered,
+            Mutation::Prepared(
+                turn,
+                attempt + 1,
+                21,
+                "next".into(),
+                Ledger::default(),
+                None,
+            ),
+        );
+        save(
+            &mut db,
+            &mut recovered,
+            Mutation::Settle(turn, Ok("done".into())),
+        );
+        drop(db);
+
+        let (same_id, rows) = Store::inspect(&dir, "benchmark").unwrap();
+        assert_eq!(same_id, id);
+        let (summary, verified) = verify(id, &rows).unwrap();
+        assert_eq!(summary.checkpoints, 1);
+        let restored = restore(id, &rows).unwrap();
+        assert_eq!(restored.snapshot(), verified.snapshot());
+        assert_eq!(restored.running().unwrap().1, "follow-up");
+        assert!(restored.pending_inputs().follow_ups.is_empty());
+        assert_eq!(
+            restored
+                .events
+                .iter()
+                .filter_map(|event| match event.change {
+                    Change::Steered(id) => Some(id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [CommandId(500), CommandId(501)]
+        );
+        assert!(matches!(
+            restored.events.last().unwrap().change,
+            Change::Promoted(CommandId(502))
+        ));
     }
 
     #[test]

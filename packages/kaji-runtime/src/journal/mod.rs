@@ -543,6 +543,19 @@ impl Journal {
         !self.steering.is_empty()
     }
 
+    /// A completed batch, answer or resume may already have applied the
+    /// next instruction. Those events survive checkpoint and tail replay.
+    pub(crate) fn next_steer(&self, turn: TurnId) -> Option<(CommandId, &str)> {
+        let (id, text) = self.steering.front()?;
+        let applied = self
+            .events
+            .iter()
+            .rev()
+            .take_while(|event| !matches!(event.change, Change::Prepared { .. }))
+            .any(|event| event.turn == Some(turn) && matches!(event.change, Change::Steered(_)));
+        (!applied).then_some((*id, text))
+    }
+
     fn apply_steering(&mut self, revision: Revision, turn: TurnId) {
         if let Some((id, text)) = self.steering.pop_front() {
             self.prompt.push('\n');

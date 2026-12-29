@@ -57,6 +57,15 @@ fn terminal_identifies_the_command_before_admission() {
 }
 
 #[test]
+fn discarded_preparation_does_not_report_an_attempt() {
+    let rows = records(&render(true, |r| {
+        r.event(&event("c8", Change::PreparationDiscarded)).unwrap();
+    }));
+    assert_eq!(rows[0]["kind"], "preparation_discarded");
+    assert_eq!(rows[0]["payload"], json!({}));
+}
+
+#[test]
 fn not_sent_identifies_the_cancelled_reservation_before_stop() {
     let rows = records(&render(true, |r| {
         r.event(&event("c11", Change::NotSent(u64::MAX))).unwrap();
@@ -198,6 +207,7 @@ fn rejected_completions_expose_only_their_public_reason() {
     for code in [
         "length_stop",
         "refusal",
+        "steering_changed",
         "guest_intent_mismatch",
         "guest_ledger_mismatch",
     ] {

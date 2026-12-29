@@ -22,7 +22,7 @@ fn response_binding_requires_a_unique_live_preparation_and_tracks_the_reservatio
     bare.reserve(turn, 1).unwrap();
     assert_eq!(bare.bind_response(turn, 1, digest), Err(Error::Conflict));
     journal
-        .prepared(turn, 1, 4, "body".into(), Default::default(), None)
+        .prepared(turn, 1, (4, "body".into()), Default::default(), None, None)
         .unwrap();
     let reserved = journal.outstanding().unwrap().unwrap().reserved_cursor;
     assert_eq!(
@@ -62,7 +62,7 @@ fn response_binding_requires_a_unique_live_preparation_and_tracks_the_reservatio
         )
         .unwrap();
     journal
-        .prepared(turn, 2, 4, "body".into(), Default::default(), None)
+        .prepared(turn, 2, (4, "body".into()), Default::default(), None, None)
         .unwrap();
     assert_eq!(
         journal.outstanding().unwrap().unwrap().response_digest,
@@ -109,7 +109,14 @@ fn retained_turn_sees_only_the_state_at_dispatch() {
     let turn = ask(&mut journal);
     let dispatched = Arc::clone(&journal.turn);
     journal
-        .prepared(turn, 1, 42, "digest".into(), Default::default(), None)
+        .prepared(
+            turn,
+            1,
+            (42, "digest".into()),
+            Default::default(),
+            None,
+            None,
+        )
         .unwrap();
     assert_eq!(dispatched.attempts, 0);
     assert_eq!(journal.turn.attempts, 1);
@@ -357,7 +364,7 @@ fn response_trace_preserves_event_bytes_and_reservation_link() {
     let mut journal = Journal::new(SessionId(1));
     let turn = ask(&mut journal);
     journal
-        .prepared(turn, 1, 4, "body".into(), Default::default(), None)
+        .prepared(turn, 1, (4, "body".into()), Default::default(), None, None)
         .unwrap();
     journal.bind_response(turn, 1, [0x71; 32]).unwrap();
     let full = journal.trace_json(None, None).unwrap();
@@ -616,7 +623,14 @@ fn trace_page_hides_links_to_older_events() {
     let mut journal = Journal::new(SessionId(1));
     let turn = ask(&mut journal);
     journal
-        .prepared(turn, 1, 4, "private".into(), Default::default(), None)
+        .prepared(
+            turn,
+            1,
+            (4, "private".into()),
+            Default::default(),
+            None,
+            None,
+        )
         .unwrap();
     for revision in 3..257 {
         journal.append(Revision(revision), None, Change::GuestComplete);
@@ -701,7 +715,14 @@ fn delivery_kind_selects_the_event_at_each_cursor() {
     let mut journal = Journal::new(SessionId(1));
     let turn = ask(&mut journal);
     journal
-        .prepared(turn, 1, 4, "private body".into(), Default::default(), None)
+        .prepared(
+            turn,
+            1,
+            (4, "private body".into()),
+            Default::default(),
+            None,
+            None,
+        )
         .unwrap();
     journal.bind_response(turn, 1, [0x71; 32]).unwrap();
     journal

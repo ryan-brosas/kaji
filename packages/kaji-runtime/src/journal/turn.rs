@@ -193,22 +193,41 @@ impl Turn {
 }
 
 impl Journal {
+    pub(super) fn charge_preparation(&mut self, turn: TurnId, bytes: usize) -> Result<(), Error> {
+        if self.commit_version != 2
+            || self.status != Status::Running(turn)
+            || self.reserved
+            || self.turn.pending().is_some()
+            || self.turn.pages().next().is_none()
+        {
+            return Err(Error::Conflict);
+        }
+        self.turn_mut()
+            .ledger
+            .charge_recheck(bytes)
+            .map_err(|_| Error::Conflict)
+    }
+
     pub(super) fn prepared(
         &mut self,
         turn: TurnId,
         attempt: u64,
-        bytes: usize,
-        digest: String,
+        (bytes, digest): (usize, String),
         ledger: Ledger,
         omitted: Option<usize>,
+        steering: Option<CommandId>,
     ) -> Result<(), Error> {
         if self.turn.attempts >= Turn::MAX_ATTEMPTS
             || self.turn.pending().is_some()
+            || steering.is_some_and(|id| self.next_steer(turn).map(|s| s.0) != Some(id))
             || omitted.is_some_and(|n| n == 0 || n >= self.turn.batches.len())
         {
             return Err(Error::Conflict);
         }
         self.reserve(turn, attempt)?;
+        if steering.is_some() {
+            self.apply_steering(self.head(), turn);
+        }
         let state = self.turn_mut();
         state.attempts += 1;
         state.omitted = omitted;

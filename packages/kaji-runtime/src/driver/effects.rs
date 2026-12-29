@@ -12,6 +12,14 @@ use crate::{
 };
 use std::path::PathBuf;
 
+// An unsent projection may be rebuilt once. Keep the selected command
+// withdrawable until its exact request is reserved.
+#[derive(Default)]
+struct Steering {
+    selected: Option<CommandId>,
+    rebuilt: bool,
+}
+
 pub(super) enum Completion {
     #[cfg(feature = "guest")]
     Yielded(Box<crate::guest::vm::Vm>, Arc<crate::journal::Turn>),
@@ -1103,7 +1111,9 @@ impl Owner {
         turn: TurnId,
         result: Option<Completion>,
         tools: bool,
+        steering: &mut Steering,
     ) -> Result<Option<(String, Vec<u8>)>, Error> {
+        let plan = std::mem::take(steering);
         if result.is_some() {
             // Normal completions carry their own usage and settlement decision.
             self.observed = None;
@@ -1165,10 +1175,20 @@ impl Owner {
                     .is_some_and(|g| g.trace().is_err())
                 {
                     Mutation::Failed(turn, "evidence_revoked".into(), ledger)
-                } else if self.journal.borrow().steering_pending() {
-                    Mutation::Steer(turn, ledger)
+                } else if self.journal.borrow().next_steer(turn).map(|s| s.0) != plan.selected {
+                    if !plan.rebuilt {
+                        // A crash during the rebuild must not refund the first
+                        // scan or deliver an instruction before reservation.
+                        let spent = self.journal.borrow().turn.ledger.recheck_bytes(&ledger);
+                        if let Some(bytes) = spent {
+                            self.commit(Mutation::DiscardPreparation(turn, bytes))
+                                .await?;
+                        }
+                        steering.rebuilt = true;
+                        return Ok(None);
+                    }
+                    Mutation::Failed(turn, "steering_changed".into(), ledger)
                 } else {
-                    let (_, prompt) = self.journal.borrow().running().ok_or(Error::Conflict)?;
                     let attempt = self.journal.borrow().attempt + 1;
                     let input = match self.services.model.prepare(attempt, view.input) {
                         Ok(bytes) => bytes,
@@ -1179,15 +1199,23 @@ impl Owner {
                         }
                     };
                     let digest = blake3::hash(&input).to_hex().to_string();
-                    self.commit(Mutation::Prepared(
-                        turn,
-                        attempt,
-                        input.len(),
-                        digest,
-                        ledger,
-                        view.fold.map(|fold| fold.exchanges),
-                    ))
-                    .await?;
+                    let omitted = view.fold.map(|fold| fold.exchanges);
+                    let mutation = match plan.selected {
+                        Some(id) => Mutation::Guided(
+                            turn,
+                            attempt,
+                            input.len(),
+                            digest,
+                            ledger,
+                            omitted,
+                            id,
+                        ),
+                        None => {
+                            Mutation::Prepared(turn, attempt, input.len(), digest, ledger, omitted)
+                        }
+                    };
+                    self.commit(mutation).await?;
+                    let (_, prompt) = self.journal.borrow().running().ok_or(Error::Conflict)?;
                     return Ok(Some((prompt, input)));
                 }
             }
@@ -1199,6 +1227,7 @@ impl Owner {
 
     pub(super) async fn dispatch(&mut self, work: &mut Work) -> Result<(), Error> {
         let mut active = None;
+        let mut steering = Steering::default();
         let mut paused = false;
         let mut previous = match self.journal.borrow().snapshot().status {
             crate::session::Status::Finished(id) | crate::session::Status::Held(id) => Some(id),
@@ -1220,7 +1249,7 @@ impl Owner {
                     if work.pair.is_some() {
                         // The other direct read is still supervised. Commit
                         // this receipt now without admitting another dispatch.
-                        self.complete(turn, result, tools).await?;
+                        self.complete(turn, result, tools, &mut steering).await?;
                         active = Some(turn);
                         continue;
                     }
@@ -1251,7 +1280,7 @@ impl Owner {
                     } else {
                         result
                     };
-                    if let Some((prompt,input)) = self.complete(turn, result, tools).await? {
+                    if let Some((prompt,input)) = self.complete(turn, result, tools, &mut steering).await? {
                         attempt += 1;
                         if self.cancel.is_cancelled() {
                             self.commit(Mutation::NotSent(turn, attempt)).await?;
@@ -1277,7 +1306,7 @@ impl Owner {
                 continue;
             }
             let running = self.journal.borrow().running();
-            let Some((turn, prompt)) = running else {
+            let Some((turn, mut prompt)) = running else {
                 continue;
             };
             // Latch the first settlement. Later admissions can push it out
@@ -1304,6 +1333,13 @@ impl Owner {
                 previous = Some(turn);
                 let workspace = self.services.workspace.clone();
                 let state = Arc::clone(&self.journal.borrow().turn);
+                if state.pending().is_none()
+                    && let Some((id, text)) = self.journal.borrow().next_steer(turn)
+                {
+                    prompt.push('\n');
+                    prompt.push_str(text);
+                    steering.selected = Some(id);
+                }
                 let token = cancel.clone();
                 let model = self.services.model.clone();
                 let owner = (self.journal.borrow().id(), turn);

@@ -256,6 +256,8 @@ pub enum Change {
     /// The user accepted possible duplicate billing for this old attempt.
     /// A new reservation still requires successful preparation.
     ReplacementApproved(u64),
+    /// Evidence was rechecked for an unsent request invalidated by steering.
+    PreparationDiscarded,
     Prepared {
         bytes: usize,
         digest: String,
