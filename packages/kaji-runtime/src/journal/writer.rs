@@ -337,6 +337,27 @@ impl Writer {
         .map_err(|_| Error::Closed)?
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn backup_history(
+        dir: PathBuf,
+        id: SessionId,
+        after: Option<Cursor>,
+    ) -> Result<crate::session::HistoryPage, Error> {
+        tokio::task::spawn_blocking(move || {
+            // Project from the same replay we verified. Never reopen by
+            // pathname between verification and reading the page.
+            let mut page = None;
+            Store::diagnostic(&dir, id, None, |rows| {
+                let (summary, journal) = verify(id.0, rows)?;
+                page = Some(journal.history(after.as_ref())?);
+                Ok(summary)
+            })?;
+            page.ok_or(Error::Denied)
+        })
+        .await
+        .map_err(|_| Error::Closed)?
+    }
+
     pub(crate) async fn view<T: Send + 'static>(
         dir: PathBuf,
         expected: SessionId,
@@ -872,6 +893,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.verified, expected);
+        let saved = journal.clone();
         let turn = journal.running().unwrap().0;
         let reserve = Mutation::Reserve(turn, 51).commit(&mut journal).unwrap();
         db.append(151, &serde_json::to_vec(&reserve).unwrap())
@@ -885,6 +907,24 @@ mod tests {
         assert_eq!(
             Session::verify_backup(backup.clone(), id).await.unwrap(),
             report
+        );
+        let mut after = None;
+        loop {
+            let page = Session::backup_history(backup.clone(), id, after.clone())
+                .await
+                .unwrap();
+            assert_eq!(page, saved.history(after.as_ref()).unwrap());
+            if !page.more {
+                assert_eq!(page.next, expected.cursor);
+                break;
+            }
+            after = Some(page.next);
+        }
+        assert!(after.is_some());
+        let later = journal.snapshot().cursor;
+        assert_eq!(
+            Session::backup_history(backup.clone(), id, Some(later)).await,
+            Err(Error::ExpiredCursor)
         );
         let file = backup.join("diagnostic.sqlite3");
         assert_eq!(
@@ -961,10 +1001,14 @@ mod tests {
             (checked.checkpoints, checked.commands, checked.events),
             (2, 100, 300)
         );
+        let copy = tmp.path().join("copy");
+        Session::backup(dir.clone(), journal.id(), copy.clone())
+            .await
+            .unwrap();
         assert!(Session::verify(dir, SessionId(id ^ 1)).await.is_err());
 
-        // The storage checksum is independent. Change the already decoded
-        // rows here to exercise semantic verification without touching SQLite.
+        // Each edit is invisible to fast restore. Even a request at the
+        // end of the backup must detect the earlier inconsistency.
         for index in [0, 2, 127] {
             let mut record: Commit = serde_json::from_slice(&rows[index]).unwrap();
             match index {
@@ -976,8 +1020,23 @@ mod tests {
                 std::mem::replace(&mut rows[index], serde_json::to_vec(&record).unwrap());
             assert!(restore(id, &rows).is_ok());
             assert!(matches!(verify(id, &rows), Err(Error::Conflict)));
+            let seq = index as i64 + 1;
+            Store::replace_backup_row(&copy, seq, &rows[index]);
+            assert_eq!(
+                Session::backup_history(copy.clone(), journal.id(), Some(checked.cursor.clone()))
+                    .await,
+                Err(Error::Conflict)
+            );
+            Store::replace_backup_row(&copy, seq, &original);
             rows[index] = original;
         }
+        assert!(
+            Session::backup_history(copy, journal.id(), Some(checked.cursor.clone()))
+                .await
+                .unwrap()
+                .events
+                .is_empty()
+        );
         assert_eq!(verify(id, &rows).unwrap().0, checked);
     }
 

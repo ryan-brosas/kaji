@@ -214,7 +214,10 @@ exit after copying, after verification, after rename and after directory
 sync. Only the last two leave a visible, verifiable backup. An exit after
 rename tests process loss while the filesystem stays mounted. Durability
 after power loss remains open. The [CLI check](../../apps/cli/tests/inspect.rs)
-compares the saved receipt without the checkout or original session.
+compares the saved receipt and [history pages](../releases/inspect.md#read-history-from-a-backup)
+without the checkout or original session. Reading a page uses full replay.
+An inconsistent early receipt, event or checkpoint blocks even the final
+empty page. The copy remains diagnostic and cannot take ownership.
 The [blocked writer case](session-admission.md#offline-evidence) checks a
 failed stop against the live journal and the copy. In a separate local
 stress run at `2ff74b0`, a scripted writer completed 100 turns and advanced

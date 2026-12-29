@@ -29,6 +29,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session withdraw ID --command QUEUED_ID --request NEW_ID --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json]
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json [--response-digests]]
+       kaji session backup-history ID --state-dir BACKUP_DIR [--after CURSOR] [--compact] [--json [--response-digests]]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand [--exchange N]] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] --for responses|messages --json
        kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] --query TEXT [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
@@ -56,6 +57,7 @@ struct History {
     after: Option<Cursor>,
     through: Option<Cursor>,
     trace: bool,
+    backup: bool,
     compact: bool,
     response_digests: bool,
 }
@@ -161,6 +163,12 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                     })
                 }
                 "history" => history = Some(History::default()),
+                "backup-history" => {
+                    history = Some(History {
+                        backup: true,
+                        ..History::default()
+                    })
+                }
                 "context" => context = Some(Context::default()),
                 "recall" => {
                     recall = true;
@@ -580,7 +588,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 out.flush()?;
                 return Ok(0);
             }
-            let page = Session::history(state, id, history.after).await?;
+            let page = if history.backup {
+                Session::backup_history(state, id, history.after).await?
+            } else {
+                Session::history(state, id, history.after).await?
+            };
             Renderer::new(output::stdout()?, args.json, id).history(
                 &page,
                 history.compact,
@@ -953,10 +965,12 @@ mod tests {
             .map(OsString::from)
             .collect::<Vec<_>>()
         };
-        let valid = args("history", &["--compact", "--json"]);
-        assert!(parse(&valid).unwrap().history.unwrap().response_digests);
-        assert!(parse(&args("history", &[])).is_none());
-        assert!(parse(&args("history", &["--json", "--response-digests"])).is_none());
+        for command in ["history", "backup-history"] {
+            let valid = args(command, &["--compact", "--json"]);
+            assert!(parse(&valid).unwrap().history.unwrap().response_digests);
+            assert!(parse(&args(command, &[])).is_none());
+            assert!(parse(&args(command, &["--json", "--response-digests"])).is_none());
+        }
         for command in ["trace", "show", "outstanding"] {
             assert!(parse(&args(command, &["--json"])).is_none());
         }

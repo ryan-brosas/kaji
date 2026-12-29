@@ -398,6 +398,28 @@ replace a project backup. It contains no separate workspace, external
 artifacts or fencing authority. Preserve the original and reconcile
 unconfirmed effects before any operational recovery.
 
+### Read history from a backup
+
+After checking the backup against its saved receipt, use the original
+session ID and the directory containing `diagnostic.sqlite3`. The original
+checkout and live journal can be offline.
+
+```sh
+kaji session backup-history "$id" --state-dir "$copy" --json
+kaji session backup-history "$id" --state-dir "$copy" --after "$cursor" --compact --json
+```
+
+Follow the same [page cursors](#page-through-a-session) as in live history.
+Keep using the same private, unchanged copy. Each page verifies the entire
+backup, including records before the last checkpoint. A cursor beyond the
+saved snapshot fails. Missing or corrupt backups produce no history.
+The command never opens a live owner, resumes a turn or sends a request.
+Output can include private source text. Keep it as private as the copy.
+
+Rust callers can use `Session::backup_history(copy, id, after).await`. As in
+normal history, pass `None` for the first page or `Some(page.next)` to
+continue. Stop when `page.more` is false.
+
 ## Check repeated event deliveries
 
 When a reader reconnects, it can receive events it already saw. Keep the
