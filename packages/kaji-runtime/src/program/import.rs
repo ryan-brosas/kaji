@@ -19,6 +19,80 @@ pub fn valid_label(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
+/// The guest-visible part of one authorized descriptor. No server-supplied
+/// prose, executable paths or credentials enter the discovery program.
+#[derive(serde::Serialize)]
+pub struct ToolSummary {
+    pub alias: String,
+    pub digest: String,
+    pub input: Option<String>,
+    pub output: Option<String>,
+}
+
+/// A snapshot for discovery only. It has no dispatch callback.
+pub struct Catalog {
+    tools: Vec<ToolSummary>,
+    digest: String,
+}
+
+impl Catalog {
+    /// Use the filtered results of a single approved server handshake.
+    /// A different page order alone does not change the snapshot.
+    pub fn new(
+        registration: &str,
+        server: &str,
+        handshake: &Value,
+        mut tools: Vec<ToolSummary>,
+    ) -> Option<Self> {
+        let fingerprint = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        };
+        if !valid_label(server) || !fingerprint(registration) || tools.len() > 16 {
+            return None;
+        }
+        tools.sort_unstable_by(|a, b| a.alias.cmp(&b.alias));
+        for (i, tool) in tools.iter().enumerate() {
+            if !tool
+                .alias
+                .split_once('.')
+                .is_some_and(|(id, name)| id == server && valid_label(name))
+                || i > 0 && tools[i - 1].alias == tool.alias
+                || !fingerprint(&tool.digest)
+                || tool
+                    .input
+                    .iter()
+                    .chain(&tool.output)
+                    .any(|s| !valid_label(s))
+            {
+                return None;
+            }
+        }
+        let mut hash = blake3::Hasher::new_derive_key("kaji MCP discovery catalog v1");
+        serde_json::to_writer(&mut hash, &(registration, server, handshake, &tools)).ok()?;
+        Some(Self {
+            tools,
+            digest: hash.finalize().to_hex().to_string(),
+        })
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// Bind literal catalog queries to the reviewed snapshot. The image ID
+    /// identifies compiled instructions. Keep the full catalog digest with it.
+    pub fn compile(&self, source: &str, expected: &str) -> Result<super::Invocation, super::Error> {
+        if self.digest != expected {
+            return Err(super::Error::Runtime("stale_catalog"));
+        }
+        let image =
+            super::check::compile_catalog(source, &self.tools).map_err(super::compile_error)?;
+        super::Invocation::from_image(image)
+    }
+}
+
 /// A saved program that can request one preselected query. The operator's
 /// argument and the host callback are never visible in guest code.
 pub struct QueryProgram(super::Invocation);

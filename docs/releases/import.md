@@ -49,6 +49,48 @@ tool descriptor. A missing or changed descriptor blocks invocation. A
 changed registration requires fresh review. Output is withheld if the
 registration changes before orderly shutdown.
 
+## Search an approved catalog
+
+Use `import list` to review the approved descriptors. Save the top-level
+`catalog` fingerprint separately from each tool's `digest`. To find a
+lookup tool without calling it, save this program as `discover.kaji`.
+
+```rust
+{ Ok(kaji.tool_search("lookup")) }
+```
+
+From the project root, grant the program its usual explicit files.
+
+```sh
+kaji import explore "$profile" REGISTRATION CATALOG --guest discover.kaji --file src/lib.rs
+```
+
+This starts the reviewed server and repeats discovery. The host closes
+the channel before compiling the program. The fingerprint covers the
+registration, handshake and sorted set of approved aliases, descriptor
+digests and field names. Page order alone can change. A different tool
+set, schema or handshake requires a new review.
+
+The four methods below are synchronous. Each takes one string literal.
+
+| Expression | Result |
+| --- | --- |
+| `kaji.tool_search("look")` | Sorted aliases containing `look`, case-sensitive. An empty string matches all. The guest receives `Some` with a list or `None` for no matches. JSON shows an array or `null`. |
+| `kaji.tool_input("docs.lookup")` | Name of the required string argument, or an empty string for no arguments |
+| `kaji.tool_output("docs.lookup")` | Required string result field, or an empty string if none is declared |
+| `kaji.tool_digest("docs.lookup")` | Approved descriptor fingerprint |
+
+Search accepts up to 129 ASCII letters, digits, dots, underscores and
+hyphens. The other methods require an exact approved alias. Only the
+filtered list of up to 16 tools is visible. Descriptions stay outside the
+program. Local reads stay within the file grants. The report separates
+local calls from `import.calls`, which is zero for discovery. Keep
+`import.catalog` with the image ID to identify the entire snapshot.
+The image alone covers only what the program compiled.
+
+This command cannot call an imported tool. For a lookup, review the
+specific tool digest and use `import run` in a separate invocation.
+
 ## Use a lookup as program input
 
 Suppose the approved `ci.lookup` tool takes a revision and returns the
@@ -167,7 +209,8 @@ term limits apply to the extracted value.
 
 Changing the field changes the program image. A recorded run saves only
 the validated term and cannot resume under a different field selection.
-The guest cannot list tools, change the alias or supply arguments.
+This lookup cannot enumerate tools, change the alias or supply arguments.
+Use [catalog search](#search-an-approved-catalog) separately for discovery.
 
 ## Recover a conditional lookup
 

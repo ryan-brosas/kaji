@@ -29,6 +29,8 @@ impl<'a> Builder<'a> {
             let mut check = Builder {
                 items: self.items.clone(),
                 payloads: self.payloads.clone(),
+                #[cfg(all(feature = "deepseek", target_os = "linux"))]
+                catalog: self.catalog,
                 origin: sig.span().byte_range(),
                 ..Builder::default()
             };

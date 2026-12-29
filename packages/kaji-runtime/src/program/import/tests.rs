@@ -1,4 +1,4 @@
-use super::{QueryProgram, RunFile, query_receipt};
+use super::{Catalog, QueryProgram, RunFile, ToolSummary, query_receipt};
 use crate::program::{Error, Report, revisions};
 use std::{
     cell::Cell,
@@ -15,6 +15,159 @@ const QUERY: &str = "needle";
 
 fn program(source: &str) -> QueryProgram {
     QueryProgram::compile(source, "docs.lookup").unwrap()
+}
+
+mod discovery {
+    use super::*;
+
+    const SEARCH_SOURCE: &str = r#"{ Ok(kaji.tool_search("docs.")) }"#;
+
+    fn entry(alias: &str) -> ToolSummary {
+        ToolSummary {
+            alias: alias.to_owned(),
+            digest: BINDING.into(),
+            input: Some("term".into()),
+            output: None,
+        }
+    }
+
+    fn catalog(tools: Vec<ToolSummary>) -> Option<Catalog> {
+        Catalog::new(BINDING, "docs", &serde_json::json!({}), tools)
+    }
+
+    fn pair() -> Vec<ToolSummary> {
+        vec![entry("docs.a"), entry("docs.z")]
+    }
+
+    #[test]
+    fn catalog_digest_and_search_are_independent_of_page_order() {
+        let a = catalog(vec![entry("docs.z"), entry("docs.a")]).unwrap();
+        let b = catalog(pair()).unwrap();
+        assert_eq!(a.digest(), b.digest());
+
+        let fixture = Fixture::new();
+        let report = a
+            .compile(SEARCH_SOURCE, b.digest())
+            .unwrap()
+            .run_pinned(&fixture.root, &fixture.revisions)
+            .unwrap();
+        assert_eq!(report.calls, 0);
+        assert_eq!(
+            report.result.unwrap(),
+            serde_json::json!(["docs.a", "docs.z"])
+        );
+    }
+
+    #[test]
+    fn catalog_rejects_duplicate_aliases() {
+        assert!(catalog(vec![entry("docs.z"), entry("docs.z")]).is_none());
+    }
+
+    #[test]
+    fn catalog_rejects_aliases_outside_the_server_scope() {
+        assert!(catalog(vec![entry("other.z")]).is_none());
+    }
+
+    #[test]
+    fn catalog_rejects_more_than_sixteen_tools() {
+        assert!(catalog((0..17).map(|i| entry(&format!("docs.t{i}"))).collect()).is_none());
+    }
+
+    #[test]
+    fn compilation_rejects_stale_catalog_identity() {
+        let approved = catalog(pair()).unwrap();
+        let mut changed = pair();
+        changed[1].digest = "b".repeat(64);
+        let mut input = pair();
+        input[0].input = None;
+        let mut output = pair();
+        output[0].output = Some("answer".into());
+        for stale in [
+            catalog(changed),
+            catalog(input),
+            catalog(output),
+            catalog(vec![entry("docs.z")]),
+            Catalog::new(&"b".repeat(64), "docs", &serde_json::json!({}), pair()),
+            Catalog::new(BINDING, "docs", &serde_json::json!({"version":"2"}), pair()),
+        ] {
+            let stale = stale.unwrap();
+            assert!(matches!(
+                stale.compile(SEARCH_SOURCE, approved.digest()),
+                Err(Error::Runtime("stale_catalog"))
+            ));
+            assert!(matches!(
+                approved.compile(SEARCH_SOURCE, stale.digest()),
+                Err(Error::Runtime("stale_catalog"))
+            ));
+        }
+    }
+
+    #[test]
+    fn search_returns_null_when_no_alias_matches() {
+        let catalog = catalog(pair()).unwrap();
+        let fixture = Fixture::new();
+        let report = catalog
+            .compile(r#"{ Ok(kaji.tool_search("absent")) }"#, catalog.digest())
+            .unwrap()
+            .run_pinned(&fixture.root, &fixture.revisions)
+            .unwrap();
+        assert_eq!(report.calls, 0);
+        assert_eq!(report.result.unwrap(), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn discovery_requires_catalog_aware_compilation() {
+        assert!(crate::guest::check::compile(SEARCH_SOURCE).is_err());
+        assert!(QueryProgram::compile_lookup(SEARCH_SOURCE, "docs.a").is_err());
+    }
+
+    #[test]
+    fn discovery_in_a_helper_must_be_reachable() {
+        let catalog = catalog(pair()).unwrap();
+        let fixture = Fixture::new();
+        let helper = r#"{ fn field() -> String { kaji.tool_input("docs.a") } Ok(field()) }"#;
+        let report = catalog
+            .compile(helper, catalog.digest())
+            .unwrap()
+            .run_pinned(&fixture.root, &fixture.revisions)
+            .unwrap();
+        assert_eq!(report.calls, 0);
+        assert_eq!(report.result.unwrap(), "term");
+        assert!(
+            catalog
+                .compile(&helper.replace("Ok(field())", "Ok(true)"), catalog.digest())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn search_enforces_the_fragment_length_limit() {
+        let catalog = catalog(pair()).unwrap();
+        let fixture = Fixture::new();
+        let fragment = |len| format!(r#"{{ Ok(kaji.tool_search("{}")) }}"#, "x".repeat(len));
+        let report = catalog
+            .compile(&fragment(129), catalog.digest())
+            .unwrap()
+            .run_pinned(&fixture.root, &fixture.revisions)
+            .unwrap();
+        assert_eq!(report.calls, 0);
+        assert_eq!(report.result.unwrap(), serde_json::Value::Null);
+        assert!(catalog.compile(&fragment(130), catalog.digest()).is_err());
+    }
+
+    #[test]
+    fn compilation_rejects_invalid_discovery_programs() {
+        let catalog = catalog(pair()).unwrap();
+        for bad in [
+            SOURCE,
+            r#"{ Ok(true) }"#,
+            r#"{ Ok(kaji.tool_input("docs.other")) }"#,
+            r#"{ Ok(kaji.tool_search("bad name")) }"#,
+            r#"{ let x = "docs.z"; Ok(kaji.tool_digest(x)) }"#,
+        ] {
+            assert!(catalog.compile(bad, catalog.digest()).is_err(), "{bad}");
+        }
+    }
 }
 
 #[test]

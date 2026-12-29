@@ -375,6 +375,10 @@ struct Builder<'a> {
     query_field: Option<String>,
     // Only an Inspector invocation may use its active trace handle.
     inspector_trace: Option<&'a str>,
+    #[cfg(all(feature = "deepseek", target_os = "linux"))]
+    catalog: Option<&'a [crate::program::import::ToolSummary]>,
+    #[cfg(all(feature = "deepseek", target_os = "linux"))]
+    used_catalog: bool,
     calls: Vec<functions::Call>,
     expansions: usize,
     expr_depth: usize,
@@ -395,6 +399,16 @@ struct Builder<'a> {
     collector: Option<(usize, Ty)>,
 }
 
+// Discovery never carries an invocation callback or an Inspector handle.
+enum Context<'a> {
+    Plain,
+    #[cfg(any(test, all(feature = "deepseek", target_os = "linux")))]
+    Query(&'a str),
+    Inspector(&'a str),
+    #[cfg(all(feature = "deepseek", target_os = "linux"))]
+    Catalog(&'a [crate::program::import::ToolSummary]),
+}
+
 #[cfg(test)]
 pub(crate) fn compile(source: &str) -> Result<Image> {
     compile_with_payloads(source, super::Payloads::new())
@@ -408,7 +422,7 @@ pub(crate) fn compile_with_payload_usage(
     source: &str,
     payloads: super::Payloads,
 ) -> Result<(Image, bool)> {
-    compile_context(source, payloads, None, None).map(|(image, used, _)| (image, used))
+    compile_context(source, payloads, Context::Plain).map(|(image, used, _)| (image, used))
 }
 
 #[cfg(any(test, all(feature = "deepseek", target_os = "linux")))]
@@ -417,7 +431,21 @@ pub(crate) fn compile_bound(
     payloads: super::Payloads,
     query_alias: Option<&str>,
 ) -> Result<(Image, Option<String>)> {
-    compile_context(source, payloads, query_alias, None).map(|(image, _, field)| (image, field))
+    compile_context(
+        source,
+        payloads,
+        query_alias.map_or(Context::Plain, Context::Query),
+    )
+    .map(|(image, _, field)| (image, field))
+}
+
+#[cfg(all(feature = "deepseek", target_os = "linux"))]
+pub(crate) fn compile_catalog(
+    source: &str,
+    tools: &[crate::program::import::ToolSummary],
+) -> Result<Image> {
+    compile_context(source, super::Payloads::new(), Context::Catalog(tools))
+        .map(|(image, _, _)| image)
 }
 
 pub(crate) fn compile_inspector(
@@ -425,14 +453,13 @@ pub(crate) fn compile_inspector(
     payloads: super::Payloads,
     trace: &str,
 ) -> Result<Image> {
-    compile_context(source, payloads, None, Some(trace)).map(|(image, _, _)| image)
+    compile_context(source, payloads, Context::Inspector(trace)).map(|(image, _, _)| image)
 }
 
-fn compile_context<'a>(
+fn compile_context(
     source: &str,
     payloads: super::Payloads,
-    query_alias: Option<&'a str>,
-    inspector_trace: Option<&'a str>,
+    context: Context<'_>,
 ) -> Result<(Image, bool, Option<String>)> {
     if source.len() > 8192 {
         return Err(error("L001", 0..source.len()));
@@ -476,14 +503,25 @@ fn compile_context<'a>(
     let declarations: Vec<_> = block.stmts.drain(..count).collect();
     let mut b = Builder {
         items: items::Items::parse(&declarations)?,
-        query_alias,
-        inspector_trace,
         payloads,
         origin: block.span().byte_range(),
         ..Builder::default()
     };
+    match context {
+        Context::Plain => {}
+        Context::Inspector(trace) => b.inspector_trace = Some(trace),
+        #[cfg(any(test, all(feature = "deepseek", target_os = "linux")))]
+        Context::Query(alias) => b.query_alias = Some(alias),
+        #[cfg(all(feature = "deepseek", target_os = "linux"))]
+        Context::Catalog(tools) => b.catalog = Some(tools),
+    }
+    let query_alias = b.query_alias;
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
+    #[cfg(all(feature = "deepseek", target_os = "linux"))]
+    if b.catalog.is_some() && !b.used_catalog {
+        return Err(b.err("S001"));
+    }
     let page_info = b.code.iter().any(Op::reads_page_info);
     if query_alias.is_some() {
         if b.query_alias.is_some() {
@@ -976,6 +1014,15 @@ impl Builder<'_> {
             Expr::Await(_) if !self.loans.is_empty() => Err(self.err("T005")),
             Expr::Await(a) => self.awaited(&a.base),
             Expr::Try(t) => self.propagate(&t.expr),
+            #[cfg(all(feature = "deepseek", target_os = "linux"))]
+            Expr::MethodCall(c)
+                if c.method == "tool_search"
+                    || c.method == "tool_input"
+                    || c.method == "tool_output"
+                    || c.method == "tool_digest" =>
+            {
+                self.catalog_expression(c)
+            }
             Expr::MethodCall(c) if c.method == "payload" => {
                 let (name, value) = self.payload(c)?;
                 let ty = Ty::text(value);
