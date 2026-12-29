@@ -137,4 +137,62 @@ if mode == "guest":
     )
     assert json.loads(result.stdout.splitlines()[-1])["payload"]["status"] == "held"
 
+follow_state = os.path.join(base, f"{mode}-guide-followups")
+
+
+def follow_interaction(expect, send, resize):
+    expect("follow-up guide", f"Guide  {mode}".encode(), b"Tool settled")
+    mark = send(b"PRIVATE_RETAINED_STEER\r")
+    expect("retained steer", b"Queued steer ", b"Steering 1", after=mark)
+    mark = send(b"unrecorded\x1b\r")
+    expect("wrong question stays editable", b"Use the recorded question", b"unrecorded|", b"Follow-ups 0", after=mark)
+    mark = send(b"\x1b")
+    expect("clear rejected draft", b"Follow-ups 0", after=mark)
+    paste = b"\x1b[200~" + question.encode() + b"\x1b[201~"
+    for count in [1, 2]:
+        mark = send(paste)
+        expect("follow-up draft", b"covers it?|", after=mark)
+        mark = send(b"\x1b\r")
+        expect("queued follow-up", b"Queued follow-up ", f"Follow-ups {count}".encode(), after=mark)
+    mark = send(b"\x18")
+    expect("withdraw follow-up", b"Withdrawn ", b"Follow-ups 1", b"Steering 1", after=mark)
+    mark = send(b"PRIVATE_REMOVED_STEER\r")
+    expect("second steer", b"Queued steer ", b"Steering 2", b"Follow-ups 1", after=mark)
+    mark = send(b"\x15")
+    expect("withdraw steer", b"Withdrawn ", b"Steering 1", b"Follow-ups 1", after=mark)
+    send(b"\x03")
+
+
+follow_status, follow_transcript = drive_terminal(command(follow_state), follow_interaction)
+assert follow_status == 130, (follow_status, follow_transcript)
+assert follow_transcript.count(b"\x1b[?1049h") == follow_transcript.count(b"\x1b[?1049l") == 1
+follow_footer = follow_transcript.rsplit(b"\x1b[?1049l", 1)[1]
+assert b"Stopped" in follow_footer and b"PRIVATE_RETAINED_STEER" not in follow_footer
+follow_opened = re.search(rb"Session (\d+)  Command (\d+)", follow_transcript)
+assert follow_opened, follow_transcript
+steers = list(dict.fromkeys(re.findall(rb"Queued steer (\d+)", follow_transcript)))
+follows = list(dict.fromkeys(re.findall(rb"Queued follow-up (\d+)", follow_transcript)))
+removed = set(re.findall(rb"Withdrawn (\d+)", follow_transcript))
+assert len(steers) == len(follows) == 2 and removed == {steers[1], follows[1]}
+follow_id = follow_opened[1].decode()
+queue_command = [binary, "session", "queue", follow_id, "--state-dir", follow_state, "--json"]
+pending = json.loads(subprocess.check_output(queue_command, timeout=10))
+assert pending["payload"] == {"steering": [steers[0].decode()], "follow_ups": [follows[0].decode()]}
+resumed = subprocess.run(
+    [binary, "resume", follow_id, "--state-dir", follow_state, "--profile", "scripted",
+     "--mode", mode, "--case", question, "--json"],
+    capture_output=True, timeout=30,
+)
+assert resumed.returncode == 0, resumed.stderr
+events = [json.loads(line) for line in resumed.stdout.splitlines()]
+interesting = [row for row in events if row["kind"] in ["steered", "answer", "promoted"]]
+assert [row["kind"] for row in interesting] == ["steered", "answer", "promoted", "answer"]
+assert interesting[0]["payload"]["command"] == steers[0].decode()
+assert interesting[2]["payload"]["command"] == follows[0].decode()
+answers = [row["payload"]["text"] for row in interesting if row["kind"] == "answer"]
+assert answers[0] == answers[1] and "rejects_extra_arguments" in answers[0]
+assert json.loads(subprocess.check_output(queue_command, timeout=10))["payload"] == {
+    "steering": [], "follow_ups": [],
+}
+
 print(json.dumps({"session": opened[1].decode(), "first": queued[0].decode(), "second": queued[1].decode()}))

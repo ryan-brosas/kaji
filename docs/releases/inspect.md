@@ -900,6 +900,23 @@ Rust hosts can call `Session::record_usage(options, id, report)` with
 from a trusted operator while a replacement runs. Match `Change::LateUsage`
 by its attempt number. Keep the current reader for journals with this event.
 
+## Queue another question in the guide
+
+Use `--guide` on a new ask. Press Enter to steer this turn or Alt-Enter
+to queue a separate question. Ctrl-U withdraws the newest pending steer.
+Ctrl-X withdraws the newest pending follow-up. Each list shows its own
+count and most recent command ID. Use a terminal that sends a distinct
+Alt-Enter key sequence.
+
+The guide submits against the displayed turn and revision. If the queue
+changes first, check the refreshed view before trying again. When a
+follow-up starts, the guide switches turns with an empty input line.
+Press Ctrl-Z before editing to restore the last unsent draft, even if
+several queued turns have started.
+Restoring it does not send anything. Esc forgets it.
+The model, mode and file grants stay the same. A live follow-up can incur
+another charge. Scripted follow-ups must repeat the recorded question.
+
 ## Inspect and withdraw queued input
 
 A Rust host or a [local daemon client](daemon.md#steer-a-running-turn)
