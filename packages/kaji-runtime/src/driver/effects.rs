@@ -14,6 +14,8 @@ use std::path::PathBuf;
 
 pub(super) enum Completion {
     #[cfg(feature = "guest")]
+    Yielded(Box<crate::guest::vm::Vm>, Arc<crate::journal::Turn>),
+    #[cfg(feature = "guest")]
     Guest(Vec<(crate::guest::execute::Advance, Ledger)>),
     Prepared(ContextProjection, Ledger),
     Tool(Page, Ledger),
@@ -794,9 +796,29 @@ impl Session {
     }
 }
 
+#[cfg(feature = "guest")]
+fn guest_slice(
+    inspector: &mut Inspector,
+    turn: &Arc<crate::journal::Turn>,
+    mut vm: Box<crate::guest::vm::Vm>,
+) -> Completion {
+    let image = turn.pending().and_then(|call| call.image.as_deref());
+    match crate::guest::execute::run_slice(
+        &mut vm,
+        inspector,
+        turn.guest.as_ref(),
+        image,
+        &mut None,
+    ) {
+        Ok(None) => Completion::Yielded(vm, Arc::clone(turn)),
+        Ok(Some(changes)) => Completion::Guest(changes),
+        Err(code) => Completion::Failure(code.into(), inspector.ledger()),
+    }
+}
+
 fn prepare(
     inspector: &mut Inspector,
-    turn: &crate::journal::Turn,
+    turn: &Arc<crate::journal::Turn>,
     prompt: &str,
     model: &dyn crate::model::Model,
     owner: (SessionId, TurnId),
@@ -813,7 +835,7 @@ fn prepare(
         }
         #[cfg(feature = "guest")]
         if call.name == "fabric_exec" {
-            return match crate::guest::execute::advance(
+            return match crate::guest::execute::start(
                 inspector,
                 &call.arguments,
                 &format!(
@@ -826,7 +848,7 @@ fn prepare(
                 turn.guest.as_ref(),
                 call.image.as_deref(),
             ) {
-                Ok(changes) => Completion::Guest(changes),
+                Ok(vm) => guest_slice(inspector, turn, Box::new(vm)),
                 Err(code) => Completion::Failure(code.into(), inspector.ledger()),
             };
         }
@@ -1034,6 +1056,27 @@ impl Owner {
                 }
                 return Ok(None);
             }
+            #[cfg(feature = "guest")]
+            None if self.journal.borrow().is_stopping()
+                && self
+                    .journal
+                    .borrow()
+                    .turn
+                    .pending()
+                    .is_some_and(|call| call.name == "fabric_exec") =>
+            {
+                // A stop can arrive at a yield or cancel the queued slice.
+                // No worker is left. Keep bytes already spent revalidating
+                // the last frame even though no new intent was issued.
+                let ledger = self
+                    .services
+                    .workspace
+                    .inspector()
+                    .and_then(|i| i.try_lock().ok())
+                    .ok_or(Error::Conflict)?
+                    .ledger();
+                Mutation::Failed(turn, "guest_cancelled".into(), ledger)
+            }
             Some(Completion::Model(Ok(terminal))) if tools => self.admit_batch(turn, terminal),
             Some(Completion::Model(Ok(terminal))) => Mutation::Settle(turn, Ok(terminal.text)),
             Some(Completion::Model(Err(failure))) => {
@@ -1111,6 +1154,33 @@ impl Owner {
                 result = work.next(), if active.is_some() => {
                     self.drain_response().await?;
                     let turn = active.take().ok_or(Error::Conflict)?;
+                    #[cfg(feature = "guest")]
+                    let result = if let Some(Completion::Yielded(vm, state)) = result {
+                        // A ready completion wins the biased select. Service
+                        // a queued stop or one ordinary request between slices.
+                        tokio::task::yield_now().await;
+                        if self.cancel.is_cancelled() {
+                            break;
+                        }
+                        if !cancel.is_cancelled()
+                            && let Ok(request) = self.stops.try_recv().or_else(|_| self.admissions.try_recv())
+                        {
+                            self.admit(request).await?;
+                        }
+                        if !self.journal.borrow().is_stopping() {
+                            let workspace = self.services.workspace.clone();
+                            work.tasks.spawn_blocking(move || {
+                                with_inspector(workspace, |i| guest_slice(i, &state, vm))
+                            });
+                            #[cfg(all(test, target_os = "linux"))]
+                            super::guest_tests::record_resubmission();
+                            active = Some(turn);
+                            continue;
+                        }
+                        None
+                    } else {
+                        result
+                    };
                     if let Some((prompt,input)) = self.complete(turn, result, tools).await? {
                         attempt += 1;
                         if self.cancel.is_cancelled() {
@@ -1125,7 +1195,6 @@ impl Owner {
                 Some(request) = self.admissions.recv() => self.admit(request).await?,
             }
             if self.journal.borrow().is_stopping() {
-                self.services.pause_after_tool = false;
                 cancel.cancel();
                 if active.is_some() {
                     work.tasks.abort_all();

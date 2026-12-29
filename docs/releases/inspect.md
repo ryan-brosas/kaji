@@ -182,6 +182,9 @@ the race. Treat SIGTERM and SIGKILL as abrupt exits.
 In guest mode the interpreter checks for cancellation between groups of
 up to 64 instructions, including when reconstructing a saved frame.
 A stop can interrupt pure computation between two file operations.
+During normal execution the guest gives up its blocking thread at each
+such pause. The session checks for a queued stop before it schedules
+the next group. Evidence checks already performed still cost bytes.
 Resume may repeat that computation from the last saved frame. It
 revalidates the recorded evidence before continuing. A scheduling
 pause does not itself create a checkpoint or reset a tool budget.

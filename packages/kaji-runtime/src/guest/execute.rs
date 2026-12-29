@@ -64,6 +64,7 @@ impl Advance {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn advance(
     inspector: &mut Inspector,
     raw: &str,
@@ -86,6 +87,22 @@ pub(crate) fn advance_with_query(
     image: Option<&Image>,
     query: &mut Query<'_>,
 ) -> Result<Vec<(Advance, Ledger)>, &'static str> {
+    // A saved program has no async owner. Drive the same slices inline.
+    let mut vm = start(inspector, raw, scope, prior, image)?;
+    loop {
+        if let Some(changes) = run_slice(&mut vm, inspector, prior, image, query)? {
+            return Ok(changes);
+        }
+    }
+}
+
+pub(crate) fn start(
+    inspector: &mut Inspector,
+    raw: &str,
+    scope: &str,
+    prior: Option<&Progress>,
+    image: Option<&Image>,
+) -> Result<Vm, &'static str> {
     if inspector.cancelled() {
         return Err("guest_cancelled");
     }
@@ -108,7 +125,7 @@ pub(crate) fn advance_with_query(
     if image.payloads != program.payloads {
         return Err("guest_payload_mismatch");
     }
-    let mut vm = match prior {
+    let vm = match prior {
         None if inspector.has_reservation() => return Err("guest_ledger_mismatch"),
         None => Vm::new(image, scope, inspector.remaining_calls())?,
         Some(saved) => {
@@ -142,6 +159,21 @@ pub(crate) fn advance_with_query(
     {
         crate::driver::guest_tests::pause_partial_join(inspector);
     }
+    Ok(vm)
+}
+
+type Changes = Vec<(Advance, Ledger)>;
+
+// None returns the same live VM to its owner, without a journal transition.
+// Keep the original image and prior frame pinned until this step settles.
+pub(crate) fn run_slice(
+    vm: &mut Vm,
+    inspector: &mut Inspector,
+    prior: Option<&Progress>,
+    image: Option<&Image>,
+    query: &mut Query<'_>,
+) -> Result<Option<Changes>, &'static str> {
+    let image = image.ok_or("missing_guest_image")?;
     let intents = loop {
         // Only the previously committed frame can be resumed. Discard pure
         // work on stop, before publishing a new waiting set or result.
@@ -156,6 +188,7 @@ pub(crate) fn advance_with_query(
             Step::Yield => {
                 #[cfg(all(test, target_os = "linux"))]
                 crate::driver::guest_tests::pause_at_yield(inspector);
+                return Ok(None);
             }
             Step::ImportQuery => {
                 let lookup = query.take().ok_or("import_unavailable")?;
@@ -165,10 +198,10 @@ pub(crate) fn advance_with_query(
             Step::Complete(result) => {
                 let output = serde_json::to_string(&result).map_err(|_| "invalid_guest_output")?;
                 let pages = vm.pages().cloned().collect();
-                return Ok(vec![(
+                return Ok(Some(vec![(
                     Advance::Finish(output, pages, vm.returned_report),
                     inspector.ledger(),
-                )]);
+                )]));
             }
         }
     };
@@ -179,7 +212,7 @@ pub(crate) fn advance_with_query(
             waiting: intents,
             settled: None,
         };
-        return Ok(vec![(Advance::Suspend(frame), inspector.ledger())]);
+        return Ok(Some(vec![(Advance::Suspend(frame), inspector.ledger())]));
     }
     if let [one] = intents.as_slice()
         && one.name == "duplicates"
@@ -194,7 +227,7 @@ pub(crate) fn advance_with_query(
             waiting: vec![],
             settled: Some(one.ordinal),
         };
-        return Ok(vec![(Advance::Suspend(frame), inspector.ledger())]);
+        return Ok(Some(vec![(Advance::Suspend(frame), inspector.ledger())]));
     }
     let replies = match intents.as_slice() {
         [one] => {
@@ -228,7 +261,7 @@ pub(crate) fn advance_with_query(
             ledger,
         ));
     }
-    Ok(changes)
+    Ok(Some(changes))
 }
 
 #[cfg(all(test, target_os = "linux"))]

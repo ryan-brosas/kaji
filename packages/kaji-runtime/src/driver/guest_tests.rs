@@ -2,10 +2,15 @@
 use super::*;
 use crate::{
     actions::{Fault, Ledger, Page},
-    session::{Change, Response, Revision, Status},
+    session::{Change, ModelProfile, OpenOptions, Response, Revision, Status, Target},
 };
 use serde_json::json;
-use std::{env, fs, path::Path, time::Duration};
+use std::{
+    env, fs,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 const DEPENDENT: &str = r#"{
     let line = kaji.grep("fn rejects_extra_arguments").await?;
@@ -111,7 +116,7 @@ async fn open(root: &Path, mixed: bool, guest: Option<&str>) -> Session {
     try_open(root, mixed, guest).await.unwrap()
 }
 
-async fn try_open(root: &Path, mixed: bool, guest: Option<&str>) -> Result<Session, Error> {
+fn recorded_turn(mixed: bool, guest: Option<&str>) -> Vec<Response> {
     let mut script = if let Some(source) = guest {
         vec![batch(vec![(
             "block".into(),
@@ -149,6 +154,11 @@ async fn try_open(root: &Path, mixed: bool, guest: Option<&str>) -> Result<Sessi
         .into(),
         ..batch(vec![])
     });
+    script
+}
+
+async fn try_open(root: &Path, mixed: bool, guest: Option<&str>) -> Result<Session, Error> {
+    let script = recorded_turn(mixed, guest);
     let mut paths = vec!["tests/cli.rs".to_owned()];
     if mixed {
         paths.push("src/main.rs".to_owned());
@@ -1042,7 +1052,34 @@ async fn an_invalid_fold_blocks_the_initial_search() {
 // search until the owner has actually cancelled its blocking task's token.
 static AT_YIELD: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
 
+struct YieldGate {
+    ready: tokio::sync::Notify,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    calls: AtomicUsize,
+    count: AtomicUsize,
+    scheduled: AtomicUsize,
+}
+
+static SCHEDULED_YIELD: std::sync::OnceLock<YieldGate> = std::sync::OnceLock::new();
+
+pub(super) fn record_resubmission() {
+    if let Some(gate) = SCHEDULED_YIELD.get() {
+        gate.scheduled.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 pub(crate) fn pause_at_yield(inspector: &crate::actions::Inspector) {
+    if let Some(gate) = SCHEDULED_YIELD.get()
+        && inspector.calls() == gate.calls.load(Ordering::SeqCst)
+        && gate.count.fetch_add(1, Ordering::SeqCst) == 0
+    {
+        gate.ready.notify_one();
+        gate.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+    }
     static FIRST: std::sync::Once = std::sync::Once::new();
     if let Some(ready) = AT_YIELD.get()
         && inspector.calls() == 1
@@ -1056,6 +1093,198 @@ pub(crate) fn pause_at_yield(inspector: &crate::actions::Inspector) {
             }
         });
     }
+}
+
+#[test]
+fn pure_guest_yields_release_the_only_blocking_worker() {
+    if env::var_os("KAJI_SCHEDULED_YIELD").is_none() {
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "driver::guest_tests::pure_guest_yields_release_the_only_blocking_worker",
+                "--nocapture",
+            ])
+            .env("KAJI_SCHEDULED_YIELD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (release, resume) = std::sync::mpsc::channel();
+        let gate = SCHEDULED_YIELD.get_or_init(|| YieldGate {
+            ready: tokio::sync::Notify::new(),
+            release: std::sync::Mutex::new(resume),
+            calls: AtomicUsize::new(1),
+            count: AtomicUsize::new(0),
+            scheduled: AtomicUsize::new(0),
+        });
+        let dir = fixture();
+        let search = r#"let hit = kaji.grep("fn rejects_extra_arguments").await?;"#;
+        let spin = r#"
+            let mut out = kaji.collector(32)?;
+            for n in [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+                      17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32] {
+                if n == 2 { continue; }
+                out.push(n)?;
+            }
+        "#;
+        let result = "Ok(kaji.read(hit, 3).await?)";
+        let source = &format!("{{ {search} {spin} {result} }}");
+        crate::guest::check::compile(source).unwrap();
+        let session = open(dir.path(), false, Some(source)).await;
+        let client = &session.client;
+        client.submit(CommandId(1), ask(false)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), gate.ready.notified())
+            .await
+            .unwrap();
+        assert_eq!(operations(client), 1);
+        let probe = tokio::task::spawn_blocking(move || gate.count.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        let observed = tokio::time::timeout(Duration::from_secs(10), probe)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(terminal(client).await, Change::Answer { .. }));
+        assert_eq!(
+            history(&client.snapshot().await.unwrap()),
+            (vec![1, 2], vec![0, 1])
+        );
+        assert_eq!(operations(client), 2);
+        assert!(gate.count.load(Ordering::SeqCst) >= 2);
+        session.shutdown().await.unwrap();
+        assert_eq!(
+            observed, 1,
+            "the guest retained the blocking worker past its second yield"
+        );
+        assert_eq!(
+            gate.scheduled.load(Ordering::SeqCst),
+            gate.count.load(Ordering::SeqCst)
+        );
+
+        for (queued, pause) in [(false, false), (true, false), (false, true)] {
+            let calls = usize::from(!pause);
+            gate.calls.store(calls, Ordering::SeqCst);
+            gate.count.store(0, Ordering::SeqCst);
+            gate.scheduled.store(0, Ordering::SeqCst);
+            let other = fixture();
+            let session = if pause {
+                // Stop at a pure yield before the first tool. Resume on the
+                // same owner must not re-arm the supervised interruption.
+                let early = format!("{{ {spin} {search} {result} }}");
+                Session::open(OpenOptions {
+                    root: other.path().join("repo"),
+                    allowed: vec!["tests/cli.rs".into()],
+                    allow_directories: false,
+                    state_dir: other.path().join("guest"),
+                    target: Target::New,
+                    profile: ModelProfile::Recorded(recorded_turn(false, Some(&early))),
+                    pause_after_tool: true,
+                })
+                .await
+                .unwrap()
+            } else {
+                open(other.path(), false, Some(source)).await
+            };
+            let client = &session.client;
+            let turn = client
+                .submit(CommandId(1), ask(false))
+                .await
+                .unwrap()
+                .turn
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), gate.ready.notified())
+                .await
+                .unwrap();
+            // Keep this single-thread runtime on the client until the blocking
+            // worker has returned. The owner's next poll sees both results ready.
+            let remaining = |client: &Client| {
+                serde_json::to_value(&client.view.borrow().turn.ledger).unwrap()["remaining"]
+                    .as_u64()
+                    .unwrap()
+            };
+            let before = remaining(client);
+            let (done, wait) = std::sync::mpsc::channel();
+            let (unblock, hold) = std::sync::mpsc::channel();
+            let barrier = tokio::task::spawn_blocking(move || {
+                done.send(()).unwrap();
+                hold.recv_timeout(Duration::from_secs(10)).unwrap();
+            });
+            release.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            if queued {
+                // Keep the next slice queued on the only worker, then stop.
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while gate.scheduled.load(Ordering::SeqCst) == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            client
+                .submit(CommandId(2), Command::Stop { turn })
+                .await
+                .unwrap();
+            unblock.send(()).unwrap();
+            barrier.await.unwrap();
+            let mut feed = client.subscribe(None);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while feed.next().await.unwrap().unwrap().change != Change::Stopped {}
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                gate.scheduled.load(Ordering::SeqCst),
+                usize::from(queued),
+                "unexpected scheduling after stop"
+            );
+            assert_eq!(gate.count.load(Ordering::SeqCst), 1);
+            assert_eq!(operations(client), calls);
+            if pause {
+                let held = client.snapshot().await.unwrap();
+                assert_eq!(held.status, Status::Held(turn));
+                assert_eq!(history(&held), (vec![], vec![]));
+                let resumed = client
+                    .submit(
+                        CommandId(3),
+                        Command::Resume {
+                            turn,
+                            expected: held.revision,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    terminal_after(client, Some(resumed.cursor)).await,
+                    Change::Answer { .. }
+                ));
+                let finished = client.snapshot().await.unwrap();
+                assert_eq!(finished.status, Status::Finished(turn));
+                assert_eq!(history(&finished), (vec![1, 2], vec![0, 1]));
+                assert_eq!(operations(client), 2);
+                session.shutdown().await.unwrap();
+                continue;
+            }
+            session.shutdown().await.unwrap();
+            let reopened = open(other.path(), false, Some(source)).await;
+            // This session has a grant for tests/cli.rs only.
+            let scanned = fs::metadata(other.path().join("repo/tests/cli.rs"))
+                .unwrap()
+                .len();
+            assert_eq!(
+                before - remaining(&reopened.client),
+                scanned,
+                "unrecorded revalidation"
+            );
+            reopened.shutdown().await.unwrap();
+        }
+    });
 }
 
 #[tokio::test]
