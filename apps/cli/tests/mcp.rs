@@ -14,6 +14,10 @@ use tempfile::TempDir;
 #[path = "mcp/skills.rs"]
 mod skills;
 
+#[cfg(feature = "profiles")]
+#[path = "mcp/registration.rs"]
+mod registration;
+
 const SOURCE: &str = r#"{
     let hit = kaji.grep("target").await?;
     Ok(kaji.read(hit, 1).await?)
