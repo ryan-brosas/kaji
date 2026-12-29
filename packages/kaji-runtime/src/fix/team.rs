@@ -27,6 +27,7 @@ const PROFILE: &str = "kaji/team/1";
 pub const MAX_REQUEST: usize = 16 * 1024;
 const MAX_MESSAGES: usize = 128;
 const MAX_PEERS: usize = 20;
+const MAX_TRANSFERS: usize = 20;
 pub(super) const MAX_TASKS: usize = 16;
 const MAX_ATTEMPTS: usize = 32;
 const MAX_ASSIGNMENTS: usize = 2 * MAX_ATTEMPTS;
@@ -45,6 +46,7 @@ const MAX_LOG: usize = 4 * MAX_MESSAGES
     + 6 * MAX_PLANS
     + 2 * MAX_ASSIGNMENTS
     + MAX_PEERS * (1 + MAX_TASKS)
+    + MAX_TRANSFERS
     + 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -104,6 +106,11 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// Retire the current lead. Only a previously unused identity can
+    /// take over, so a worker can never approve its own submission.
+    TransferLead {
+        successor: String,
+    },
     Revoke {
         peer: String,
     },

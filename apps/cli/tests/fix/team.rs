@@ -49,6 +49,142 @@ fn trace(dir: &Path, who: &str, id: &str, flags: &[&str]) -> (Vec<u8>, Value) {
     (out.stdout, view)
 }
 
+fn transfer_board(dir: &Path) -> String {
+    let created = ok(
+        dir,
+        "create",
+        Some(
+            &json!({"id":"start","lead":"lee","peers":["ada","bob"],"attempts":1,
+            "tasks":[{"id":"task","requires":[]}]}),
+        ),
+    );
+    created["board"].as_str().unwrap().to_owned()
+}
+
+fn team_inbox(dir: &Path, actor: &str, board: &str) -> Value {
+    let out = cli(dir, "inbox", None)
+        .args([actor, board, "0"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn handoff(board: &str, revision: u64) -> Value {
+    json!({"id":"handoff","actor":"lee","board":board,"expected":revision,
+        "action":{"type":"transfer_lead","successor":"sam"}})
+}
+
+#[test]
+fn lead_transfer_requires_authority_and_revision_and_replays_the_receipt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let board = transfer_board(&dir);
+    let request = handoff(&board, 1);
+    let before = ok(&dir, "show", None);
+    let mut peer = request.clone();
+    peer["actor"] = json!("ada");
+    for invalid in [handoff(&board, 0), peer] {
+        let out = cli(&dir, "send", Some(&invalid)).output().unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{invalid} {out:?}"
+        );
+        assert_eq!(ok(&dir, "show", None), before);
+    }
+
+    let receipt = ok(&dir, "send", Some(&request));
+    assert_eq!(receipt["revision"], 2);
+    let after = ok(&dir, "show", None);
+    assert_eq!(after["lead"], "sam");
+    assert_eq!(after["peers"], json!(["ada", "bob"]));
+    assert_eq!(ok(&dir, "send", Some(&request)), receipt);
+    assert_eq!(ok(&dir, "show", None), after);
+    let mut changed = request.clone();
+    changed["action"]["successor"] = json!("other");
+    let mut invalid = vec![changed];
+    for actor in ["lee", "ada"] {
+        invalid.push(json!({"id":"next","actor":actor,"board":board,"expected":2,
+            "action":{"type":"transfer_lead","successor":"other"}}));
+    }
+    for actor in ["lee", "sam"] {
+        invalid.push(
+            json!({"id":"claim","actor":actor,"board":board,"expected":2,
+            "action":{"type":"claim","task":"task"}}),
+        );
+        invalid.push(
+            json!({"id":"offer","actor":"sam","board":board,"expected":2,
+            "action":{"type":"assign","task":"task","peer":actor}}),
+        );
+    }
+    for request in invalid {
+        let out = cli(&dir, "send", Some(&request)).output().unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{request} {out:?}"
+        );
+        assert_eq!(ok(&dir, "show", None), after);
+    }
+}
+
+#[test]
+fn lead_transfer_preserves_the_pending_offer_for_the_peer_to_claim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let board = transfer_board(&dir);
+    let request = json!({"id":"offer","board":board,"actor":"lee","expected":1,
+        "action":{"type":"assign","task":"task","peer":"ada"}});
+    let offer = ok(&dir, "send", Some(&request));
+    assert_eq!(team_inbox(&dir, "ada", &board)["entries"], json!([offer]));
+    ok(&dir, "send", Some(&handoff(&board, 2)));
+    assert_eq!(team_inbox(&dir, "ada", &board)["entries"], json!([offer]));
+    assert_eq!(
+        ok(&dir, "show", None)["tasks"]["task"]["assignment"],
+        json!({"peer":"ada","revision":2})
+    );
+    let claim = json!({"id":"claim","board":board,"actor":"ada","expected":3,
+        "action":{"type":"claim","task":"task"}});
+    ok(&dir, "send", Some(&claim));
+    let after = ok(&dir, "show", None);
+    assert_eq!(after["tasks"]["task"]["owner"], "ada");
+    assert!(after["tasks"]["task"].get("assignment").is_none());
+}
+
+#[test]
+fn lead_transfer_does_not_reassign_old_lead_direct_mail() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("board");
+    let board = transfer_board(&dir);
+    let message = |expected: u64, actor: &str, to: &str, text: &str| {
+        let request = json!({"id":format!("msg-{expected}"),"board":board,"actor":actor,
+            "expected":expected,"action":{"type":"message","to":to,"text":text}});
+        ok(&dir, "send", Some(&request))
+    };
+    let outgoing = message(1, "lee", "ada", "old outgoing");
+    let incoming = message(2, "ada", "lee", "old incoming");
+    assert_eq!(
+        team_inbox(&dir, "ada", &board)["entries"],
+        json!([outgoing])
+    );
+    assert_eq!(
+        team_inbox(&dir, "lee", &board)["entries"],
+        json!([incoming])
+    );
+    ok(&dir, "send", Some(&handoff(&board, 3)));
+    assert_eq!(team_inbox(&dir, "sam", &board)["entries"], json!([]));
+    assert_eq!(team_inbox(&dir, "ada", &board)["entries"], json!([]));
+    let old_inbox = cli(&dir, "inbox", None)
+        .args(["lee", board.as_str(), "0"])
+        .output()
+        .unwrap();
+    assert!(!old_inbox.status.success() && old_inbox.stdout.is_empty());
+    let after = ok(&dir, "show", None);
+    assert_eq!(after["log"][0], outgoing);
+    assert_eq!(after["log"][1], incoming);
+    let current = message(4, "sam", "ada", "new outgoing");
+    assert_eq!(team_inbox(&dir, "ada", &board)["entries"], json!([current]));
+}
+
 #[cfg(feature = "terminal")]
 #[test]
 fn team_terminal_refreshes_the_selected_task_without_mutating_the_board() {

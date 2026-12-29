@@ -217,6 +217,12 @@ impl Board {
         self.lead == actor || self.peers.iter().any(|peer| peer == actor)
     }
 
+    fn retired_lead(&self, actor: &str) -> bool {
+        self.log.iter().any(|row| {
+            row.request.actor == actor && matches!(row.request.action, Action::TransferLead { .. })
+        })
+    }
+
     fn withdrawn(&self, message: u64) -> bool {
         self.log.iter().any(|r| {
             matches!(r.request.action,
@@ -268,7 +274,11 @@ impl Board {
             .iter()
             .filter(|r| {
                 r.revision > after
-                    && self.member(&r.request.actor)
+                    // Preserve offers and plan decisions from retired leads.
+                    // Private correspondence still requires active membership.
+                    && (self.member(&r.request.actor)
+                        || matches!(r.request.action, Action::Assign { .. } | Action::Approve { .. } | Action::Reject { .. })
+                            && self.retired_lead(&r.request.actor))
                     && match &r.request.action {
                         Action::Assign { task, peer } => {
                             peer == actor
@@ -355,6 +365,26 @@ impl Board {
         let mut settled = None;
         let mut finished = None;
         match &request.action {
+            Action::TransferLead { successor } => {
+                require(
+                    lead && name(successor)
+                        && !self.member(successor)
+                        && !self.retired_lead(successor)
+                        && !self.log.iter().any(|row| {
+                            matches!(&row.request.action, Action::Revoke { peer } if peer == successor)
+                        }),
+                    "current lead and unused successor required",
+                )?;
+                require(
+                    self.log
+                        .iter()
+                        .filter(|row| matches!(row.request.action, Action::TransferLead { .. }))
+                        .count()
+                        < MAX_TRANSFERS,
+                    "lead transfer limit reached",
+                )?;
+                self.lead.clone_from(successor);
+            }
             Action::Revoke { peer } => {
                 require(
                     lead && self.peers.contains(peer),

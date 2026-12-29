@@ -79,6 +79,7 @@ fn rows(receipts: &[&Receipt]) -> Vec<Value> {
     for receipt in receipts {
         let seq = events.len() + 1;
         let (kind, task, thread) = match &receipt.request.action {
+            TransferLead { .. } => ("transfer_lead", None, None),
             Revoke { .. } => ("revoke", None, None),
             ReplaceReviewer { task, .. } => ("replace_reviewer", Some(task), None),
             LimitModels { .. } => ("limit_models", None, None),

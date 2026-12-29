@@ -145,6 +145,72 @@ fn finish(task: &str) -> Value {
     json!({"type":"complete","task":task,"epoch":1,"fix_dir":"/fix","digest":"b".repeat(64)})
 }
 
+fn transfer(successor: &str) -> Value {
+    json!({"type":"transfer_lead","successor":successor})
+}
+
+#[test]
+fn transfer_keeps_verification_reservations_and_routes_completion_to_the_new_lead() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("board");
+    let mut spec = graph();
+    spec.verifications = Some(VerificationLimits {
+        total: 1,
+        concurrent: 1,
+    });
+    let mut b = create(&path, spec).unwrap();
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+    let approve = json!({"type":"approve","task":"build","epoch":1,"plan":3});
+    apply(&mut b, "lee", approve, "5").unwrap();
+    apply(&mut b, "lee", transfer("sam"), "").unwrap();
+    persist_receipts(&path, &b.log);
+
+    let mut reopened = show(&path).unwrap();
+    let credits = reopened.verifications.as_ref().unwrap();
+    assert_eq!(
+        (credits.remaining, credits.active.as_slice()),
+        (0, &[3][..])
+    );
+    assert_eq!(reopened.remaining, 3);
+    let decisions = reopened.inbox("ada", &b.board, 0).unwrap();
+    assert_eq!(decisions.entries, [&b.log[2]]);
+    assert_eq!(send(&path, b.log[2].request.clone()).unwrap(), b.log[2]);
+
+    apply(&mut reopened, "ada", finish("build"), "5").unwrap();
+    persist_receipts(&path, &reopened.log[b.log.len()..]);
+    let after = show(&path).unwrap();
+    assert!(after.inbox("lee", &b.board, 0).is_err());
+    let inbox = after.inbox("sam", &b.board, 0).unwrap();
+    assert_eq!(inbox.entries, [&b.log[1], &reopened.log[4]]);
+    assert!(
+        after
+            .inbox("sam", &b.board, inbox.revision)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+}
+
+#[test]
+fn repeated_transfers_cannot_revive_a_member_or_consume_task_capacity() {
+    let mut b = Board::new(graph()).unwrap();
+    apply(&mut b, "lee", json!({"type":"revoke","peer":"bob"}), "").unwrap();
+    for i in 0..MAX_TRANSFERS {
+        let lead = b.lead.clone();
+        for invalid in ["", "bad lead", "lee", "ada", "bob", &lead] {
+            assert!(apply(&mut b, &lead, transfer(invalid), "").is_err());
+        }
+        apply(&mut b, &lead, transfer(&format!("next-{i}")), "").unwrap();
+    }
+    let lead = b.lead.clone();
+    assert!(apply(&mut b, &lead, transfer("extra"), "").is_err());
+    apply(&mut b, "ada", claim("build"), "").unwrap();
+    apply(&mut b, "ada", plan("build", 1), "5").unwrap();
+    let approve = json!({"type":"approve","task":"build","epoch":1,"plan":b.revision});
+    apply(&mut b, &lead, approve, "5").unwrap();
+}
+
 // Persist the same proof rows the writer commits after observing a fix.
 fn persist_receipts(path: &Path, rows: &[Receipt]) {
     let mut store = Store::open(path, PROFILE).unwrap();
