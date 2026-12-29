@@ -105,6 +105,12 @@ Use `ready → awaiting approval → started → settled` for an authorized effe
 
 For [Fabric-style programs](code-mode.md), track the outer call and its nested actions separately. An outer timeout cannot erase an accepted inner write. Keep a per-turn repeat counter over normalized operation, payload and relevant state. Warn on repeated unchanged requests, then block at a configured threshold. New evidence or a changed snapshot can justify another read. Keep hard cost, duration and call limits independent of this heuristic.
 
+If the host cannot start the coordinator for paired reads, report
+`workspace_unavailable` and keep the turn held. The pending reads and
+their committed costs survive reopening. Explicit resume retries the
+pair. The [worker admission test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+checks this case across two processes.
+
 ## Steering and follow-ups
 
 [The local owner](../../packages/kaji-runtime/src/journal/mod.rs) keeps both

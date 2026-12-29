@@ -296,6 +296,10 @@ If the status is `held`, resume from the original repository with the
 same state directory, profile, and mode. For a different recording, set
 `question` to its exact text before passing `--case`.
 
+If the host cannot start the worker for a pair of reads, the turn is
+held with `workspace_unavailable`. Neither read has started. Earlier
+charges remain in the journal. Restore worker capacity before resuming.
+
 ```bash
 "$bin" resume "$id" --state-dir "$state" --profile scripted --mode direct --case "$question" --json
 ```

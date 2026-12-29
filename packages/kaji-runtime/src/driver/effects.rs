@@ -21,6 +21,7 @@ struct Steering {
 }
 
 pub(super) enum Completion {
+    PairUnavailable,
     #[cfg(feature = "guest")]
     Yielded(Box<crate::guest::vm::Vm>, Arc<crate::journal::Turn>),
     #[cfg(feature = "guest")]
@@ -84,6 +85,18 @@ impl Work {
     }
 }
 
+fn spawn_pair(
+    task: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(all(test, target_os = "linux"))]
+    if std::env::var_os("KAJI_TEST_DENY_PAIR").is_some() {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    std::thread::Builder::new()
+        .name("kaji-pair".into())
+        .spawn(task)
+}
+
 async fn paired_read(
     cancel: CancellationToken,
     prepare: impl FnOnce() -> Completion + Send + 'static,
@@ -97,12 +110,11 @@ async fn paired_read(
         permit = PAIRS.acquire() => permit.ok()?,
     };
     let (send, receive) = oneshot::channel();
-    let worker = std::thread::Builder::new()
-        .name("kaji-pair".into())
-        .spawn(move || {
-            let _ = send.send(prepare());
-        })
-        .ok()?;
+    let Ok(worker) = spawn_pair(move || {
+        let _ = send.send(prepare());
+    }) else {
+        return Some(Completion::PairUnavailable);
+    };
     let result = receive.await.ok();
     tokio::task::spawn_blocking(move || worker.join())
         .await
@@ -1119,6 +1131,12 @@ impl Owner {
             self.observed = None;
         }
         let mutation = match result {
+            Some(Completion::PairUnavailable) => {
+                // No worker was started. Keep the committed costs and queued
+                // reads intact so only an explicit resume can try them again.
+                let ledger = self.journal.borrow().turn.ledger.clone();
+                Mutation::Failed(turn, "workspace_unavailable".into(), ledger)
+            }
             #[cfg(feature = "guest")]
             Some(Completion::Guest(changes)) => {
                 for (advance, ledger) in changes {
