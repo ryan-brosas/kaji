@@ -401,6 +401,7 @@ fn diagnostic_backup_verifies_offline_without_becoming_a_live_session() {
     }
     let digest = record["payload"]["digest"].as_str().unwrap();
     assert!(digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(record["payload"]["started_unix_sec"].is_u64());
 
     let denied = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
@@ -415,6 +416,57 @@ fn diagnostic_backup_verifies_offline_without_becoming_a_live_session() {
         );
     };
     let bytes = fs::read(&db).unwrap();
+    let compare = [
+        "session",
+        "compare-backup",
+        id,
+        "--state-dir",
+        state,
+        "--backup",
+        to,
+        "--json",
+    ];
+    let comparison = rows(&run(home, &compare));
+    assert_eq!(comparison.len(), 1);
+    assert_eq!(
+        comparison[0],
+        serde_json::json!({
+            "v": 1, "kind": "backup_comparison", "session": id, "turn": null,
+            "revision": original[0]["revision"], "cursor": original[0]["cursor"],
+            "payload": {
+                "backup_revision": record["revision"], "backup_cursor": record["cursor"],
+                "digest": digest, "started_unix_sec": record["payload"]["started_unix_sec"],
+                "later_revisions": 0, "backup_attempt": null, "live_attempt": null,
+            }
+        })
+    );
+    let other_state = home.join("other");
+    let other_state = other_state.to_str().unwrap();
+    let other_flags = [
+        "--profile",
+        "scripted",
+        "--state-dir",
+        other_state,
+        "--json",
+    ];
+    let other = rows(&run(
+        &root,
+        &[&["ask", QUESTION][..], &other_flags].concat(),
+    ));
+    let other_id = other[0]["session"].as_str().unwrap();
+    assert_ne!(other_id, id);
+    let mut invalid = compare;
+    invalid[2] = other_id;
+    invalid[4] = other_state;
+    denied(&invalid);
+    invalid[2] = id;
+    denied(&invalid);
+    invalid = compare;
+    invalid[2] = "not-an-id";
+    denied(&invalid);
+    denied(&compare[..7]);
+    denied(&[&compare[..5], &["--json"]].concat());
+    denied(&[&compare[..], &["--backup", to]].concat());
     denied(&backup);
     assert!(fs::read(&db).unwrap() == bytes);
     denied(&[&base[..], &["--json"]].concat());

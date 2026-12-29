@@ -19,6 +19,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session verify ID --state-dir DIR [--json]
        kaji session backup ID --state-dir DIR --to NEW_PRIVATE_DIR --json
        kaji session verify-backup ID --state-dir BACKUP_DIR --json
+       kaji session compare-backup ID --state-dir DIR --backup BACKUP_DIR --json
        kaji session trace ID --state-dir DIR [--after CURSOR] [--through CURSOR] --json
        kaji session deliveries ID --state-dir DIR --json < cursors.json
        kaji session usage ID --state-dir DIR [--json]
@@ -77,6 +78,7 @@ struct Context {
 enum Summary {
     Backup(PathBuf),
     VerifyBackup,
+    CompareBackup(PathBuf),
     Usage,
     Outstanding,
     Queue,
@@ -128,6 +130,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let mut branch = false;
     let mut summary = None;
     let mut backup = false;
+    let mut compare_backup = false;
     let mut withdraw = false;
     let mut record_usage = false;
     let mut review_replacement = false;
@@ -155,6 +158,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 #[cfg(all(feature = "terminal", target_os = "linux"))]
                 "inspector" => summary = Some(Summary::Inspector),
                 "backup" => backup = true,
+                "compare-backup" => compare_backup = true,
                 "verify-backup" => summary = Some(Summary::VerifyBackup),
                 "withdraw" => withdraw = true,
                 "trace" => {
@@ -207,6 +211,11 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             }
             "--to" if backup && summary.is_none() => {
                 summary = Some(Summary::Backup(std::path::absolute(words.next()??).ok()?))
+            }
+            "--backup" if compare_backup && summary.is_none() => {
+                summary = Some(Summary::CompareBackup(
+                    std::path::absolute(words.next()??).ok()?,
+                ))
             }
             "--file" if profiled && files.len() < 32 => files.push(words.next()??.to_owned()),
             "--json" if !json => json = true,
@@ -353,9 +362,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         _ => return None,
     };
     if (json && matches!(summary, Some(Summary::Stdio)))
-        || (backup && summary.is_none())
-        || (!json
-            && (backup || matches!(summary, Some(Summary::VerifyBackup | Summary::Deliveries))))
+        || ((backup || compare_backup) && (summary.is_none() || !json))
+        || (!json && matches!(summary, Some(Summary::VerifyBackup | Summary::Deliveries)))
     {
         return None;
     }
@@ -553,6 +561,9 @@ async fn execute(args: Args<'_>) -> Result<u8> {
                 Summary::Backup(to) => renderer.backup(&Session::backup(state, id, to).await?)?,
                 Summary::VerifyBackup => {
                     renderer.backup(&Session::verify_backup(state, id).await?)?
+                }
+                Summary::CompareBackup(dir) => {
+                    renderer.backup_comparison(&Session::compare_backup(dir, id, state).await?)?
                 }
                 Summary::Usage => renderer.usage(&Session::usage(state, id).await?)?,
                 Summary::Outstanding => {

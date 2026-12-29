@@ -338,6 +338,42 @@ impl Writer {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) async fn compare_backup(
+        dir: PathBuf,
+        id: SessionId,
+        live: PathBuf,
+    ) -> Result<crate::session::BackupComparison, Error> {
+        use crate::session::{AttemptView, BackupComparison};
+        tokio::task::spawn_blocking(move || {
+            let mut comparison = None;
+            let backup = Store::diagnostic(&dir, id, None, |saved| {
+                let (summary, journal) = verify(id.0, saved)?;
+                // A cursor identifies a position. Two valid journals can
+                // share positions while disagreeing on a private mutation.
+                let (_, rows) = Store::view(&live, None, Some(id))?;
+                let later = rows.strip_prefix(saved).ok_or(Error::Conflict)?;
+                let (head, current) = verify(id.0, &rows)?;
+                let view = AttemptView {
+                    revision: head.revision,
+                    cursor: head.cursor,
+                    outstanding: current.outstanding()?,
+                };
+                comparison = Some((journal.outstanding()?, view, later.len()));
+                Ok(summary)
+            })?;
+            let (outstanding, live, later_revisions) = comparison.ok_or(Error::Denied)?;
+            Ok(BackupComparison {
+                backup,
+                outstanding,
+                live,
+                later_revisions,
+            })
+        })
+        .await
+        .map_err(|_| Error::Closed)?
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) async fn backup_history(
         dir: PathBuf,
         id: SessionId,
@@ -935,6 +971,110 @@ mod tests {
         fs::rename(file, backup.join("state.sqlite3")).unwrap();
         assert!(Store::acquire(&backup, "benchmark", Some(Target::Existing(id))).is_err());
         assert!(Session::verify(backup, id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn compare_backup_preserves_the_saved_attempt_as_the_live_journal_advances() {
+        use crate::session::Session;
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("live");
+        let backup = tmp.path().join("copy");
+        let mut journal = prepare(&dir, 1);
+        let id = journal.id();
+        let turn = journal.running().unwrap().0;
+        let mut alternate = journal.clone();
+        let different = Mutation::Prepared(turn, 1, 6, "input".into(), Ledger::default(), None)
+            .commit(&mut alternate)
+            .unwrap();
+        let mut db = Store::open(&dir, "benchmark").unwrap();
+        let reserved = Mutation::Prepared(turn, 1, 5, "input".into(), Ledger::default(), None)
+            .commit(&mut journal)
+            .unwrap();
+        db.append(1, &serde_json::to_vec(&reserved).unwrap())
+            .unwrap();
+        assert!(fs::metadata(dir.join("state.sqlite3-wal")).unwrap().len() > 32);
+        let saved = journal.outstanding().unwrap().unwrap();
+        assert_eq!(
+            (saved.turn, saved.attempt, saved.prepared_bytes),
+            (turn, 1, Some(5))
+        );
+        assert_eq!(saved.reserved_at, reserved.events[0].revision);
+        assert_eq!(saved.reserved_cursor, reserved.events[0].cursor);
+        let report = Session::backup(dir.clone(), id, backup.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            report.verified,
+            Session::verify(dir.clone(), id).await.unwrap()
+        );
+
+        let equal = Session::compare_backup(backup.clone(), id, dir.clone())
+            .await
+            .unwrap();
+        assert_eq!(equal.backup, report);
+        assert_eq!(equal.later_revisions, 0);
+        assert_eq!(equal.outstanding, Some(saved.clone()));
+        assert_eq!(
+            equal.live,
+            Session::outstanding(dir.clone(), id).await.unwrap()
+        );
+        assert_eq!(equal.live.revision, report.verified.revision);
+        assert_eq!(equal.live.cursor, report.verified.cursor);
+        assert_eq!(equal.live.outstanding, equal.outstanding);
+
+        let settled = Mutation::Settle(turn, Ok("done".into()))
+            .commit(&mut journal)
+            .unwrap();
+        db.append(2, &serde_json::to_vec(&settled).unwrap())
+            .unwrap();
+        let advanced = Session::compare_backup(backup.clone(), id, dir.clone())
+            .await
+            .unwrap();
+        assert_eq!(advanced.backup, report);
+        assert_eq!(advanced.later_revisions, 1);
+        assert_eq!(advanced.outstanding, Some(saved));
+        assert_eq!(
+            advanced.live,
+            Session::outstanding(dir.clone(), id).await.unwrap()
+        );
+        assert!(advanced.live.outstanding.is_none());
+        assert_eq!(advanced.live.revision, journal.head());
+        assert_eq!(advanced.live.cursor, journal.snapshot().cursor);
+        assert_eq!(advanced.live.revision.0, report.verified.revision.0 + 1);
+        assert_ne!(advanced.live.cursor, report.verified.cursor);
+        assert_eq!(
+            Session::verify_backup(backup.clone(), id).await.unwrap(),
+            report
+        );
+
+        // Both histories replay at the same position, but their contents differ.
+        let path = backup.join("diagnostic.sqlite3");
+        let original = tmp.path().join("original");
+        fs::copy(&path, &original).unwrap();
+        Store::replace_backup_row(&backup, 2, &serde_json::to_vec(&different).unwrap());
+        let divergent = Session::verify_backup(backup.clone(), id).await.unwrap();
+        assert_eq!(divergent.verified, report.verified);
+        assert_ne!(divergent.digest, report.digest);
+        assert_eq!(
+            alternate.outstanding().unwrap().unwrap().prepared_bytes,
+            Some(6)
+        );
+        assert!(
+            Session::compare_backup(backup.clone(), id, dir)
+                .await
+                .is_err()
+        );
+
+        // Rotate a complete copy after replay. A report must never combine
+        // one generation's attempt with the digest of its replacement.
+        let swapped = Store::diagnostic(&backup, id, None, |rows| {
+            let (verified, state) = verify(id.0, rows)?;
+            assert_eq!(state.outstanding()?.unwrap().prepared_bytes, Some(6));
+            fs::rename(original, &path).unwrap();
+            Ok(verified)
+        });
+        assert!(swapped.is_err(), "accepted a rotated backup {swapped:?}");
     }
 
     #[tokio::test]

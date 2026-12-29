@@ -407,6 +407,35 @@ replace a project backup. It contains no separate workspace, external
 artifacts or fencing authority. Preserve the original and reconcile
 unconfirmed effects before any operational recovery.
 
+### Compare a backup with live history
+
+If the original journal is still available, check how far it has advanced.
+Keep the backup private and unchanged during the comparison.
+
+```sh
+kaji session compare-backup "$id" --state-dir "$state" --backup "$copy" --json
+```
+
+Kaji verifies both histories and checks that every saved commit payload
+matches the start of the live journal byte for byte. A different session,
+a shorter or divergent live history, or a detected replacement of the
+backup file fails the comparison. Allow memory for both journals.
+
+The `backup_comparison` record gives the live revision and cursor. Its
+payload includes the backup revision, cursor, digest and start time, plus
+`later_revisions`, the number of commits after the backup. One commit
+can contain several events. The live owner can advance immediately.
+
+`backup_attempt` and `live_attempt` give the open model reservation number
+at each position, or null. For example, a request open at the backup
+cursor may have settled before the live read. Check the original history
+and provider records before deciding what happened. Even zero later
+commits cannot rule out a send or authorize a retry.
+
+Rust callers can use `Session::compare_backup(copy, id, state).await`.
+The report includes the saved `Backup`, its outstanding attempt and the
+live `AttemptView`. Both positions are read-only.
+
 ### Read history from a backup
 
 After checking the backup against its saved receipt, use the original
