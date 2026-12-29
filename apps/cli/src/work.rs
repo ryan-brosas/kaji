@@ -18,6 +18,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work run DIR AUTHORIZATION
   kaji work supervise DIR AUTHORIZATION
   kaji work supervise-board BOARD DIR AUTHORIZATION [DIR AUTHORIZATION ...]
+  kaji work supervise-boards ABSOLUTE_LIST.json [ABSOLUTE_LIST.json ...]
   kaji work wake-board ABSOLUTE_LIST.json
   kaji work cancel DIR AUTHORIZATION
   kaji work show DIR
@@ -36,6 +37,8 @@ For a recorded proposal, supervise waits for that approval and resumes the
 same plan. Ctrl-C ends the wait. The original deadline still applies.
 For multiple recorded proposals on one board, supervise-board watches
 the listed tasks in the foreground and reports each result as a JSON line.
+Use supervise-boards with one private wake list per board to watch up to
+16 boards together. Each result names the board and the proposal index.
 For a host timer, wake-board reads a private list of recorded proposals,
 reports ready or blocked entries and exits without waiting for approvals.
 Use a new DIR and a host task file outside the checkout. Review the plan
@@ -57,6 +60,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
         ["supervise-board", board, items @ ..] if !items.is_empty() => {
             block_on(supervise_board(Path::new(board), items))
         }
+        ["supervise-boards", lists @ ..] => block_on(supervise_boards(lists)),
         ["wake-board", path] => block_on(wake_board(Path::new(path))),
         _ => command(&words).map(|()| ExitCode::SUCCESS),
     };
@@ -147,27 +151,51 @@ async fn supervise_board(board: &Path, items: &[&str]) -> io::Result<ExitCode> {
         "watching {} recorded proposals",
         proposals.len()
     )?;
-    drive_board(group, poll, true).await
+    drive_boards(group.into(), poll, Mode::Board).await
 }
 
 async fn wake_board(path: &Path) -> io::Result<ExitCode> {
     let poll = ApprovalPoll::new()?;
     let list = work::WakeList::load(path)?;
-    drive_board(list.open()?, poll, false).await
+    drive_boards(list.open()?.into(), poll, Mode::Once).await
 }
 
-async fn drive_board(
-    mut group: work::BoardSupervisor<'_>,
+async fn supervise_boards(paths: &[&str]) -> io::Result<ExitCode> {
+    if !(1..=work::BoardSchedule::MAX_BOARDS).contains(&paths.len()) {
+        return Err(io::Error::other(HELP));
+    }
+    let poll = ApprovalPoll::new()?;
+    let lists = paths
+        .iter()
+        .map(|path| work::WakeList::load(Path::new(path)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let schedule = work::BoardSchedule::open(&lists)?;
+    writeln!(
+        io::stderr().lock(),
+        "watching {} recorded boards",
+        lists.len()
+    )?;
+    drive_boards(schedule, poll, Mode::Boards).await
+}
+
+enum Mode {
+    Once,
+    Board,
+    Boards,
+}
+
+async fn drive_boards(
+    mut group: work::BoardSchedule<'_>,
     mut poll: ApprovalPoll,
-    wait_for_approval: bool,
+    mode: Mode,
 ) -> io::Result<ExitCode> {
     let mut exit = ExitCode::SUCCESS;
     while !group.is_empty() {
         if let Some(code) = poll.wait().await {
             return Ok(code);
         }
-        if let Some((index, result)) = group.advance().await {
-            let line = match result {
+        if let Some((board, index, result)) = group.advance().await {
+            let mut line = match result {
                 Ok(digest) => {
                     serde_json::json!({"index":index,"status":"reviewed","digest":digest})
                 }
@@ -176,14 +204,17 @@ async fn drive_board(
                     serde_json::json!({"index":index,"status":"blocked"})
                 }
             };
+            if matches!(mode, Mode::Boards) {
+                line["board"] = board.into();
+            }
             writeln!(io::stdout().lock(), "{line}")?;
             // Let a queued signal stop admission after a blocking verification.
-            if wait_for_approval {
+            if matches!(mode, Mode::Board) {
                 poll.timer.reset();
             } else {
                 poll.timer.reset_immediately();
             }
-        } else if !wait_for_approval {
+        } else if matches!(mode, Mode::Once) {
             break;
         }
     }

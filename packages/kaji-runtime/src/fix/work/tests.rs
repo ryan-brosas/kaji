@@ -187,6 +187,113 @@ async fn wake_list_requires_private_inputs_and_shares_the_supervisor_lock() {
 }
 
 #[tokio::test]
+async fn board_schedule_checks_all_lists_before_work_and_releases_locks_on_error() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let (first_tmp, first_dir, first_board, first_work) = proposed_team_work().await;
+    let (second_tmp, second_dir, second_board, second_work) = proposed_team_work().await;
+    submit_and_approve(&first_dir, &first_board, &first_work);
+    assert_eq!(
+        approval_status(&first_dir, &first_work.authorization).unwrap(),
+        ApprovalStatus::Ready
+    );
+    let write_wake = |path: &Path, board: &Path, dir: &Path, authorization: &str| {
+        fs::write(
+            path,
+            json!({"board":board,"proposals":[{"dir":dir,"authorization":authorization}]})
+                .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        WakeList::load(path).unwrap()
+    };
+    let first_path = first_tmp.path().join("wake.json");
+    let second_path = second_tmp.path().join("wake.json");
+    let valid = [
+        write_wake(
+            &first_path,
+            &first_board,
+            &first_dir,
+            &first_work.authorization,
+        ),
+        write_wake(
+            &second_path,
+            &second_board,
+            &second_dir,
+            &second_work.authorization,
+        ),
+    ];
+    let before_first = journal_rows(&first_dir, &first_board);
+    let before_second = journal_rows(&second_dir, &second_board);
+    let first_pair = (first_dir.as_path(), first_work.authorization.as_str());
+    let second_pair = (second_dir.as_path(), second_work.authorization.as_str());
+
+    assert_eq!(
+        BoardSchedule::open(&[]).err().unwrap().to_string(),
+        "invalid board count"
+    );
+    let too_many: Vec<_> = (0..17)
+        .map(|_| WakeList::load(&first_path).unwrap())
+        .collect();
+    assert_eq!(
+        BoardSchedule::open(&too_many).err().unwrap().to_string(),
+        "invalid board count"
+    );
+
+    let duplicate = [
+        WakeList::load(&first_path).unwrap(),
+        write_wake(
+            &first_tmp.path().join("duplicate.json"),
+            &first_board,
+            &first_dir,
+            &first_work.authorization,
+        ),
+    ];
+    assert!(BoardSchedule::open(&duplicate).is_err());
+    assert!(BoardSupervisor::open(&first_board, &[first_pair]).is_ok());
+
+    let invalid = [
+        WakeList::load(&first_path).unwrap(),
+        write_wake(
+            &second_tmp.path().join("invalid.json"),
+            &second_board,
+            &second_dir,
+            "wrong authorization",
+        ),
+    ];
+    assert!(BoardSchedule::open(&invalid).is_err());
+    assert!(BoardSupervisor::open(&first_board, &[first_pair]).is_ok());
+
+    let second_owner = BoardSupervisor::open(&second_board, &[second_pair]).unwrap();
+    assert!(BoardSchedule::open(&valid).is_err());
+    assert!(BoardSupervisor::open(&first_board, &[first_pair]).is_ok());
+    drop(second_owner);
+    let owner = BoardSchedule::open(&valid).unwrap();
+    assert!(BoardSupervisor::open(&first_board, &[first_pair]).is_err());
+    assert!(BoardSupervisor::open(&second_board, &[second_pair]).is_err());
+    assert!(BoardSchedule::open(&valid).is_err());
+    drop(owner);
+    assert!(BoardSupervisor::open(&first_board, &[first_pair]).is_ok());
+    assert!(BoardSupervisor::open(&second_board, &[second_pair]).is_ok());
+
+    fs::set_permissions(&first_work.plan.source, fs::Permissions::from_mode(0o700)).unwrap();
+    for parent in [&first_dir, &first_work.plan.source] {
+        let foreign = write_wake(
+            &parent.join("other-board.json"),
+            &second_board,
+            &second_dir,
+            &second_work.authorization,
+        );
+        assert!(foreign.open().is_ok());
+        let selected = [WakeList::load(&first_path).unwrap(), foreign];
+        assert!(BoardSchedule::open(&selected).is_err());
+        assert!(BoardSupervisor::open(&first_board, &[first_pair]).is_ok());
+    }
+    assert_eq!(journal_rows(&first_dir, &first_board), before_first);
+    assert_eq!(journal_rows(&second_dir, &second_board), before_second);
+}
+
+#[tokio::test]
 async fn board_supervision_checks_membership_and_releases_ownership_without_taking_a_writer() {
     let (_tmp, dir, board, work) = proposed_team_work().await;
     let (_other, other_dir, other_board, other_work) = proposed_team_work().await;
