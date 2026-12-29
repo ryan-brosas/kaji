@@ -24,13 +24,13 @@ def drive_terminal(command, interact, stdin=None, signal_after_interaction=None)
         if select.select([master], [], [], timeout)[0]:
             output.extend(os.read(master, 65536))
 
-    def expect(label, *patterns, after=0):
+    def expect(label, *patterns, after=0, restored=False):
         deadline = time.monotonic() + 10
         while not all(pattern in output[after:] for pattern in patterns):
             if proc.poll() is not None:
                 while select.select([master], [], [], 0)[0]:
                     read_available(0)
-                if all(pattern in output[after:] for pattern in patterns):
+                if not restored and all(pattern in output[after:] for pattern in patterns):
                     return
                 raise AssertionError(f"exited before {label}: {bytes(output[-8000:])!r}")
             remaining = deadline - time.monotonic()
@@ -38,7 +38,11 @@ def drive_terminal(command, interact, stdin=None, signal_after_interaction=None)
                 raise AssertionError(f"timed out waiting for {label}: {bytes(output[-8000:])!r}")
             read_available(min(0.1, remaining))
 
-        assert termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ICANON) == 0
+        if restored:
+            assert proc.poll() is None, f"exited before {label}"
+            assert termios.tcgetattr(slave) == original, "terminal attributes were not restored"
+        else:
+            assert termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ICANON) == 0
 
     def send(data):
         mark = len(output)

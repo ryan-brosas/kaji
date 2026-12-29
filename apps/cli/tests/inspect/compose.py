@@ -141,3 +141,29 @@ records = subprocess.check_output(
 rows = [json.loads(line) for line in records.splitlines()]
 assert sum(row["kind"] == "accepted" for row in rows) == 1
 assert [row["payload"]["text"] for row in rows if row["kind"] == "answer"] == [answer]
+print(opening.group(1).decode("ascii"))
+
+state = os.path.join(base, f"{mode}-interrupted")
+assert not os.path.exists(state)
+
+
+def submit_and_wait(expect, send, resize):
+    initial(expect)
+    mark = send(b"\x1b[200~" + question.encode() + b"\x1b[201~")
+    expect("pasted question", b"covers it?|", after=mark)
+    mark = send(b"\r")
+    settlement = b"Guest operation 0 settled" if mode == "guest" else b"Saved evidence ["
+    expect("first settlement", b"\x1b[?1049l", settlement, after=mark, restored=True)
+
+
+status, transcript = drive_terminal(
+    command(state) + ["--pause-after-tool"], submit_and_wait,
+    signal_after_interaction=signal.SIGINT,
+)
+assert status == 130, (status, transcript)
+footer = transcript.rsplit(b"\x1b[?1049l", 1)[1]
+opening = re.search(rb"Session (\d+)  Command (\d+)", footer)
+assert opening, footer
+assert b"Stopped  Resume with kaji resume " + opening.group(1) in footer.splitlines(), footer
+assert b"Answer  " not in footer, footer
+print(opening.group(1).decode("ascii"))

@@ -217,7 +217,7 @@ The eight integration tests cover parity, process exit, incomplete streams, inva
 
 | Change to ship | Evidence required |
 |---|---|
-| Move the command handler, reducer and action records into `kaji-runtime` | The same scripted session produces identical committed histories for terminal and headless callers. The current offline replay tests still pass |
+| Move the command handler, reducer and action records into `kaji-runtime` | [Compare terminal and embedded sessions](harness.md#compare-terminal-and-embedded-sessions) across a complete run and a stop and resume. The current offline replay tests still pass |
 | Connect the real workspace dispatcher | Start from an unknown repository layout. Find both the CLI branch and its test, detect a distractor and handle a changed source without leaking private bytes |
 | Host the full guest interpreter | Run this dependent read through the shared VM, then a bounded loop and a parallel pair. Reject invalid programs before I/O. Restore frames and budget counters after every suspension |
 | Extend the durable matrix | Interrupt the integrated paths around every commit. Inject a stale epoch, duplicate completion, denied read and interrupted model send. Verify one accepted settlement per operation |

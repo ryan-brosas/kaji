@@ -65,6 +65,26 @@ fn compose_edits_cancels_and_submits_one_scripted_question() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        let submitted = dir.path().join(format!("{mode}-submitted"));
+        let mut ids = std::str::from_utf8(&output.stdout).unwrap().lines();
+        let id = ids.next().unwrap();
+        crate::parity::check(&root, &submitted, id, mode, false);
+        let interrupted = dir.path().join(format!("{mode}-interrupted"));
+        let id = ids.next().unwrap();
+        assert!(ids.next().is_none());
+        let loaded = run_scripted(
+            &root,
+            interrupted.to_str().unwrap(),
+            mode,
+            &["resume", id],
+            0,
+        );
+        assert!(
+            loaded
+                .iter()
+                .any(|row| row["kind"] == "answer" && row["payload"]["text"] == answer)
+        );
+        crate::parity::check(&root, &interrupted, id, mode, true);
         unchanged(&root);
     }
 }
