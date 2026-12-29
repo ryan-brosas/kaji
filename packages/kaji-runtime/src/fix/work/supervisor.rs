@@ -75,8 +75,17 @@ impl WakeList {
 /// One scheduler for recorded proposals on one local team board.
 /// Drop between polls to stop. Reopen with the original inputs to resume.
 pub struct BoardSupervisor<'a> {
-    _lock: File,
+    _lock: BoardLock,
     pending: Vec<(usize, &'a Path, &'a str)>,
+}
+
+struct BoardLock(File);
+
+impl Drop for BoardLock {
+    fn drop(&mut self) {
+        // A fork can keep the locked file open until exec, even with CLOEXEC.
+        let _ = self.0.unlock();
+    }
 }
 
 impl<'a> BoardSupervisor<'a> {
@@ -132,7 +141,7 @@ impl<'a> BoardSupervisor<'a> {
         lock.try_lock()
             .map_err(|_| Error::other("board supervisor unavailable"))?;
         Ok(Self {
-            _lock: lock,
+            _lock: BoardLock(lock),
             pending,
         })
     }
@@ -164,4 +173,23 @@ impl<'a> BoardSupervisor<'a> {
         }
         None
     }
+}
+
+#[test]
+fn dropping_the_supervisor_releases_the_lock_even_with_an_inherited_descriptor() {
+    let path = tempfile::NamedTempFile::new().unwrap();
+    let lock = path.reopen().unwrap();
+    lock.try_lock().unwrap();
+    let inherited = lock.try_clone().unwrap();
+    let owner = BoardSupervisor {
+        _lock: BoardLock(lock),
+        pending: Vec::new(),
+    };
+    assert!(matches!(
+        path.as_file().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(owner);
+    path.as_file().try_lock().unwrap();
+    drop(inherited);
 }

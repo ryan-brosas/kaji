@@ -266,6 +266,9 @@ first, interrupts the watcher and recovers the same result before
 approving the first task. Both tasks reach one verification and one
 review. The [runtime checks](../../packages/kaji-runtime/src/fix/work/tests.rs)
 cover board membership, competing owners, claim release and expiry.
+The [lock handoff test](../../packages/kaji-runtime/src/fix/work/supervisor.rs)
+keeps a duplicate descriptor open across a normal shutdown. A second
+owner can acquire the lock only after the first supervisor drops it.
 
 For [timer-driven checks](../releases/work.md#resume-approved-work-on-a-timer),
 the operator keeps the original proposal paths and authorizations in a
