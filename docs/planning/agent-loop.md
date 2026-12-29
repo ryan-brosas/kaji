@@ -159,6 +159,17 @@ Stop targets a specific turn. A delayed stop for an old turn cannot cancel a pro
 
 A stop racing a model terminal is decided by the journal. Stop first prevents new calls. If the terminal commits first, the stop latch can still prevent dispatch. If an operation already started, a late verified receipt remains useful even after cancellation. Distinguish that receipt from late model text, which cannot revive a turn.
 
+The [local owner](../../packages/kaji-runtime/src/driver/effects.rs)
+checks the queued Stops before launching more work. This includes
+the interval while SQLite commits a reservation. Each check processes
+up to eight requests, the capacity of the Stop queue, in arrival order.
+A stale Stop can fail without masking a valid Stop behind it. A Stop arriving after the
+check can still race dispatch. The
+[restart tests](../../packages/kaji-runtime/src/driver/restart_tests.rs)
+put Stop and a finished preparation in the same poll, then separately
+queue Stop at the reservation commit. Only the second case spends an
+attempt. The live owner records that it never sent that attempt.
+
 ### Restart decisions
 
 | Durable state | On reopening |

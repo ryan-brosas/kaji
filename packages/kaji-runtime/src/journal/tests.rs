@@ -42,6 +42,11 @@ fn response_binding_requires_a_unique_live_preparation_and_tracks_the_reservatio
     assert_eq!(journal.http_429(turn, rate), Err(Error::Conflict));
     assert_eq!(journal.not_sent(turn, 1), Err(Error::Conflict));
     assert_eq!(journal.snapshot(), saved);
+    let mut stopped = journal.clone();
+    stopped
+        .submit(CommandId(9), Command::Stop { turn })
+        .unwrap();
+    assert_eq!(stopped.not_sent(turn, 1), Err(Error::Conflict));
     let full = journal.trace_json(None, None).unwrap();
     let trace: serde_json::Value = serde_json::from_slice(&full).unwrap();
     assert_eq!(trace["events"][3]["kind"], "response_bound");
@@ -95,6 +100,10 @@ fn not_sent_requires_the_current_uninterrupted_reservation() {
                 text: "queued".into(),
             },
         )
+        .unwrap();
+    assert_eq!(journal.not_sent(turn, 1), Err(Error::Conflict));
+    journal
+        .submit(CommandId(3), Command::Stop { turn })
         .unwrap();
     assert_eq!(journal.not_sent(turn, 1), Err(Error::Conflict));
     journal.recover();

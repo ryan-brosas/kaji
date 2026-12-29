@@ -1,6 +1,6 @@
 //! Crash the actual recorded owner on both sides of every SQLite commit.
 use super::*;
-use crate::session::{Change, Response, Revision, Status};
+use crate::session::{Change, Response, Revision, Status, TurnId};
 use std::{cell::Cell, env, fs, io::Write, path::Path, time::Duration};
 
 const ID: CommandId = CommandId(17);
@@ -10,12 +10,16 @@ const PATHS: [&str; 2] = ["src/main.rs", "tests/cli.rs"];
 // These tests and their owners run on the same current-thread Tokio runtime.
 thread_local! {
     static CANCEL_AFTER_RESERVE: Cell<bool> = const { Cell::new(false) };
+    static STOP_AFTER_RESERVE: Cell<Option<(mpsc::Sender<Admission>, Admission)>> = const { Cell::new(None) };
     static DISPATCHES: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(super) fn after_reserve(cancel: &tokio_util::sync::CancellationToken) {
     if CANCEL_AFTER_RESERVE.replace(false) {
         cancel.cancel();
+    }
+    if let Some((queue, admission)) = STOP_AFTER_RESERVE.take() {
+        assert!(queue.try_send(admission).is_ok());
     }
 }
 
@@ -346,15 +350,125 @@ async fn preparation_read(shutdown: bool, invalidate: bool) {
 
 #[tokio::test]
 async fn cancel_before_dispatch_after_durable_preparation() {
-    cancel_before_dispatch(true).await;
+    cancel_before_dispatch(true, AtReservation::Cancel).await;
 }
 
 #[tokio::test]
 async fn cancel_before_dispatch_after_scripted_reservation() {
-    cancel_before_dispatch(false).await;
+    cancel_before_dispatch(false, AtReservation::Cancel).await;
 }
 
-async fn cancel_before_dispatch(tools: bool) {
+#[test]
+fn queued_stop_wins_over_ready_preparation_before_reserving() {
+    use std::sync::mpsc::channel;
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = fixture();
+            let session = open(root.path()).await;
+            let client = &session.client;
+            let (release, gate) = channel();
+            tokio::task::spawn_blocking(move || {
+                gate.recv_timeout(Duration::from_secs(10)).unwrap()
+            });
+            let turn = client.submit(ID, ask()).await.unwrap().turn.unwrap();
+
+            // The only worker runs preparation between this gate and the
+            // marker. Keep the owner off the current thread until both the
+            // completion and Stop are ready for its next poll.
+            let (ready, done) = channel();
+            tokio::task::spawn_blocking(move || ready.send(()).unwrap());
+            release.send(()).unwrap();
+            done.recv_timeout(Duration::from_secs(10)).unwrap();
+            DISPATCHES.set(0);
+            // Queue the valid Stop at the back of a full channel. Rejecting
+            // an earlier stale request must not reopen the send path.
+            let mut stale = Vec::new();
+            for i in 1..super::STOPS {
+                let (reply, rx) = watch::channel(None);
+                client
+                    .stop
+                    .try_send(Admission {
+                        id: CommandId(20 + i as u128),
+                        command: Command::Stop { turn: TurnId(999) },
+                        reply,
+                    })
+                    .unwrap();
+                stale.push(rx);
+            }
+            let (reply, mut rx) = watch::channel(None);
+            client
+                .stop
+                .try_send(Admission {
+                    id: CommandId(20),
+                    command: Command::Stop { turn },
+                    reply,
+                })
+                .unwrap();
+            let mut feed = client.subscribe(None);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let receipt = rx
+                    .wait_for(Option::is_some)
+                    .await
+                    .unwrap()
+                    .clone()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(receipt.turn, Some(turn));
+                while feed.next().await.unwrap().unwrap().change != Change::Stopped {}
+            })
+            .await
+            .unwrap();
+            let held = client.snapshot().await.unwrap();
+            assert_eq!(held.status, Status::Held(turn));
+            for rx in stale {
+                assert_eq!(*rx.borrow(), Some(Err(Error::Conflict)));
+            }
+            assert_eq!(client.view.borrow().attempt, 0);
+            assert_eq!(DISPATCHES.get(), 0);
+            session.shutdown().await.unwrap();
+            let reopened = open(root.path()).await;
+            assert_eq!(reopened.client.snapshot().await.unwrap(), held);
+            reopened.shutdown().await.unwrap();
+        });
+}
+
+#[tokio::test]
+async fn queued_stop_before_dispatch_is_durable() {
+    for tools in [false, true] {
+        cancel_before_dispatch(tools, AtReservation::Stop).await;
+    }
+}
+
+#[test]
+fn stop_during_guided_reservation_keeps_the_next_steer_pending() {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(cancel_before_dispatch(true, AtReservation::Guided));
+}
+
+#[tokio::test]
+async fn stale_queued_stop_does_not_prevent_dispatch() {
+    for tools in [false, true] {
+        cancel_before_dispatch(tools, AtReservation::Stale).await;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AtReservation {
+    Cancel,
+    Stop,
+    Guided,
+    Stale,
+}
+
+async fn cancel_before_dispatch(tools: bool, action: AtReservation) {
     let root = fixture();
     let state = root.path().join("state");
     let launch = || async {
@@ -370,25 +484,131 @@ async fn cancel_before_dispatch(tools: bool) {
     let id = session.id();
     let client = session.handle();
     DISPATCHES.set(0);
-    CANCEL_AFTER_RESERVE.set(true);
+    let stop = match action {
+        AtReservation::Cancel => {
+            CANCEL_AFTER_RESERVE.set(true);
+            None
+        }
+        AtReservation::Stop | AtReservation::Guided | AtReservation::Stale => {
+            let (reply, receiver) = watch::channel(None);
+            STOP_AFTER_RESERVE.set(Some((
+                session.client.stop.clone(),
+                Admission {
+                    id: CommandId(19),
+                    command: Command::Stop {
+                        turn: if matches!(action, AtReservation::Stop | AtReservation::Guided) {
+                            TurnId(1)
+                        } else {
+                            TurnId(999)
+                        },
+                    },
+                    reply,
+                },
+            )));
+            Some(receiver)
+        }
+    };
+    let release = matches!(action, AtReservation::Guided).then(|| {
+        let (release, gate) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(10)).unwrap());
+        release
+    });
     let receipt = client.submit(ID, ask()).await.unwrap();
     let turn = receipt.turn.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), session.cancel.cancelled())
+    if let Some(release) = release {
+        for (id, text) in [(20, "Check the test"), (21, "Check the exit code")] {
+            client
+                .submit(
+                    CommandId(id),
+                    Command::Steer {
+                        turn,
+                        text: text.into(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        release.send(()).unwrap();
+    }
+    let stop_receipt = if let Some(mut stop) = stop {
+        let decision = tokio::time::timeout(Duration::from_secs(10), async {
+            stop.wait_for(Option::is_some)
+                .await
+                .unwrap()
+                .clone()
+                .unwrap()
+        })
         .await
-        .expect("missed the durable reservation");
+        .expect("queued stop was not admitted");
+        if matches!(action, AtReservation::Stale) {
+            assert_eq!(decision, Err(Error::Conflict));
+            finish(&session.client).await;
+            let finished = client.snapshot().await.unwrap();
+            assert_eq!(finished.status, Status::Finished(turn));
+            assert!(
+                !finished
+                    .recent
+                    .iter()
+                    .any(|row| matches!(row.change, Change::NotSent(_)))
+            );
+            assert_eq!(client.receipt(CommandId(19)).await.unwrap(), None);
+            assert_eq!(DISPATCHES.get(), if tools { 2 } else { 1 });
+            session.shutdown().await.unwrap();
+            let reopened = launch().await;
+            assert_eq!(reopened.client.snapshot().await.unwrap(), finished);
+            reopened.shutdown().await.unwrap();
+            return;
+        }
+        let decision = decision.unwrap();
+        assert_eq!(decision.turn, Some(turn));
+        let mut feed = client.subscribe(Some(decision.cursor.clone()));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while feed.next().await.unwrap().unwrap().change != Change::Stopped {}
+        })
+        .await
+        .expect("queued stop did not settle");
+        Some(decision)
+    } else {
+        tokio::time::timeout(Duration::from_secs(10), session.cancel.cancelled())
+            .await
+            .expect("missed the durable reservation");
+        None
+    };
     session.shutdown().await.unwrap();
     assert_eq!(DISPATCHES.get(), 0);
     let held = client.snapshot().await.unwrap();
     assert_eq!(held.status, Status::Held(turn));
-    let [.., reservation, unsent, stopped] = held.recent.as_slice() else {
+    if stop_receipt.is_some() {
+        assert!(
+            held.recent
+                .iter()
+                .any(|row| row.change == Change::StopRequested)
+        );
+    }
+    let [.., unsent, stopped] = held.recent.as_slice() else {
         panic!("missing cancellation events");
     };
     if tools {
-        assert!(matches!(reservation.change, Change::Prepared { .. }));
+        assert!(
+            held.recent
+                .iter()
+                .any(|row| matches!(row.change, Change::Prepared { .. }))
+        );
     } else {
-        assert_eq!(reservation.change, Change::Reserved(1));
+        assert!(
+            held.recent
+                .iter()
+                .any(|row| row.change == Change::Reserved(1))
+        );
     }
     assert_eq!(unsent.change, Change::NotSent(1));
+    if matches!(action, AtReservation::Guided) {
+        assert!(
+            held.recent
+                .iter()
+                .any(|row| row.change == Change::Steered(CommandId(20)))
+        );
+    }
     assert_eq!(stopped.change, Change::Stopped);
     assert_eq!(unsent.revision, stopped.revision);
     assert_eq!((unsent.turn, stopped.turn), (Some(turn), Some(turn)));
@@ -403,11 +623,24 @@ async fn cancel_before_dispatch(tools: bool) {
     let reopened = launch().await;
     let client = &reopened.client;
     assert_eq!(client.snapshot().await.unwrap(), held);
+    if matches!(action, AtReservation::Guided) {
+        assert_eq!(reopened.queued().steering, [CommandId(21)]);
+    }
     if tools {
         assert_eq!(client.view.borrow().turn.attempts, 1);
     }
     assert_eq!(client.submit(ID, ask()).await.unwrap(), receipt);
     assert_eq!(client.snapshot().await.unwrap(), held);
+    if let Some(stop_receipt) = stop_receipt {
+        assert_eq!(
+            client
+                .submit(CommandId(19), Command::Stop { turn })
+                .await
+                .unwrap(),
+            stop_receipt
+        );
+        assert_eq!(client.snapshot().await.unwrap(), held);
+    }
     assert_eq!(DISPATCHES.get(), 0);
 
     let resume = Command::Resume {
@@ -418,6 +651,19 @@ async fn cancel_before_dispatch(tools: bool) {
     finish(client).await;
     let done = client.snapshot().await.unwrap();
     assert_eq!(done.status, Status::Finished(turn));
+    if matches!(action, AtReservation::Guided) {
+        let mut events = client.subscribe(None);
+        let mut steered = Vec::new();
+        loop {
+            match events.next().await.unwrap().unwrap().change {
+                Change::Steered(id) => steered.push(id),
+                Change::Answer { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(steered, [CommandId(20), CommandId(21)]);
+        assert!(reopened.queued().steering.is_empty());
+    }
     assert!(
         done.recent
             .iter()

@@ -91,12 +91,25 @@ impl Journal {
     // Only the live owner can attest to this cut. Recovery from a bare
     // reservation cannot tell it apart from a send with a lost reply.
     fn not_sent(&mut self, turn: TurnId, attempt: u64) -> Result<(), Error> {
+        // A Stop admitted during the reservation writes Accepted and
+        // StopRequested together. No other commit may intervene.
+        let mut events = self.events.iter().rev();
+        if self.stopping {
+            let stop = events.next().ok_or(Error::Conflict)?;
+            let accepted = events.next().ok_or(Error::Conflict)?;
+            if stop.turn != Some(turn)
+                || stop.change != Change::StopRequested
+                || accepted.revision != stop.revision
+                || !matches!(accepted.change, Change::Accepted(_))
+            {
+                return Err(Error::Conflict);
+            }
+        }
         if self.status != Status::Running(turn)
-            || self.stopping
             || !self.reserved
             || self.attempt != attempt
             || !matches!(
-                self.events.last().map(|row| &row.change),
+                events.next().map(|row| &row.change),
                 Some(Change::Reserved(_) | Change::Prepared { .. })
             )
         {
