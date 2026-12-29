@@ -1630,6 +1630,35 @@ mod tests {
     }
 
     #[test]
+    fn stop_at_checkpoint_needs_live_confirmation_of_an_unsent_attempt() {
+        use crate::session::Status;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let mut journal = prepare(&dir, 124);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let turn = journal.running().unwrap().0;
+        for mutation in [
+            Mutation::Submit(CommandId(200), Command::FollowUp { text: "one".into() }),
+            Mutation::Submit(CommandId(201), Command::FollowUp { text: "two".into() }),
+            Mutation::Prepared(turn, 42, 5, "input".into(), Ledger::default(), None),
+            Mutation::Submit(CommandId(202), Command::Stop { turn }),
+        ] {
+            rows.push(serde_json::to_vec(&mutation.commit(&mut journal).unwrap()).unwrap());
+        }
+        assert_eq!(rows.len(), 128);
+        let mut crashed = restore(id, &rows).unwrap();
+        crashed.recover();
+        assert_eq!(crashed.snapshot().status, Status::Uncertain(turn));
+
+        let confirmed = Mutation::NotSent(turn, 42).commit(&mut journal).unwrap();
+        rows.push(serde_json::to_vec(&confirmed).unwrap());
+        assert_eq!(journal.snapshot().status, Status::Held(turn));
+        assert_eq!(restore(id, &rows).unwrap().snapshot(), journal.snapshot());
+        assert_eq!(verify(id, &rows).unwrap().1.snapshot(), journal.snapshot());
+    }
+
+    #[test]
     fn late_usage_crosses_a_checkpoint_without_changing_the_execution_receipt() {
         use crate::session::ReviewedUsage;
         let root = tempfile::tempdir().unwrap();

@@ -1246,6 +1246,34 @@ impl Owner {
         Ok(None)
     }
 
+    // A ready completion wins the select so that we keep its receipts and
+    // charges. Before launching more work, admit Stops that were already
+    // queued. Include Stops arriving while stale entries are rejected,
+    // bounded by one channel capacity so other work can still progress.
+    async fn admit_stops(&mut self) -> Result<(), Error> {
+        for _ in 0..super::STOPS {
+            if self.journal.borrow().is_stopping() || self.cancel.is_cancelled() {
+                break;
+            }
+            let Ok(stop) = self.stops.try_recv() else {
+                break;
+            };
+            self.admit(stop).await?;
+        }
+        Ok(())
+    }
+
+    // The reservation itself can block on storage. Only this live owner
+    // can still attest that nothing reached the provider.
+    async fn hold_before_send(&mut self, turn: TurnId, attempt: u64) -> Result<bool, Error> {
+        self.admit_stops().await?;
+        if self.cancel.is_cancelled() || self.journal.borrow().is_stopping() {
+            self.commit(Mutation::NotSent(turn, attempt)).await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub(super) async fn dispatch(&mut self, work: &mut Work) -> Result<(), Error> {
         let mut active = None;
         let mut steering = Steering::default();
@@ -1282,11 +1310,12 @@ impl Owner {
                         if self.cancel.is_cancelled() {
                             break;
                         }
-                        if !cancel.is_cancelled()
-                            && let Ok(request) = self.stops.try_recv().or_else(|_| self.admissions.try_recv())
+                        if !cancel.is_cancelled() && self.stops.is_empty()
+                            && let Ok(request) = self.admissions.try_recv()
                         {
                             self.admit(request).await?;
                         }
+                        self.admit_stops().await?;
                         if !self.journal.borrow().is_stopping() {
                             let workspace = self.services.workspace.clone();
                             work.tasks.spawn_blocking(move || {
@@ -1301,11 +1330,13 @@ impl Owner {
                     } else {
                         result
                     };
+                    if matches!(result, Some(Completion::Prepared(..))) {
+                        self.admit_stops().await?;
+                    }
                     if let Some((prompt,input)) = self.complete(turn, result, tools, &mut steering).await? {
                         attempt += 1;
-                        if self.cancel.is_cancelled() {
-                            self.commit(Mutation::NotSent(turn, attempt)).await?;
-                            break;
+                        if self.hold_before_send(turn, attempt).await? {
+                            continue;
                         }
                         self.send(&mut work.tasks, turn, attempt, prompt, input);
                         active = Some(turn);
@@ -1313,6 +1344,9 @@ impl Owner {
                 }
                 Some(stop) = self.stops.recv() => self.admit(stop).await?,
                 Some(request) = self.admissions.recv() => self.admit(request).await?,
+            }
+            if active.is_none() {
+                self.admit_stops().await?;
             }
             if self.journal.borrow().is_stopping() {
                 cancel.cancel();
@@ -1393,9 +1427,9 @@ impl Owner {
                 attempt += 1;
                 if self.disk.is_some() {
                     self.commit(Mutation::Reserve(turn, attempt)).await?;
-                    if self.cancel.is_cancelled() {
-                        self.commit(Mutation::NotSent(turn, attempt)).await?;
-                        break;
+                    if self.hold_before_send(turn, attempt).await? {
+                        active = None;
+                        continue;
                     }
                 }
                 self.send(&mut work.tasks, turn, attempt, prompt, Vec::new());

@@ -746,13 +746,21 @@ Even a complete usage report cannot prove that the provider finished or
 billed the request. Check the original provider records. Do not resend.
 The report omits request content, digests and provider identifiers.
 
-If the live owner observes shutdown between reservation and dispatch,
+The owner checks queued Stop requests before reserving a prepared
+attempt and again before sending it. A Stop for another turn cannot
+cancel the current one. A Stop that arrives after the last check can
+race dispatch.
+
+If the live owner observes shutdown or accepts a Stop between reservation and dispatch,
 history shows `not_sent` with the attempt number and `stopped` in the
 same revision. The turn is held and has no outstanding request. The
 reservation still counts against the budget and in `missing_reports`.
 An explicit resume needs a fresh attempt. A stop request, lost reply
 or process crash alone cannot establish that the model never started.
-Keep the newer reader for journals containing `not_sent`.
+Keep a current reader with the journal. Older readers can load some
+checkpoints but fail full verification if `stop_requested` appears between
+the reservation and `not_sent`. Check the entire history with
+[`session verify`](#verify-a-session-journal) before changing readers.
 
 For native DeepSeek and Zro, the `http_429` event and
 `reconciliation_required` share one revision. Kaji accepts one numeric
