@@ -10,6 +10,8 @@ mod deliveries;
 mod embedded;
 #[path = "inspect/parity.rs"]
 mod parity;
+#[path = "support/paused.rs"]
+mod paused;
 #[path = "inspect/protocol.rs"]
 mod protocol;
 
@@ -1445,12 +1447,6 @@ fn paired_recordings_preserve_evidence_and_charges() {
 
 #[test]
 fn signal_after_grep_preserves_one_turn_across_processes() {
-    use std::{
-        io::{BufRead, BufReader},
-        process::Stdio,
-        sync::mpsc,
-        time::Duration,
-    };
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     checkout(&root);
@@ -1466,58 +1462,7 @@ fn signal_after_grep_preserves_one_turn_across_processes() {
             state,
             "--json",
         ];
-        let mut child = Command::new(env!("CARGO_BIN_EXE_kaji"))
-            .current_dir(&root)
-            .env_clear()
-            .args(["ask", QUESTION, "--pause-after-tool"])
-            .args(opts)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::sync_channel(1);
-        let reader = std::thread::spawn(move || {
-            let mut id = None;
-            for line in BufReader::new(stdout).lines() {
-                let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
-                match row["kind"].as_str() {
-                    Some("opened") => id = Some(row["session"].as_str().unwrap().to_owned()),
-                    Some("guest_settled" | "tool_settled") => tx.send(id.take().unwrap()).unwrap(),
-                    _ => {}
-                }
-            }
-        });
-        let Ok(id) = rx.recv_timeout(Duration::from_secs(15)) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("no first settlement");
-        };
-        let competing = Command::new(env!("CARGO_BIN_EXE_kaji"))
-            .current_dir(&root)
-            .env_clear()
-            .args(["resume", &id])
-            .args(opts)
-            .output()
-            .unwrap();
-        let sent = Command::new("kill")
-            .args(["-INT", &child.id().to_string()])
-            .status()
-            .unwrap();
-        if !sent.success() {
-            let _ = child.kill();
-        }
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        while child.try_wait().unwrap().is_none() {
-            if std::time::Instant::now() > deadline {
-                let _ = child.kill();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(child.wait().unwrap().code(), Some(130));
-        reader.join().unwrap();
-        assert!(!competing.status.success());
-        assert!(String::from_utf8_lossy(&competing.stderr).contains("busy"));
+        let id = paused::interrupt(&root, QUESTION, &opts);
         let show = ["session", "show", &id, "--state-dir", state, "--json"];
         let held = rows(&run(&root, &show));
         assert_eq!(held.last().unwrap()["payload"]["status"], "held");

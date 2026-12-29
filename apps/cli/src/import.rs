@@ -185,6 +185,14 @@ fn current_program(path: &Path, fingerprint: &str) -> Result<()> {
     }
 }
 
+pub(crate) fn saved_catalog(path: &Path, expected: &str) -> Option<Catalog> {
+    let listing = program::import::read_listing(path)?;
+    if listing["catalog"] != expected {
+        return None;
+    }
+    catalog(&listing).ok()
+}
+
 // Only the approved aliases and schema field names cross into the checker.
 fn catalog(listing: &Value) -> Result<Catalog> {
     let invalid = "invalid_catalog";

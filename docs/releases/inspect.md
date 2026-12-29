@@ -7,6 +7,10 @@ Replay remains the default build pending operator review. See the
 To keep a scripted session running after the client exits, use the
 [optional local daemon](daemon.md).
 
+On Linux, a guest ask can also [disclose a reviewed catalog](import.md#use-a-saved-listing-with-the-cli)
+to the model. The model can search the approved metadata. It has no
+connection to the server.
+
 ## Install a private copy
 
 Use Linux x86-64 with `openat2` support (Linux 5.6 or newer), accessible

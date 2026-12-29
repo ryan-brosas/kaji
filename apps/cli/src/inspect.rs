@@ -102,6 +102,8 @@ enum Question<'a> {
 }
 
 struct Args<'a> {
+    #[cfg(target_os = "linux")]
+    disclosure: Option<(&'a str, &'a str)>,
     review_replacement: bool,
     record_usage: Option<CommandId>,
     resume_command: Option<CommandId>,
@@ -195,6 +197,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         || withdraw
         || record_usage
         || review_replacement;
+    #[cfg(target_os = "linux")]
+    let mut disclosure = None;
     let (mut state, mut profile, mut case, mut mode, mut question) = (None, None, None, None, None);
     let mut files = Vec::new();
     let (mut json, mut pause) = (false, false);
@@ -220,6 +224,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 summary = Some(Summary::CompareBackup(
                     std::path::absolute(words.next()??).ok()?,
                 ))
+            }
+            #[cfg(target_os = "linux")]
+            "--disclose-catalog" if profiled && command != "doctor" && disclosure.is_none() => {
+                disclosure = Some((words.next()??, words.next()??));
             }
             "--file" if profiled && files.len() < 32 => files.push(words.next()??.to_owned()),
             "--json" if !json => json = true,
@@ -367,6 +375,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         "guest" => true,
         _ => return None,
     };
+    #[cfg(target_os = "linux")]
+    if disclosure.is_some() && !guest {
+        return None;
+    }
     if (json && matches!(summary, Some(Summary::Stdio)))
         || ((backup || compare_backup) && (summary.is_none() || !json))
         || (!json && matches!(summary, Some(Summary::VerifyBackup | Summary::Deliveries)))
@@ -385,6 +397,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         return None;
     }
     Some(Args {
+        #[cfg(target_os = "linux")]
+        disclosure,
         review_replacement,
         record_usage: if record_usage { Some(request?) } else { None },
         replace_uncertain: replace.zip(expected),
@@ -435,6 +449,14 @@ pub fn run(words: &[OsString]) -> ExitCode {
     };
     if words.len() == 2 && words[1] == "--help" {
         println!("{usage}");
+        #[cfg(target_os = "linux")]
+        if words[0] != "doctor" {
+            println!(
+                "\nWith --profile and --mode guest, --disclose-catalog /private/list.json DIGEST\n\
+                 lets the model see reviewed tool names, field names and digests. Use the\n\
+                 same saved import list and catalog digest to reopen the session."
+            );
+        }
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         if words[0] == "ask" {
             println!(
@@ -717,6 +739,15 @@ async fn execute(args: Args<'_>) -> Result<u8> {
         target: args.id.map_or(Target::New, Target::Existing),
         profile,
         pause_after_tool: args.pause,
+    };
+    #[cfg(target_os = "linux")]
+    let options = match args.disclosure {
+        Some((path, digest)) => {
+            let catalog = crate::import::saved_catalog(std::path::Path::new(path), digest)
+                .ok_or("invalid private import listing or catalog digest")?;
+            options.with_catalog(&catalog, digest)?
+        }
+        None => SessionOptions::from(options),
     };
     if args.review_replacement {
         let review = Session::review_replacement(options).await?;
@@ -1074,6 +1105,31 @@ async fn render_ready(
 mod tests {
     use super::*;
     use std::io::{self, Write};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn disclosure_requires_a_profiled_guest_command_and_one_pin() {
+        let valid = |words: &str| {
+            let args = words
+                .split_whitespace()
+                .map(OsString::from)
+                .collect::<Vec<_>>();
+            parse(&args).is_some()
+        };
+        let ask = "ask Q --state-dir state --profile scripted";
+        let flag = "--disclose-catalog /private/list.json digest";
+        assert!(valid(&format!("{ask} {flag} --mode guest")));
+        assert!(!valid(&format!("{ask} {flag}")));
+        assert!(!valid(&format!("{ask} --mode direct {flag}")));
+        assert!(!valid(&format!("{ask} --mode guest {flag} {flag}")));
+        assert!(!valid(&format!(
+            "{ask} --mode guest --disclose-catalog /private/list.json"
+        )));
+        assert!(!valid(&format!(
+            "doctor --explain fabric_exec --mode guest {flag}"
+        )));
+        assert!(!valid(&format!("session show 1 --state-dir state {flag}")));
+    }
 
     #[test]
     fn response_digests_require_explicit_json_history() {

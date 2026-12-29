@@ -119,6 +119,43 @@ channel or callback. Search adds no file reads or evidence, and the
 results are untrusted metadata. A saved transcript or request preview
 can contain the disclosed values. Keep both private.
 
+## Use a saved listing with the CLI
+
+On Linux, save the result of `import list` in a new private directory
+outside any checkout. Listing starts the approved server. Inspect the
+saved JSON, including every alias and field name, before allowing a model
+to see the metadata. Keep the reviewed `catalog` digest separately.
+
+```bash
+saved=$(mktemp -d "$HOME/kaji-catalog.XXXXXXXX")
+(
+    umask 077
+    kaji import list "$profile" REGISTRATION > "$saved/list.json"
+)
+```
+
+For example, try this from the [scripted fixture](inspect.md#install-a-private-copy).
+Replace `CATALOG` with the digest you approved.
+
+```bash
+kaji ask --state-dir "$saved/session" --profile scripted --mode guest \
+  --disclose-catalog "$saved/list.json" CATALOG \
+  'Where does this CLI reject extra arguments, and which test covers it?'
+```
+
+The scripted answer still follows its recording. A live provider can
+receive the catalog digest and discover aliases, descriptor digests and
+field names. The CLI recomputes the digest from the saved snapshot. It
+never contacts the server on this path. Changes on the server since
+listing are invisible. To refresh the snapshot, list and review again.
+
+Pass the same flag on guest commands that take `--profile`, including
+resume, context preview and recall. Use an absolute path to a private
+regular file of at most 256 KiB. A missing or changed catalog cannot
+authorize a new turn in the original session. History and final status
+remain available without the file. Discovery grants no permission to
+call a tool.
+
 ## Use a lookup as program input
 
 Suppose the approved `ci.lookup` tool takes a revision and returns the
