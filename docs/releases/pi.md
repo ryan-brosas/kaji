@@ -47,6 +47,14 @@ CRLF is valid. The decoder limits nesting to 32 levels and each container to 1,0
 Pi can compact the conversation and retry its summary after `agent_end`.
 These [progress events](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/docs/json.md#compaction-events)
 leave a running prompt open until `agent_settled`.
+
+An extension can [set or clear a footer](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/docs/rpc-extension-ui.md#setstatus)
+before the prompt receipt. Kaji discards these `setStatus` updates without replying.
+For an `extension_ui_request`, the reader accepts only `method: "setStatus"`,
+nonempty strings for `id` and `statusKey`, and an optional string `statusText`.
+Omitting the text clears the entry. Extra fields and other UI methods,
+including permission dialogs, stop observation. The host still owns the child.
+
 An invalid record, unsupported event, or lost stream stops observation.
 The host must reconcile the last committed status before it attaches a replacement stream.
 Process exit alone leaves an unfinished turn open.

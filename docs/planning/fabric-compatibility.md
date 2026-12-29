@@ -15,6 +15,10 @@ separate CLI commands. The [work session](../releases/work.md) lets
 a model choose a target, direct the editor and request an independent
 review. The host fixes the test command and the allowed files.
 
+The [offline Pi pilot](external-agents.md#pi-with-fabric) ran the published
+Fabric extension inside Pi. Kaji tracked delivery over RPC. Fabric executed
+the TypeScript programs, including one that threw an error.
+
 ## Inside a model turn
 
 | Fabric behavior | Kaji evidence | Next comparison |
