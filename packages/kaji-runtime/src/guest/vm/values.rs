@@ -1,6 +1,6 @@
 use super::{Check, Intent, StoredReceipt, Success, Tag, Vm};
 use crate::actions::{self, Page, Span};
-use crate::guest::ir::{Literal, Request, Transform};
+use crate::guest::ir::{HANDLE_LIST_LIMIT, Literal, Request, Transform};
 use crate::inspector::Duplicates;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -210,16 +210,17 @@ impl Value {
                 _ => Err("ambiguous_file"),
             };
         }
-        if matches!(
-            request,
-            Request::Find(_) | Request::GrepAll(_) | Request::GrepAllIn(..)
-        ) {
-            if page.items.len() > crate::guest::ir::HANDLE_LIST_LIMIT {
-                return Err(if matches!(request, Request::Find(_)) {
-                    "find_limit"
-                } else {
-                    "match_limit"
-                });
+        let list = match *request {
+            Request::Find(_) => Some((HANDLE_LIST_LIMIT, "find_limit")),
+            Request::FindBounded(_, limit) => Some((limit, "find_limit")),
+            Request::GrepAll(_) | Request::GrepAllIn(..) => {
+                Some((HANDLE_LIST_LIMIT, "match_limit"))
+            }
+            _ => None,
+        };
+        if let Some((limit, error)) = list {
+            if page.items.len() > limit {
+                return Err(error);
             }
             return Ok(Self::List(
                 page.items.iter().cloned().map(Self::Handle).collect(),
@@ -249,7 +250,9 @@ impl Vm {
                 };
                 ("find", json!({"glob":glob}))
             }
-            Request::Find(glob) => ("find", json!({"glob":self.take(glob)?.text()?})),
+            Request::Find(glob) | Request::FindBounded(glob, _) => {
+                ("find", json!({"glob":self.take(glob)?.text()?}))
+            }
             Request::Grep(q) | Request::GrepAll(q) | Request::Lookup(q) => {
                 ("grep", json!({"query":self.take(q)?.text()?}))
             }

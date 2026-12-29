@@ -310,16 +310,7 @@ impl Builder<'_> {
                     }
                     name @ ("skip" | "take") if call.args.len() == 1 => {
                         self.origin = call.args[0].span().byte_range();
-                        let Expr::Lit(syn::ExprLit {
-                            lit: Lit::Int(n), ..
-                        }) = &call.args[0]
-                        else {
-                            return Err(self.err("T002"));
-                        };
-                        let count = n.base10_parse().map_err(|_| self.err("T008"))?;
-                        if !n.suffix().is_empty() || !(1..=32).contains(&count) {
-                            return Err(self.err("T008"));
-                        }
+                        let count = self.list_bound(&call.args[0])?;
                         Adapter::Window(if name == "skip" {
                             Transform::Skip(count)
                         } else {

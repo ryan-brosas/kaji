@@ -523,21 +523,28 @@ fn compile_context(
         return Err(b.err("S001"));
     }
     let page_info = b.code.iter().any(Op::reads_page_info);
+    let bounded_find = b.code.iter().any(Op::uses_bounded_find);
     if query_alias.is_some() {
         if b.query_alias.is_some() {
             return Err(b.err("S001"));
         }
-        b.profile = if page_info {
+        b.profile = if bounded_find {
+            ir::Profile::ImportQueryV3
+        } else if page_info {
             ir::Profile::ImportQueryV2
         } else {
             ir::Profile::ImportQueryV1
         };
     } else if b.code.iter().any(|op| op.inspector_handle().is_some()) {
-        b.profile = if page_info {
+        b.profile = if bounded_find {
+            ir::Profile::InspectorV3
+        } else if page_info {
             ir::Profile::InspectorV2
         } else {
             ir::Profile::InspectorV1
         };
+    } else if bounded_find {
+        b.profile = ir::Profile::BoundedFindV1;
     } else if page_info {
         b.profile = ir::Profile::PageInfoV1;
     } else if b.code.iter().any(|op| matches!(op, Op::Compare(..))) {

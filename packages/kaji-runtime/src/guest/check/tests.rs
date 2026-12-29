@@ -427,6 +427,83 @@ fn scalar_patterns_peek_before_consuming_the_selected_payload() {
 }
 
 #[test]
+fn bounded_find_preserves_import_and_inspector_requirements() {
+    let source = r#"{ let q=kaji.import_query("docs.lookup").await?;
+        let files=kaji.find("*.rs",9).await?;
+        let hit=kaji.grep(q).await?; let p=kaji.read(hit,1).await?;
+        Ok((files.len(),p.complete)) }"#;
+    let (image, _) = compile_bound(source, Default::default(), Some("docs.lookup")).unwrap();
+    assert_eq!(image.profile(), ir::Profile::ImportQueryV3);
+    assert!(image.verify());
+    let source = format!(
+        r#"{{ let files=kaji.find("*.rs",9).await?;
+        Ok((files.len(),kaji.duplicates({TRACE:?}).await?)) }}"#
+    );
+    let image = compile_inspector(&source, Default::default(), TRACE).unwrap();
+    assert_eq!(image.profile(), ir::Profile::InspectorV3);
+    assert!(image.verify());
+}
+
+#[test]
+fn find_accepts_literal_result_bounds() {
+    for limit in 1..=32 {
+        let source = format!(r#"{{ Ok(kaji.find("*.rs", {limit}).await?) }}"#);
+        let image = compile(&source).unwrap();
+        assert!(image.verify(), "{source}");
+        assert_eq!(image.cost.children, 1, "{source}");
+    }
+}
+
+#[test]
+fn find_rejects_invalid_result_bounds() {
+    for (limit, code) in [
+        ("0", "T008"),
+        ("33", "T008"),
+        ("9u64", "T008"),
+        ("n", "T002"),
+        ("if true { 1 } else { 2 }", "T002"),
+    ] {
+        let source = format!(r#"{{ let n=9; Ok(kaji.find("*.rs", {limit}).await?) }}"#);
+        assert_eq!(compile(&source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
+fn find_result_bounds_control_per_file_costs() {
+    for (args, children) in [
+        (r#""*.rs""#, 9),
+        (r#""*.rs", 1"#, 2),
+        (r#""*.rs", 9"#, 10),
+        (r#""*.rs", 31"#, 32),
+    ] {
+        let source = format!(
+            r#"{{ for file in kaji.find({args}).await? {{ kaji.lookup_in(file, "x").await?; }} Ok(true) }}"#
+        );
+        let image = compile(&source).unwrap();
+        assert!(image.verify(), "{source}");
+        assert_eq!(image.cost.children, children, "{source}");
+    }
+}
+
+#[test]
+fn find_loop_respects_call_budget_and_take() {
+    let source = r#"{
+        for file in kaji.find("*.rs", 32).await? {
+            kaji.lookup_in(file, "x").await?;
+        }
+        Ok(true)
+    }"#;
+    assert_eq!(compile(source).unwrap_err().code, "T008");
+    let bounded = source.replace(
+        r#"find("*.rs", 32).await?"#,
+        r#"find("*.rs", 32).await?.into_iter().take(2)"#,
+    );
+    let image = compile(&bounded).unwrap();
+    assert!(image.verify());
+    assert_eq!(image.cost.children, 3);
+}
+
+#[test]
 fn list_windows_bound_work_before_dispatch() {
     let source = r#"{
         let mut pages = kaji.collector(2)?;

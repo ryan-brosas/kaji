@@ -6,7 +6,7 @@
 
 ## Implemented profile limits
 
-The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. An [element position](#indexedv1) or a direct operand of [an ordering comparison](#orderedv1) can also use zero. Arrays and collectors are bounded to 32 entries. Guest Find accepts at most eight files and rejects incomplete lists. That leaves room for a lookup and a read per file under the 32-child turn ceiling. Direct Find still pages at 32. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
+The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. An [element position](#indexedv1) or a direct operand of [an ordering comparison](#orderedv1) can also use zero. Arrays and collectors are bounded to 32 entries. Guest Find defaults to eight files, leaving room for a lookup and a read per file under the 32-child turn ceiling. An explicit [file limit](../releases/program.md#find-granted-files) can cover a complete 32-file page. Both forms reject incomplete lists. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
 
 ### Saved program evidence
 
@@ -249,7 +249,7 @@ Emit signatures from the same immutable catalog as direct tools. The following s
 
 | Call | Result and lowering |
 |---|---|
-| `find(glob).await?` | Bounded ordered file handles from one Find. Expose coverage. Iterating a partial page cannot prove global absence |
+| `find(glob).await?` or `find(glob, n).await?` | Ordered handles from one complete Find. Reject a partial page or more than the declared number of matches |
 | `grep(query).await?` | One unique scoped hit from a complete Grep. A miss, ambiguity or incomplete search yields a typed error. Use an explicit file scope when narrowing is needed |
 | `lookup(query).await?` | A Grep projection returning `Option<Hit>` with the same uniqueness rule. Only a complete miss produces `None` |
 | `grep_in(file, query).await?`, `lookup_in(file, query).await?` | Consume one file handle yielded by Find. Apply the same Grep projection in that file alone, preserving the original grant, generation and completeness checks |
@@ -262,7 +262,12 @@ The [dependent example](complete-loop.md#a-question-that-exposes-the-difference)
 
 ## One A6 acceptance case
 
-This **proposed** test binds a stable, preauthorized fixture containing one definition of each name. Run the exact same operation list directly and compare the cited ranges, policy decisions and charged reads.
+The [owner tests](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+and [VM tests](../../packages/kaji-runtime/src/guest/vm/tests.rs) both use
+this exact block as `MIXED`. On the two granted files,
+`uninterrupted_guest_matches_direct_pages` compares the four operations,
+pages and citation ranges with direct execution. `guest_restart_matrix`
+exercises recovery with either read settling first.
 
 ```rust
 {
@@ -325,9 +330,18 @@ forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/e
   --target-dir target/native-guest --test bytecode unified
 ```
 
-The [recursive fixture](examples/native-guest/tests/bytecode/unified/frontend.rs) handles a limited set of SDK shapes including paired lookups. Its `read` takes a single numeric argument. The two-operation checker accepts the dependent grep/read case. Neither compiles the new mixed program above. The A6 merge gate requires both existing examples **and** this new composition via one production entry point. The 43 passing filtered fixture tests at the planning baseline demonstrate separate properties of lowering, accounting, recovery and scheduling.
+The [recursive fixture](examples/native-guest/tests/bytecode/unified/frontend.rs) handles a limited set of SDK shapes including paired lookups. Its `read` takes a single numeric argument. The two-operation checker accepts the dependent grep/read case. Neither fixture compiles the mixed program above. The production guest compiler handles both examples and that composition. The 43 passing filtered fixture tests at the planning baseline demonstrate separate properties of lowering, accounting, recovery and scheduling.
 
 Expand through separately versioned capabilities. First add richer patterns and collection transforms with deterministic memory bounds. Next admit named data types and nonrecursive functions with bounded monomorphization. Require the [type-system tests](guest-types.md) for ownership and generic inference before closures or local borrows. Keep loans out of durable frames. Larger concurrency requires measured scheduler fairness and recovery parity. [Migration](guest-migration.md) additionally requires fenced remote authority, compatible images and artifact verification. None of these expansions is required for A.
+
+## BoundedFindV1
+
+An explicit limit selects `BoundedFindV1`, or `ImportQueryV3` and
+`InspectorV3` on the corresponding authorized routes. These readers also
+support page metadata. The image stores the literal with the glob register.
+The compiler uses the limit for loop costs and the VM checks it against
+the complete receipt. One-argument calls keep their original encoding.
+Drain invocations using the new readers before rolling back.
 
 ## ListingV1
 

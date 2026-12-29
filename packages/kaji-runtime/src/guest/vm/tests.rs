@@ -756,6 +756,41 @@ fn scoped_lookups_bind_distinct_files_and_reject_oversize_find() {
 }
 
 #[test]
+fn bounded_find_rejects_more_than_the_explicit_limit() {
+    let image = compile(r#"{ Ok(kaji.find("*.rs", 9).await?) }"#).unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    assert_eq!(waiting(&mut vm, &image)[0].name, "find");
+    let mut files = page("file_0", None);
+    for n in 1..10 {
+        let mut file = files.items[0].clone();
+        file.handle = format!("file_{n}");
+        file.path = format!("file_{n}.rs");
+        files.items.push(file);
+    }
+    vm.settle(0, Ok(files)).unwrap();
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Err("find_limit".into()))
+    );
+}
+
+#[test]
+fn bounded_find_rejects_an_incomplete_page() {
+    let image = compile(r#"{ Ok(kaji.find("*.rs", 32).await?) }"#).unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    assert_eq!(waiting(&mut vm, &image)[0].name, "find");
+    let mut files = page("file", None);
+    files.complete = false;
+    files.next = Some("offset".into());
+    files.partial.push(crate::actions::Partial::PageLimit);
+    vm.settle(0, Ok(files)).unwrap();
+    assert_eq!(
+        vm.run(&image).unwrap(),
+        Step::Complete(Err("incomplete_search".into()))
+    );
+}
+
+#[test]
 fn pure_loop_can_resume_between_iterations_without_new_effects() {
     let image = compile(
         r#"{

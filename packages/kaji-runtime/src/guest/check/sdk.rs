@@ -96,18 +96,8 @@ impl Builder<'_> {
                 return Err(self.err("S001"));
             }
             if name == "kaji" && call.method == "collector" {
-                let Expr::Lit(l) = &call.args[0] else {
-                    return Err(self.err("T002"));
-                };
-                let Lit::Int(n) = &l.lit else {
-                    return Err(self.err("T002"));
-                };
-                let cap = n.base10_parse::<usize>().map_err(|_| self.err("T008"))?;
-                if !n.suffix().is_empty()
-                    || self.collector.is_some()
-                    || !self.loops.is_empty()
-                    || !(1..=32).contains(&cap)
-                {
+                let cap = self.list_bound(&call.args[0])?;
+                if self.collector.is_some() || !self.loops.is_empty() {
                     return Err(self.err("T008"));
                 }
                 self.collector = Some((cap, Ty::Unknown));
@@ -324,13 +314,20 @@ impl Builder<'_> {
                 }
                 Ok((Request::File(path), Ty::File))
             }
-            ("find" | "grep" | "grep_all" | "lookup", 1) => {
-                let r = self.query(&args[0], name == "find")?;
+            ("find", 1 | 2) => {
+                let glob = self.query(&args[0], true)?;
+                let (request, limit) = if let Some(arg) = args.get(1) {
+                    self.origin = arg.span().byte_range();
+                    let limit = self.list_bound(arg)?;
+                    (Request::FindBounded(glob, limit), limit)
+                } else {
+                    (Request::Find(glob), ir::HANDLE_LIST_LIMIT)
+                };
+                Ok((request, Ty::List(Ty::File.into(), limit)))
+            }
+            ("grep" | "grep_all" | "lookup", 1) => {
+                let r = self.query(&args[0], false)?;
                 Ok(match name.as_str() {
-                    "find" => (
-                        Request::Find(r),
-                        Ty::List(Ty::File.into(), ir::HANDLE_LIST_LIMIT),
-                    ),
                     "grep" => (Request::Grep(r), out()),
                     "grep_all" => (Request::GrepAll(r), out()),
                     _ => (Request::Lookup(r), out()),
@@ -381,6 +378,20 @@ impl Builder<'_> {
             }
             _ => Err(error("S001", call.method.span().byte_range())),
         }
+    }
+
+    pub(super) fn list_bound(&self, expr: &Expr) -> Result<usize> {
+        let Expr::Lit(syn::ExprLit {
+            lit: Lit::Int(n), ..
+        }) = expr
+        else {
+            return Err(self.err("T002"));
+        };
+        let count = n.base10_parse().map_err(|_| self.err("T008"))?;
+        if !n.suffix().is_empty() || !(1..=32).contains(&count) {
+            return Err(self.err("T008"));
+        }
+        Ok(count)
     }
 
     fn read_count(&mut self, expr: &Expr) -> Result<Reg> {

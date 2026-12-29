@@ -212,7 +212,7 @@ fn requirements_for(image: &Image) -> Requirements {
         }
         if let Op::Call(_, requests) = op {
             operations.extend(requests.iter().map(|request| match request {
-                Request::Find(_) => "find",
+                Request::Find(_) | Request::FindBounded(..) => "find",
                 Request::Grep(_) => "grep",
                 Request::GrepAll(_) => "grep_all",
                 Request::GrepAllIn(..) => "grep_all_in",

@@ -182,6 +182,7 @@ impl Slots<'_> {
                             self.take(count)?;
                         }
                         Request::Find(r)
+                        | Request::FindBounded(r, _)
                         | Request::Grep(r)
                         | Request::GrepAll(r)
                         | Request::Lookup(r) => {
