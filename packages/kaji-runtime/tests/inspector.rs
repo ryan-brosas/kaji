@@ -371,9 +371,14 @@ async fn recovered_report_matches_the_prepared_request_without_file_citations() 
 async fn report_uses_the_advertised_schema_and_call_id() {
     let f = Fixture::new().await;
     for &guest in routes() {
-        let (options, grant, _) = f.completed(guest).await;
+        let (config, grant, _) = f.completed(guest).await;
         let trace = grant.trace().unwrap();
-        let view = Session::context(options.with_inspector(&grant), 32768, None)
+        let ModelProfile::Recorded(script) = &config.profile else {
+            unreachable!();
+        };
+        let name = format!("complete-{guest}");
+        let open = || options(f.temp.path(), &name, config.target, script, false);
+        let view = Session::context(open().with_inspector(&grant), 32768, None)
             .await
             .unwrap();
         let request: Value = serde_json::from_slice(&view.input).unwrap();
@@ -397,6 +402,61 @@ async fn report_uses_the_advertised_schema_and_call_id() {
                     "properties":{"trace":{"type":"string","enum":[trace]}}
                 })
             );
+        }
+        for format in [RequestFormat::Responses, RequestFormat::Messages] {
+            let bytes =
+                Session::preview_request(open().with_inspector(&grant), None, format, 32768)
+                    .await
+                    .unwrap();
+            let preview: Value = serde_json::from_slice(&bytes).unwrap();
+            let (call, reply, call_id, reply_id, content, schema) = match format {
+                RequestFormat::Responses => {
+                    let items = &preview["input"];
+                    assert_eq!(items[1]["type"], "function_call");
+                    assert_eq!(items[2]["type"], "function_call_output");
+                    (
+                        &items[1],
+                        &items[2],
+                        "call_id",
+                        "call_id",
+                        "output",
+                        "parameters",
+                    )
+                }
+                RequestFormat::Messages => {
+                    let messages = &preview["messages"];
+                    let call = &messages[1]["content"][0];
+                    let reply = &messages[2]["content"][0];
+                    assert_eq!(call["type"], "tool_use");
+                    assert_eq!(reply["type"], "tool_result");
+                    (call, reply, "id", "tool_use_id", "content", "input_schema")
+                }
+            };
+            let tool = &preview["tools"][if guest { 0 } else { 3 }];
+            let tool_name = if guest { "fabric_exec" } else { "duplicates" };
+            assert_eq!(tool["name"], tool_name);
+            if guest {
+                assert!(tool["description"].as_str().unwrap().contains(trace));
+            } else {
+                assert_eq!(tool[schema], request["tools"][3]["function"]["parameters"]);
+            }
+            assert_eq!(call["name"], tool_name);
+            let id = call[call_id].as_str().unwrap();
+            assert!(!id.is_empty());
+            assert_eq!(reply[reply_id], id);
+            let rendered: Value = serde_json::from_str(reply[content].as_str().unwrap()).unwrap();
+            assert_eq!(rendered, result);
+            assert!(matches!(
+                Session::preview_request(open(), None, format, 32768).await,
+                Err(Error::Denied)
+            ));
+        }
+        grant.revoke();
+        for format in [RequestFormat::Responses, RequestFormat::Messages] {
+            assert!(matches!(
+                Session::preview_request(open().with_inspector(&grant), None, format, 32768).await,
+                Err(Error::Denied)
+            ));
         }
     }
 }

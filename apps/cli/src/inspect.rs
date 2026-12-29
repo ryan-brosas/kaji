@@ -30,12 +30,15 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session branch ID --from ANSWER_CURSOR --expected REVISION --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--json] QUESTION
        kaji session history ID --state-dir DIR [--after CURSOR] [--compact] [--json [--response-digests]]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand [--exchange N]] [--json]
+       kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] --for responses|messages --json
        kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] --query TEXT [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--replace-uncertain ATTEMPT --expected REVISION] [--json]
 Replacing an uncertain request can incur a second charge. Check the original with the provider first.
 Resume accepts --command COMMAND_ID to require the latest execution command.
 Context --expand reads a private context JSON report from stdin.
 Add --exchange N --json to read one omitted call group, starting at 1.
+Context --for requires --json and previews a provider request without sending it.
+It cannot be combined with --expand or --exchange. Context defaults to 6912 bytes.
 Repeat --file to replace the default src/main.rs and tests/cli.rs grants.
 Use a separate private state directory per session, outside the checkout.
 Scripted and Zro asks support --pause-after-tool. Resume other recordings with --case QUESTION.
@@ -61,6 +64,7 @@ struct History {
 struct Context {
     at: Option<Cursor>,
     limit: Option<usize>,
+    request_format: Option<RequestFormat>,
     expand: bool,
     exchange: Option<usize>,
     recall: Option<(String, Recall)>,
@@ -220,6 +224,13 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 }
                 context.as_mut()?.limit = Some(limit);
             }
+            "--for" if !recall && context.as_ref()?.request_format.is_none() => {
+                context.as_mut()?.request_format = Some(match words.next()?? {
+                    "responses" => RequestFormat::Responses,
+                    "messages" => RequestFormat::Messages,
+                    _ => return None,
+                });
+            }
             "--expand" if !recall && !context.as_ref()?.expand => context.as_mut()?.expand = true,
             "--exchange" if !recall && context.as_ref()?.exchange.is_none() => {
                 context.as_mut()?.exchange = Some(words.next()??.parse().ok()?);
@@ -264,6 +275,12 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     if let Some(ctx) = &context
         && ctx.exchange.is_some()
         && (!json || !ctx.expand || ctx.exchange == Some(0))
+    {
+        return None;
+    }
+    if let Some(ctx) = &context
+        && ctx.request_format.is_some()
+        && (!json || ctx.expand || ctx.exchange.is_some())
     {
         return None;
     }
@@ -628,8 +645,13 @@ async fn execute(args: Args<'_>) -> Result<u8> {
             Renderer::new(output::stdout()?, true, id).recall(page, continuation)?;
             return Ok(0);
         }
-        let expand = context.expand.then(read_fold).transpose()?;
         let limit = context.limit.unwrap_or(6912);
+        if let Some(format) = context.request_format {
+            let bytes = Session::preview_request(options, context.at, format, limit).await?;
+            Renderer::new(output::stdout()?, true, id).request_preview(format, &bytes)?;
+            return Ok(0);
+        }
+        let expand = context.expand.then(read_fold).transpose()?;
         if let Some(index) = context.exchange {
             let fold = expand.ok_or(Error::Denied)?;
             let turn = fold.turn;

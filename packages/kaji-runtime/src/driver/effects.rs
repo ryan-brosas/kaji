@@ -7,7 +7,7 @@ use crate::{
     model::{Failure, recorded::Recorded, stream::Terminal},
     session::{
         Change, ContextFold, ContextProjection, DeliveryReport, InspectorGrant, ModelProfile,
-        Recall, RecallPage, Response, SessionOptions, Target, TurnId,
+        Recall, RecallPage, RequestFormat, Response, SessionOptions, Target, TurnId,
     },
 };
 use std::path::PathBuf;
@@ -365,6 +365,33 @@ impl Session {
         expand: Option<ContextFold>,
     ) -> Result<ContextProjection, Error> {
         Self::project_context(options, Some(answer), max_bytes, expand).await
+    }
+
+    /// Preview one complete turn's provider-visible input without advancing it.
+    /// As with context_at, a cursor selects a completed answer. None uses
+    /// the active turn. Fail if the encoded input would exceed max_bytes.
+    /// The bytes include untrusted tool output and must be kept private.
+    pub async fn preview_request(
+        options: impl Into<SessionOptions>,
+        answer: Option<Cursor>,
+        format: RequestFormat,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, Error> {
+        if !(1..=256 * 1024).contains(&max_bytes) {
+            return Err(Error::Denied);
+        }
+        Self::read_context(options, answer, move |journal, _, prompt, guest, grant| {
+            crate::context::preview(
+                &journal.input_turn(),
+                prompt,
+                guest,
+                grant,
+                format,
+                max_bytes,
+            )
+            .map_err(|_| Error::Conflict)
+        })
+        .await
     }
 
     /// Read one omitted exchange, numbered from one in chronological order.

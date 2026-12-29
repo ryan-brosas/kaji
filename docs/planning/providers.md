@@ -260,9 +260,19 @@ covers part of step 3. [Decoder tests](../../packages/kaji-runtime/src/model/mes
 split every byte boundary and reject broken sibling calls. The same
 downstream tests alternate recorded Responses and Messages in both orders.
 Each run settles a search and a read once, checks the exact excerpt and
-its citation, and accounts for three attempts. These are normalized local
-responses. Cross-provider request conversion, images, edited branches,
-provider-only metadata, authentication and retry recovery remain open.
+its citation, and accounts for three attempts.
+
+The [offline preview](../releases/inspect.md#preview-a-provider-request-format)
+renders the resulting question, tools and complete call groups in either
+request format. The tests check the cited text, tool names, pairing and
+repeatable bytes after the loopback server stops. Each preview assigns
+IDs by group and position. It leaves the original journal and attempt
+count unchanged. [Renderer tests](../../packages/kaji-runtime/src/context/project/preview.rs)
+cover sibling results arriving out of order, reused IDs, failed calls
+and byte limits. [Branch tests](../../packages/kaji-runtime/tests/context.rs)
+check earlier answers and isolate a new branch from sibling questions
+and stale evidence. Foreign cursors fail. Images, provider-only metadata,
+live submission, authentication and retry recovery remain open.
 
 1. **Replay first.** Define the canonical entry types and reducer, then test recorded normalized events, steering and cancellation with a fake clock. Use the same driver for terminal, JSON and Hub.
 2. **One native protocol.** Start with OpenAI Responses as the proposed fixture target. Use a local HTTP server that splits UTF-8, SSE frames and JSON across arbitrary boundaries. Exercise final snapshots, missing terminals, cancellation and usage before an opt-in live call with an authorized account.

@@ -1578,6 +1578,137 @@ fn recall_follows_only_the_original_query_and_source_revision() {
 }
 
 #[test]
+fn request_preview_renders_both_provider_formats_without_changing_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    for mode in ["direct", "guest"] {
+        let state = dir.path().join(mode);
+        let state = state.to_str().unwrap();
+        let profile = [
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+            "--state-dir",
+            state,
+        ];
+        let ask = rows(&run(
+            &root,
+            &[&["ask", QUESTION][..], &profile, &["--json"]].concat(),
+        ));
+        let id = ask[0]["session"].as_str().unwrap();
+        let show = ["session", "show", id, "--state-dir", state, "--json"];
+        let history = ["session", "history", id, "--state-dir", state, "--json"];
+        let before = run(&root, &show);
+        let events = run(&root, &history);
+        let base = [&["session", "context", id][..], &profile].concat();
+        for format in ["responses", "messages"] {
+            let flags = ["--for", format, "--max-bytes", "65536", "--json"];
+            let preview = rows(&run(&root, &[&base[..], &flags].concat()));
+            assert_eq!(preview.len(), 1);
+            let row = &preview[0];
+            assert_eq!(row["kind"], "request_preview");
+            assert_eq!(row["session"], id);
+            let payload = &row["payload"];
+            assert_eq!(payload.as_object().unwrap().len(), 3);
+            assert_eq!(payload["format"], format);
+            let input = &payload["input"];
+            assert_eq!(payload["bytes"], serde_json::to_vec(input).unwrap().len());
+            assert_eq!(input.as_object().unwrap().len(), 3);
+            assert_eq!(
+                input["tools"].as_array().unwrap().len(),
+                if mode == "direct" { 3 } else { 1 }
+            );
+
+            let (call, result, call_id, result_id, output) = if format == "responses" {
+                assert!(
+                    input["instructions"]
+                        .as_str()
+                        .unwrap()
+                        .contains("cited evidence")
+                );
+                let items = input["input"].as_array().unwrap();
+                assert_eq!(items[0]["role"], "user");
+                assert!(items[0]["content"].to_string().contains(QUESTION));
+                assert_eq!(items.len(), if mode == "direct" { 9 } else { 3 });
+                let call = &items[1];
+                assert_eq!(call["type"], "function_call");
+                let result = items
+                    .iter()
+                    .find(|item| item["type"] == "function_call_output")
+                    .unwrap();
+                (call, result, "call_id", "call_id", "output")
+            } else {
+                assert!(input["system"].as_str().unwrap().contains("cited evidence"));
+                let messages = input["messages"].as_array().unwrap();
+                assert_eq!(messages[0]["role"], "user");
+                assert!(messages[0]["content"].to_string().contains(QUESTION));
+                assert_eq!(messages.len(), if mode == "direct" { 5 } else { 3 });
+                assert_eq!(messages[1]["role"], "assistant");
+                assert_eq!(messages[2]["role"], "user");
+                let call = &messages[1]["content"][0];
+                let result = &messages[2]["content"][0];
+                assert_eq!(call["type"], "tool_use");
+                assert_eq!(result["type"], "tool_result");
+                (call, result, "id", "tool_use_id", "content")
+            };
+            let id = call[call_id].as_str().unwrap();
+            assert!(!id.is_empty());
+            assert_eq!(
+                call["name"],
+                if mode == "direct" {
+                    "grep"
+                } else {
+                    "fabric_exec"
+                }
+            );
+            assert_eq!(result[result_id], id);
+            assert!(result[output].is_string());
+        }
+
+        let denied = |flags: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(&root)
+                .env_clear()
+                .args(&base)
+                .args(flags)
+                .output()
+                .unwrap();
+            assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !error.contains(QUESTION)
+                    && !error.contains(MARKER.trim())
+                    && !error.contains("fn rejects_extra_arguments"),
+                "{error}"
+            );
+        };
+        for flags in [
+            &["--for"][..],
+            &["--for", "invalid", "--json"],
+            &["--for", "responses", "--for", "messages", "--json"],
+            &["--for", "responses"],
+            &["--for", "messages", "--json", "--expand"],
+            &["--for", "responses", "--json", "--exchange", "1"],
+            &["--for", "messages", "--json", "--max-bytes", "1"],
+            &["--for", "responses", "--json", "--max-bytes", "0"],
+            &["--for", "responses", "--json", "--max-bytes", "bad"],
+        ] {
+            denied(flags);
+        }
+        fs::write(root.join(FILES[0].0), "different").unwrap();
+        for format in ["responses", "messages"] {
+            denied(&["--for", format, "--max-bytes", "65536", "--json"]);
+        }
+        fs::write(root.join(FILES[0].0), FILES[0].1).unwrap();
+        assert_eq!(run(&root, &show), before);
+        assert_eq!(run(&root, &history), events);
+        unchanged(&root);
+    }
+}
+
+#[test]
 fn private_context_expands_only_the_original_fold_without_advancing_the_turn() {
     use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
