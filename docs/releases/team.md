@@ -419,7 +419,8 @@ The sender sees both receipts in order. Only the original recipient may
 submit them, once each. On a lost acknowledgement, retry the identical
 request. To follow up on a reply, send a fresh direct message.
 
-A local operator can [bind one message to a reviewer](review.md#review-one-inbox-message).
+A local operator can [bind one message to a reviewer](review.md#review-one-inbox-message)
+or [watch for the next message from a specific sender](review.md#watch-for-one-future-message).
 The internal `admit_review` row in `team show` names the message revision
 and review session. It is absent from peer inboxes. `team send` rejects
 this action. The recipient still owns the processing and reply decisions.

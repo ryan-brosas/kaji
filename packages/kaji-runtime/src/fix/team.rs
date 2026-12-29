@@ -523,6 +523,10 @@ pub(crate) fn admit_review(
     let mut hash = blake3::Hasher::new_derive_key("kaji/team/1 inbox review");
     hash.update(session.as_bytes());
     let id = hash.finalize().to_hex().to_string();
+    // The grant names a specific message, not a quiet board. Resolve the
+    // admission revision only after locking and rechecking that message.
+    let (store, board) = locked_board(dir, &board.board)?;
+    board.pending_message(member, message)?;
     let expected = board
         .log
         .iter()
@@ -535,12 +539,8 @@ pub(crate) fn admit_review(
         actor: member.into(),
         action,
     };
-    submit(
-        dir,
-        request,
-        |current| current.pending_message(member, message).map(|_| ()),
-        evidence,
-    )?;
+    let bytes = bounded(&request)?;
+    submit_locked(store, board, request, bytes, evidence)?;
     Ok(())
 }
 
@@ -562,8 +562,18 @@ fn submit(
     observe: impl FnOnce(&Path, Evidence) -> Result<Artifact>,
 ) -> Result<Receipt> {
     let bytes = bounded(&request)?;
-    let (mut store, mut board) = locked_board(dir, &request.board)?;
+    let (store, board) = locked_board(dir, &request.board)?;
     authorize(&board)?;
+    submit_locked(store, board, request, bytes, observe)
+}
+
+fn submit_locked(
+    mut store: Store,
+    mut board: Board,
+    request: Request,
+    bytes: Vec<u8>,
+    observe: impl FnOnce(&Path, Evidence) -> Result<Artifact>,
+) -> Result<Receipt> {
     if let Some(prior) = board.log.iter().find(|r| r.request.id == request.id) {
         require(
             serde_json::to_vec(&prior.request)? == bytes,
