@@ -1,5 +1,8 @@
 #![cfg(all(feature = "fix", target_os = "linux"))]
 
+#[path = "support/lost_start.rs"]
+mod lost_start;
+
 use kaji_runtime::fix::{self, Decision, Review};
 use serde_json::Value;
 use std::{
@@ -129,50 +132,12 @@ fn lost_acknowledgement_rejoins_one_worker_and_export_is_repeatable() {
     let job = Job::new();
     let token = &job.proposal.digest;
     let id = &job.proposal.session;
-    // A dedicated Linux subreaper adopts only these clients' detached workers.
-    // Count even a duplicate that exits immediately without writing the journal.
-    let observer = r#"
-import ctypes, json, os, signal, subprocess, sys
-
-signal.alarm(15)
-PR_SET_CHILD_SUBREAPER = 36
-assert ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
-start = sys.argv[1:]
-with open("/dev/full", "wb") as full:
-    lost = subprocess.run(start, stdout=full)
-assert lost.returncode == 1, lost
-# Require a child before retrying, without waiting for it to finish or reaping it.
-os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-retry = subprocess.run(start, stdout=subprocess.PIPE, check=True)
-workers = []
-while True:
-    try:
-        pid, status = os.waitpid(-1, 0)
-    except ChildProcessError:
-        break
-    workers.append((pid, os.waitstatus_to_exitcode(status)))
-print(json.dumps([json.loads(retry.stdout), workers]))
-"#;
-    let start = job.cmd("start", token);
-    let out = Command::new("/usr/bin/python3")
-        .env_clear()
-        .env("KAJI_PRIVATE_FIXTURE", "not inherited")
-        .args(["-I", "-c", observer])
-        .arg(start.get_program())
-        .args(start.get_args())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let (duplicate, workers): (Value, Vec<(u32, i32)>) =
-        serde_json::from_slice(&out.stdout).unwrap();
-    let &[(_, worker_exit)] = workers.as_slice() else {
-        panic!("expected one detached worker, got {workers:?}");
-    };
+    let (duplicate, worker_exit) = lost_start::retry(job.cmd("start", token), b"");
     assert_eq!(duplicate["reused"], true);
     assert_eq!(duplicate["id"], *id);
     let result = job.show();
     if result["status"] == "failed" {
-        assert_eq!(worker_exit, 1);
+        assert_eq!(worker_exit, Some(1));
         assert_eq!(
             result["review"]["steps"]
                 .as_array()
@@ -185,7 +150,7 @@ print(json.dumps([json.loads(retry.stdout), workers]))
         assert!(!job.collect().status.success());
         return;
     }
-    assert_eq!(worker_exit, 0);
+    assert_eq!(worker_exit, Some(0));
     assert_eq!(result["status"], "awaiting_acceptance");
     assert_eq!(result["review"]["revision"], 7);
     assert_eq!(result["review"]["steps"][3]["report"]["code"], 1);
