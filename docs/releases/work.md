@@ -234,8 +234,10 @@ kaji work supervise-board "$board" \
 The foreground process checks the entire list before starting work.
 It refuses another board supervisor while the first holds
 `supervisor.lock` in the private board directory. Leave this file in
-place. Process exit releases the lock. Other terminals can still submit
-plans, approve work and read the journals.
+place. Dropping the supervisor releases its lock even if a child still
+holds a copy of the descriptor. After an abrupt exit, the kernel releases
+the lock when the last copy closes. Other terminals can still submit plans,
+approve work and read the journals.
 
 The supervisor checks once per second while waiting. It skips pending
 entries and runs one approved verification and review at a time. Other
