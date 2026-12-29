@@ -19,6 +19,7 @@ pub(super) enum Completion {
     Guest(Vec<(crate::guest::execute::Advance, Ledger)>),
     Prepared(ContextProjection, Ledger),
     Tool(Page, Ledger),
+    ReadSlot(String, Page, Ledger),
     Duplicates(crate::inspector::Duplicates, Ledger),
     Failure(String, Ledger),
     Model(Result<Terminal, Failure>),
@@ -29,30 +30,52 @@ pub(super) enum Completion {
 #[derive(Default)]
 pub(super) struct Work {
     tasks: JoinSet<Completion>,
-    #[cfg(feature = "guest")]
+    first: Option<oneshot::Receiver<Completion>>,
     pair: Option<std::pin::Pin<Box<dyn Future<Output = Option<Completion>> + Send>>>,
 }
 
 impl Work {
     async fn next(&mut self) -> Option<Completion> {
-        #[cfg(feature = "guest")]
         if let Some(pair) = &mut self.pair {
-            let result = pair.await;
+            let result = if let Some(first) = &mut self.first {
+                tokio::select! {
+                    biased;
+                    result = &mut *pair => result,
+                    early = first => {
+                        self.first = None;
+                        if let Ok(receipt) = early {
+                            return Some(receipt);
+                        }
+                        pair.await
+                    }
+                }
+            } else {
+                pair.await
+            };
+            // Both can be ready after a command. The final snapshot already
+            // includes the first lane, so consume the earlier receipt first.
+            if let Some(mut first) = self.first.take()
+                && let Ok(receipt) = first.try_recv()
+            {
+                self.pair = Some(Box::pin(std::future::ready(result)));
+                return Some(receipt);
+            }
             self.pair = None;
             return result;
         }
         self.tasks.join_next().await?.ok()
     }
 
-    pub(super) async fn shutdown(&mut self) -> Option<Completion> {
+    pub(super) async fn shutdown(&mut self) -> Vec<Completion> {
         self.tasks.abort_all();
-        let result = self.next().await;
-        self.tasks.shutdown().await;
-        result
+        let mut drained = Vec::new();
+        while self.pair.is_some() || !self.tasks.is_empty() {
+            drained.extend(self.next().await);
+        }
+        drained
     }
 }
 
-#[cfg(feature = "guest")]
 async fn paired_read(
     cancel: CancellationToken,
     prepare: impl FnOnce() -> Completion + Send + 'static,
@@ -838,9 +861,30 @@ fn prepare(
     prompt: &str,
     model: &dyn crate::model::Model,
     owner: (SessionId, TurnId),
+    first: Option<oneshot::Sender<Completion>>,
 ) -> Completion {
     if inspector.grant.as_ref().is_some_and(|g| g.trace().is_err()) {
         return Completion::Failure("evidence_revoked".into(), inspector.ledger());
+    }
+    if let Some(send) = first
+        && let Some(pair) = turn.read_pair()
+    {
+        let args = pair
+            .each_ref()
+            .map(|call| (call.wire_id.as_str(), call.arguments.as_str()));
+        let result = inspector.direct_reads(args, |index, page, ledger| {
+            let _ = send.send(Completion::ReadSlot(
+                pair[index].wire_id.clone(),
+                page,
+                ledger,
+            ));
+        });
+        return match result {
+            Ok((index, page)) => {
+                Completion::ReadSlot(pair[index].wire_id.clone(), page, inspector.ledger())
+            }
+            Err(e) => Completion::Failure(format!("workspace_{e:?}"), inspector.ledger()),
+        };
     }
     if let Some(call) = turn.pending() {
         if call.name == "duplicates" {
@@ -1109,6 +1153,9 @@ impl Owner {
                 Mutation::Duplicates(turn, report, ledger)
             }
             Some(Completion::Tool(page, ledger)) => Mutation::Tool(turn, page, ledger),
+            Some(Completion::ReadSlot(wire, page, ledger)) => {
+                Mutation::ReadSlot(turn, wire, page, ledger)
+            }
             Some(Completion::Failure(code, ledger)) => Mutation::Failed(turn, code, ledger),
             Some(Completion::Prepared(view, ledger)) if !self.journal.borrow().is_stopping() => {
                 if self
@@ -1170,6 +1217,13 @@ impl Owner {
                 result = work.next(), if active.is_some() => {
                     self.drain_response().await?;
                     let turn = active.take().ok_or(Error::Conflict)?;
+                    if work.pair.is_some() {
+                        // The other direct read is still supervised. Commit
+                        // this receipt now without admitting another dispatch.
+                        self.complete(turn, result, tools).await?;
+                        active = Some(turn);
+                        continue;
+                    }
                     #[cfg(feature = "guest")]
                     let result = if let Some(Completion::Yielded(vm, state)) = result {
                         // A ready completion wins the biased select. Service
@@ -1253,18 +1307,26 @@ impl Owner {
                 let token = cancel.clone();
                 let model = self.services.model.clone();
                 let owner = (self.journal.borrow().id(), turn);
+                let first = (!self.services.pause_after_tool
+                    && state.read_pair().is_some()
+                    && state.ledger.can_pair())
+                .then(|| {
+                    let (send, receive) = oneshot::channel();
+                    work.first = Some(receive);
+                    send
+                });
+                let paired = first.is_some();
                 #[cfg(feature = "guest")]
-                let paired = state.guest.as_ref().is_some_and(|p| p.waiting_for_pair());
+                let paired = paired || state.guest.as_ref().is_some_and(|p| p.waiting_for_pair());
                 let prepare = move || {
                     with_inspector(workspace, |i| {
                         if reset {
                             i.reset()
                         }
                         i.set_cancel(token);
-                        prepare(i, &state, &prompt, model.as_ref(), owner)
+                        prepare(i, &state, &prompt, model.as_ref(), owner, first)
                     })
                 };
-                #[cfg(feature = "guest")]
                 if paired {
                     work.pair = Some(Box::pin(paired_read(cancel.clone(), prepare)));
                     continue;
@@ -1293,5 +1355,32 @@ fn with_inspector(
     match workspace.inspector().and_then(|i| i.lock().ok()) {
         Some(mut inspector) => work(&mut inspector),
         None => Completion::Failure("workspace_unavailable".into(), Ledger::default()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_drains_ready_pair_in_receipt_order() {
+        let (send, first) = oneshot::channel();
+        assert!(
+            send.send(Completion::Failure("first".into(), Ledger::default()))
+                .is_ok()
+        );
+        let second = Completion::Failure("second".into(), Ledger::default());
+        let mut work = Work {
+            first: Some(first),
+            pair: Some(Box::pin(std::future::ready(Some(second)))),
+            ..Work::default()
+        };
+
+        let drained = work.shutdown().await;
+        assert!(matches!(
+            drained.as_slice(),
+            [Completion::Failure(first, _), Completion::Failure(second, _)]
+                if first == "first" && second == "second"
+        ));
     }
 }

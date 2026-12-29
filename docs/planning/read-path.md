@@ -59,6 +59,20 @@ shutdown. Each settles once, including queued steering. These checks
 cover an orderly shutdown. An abrupt process exit before the debit
 commits can still lose physical work.
 
+The [direct pair test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+holds the first file after loading its bytes. It observes the second
+receipt before releasing the first, both uninterrupted and across a
+shutdown with SQLite recovery. Only the missing call runs again. The
+test checks the actual model input, citation links, debit and newest
+recall hit. [Client comparisons](../../apps/cli/tests/inspect/parity.rs)
+verify both source links before accounting for completion order.
+
+The [owner](../../packages/kaji-runtime/src/driver/effects.rs) shares
+four pair permits across direct reads and guest joins. Each pair resolves
+its inputs against one handle table and divides its byte allowance
+between two workers. The file revisions are pinned individually.
+This gives no atomic snapshot of a changing repository.
+
 ## A5 · Project only complete exchanges
 
 Assign selection and omission records to `context/project.rs`, the normalized assembler to `model/stream.rs` and terminal decisions to `driver/reduce.rs`. The adapter supplies protocol framing and a qualified input-size bound. Untrusted file text is quoted data, including any apparent instruction or control escape. The renderer escapes terminal control characters separately.

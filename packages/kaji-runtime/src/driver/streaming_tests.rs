@@ -121,7 +121,9 @@ fn citations(snapshot: &Snapshot, reads: usize) {
     let Change::Answer { cites, .. } = &snapshot.recent.last().unwrap().change else {
         panic!("{snapshot:?}")
     };
-    assert_eq!(cites, &ids[reads..]);
+    let mut settlements = cites.clone();
+    settlements.sort_by_key(|id| id.0);
+    assert_eq!(settlements, &ids[reads..]);
     let mut issued = Vec::new();
     for (index, event) in snapshot.recent.iter().enumerate() {
         if let Change::Source { evidence, .. } = event.change {
@@ -132,7 +134,7 @@ fn citations(snapshot: &Snapshot, reads: usize) {
             issued.push(evidence);
         }
     }
-    assert_eq!(&issued, cites);
+    assert_eq!(issued, settlements);
 }
 
 #[cfg(feature = "profiles")]
@@ -331,6 +333,10 @@ async fn shuffled_files_yield_two_ordered_citations() {
     .enumerate()
     {
         assert_eq!(pages[i + 2].items[0].path, path);
+        assert!(snapshot.recent.iter().any(|event| matches!(
+            &event.change, Change::Source { evidence, path: file, .. }
+            if *evidence == turn.citations()[i] && file == path
+        )));
         assert_eq!(pages[i + 2].items[0].line, pages[i].items[0].line);
         assert!(pages[i + 2].text.as_ref().unwrap().contains(needle));
     }

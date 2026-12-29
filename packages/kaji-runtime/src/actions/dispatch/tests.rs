@@ -151,15 +151,16 @@ fn direct_hold_records_one_debit_without_prepaying_the_retry() {
         (calls + 1, BYTES + 1, Fault::Limit),
     ] {
         let mut ledger = original.clone();
-        assert_eq!(ledger.hold_read(next_calls, next_bytes), Err(error));
+        assert_eq!(ledger.hold_read(next_calls, next_bytes, false), Err(error));
         assert_eq!(ledger, original);
     }
 
     let mut no_bytes = original.clone();
-    no_bytes.hold_read(calls + 1, bytes).unwrap();
+    no_bytes.hold_read(calls + 1, bytes, false).unwrap();
     assert_eq!(no_bytes.costs(), (calls + 1, bytes));
     let mut held = original.clone();
-    held.hold_read(calls + 1, bytes + DATA.len()).unwrap();
+    held.hold_read(calls + 1, bytes + DATA.len(), false)
+        .unwrap();
     assert_eq!(held.refs, original.refs);
     assert_eq!(held.pages, original.pages);
     let raw = json!({"handle":hits.items[0].handle,"count":1}).to_string();
@@ -175,16 +176,19 @@ fn direct_hold_records_one_debit_without_prepaying_the_retry() {
     );
 
     let mut exhausted = original.clone();
-    exhausted.hold_read(calls + 1, BYTES).unwrap();
+    exhausted.hold_read(calls + 1, BYTES, false).unwrap();
     let mut resumed = inspector(DATA, "v1");
     resumed.restore(exhausted).unwrap();
     assert_eq!(resumed.execute("read", &raw), Err(Fault::Limit));
     assert_eq!(resumed.ledger().costs(), (calls + 2, BYTES));
     let mut last_call = original.clone();
     last_call.calls = CALLS - 1;
-    last_call.hold_read(CALLS, bytes).unwrap();
+    last_call.hold_read(CALLS, bytes, false).unwrap();
     assert_eq!(last_call.costs(), (CALLS, bytes));
-    assert_eq!(last_call.hold_read(CALLS + 1, bytes), Err(Fault::Denied));
+    assert_eq!(
+        last_call.hold_read(CALLS + 1, bytes, false),
+        Err(Fault::Denied)
+    );
     let mut resumed = inspector(DATA, "v1");
     resumed.restore(last_call.clone()).unwrap();
     assert_eq!(resumed.execute("read", &raw), Err(Fault::Limit));
@@ -198,8 +202,135 @@ fn direct_hold_records_one_debit_without_prepaying_the_retry() {
             .unwrap();
         assert!(reserved.has_reservation());
         let saved = reserved.clone();
-        assert_eq!(reserved.hold_read(calls + 2, bytes + 1), Err(Fault::Denied));
+        assert_eq!(
+            reserved.hold_read(calls + 2, bytes + 1, false),
+            Err(Fault::Denied)
+        );
         assert_eq!(reserved, saved);
+    }
+}
+
+#[test]
+fn direct_pair_limits_and_two_debit_holds_share_the_same_boundary() {
+    let minimum = 2 * super::super::workspace::MAX_FILE;
+    for (calls, remaining, allowed) in [
+        (CALLS - 2, minimum, true),
+        (CALLS - 1, minimum, false),
+        (CALLS - 2, minimum - 1, false),
+    ] {
+        let mut ledger = Ledger {
+            calls,
+            remaining,
+            ..Ledger::default()
+        };
+        assert_eq!(ledger.can_pair(), allowed);
+        let before = ledger.clone();
+        let (_, bytes) = before.costs();
+        assert_eq!(
+            ledger.hold_read(calls + 2, bytes, false),
+            Err(Fault::Denied)
+        );
+        assert_eq!(ledger, before);
+        if allowed {
+            ledger.hold_read(calls + 2, bytes, true).unwrap();
+            assert_eq!(ledger.costs(), (calls + 2, bytes));
+            assert_eq!(ledger.refs, before.refs);
+            assert_eq!(ledger.pages, before.pages);
+        } else {
+            assert_eq!(ledger.hold_read(calls + 2, bytes, true), Err(Fault::Denied));
+            assert_eq!(ledger, before);
+            ledger.hold_read(calls + 1, bytes, true).unwrap();
+            assert_eq!(ledger.costs(), (calls + 1, bytes));
+        }
+    }
+    #[cfg(feature = "guest")]
+    {
+        let mut reserved = Ledger::default();
+        reserved.hold_guest(&[("grep", GREP)], 1, 0).unwrap();
+        assert!(!reserved.can_pair());
+        let before = reserved.clone();
+        assert_eq!(reserved.hold_read(3, 0, true), Err(Fault::Denied));
+        assert_eq!(reserved, before);
+    }
+}
+
+#[test]
+fn direct_pair_callback_and_final_result_account_for_their_own_reads() {
+    let text = "hello first\nhello second\n";
+    let mut inspector = inspector(text, "v1");
+    let hits = inspector.execute("grep", GREP).unwrap();
+    let args: [String; 2] =
+        std::array::from_fn(|i| json!({"handle":hits.items[i].handle,"count":1}).to_string());
+    let original = inspector.ledger();
+    let (calls, bytes) = original.costs();
+    let mut callback = None;
+    let (last_index, last) = inspector
+        .direct_reads([("a", &args[0]), ("b", &args[1])], |index, page, ledger| {
+            callback = Some((index, page, ledger));
+        })
+        .unwrap();
+    let (first_index, first, checkpoint) = callback.unwrap();
+    assert_ne!(first_index, last_index);
+    let other_count = json!({"handle":hits.items[first_index].handle, "count":2}).to_string();
+    let wire = ["a", "b"][first_index];
+    assert!(checkpoint.proves_read(&original, (wire, &args[first_index]), &first));
+    assert!(!checkpoint.proves_read(&original, (wire, &other_count), &first));
+    assert!(!checkpoint.proves_read(&original, ("other", &args[first_index]), &first));
+    for (index, page) in [(first_index, &first), (last_index, &last)] {
+        assert_eq!(page.items[0].line, index + 1);
+        assert_eq!(
+            page.text.as_deref(),
+            Some(["hello first\n", "hello second\n"][index])
+        );
+    }
+    assert_eq!(checkpoint.costs(), (calls + 1, bytes + text.len()));
+    assert_eq!(checkpoint.pages.len(), original.pages.len() + 1);
+    assert!(checkpoint.refs.contains_key(&first.items[0].handle));
+    assert!(!checkpoint.refs.contains_key(&last.items[0].handle));
+    let complete = inspector.ledger();
+    assert_eq!(complete.costs(), (calls + 2, bytes + 2 * text.len()));
+    assert_eq!(complete.pages.len(), original.pages.len() + 2);
+    assert!(complete.refs.contains_key(&last.items[0].handle));
+}
+
+#[test]
+fn direct_pair_retains_a_success_but_never_dispatches_an_invalid_handle() {
+    let mut inspector = inspector(DATA, "v1");
+    let hits = inspector.execute("grep", GREP).unwrap();
+    let first = json!({"handle":hits.items[0].handle,"count":1}).to_string();
+    let second = json!({"handle":hits.items[1].handle,"count":1}).to_string();
+    let bad_line = json!({"handle":hits.items[0].handle,"line":99,"count":1}).to_string();
+    let original = inspector.ledger();
+    let (calls, bytes) = original.costs();
+    let mut callback = None;
+    assert_eq!(
+        inspector.direct_reads([("a", &bad_line), ("b", &second)], |index, page, ledger| {
+            callback = Some((index, page, ledger));
+        }),
+        Err(Fault::Denied)
+    );
+    let (index, page, checkpoint) = callback.unwrap();
+    assert_eq!(index, 1);
+    assert_eq!(page.items[0].line, 2);
+    assert!(
+        checkpoint.costs() == (calls + 1, bytes + DATA.len())
+            || checkpoint.costs() == (calls + 2, bytes + 2 * DATA.len())
+    );
+    let complete = inspector.ledger();
+    assert_eq!(complete.costs(), (calls + 2, bytes + 2 * DATA.len()));
+    assert_eq!(complete.refs, checkpoint.refs);
+    assert_eq!(complete.pages, checkpoint.pages);
+    assert_eq!(complete.pages.len(), original.pages.len() + 1);
+
+    let invalid = r#"{"handle":"missing","count":1}"#;
+    for args in [[first.as_str(), invalid], [invalid, first.as_str()]] {
+        let mut called = false;
+        assert_eq!(
+            inspector.direct_reads([("a", args[0]), ("b", args[1])], |_, _, _| called = true),
+            Err(Fault::Denied)
+        );
+        assert!(!called);
+        assert_eq!(inspector.ledger(), complete);
     }
 }
 

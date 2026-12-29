@@ -2,7 +2,7 @@ use kaji_runtime::session::{Change, CommandId, Revision, Session, SessionId, Tar
 use serde_json::Value;
 use std::path::Path;
 
-async fn trace(state: &Path, id: SessionId) -> Vec<(Revision, Option<TurnId>, Change)> {
+async fn trace(state: &Path, id: SessionId, mode: &str) -> Vec<(Revision, Option<TurnId>, Change)> {
     let audit = Session::verify(state.to_owned(), id).await.unwrap();
     let mut changes = Vec::new();
     let mut after = None;
@@ -52,6 +52,57 @@ async fn trace(state: &Path, id: SessionId) -> Vec<(Revision, Option<TurnId>, Ch
         .unwrap();
     assert_eq!(delivery.distinct, audit.events);
     assert_eq!(changes.last().unwrap().0, audit.revision);
+    if mode == "direct" {
+        // Compare the two commits by declaration order, only after checking
+        // that every chronological receipt and citation refers to its own file.
+        let sources: Vec<_> = changes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, _, c))| matches!(c, Change::Source { .. }).then_some(i))
+            .collect();
+        let &[i, j] = sources.as_slice() else {
+            panic!("expected two direct reads")
+        };
+        assert_eq!(j, i + 2);
+        let last = changes.last().unwrap();
+        let Change::Answer { cites, .. } = &last.2 else {
+            panic!("missing answer")
+        };
+        let &[left, right] = cites.as_slice() else {
+            panic!("expected two citations")
+        };
+        assert_ne!(left, right);
+        for n in [i, j] {
+            let (revision, turn, Change::Source { evidence, path, .. }) = &changes[n] else {
+                unreachable!()
+            };
+            let expected = match path.as_str() {
+                "src/main.rs" => left,
+                "tests/cli.rs" => right,
+                _ => panic!("unexpected source {path}"),
+            };
+            assert_eq!(*evidence, expected);
+            assert_eq!(last.1, *turn);
+            assert_eq!(
+                changes[n - 1],
+                (*revision, *turn, Change::ToolSettled { evidence: expected })
+            );
+        }
+        let (prefix, tail) = changes.split_at_mut(j);
+        if let (Change::Source { evidence: a, .. }, Change::Source { evidence: b, .. }) =
+            (&mut prefix[i].2, &mut tail[0].2)
+        {
+            assert_ne!(a, b);
+            if *a == right {
+                std::mem::swap(a, b);
+                std::mem::swap(&mut prefix[i].2, &mut tail[0].2);
+                let Change::Answer { cites, .. } = &mut tail.last_mut().unwrap().2 else {
+                    unreachable!()
+                };
+                cites.swap(0, 1);
+            }
+        }
+    }
     // Only the last pair runs concurrently. Both ordinals must settle
     // together after their grant. Keep the two original commit positions.
     if let Some(i) = changes
@@ -90,6 +141,15 @@ async fn context(root: &Path, state: &Path, id: SessionId, mode: &str) -> String
             };
             for page in pages {
                 let span = page["items"][0]["handle"].as_str().unwrap();
+                if mode == "direct"
+                    && let Some(text) = page["text"].as_str()
+                {
+                    let source = &page["items"][0];
+                    let bytes = std::fs::read(root.join(source["path"].as_str().unwrap())).unwrap();
+                    let start = source["start"].as_u64().unwrap() as usize;
+                    let end = source["end"].as_u64().unwrap() as usize;
+                    assert_eq!(text.as_bytes(), &bytes[start..end]);
+                }
                 for handle in std::iter::once(span).chain(page["next"].as_str()) {
                     assert_eq!(handle.len(), 17);
                     assert!(
@@ -119,14 +179,16 @@ pub(super) fn check(root: &Path, state: &Path, id: &str, mode: &str, interrupt: 
         .block_on(async {
             let embedded = super::embedded::run(root, &other, mode, interrupt).await;
             let id = id.parse().unwrap();
-            let actual = trace(state, id).await;
-            let expected = trace(&other, embedded).await;
+            let actual_context = context(root, state, id, mode).await;
+            let expected_context = context(root, &other, embedded, mode).await;
+            let actual = trace(state, id, mode).await;
+            let expected = trace(&other, embedded, mode).await;
             assert_eq!(actual.len(), expected.len(), "{mode} {interrupt}");
             for (index, (cli, api)) in actual.iter().zip(&expected).enumerate() {
                 assert_eq!(cli, api, "{mode} interrupt={interrupt} event {index}");
             }
             assert!(
-                context(root, state, id, mode).await == context(root, &other, embedded, mode).await,
+                actual_context == expected_context,
                 "different model inputs for {mode}, interrupt={interrupt}"
             );
         });

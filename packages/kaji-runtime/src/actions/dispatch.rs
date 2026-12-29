@@ -56,6 +56,10 @@ enum Reference {
 #[serde(untagged, deny_unknown_fields)]
 enum Proof {
     Read([u8; 32]),
+    PairedRead {
+        page: [u8; 32],
+        request: [u8; 32],
+    },
     Search {
         page: [u8; 32],
         find: bool,
@@ -294,7 +298,7 @@ impl Inspector {
             let [span] = page.items.as_slice() else {
                 return Err(Fault::Denied);
             };
-            if !self.ledger.pages.contains(&Proof::Read(digest)) {
+            if !self.ledger.has_read(digest) {
                 return Err(Fault::Denied);
             }
             let source = self.source(&span.path, Some(&span.revision))?;
@@ -319,7 +323,7 @@ impl Inspector {
         // Two misses can serialize identically. Check every matching proof,
         // including file-scoped searches over different sources.
         let mut found = false;
-        if self.ledger.pages.contains(&Proof::Read(digest)) {
+        if self.ledger.has_read(digest) {
             return Err(Fault::Denied);
         }
         for proof in &self.ledger.pages {
@@ -784,7 +788,128 @@ impl Inspector {
     }
 }
 
+type Lane = (usize, Result<Page, Fault>, usize, Ledger);
+
+impl Inspector {
+    fn lanes(&mut self, requests: [Prepared; 2], mut accept: impl FnMut(&mut Self, Lane)) {
+        // Disjoint byte allowances prevent concurrent scans overspending the turn.
+        // Neither worker mutates the parent's handles or publishes a page.
+        let budget = self.ledger.remaining;
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        std::thread::scope(|scope| {
+            for (index, request) in requests.into_iter().enumerate() {
+                let allowance = budget / 2 + if index == 0 { budget % 2 } else { 0 };
+                let mut lane = self.isolated(allowance);
+                let sender = tx.clone();
+                let spawn = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    // Only the byte debit survives a failed isolated read.
+                    // Settle it here so an unwind cannot discard its sibling.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        lane.run(request)
+                    }))
+                    .unwrap_or(Err(Fault::Unsupported));
+                    let _ = sender.send((
+                        index,
+                        result,
+                        allowance - lane.ledger.remaining,
+                        lane.ledger,
+                    ));
+                });
+                if spawn.is_err() {
+                    let _ = tx.send((index, Err(Fault::Unsupported), 0, Ledger::default()));
+                }
+            }
+
+            drop(tx);
+            for outcome in rx {
+                accept(self, outcome);
+            }
+        });
+    }
+
+    pub(crate) fn direct_reads(
+        &mut self,
+        requests: [(&str, &str); 2],
+        first: impl FnOnce(usize, Page, Ledger),
+    ) -> Result<(usize, Page), Fault> {
+        let [left, right] = requests.map(|(_, raw)| self.ledger.prepare("read", raw));
+        if !self.ledger.can_pair() {
+            return Err(Fault::Limit);
+        }
+        let mut earlier = Some(first);
+        let mut last = Err(Fault::Unsupported);
+        self.lanes([left?, right?], |parent, (index, result, spent, lane)| {
+            parent.ledger.remaining -= spent;
+            parent.ledger.calls += 1;
+            match result {
+                Ok(page) => {
+                    let [Proof::Read(digest)] = lane.pages.as_slice() else {
+                        last = Err(Fault::Denied);
+                        return;
+                    };
+                    parent.ledger.refs.extend(lane.refs);
+                    parent.ledger.pages.push(Proof::PairedRead {
+                        page: *digest,
+                        request: read_key(requests[index]),
+                    });
+                    if let Some(send) = earlier.take() {
+                        send(index, page, parent.ledger());
+                    } else {
+                        last = Ok((index, page));
+                    }
+                }
+                Err(fault) => last = Err(fault),
+            }
+        });
+        last
+    }
+}
+
 impl Ledger {
+    fn has_read(&self, digest: [u8; 32]) -> bool {
+        self.pages.iter().any(|proof| matches!(proof, Proof::Read(saved) | Proof::PairedRead { page: saved, .. } if *saved == digest))
+    }
+
+    pub(crate) fn proves_read(
+        &self,
+        previous: &Self,
+        (id, arguments): (&str, &str),
+        page: &Page,
+    ) -> bool {
+        let Ok(Prepared::Read { span, request, .. }) = previous.prepare("read", arguments) else {
+            return false;
+        };
+        let [issued] = page.items.as_slice() else {
+            return false;
+        };
+        let Some((
+            Proof::PairedRead {
+                page: digest,
+                request: key,
+            },
+            prefix,
+        )) = self.pages.split_last()
+        else {
+            return false;
+        };
+        prefix == previous.pages
+            && *key == read_key((id, arguments))
+            && page_digest(page).as_ref() == Ok(digest)
+            && issued.path == span.path
+            && issued.revision == span.revision
+            && issued.line == request.line.unwrap_or(span.line)
+            && matches!(self.refs.get(&issued.handle), Some(Reference::File(saved)) if saved == issued)
+    }
+
+    pub(crate) fn can_pair(&self) -> bool {
+        #[cfg(feature = "guest")]
+        if self.has_reservation() {
+            return false;
+        }
+        // Leave each lane enough for the largest permitted local file.
+        self.calls <= CALLS - 2 && self.remaining >= 2 * super::workspace::MAX_FILE
+    }
+
     #[cfg(feature = "guest")]
     pub(crate) fn has_reservation(&self) -> bool {
         self.reserved_lane.is_some()
@@ -794,16 +919,21 @@ impl Ledger {
         (self.calls, BYTES - self.remaining)
     }
 
-    // A direct worker handles one call. If it returned no receipt, its
-    // handles are unusable and a future retry pays for another dispatch.
-    pub(crate) fn hold_read(&mut self, calls: usize, bytes: usize) -> Result<(), Fault> {
+    // Only lanes without a receipt need a debit. A retry pays for a new dispatch.
+    pub(crate) fn hold_read(
+        &mut self,
+        calls: usize,
+        bytes: usize,
+        pair: bool,
+    ) -> Result<(), Fault> {
         #[cfg(feature = "guest")]
         if self.has_reservation() {
             return Err(Fault::Denied);
         }
         let remaining = BYTES.checked_sub(bytes).ok_or(Fault::Limit)?;
         if calls > CALLS
-            || self.calls.checked_add(1) != Some(calls)
+            || !(self.calls.checked_add(1) == Some(calls)
+                || (pair && self.can_pair() && self.calls + 2 == calls))
             || self.remaining > BYTES
             || remaining > self.remaining
         {
@@ -849,8 +979,16 @@ impl Ledger {
 type Settlement = (usize, Result<Page, Fault>, Ledger);
 
 #[cfg(feature = "guest")]
-fn lane_key((name, raw): (&str, &str)) -> [u8; 32] {
-    let mut digest = blake3::Hasher::new_derive_key("kaji guest paired operation v1");
+fn lane_key(call: (&str, &str)) -> [u8; 32] {
+    operation_key("kaji guest paired operation v1", call)
+}
+
+fn read_key(request: (&str, &str)) -> [u8; 32] {
+    operation_key("kaji direct read slot v1", request)
+}
+
+fn operation_key(domain: &str, (name, raw): (&str, &str)) -> [u8; 32] {
+    let mut digest = blake3::Hasher::new_derive_key(domain);
     digest.update(&(name.len() as u64).to_le_bytes());
     digest.update(name.as_bytes());
     digest.update(raw.as_bytes());
@@ -952,36 +1090,8 @@ impl Inspector {
         let [left, right] = calls.map(|(name, raw)| self.ledger.prepare(name, raw));
         let requests = [left?, right?];
         let keys = calls.map(lane_key);
-        // Disjoint byte allowances prevent concurrent scans overspending the turn.
-        // Neither worker mutates the parent's handles or publishes a page.
-        let budget = self.ledger.remaining;
-        let (tx, rx) = std::sync::mpsc::sync_channel(2);
-        std::thread::scope(|scope| {
-            for (index, request) in requests.into_iter().enumerate() {
-                let allowance = budget / 2 + if index == 0 { budget % 2 } else { 0 };
-                let mut lane = self.isolated(allowance);
-                let sender = tx.clone();
-                let spawn = std::thread::Builder::new().spawn_scoped(scope, move || {
-                    // Only the byte debit survives a failed isolated read.
-                    // Settle it here so an unwind cannot discard its sibling.
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        lane.run(request)
-                    }))
-                    .unwrap_or(Err(Fault::Unsupported));
-                    let _ = sender.send((
-                        index,
-                        result,
-                        allowance - lane.ledger.remaining,
-                        lane.ledger,
-                    ));
-                });
-                if spawn.is_err() {
-                    let _ = tx.send((index, Err(Fault::Unsupported), 0, Ledger::default()));
-                }
-            }
-        });
-        drop(tx);
-        let outcomes: Vec<_> = rx.into_iter().collect();
+        let mut outcomes = Vec::with_capacity(2);
+        self.lanes(requests, |_, lane| outcomes.push(lane));
         #[cfg(all(test, target_os = "linux"))]
         let outcomes = crate::driver::guest_tests::order(outcomes);
         // Both workers have already spent their physical bytes at this point,

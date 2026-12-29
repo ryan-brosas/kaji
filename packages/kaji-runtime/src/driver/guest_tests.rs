@@ -232,7 +232,7 @@ async fn compare(root: &Path, mixed: bool) {
             unreachable!()
         };
         let snapshot = session.client.snapshot().await.unwrap();
-        let sources: Vec<_> = snapshot
+        let mut sources: Vec<_> = snapshot
             .recent
             .iter()
             .filter_map(|event| match &event.change {
@@ -249,15 +249,16 @@ async fn compare(root: &Path, mixed: bool) {
             })
             .collect();
         assert_eq!(sources.len(), cites.len());
-        for ((id, path, first, last, start, end, revision), (expected, page)) in
-            sources.into_iter().zip(
-                cites
-                    .into_iter()
-                    .zip(evidence(&session.client).into_iter().skip(children / 2)),
-            )
+        for (expected, page) in cites
+            .into_iter()
+            .zip(evidence(&session.client).into_iter().skip(children / 2))
         {
+            let index = sources
+                .iter()
+                .position(|source| source.0 == expected)
+                .unwrap();
+            let (_, path, first, last, start, end, revision) = sources.swap_remove(index);
             let span = &page.items[0];
-            assert_eq!(id, expected);
             assert_eq!((path, revision), (&span.path, &span.revision));
             assert_eq!((first, last), (span.line, span.line + 2));
             assert_eq!((start, end), (span.start, span.end));
@@ -1578,6 +1579,199 @@ fn release_reads(active: Vec<ActiveRead>) {
     for read in active {
         read.release.send(None).unwrap();
     }
+}
+
+#[tokio::test]
+async fn direct_read_pair_keeps_declaration_order_after_reverse_completion() {
+    if env::var_os("KAJI_DIRECT_PAIR_CHILD").is_none() {
+        let mut child = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "driver::guest_tests::direct_read_pair_keeps_declaration_order_after_reverse_completion",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("KAJI_DIRECT_PAIR_CHILD", "1")
+            .env("KAJI_ACTIVE_PAIR", "loaded")
+            .spawn()
+            .unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(45), async {
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        if status.is_err() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert!(status.expect("direct-pair child timed out").success());
+        return;
+    }
+
+    let (sender, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    ACTIVE_READS.set(sender).unwrap();
+    for interrupt in [false, true] {
+        reverse_reads(&mut reads, interrupt).await;
+    }
+}
+
+async fn reverse_reads(
+    reads: &mut tokio::sync::mpsc::UnboundedReceiver<ActiveRead>,
+    interrupt: bool,
+) {
+    use streaming_tests::SENT;
+    let dir = fixture();
+    let files = [
+        ("src/main.rs", "fn replay() {\n    left();\n}\n"),
+        ("tests/cli.rs", "fn runs_example() {\n    right();\n}\n"),
+    ];
+    for (path, text) in files {
+        fs::write(dir.path().join("repo").join(path), text).unwrap();
+    }
+    let mut session = open(dir.path(), true, None).await;
+    let client = session.client.clone();
+    SENT.set(Some(vec![]));
+    let turn = client
+        .submit(CommandId(1), ask(true))
+        .await
+        .unwrap()
+        .turn
+        .unwrap();
+    let mut active = paused_reads(reads, &[files[0].0, files[1].0]).await;
+    let mut feed = client.subscribe(Some(client.snapshot().await.unwrap().cursor));
+    let before = client.view.borrow().clone();
+    active.pop().unwrap().release.send(None).unwrap();
+    assert_eq!(active[0].path, files[0].0);
+    let second = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match feed.next().await.unwrap().unwrap().change {
+                Change::Source { evidence, path, .. } => {
+                    assert_eq!(path, files[1].0);
+                    break evidence;
+                }
+                Change::Failed { code } => panic!("{code}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("second read did not settle while the first was held");
+    assert!(client.view.borrow().turn.exchanges().is_err());
+    // Neither a duplicate receipt nor a receipt moved to the other
+    // authorized file can advance replay.
+    let mut partial = client.view.borrow().clone();
+    let settled = partial.turn.pages().last().unwrap().clone();
+    let ledger = partial.turn.ledger.clone();
+    let slot = |wire: &str| Mutation::ReadSlot(turn, wire.into(), settled.clone(), ledger.clone());
+    assert_eq!(slot("read-1").apply(&mut partial), Err(Error::Conflict));
+    assert_eq!(
+        slot("read-0").apply(&mut before.clone()),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        slot("unknown").apply(&mut before.clone()),
+        Err(Error::Conflict)
+    );
+    let (calls, bytes) = client.view.borrow().turn.ledger.costs();
+    assert_eq!(calls, 3);
+    if interrupt {
+        let id = session.id();
+        let shutdown = tokio::spawn(session.shutdown());
+        client.commands.closed().await;
+        release_reads(active);
+        shutdown.await.unwrap().unwrap();
+        Session::verify(dir.path().join("direct"), id)
+            .await
+            .unwrap();
+        session = open(dir.path(), true, None).await;
+        let held = session.client.snapshot().await.unwrap();
+        assert_eq!(held.status, Status::Held(turn));
+        let saved = session.client.view.borrow().turn.clone();
+        assert_eq!(saved.ledger.costs(), (4, bytes + files[0].1.len()));
+        assert_eq!(saved.pending().unwrap().wire_id, "read-0");
+        assert!(saved.read_pair().is_none());
+        assert_eq!(saved.pages().count(), 3);
+        assert!(reads.try_recv().is_err());
+        session
+            .client
+            .submit(
+                CommandId(2),
+                Command::Resume {
+                    turn,
+                    expected: held.revision,
+                },
+            )
+            .await
+            .unwrap();
+        active = paused_reads(reads, &[files[0].0]).await;
+    }
+    release_reads(active);
+    let client = &session.client;
+    let answer = terminal(client).await;
+    assert_eq!(operations(client), 4 + usize::from(interrupt));
+    let Change::Answer { cites, .. } = answer else {
+        panic!("expected answer: {answer:?}")
+    };
+    let snapshot = client.snapshot().await.unwrap();
+    let sources: Vec<_> = snapshot
+        .recent
+        .iter()
+        .filter_map(|event| match &event.change {
+            Change::Source { evidence, path, .. } => Some((*evidence, path.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0], (second, files[1].0));
+    assert_eq!(sources[1].1, files[0].0);
+    assert_eq!(cites, vec![sources[1].0, second]);
+
+    // Recall is chronological even though the provider sees wire order.
+    use crate::session::{Recall, RecallQuery};
+    let search = Recall::Search { after: None };
+    let matcher = search.validate(RecallQuery::Literal("fn ")).unwrap();
+    let recall = search
+        .read((session.id(), turn), &client.view.borrow(), &matcher, None)
+        .unwrap();
+    assert_eq!(recall.hits.len(), 2);
+    assert_eq!(recall.hits[0].evidence, sources[1].0);
+    assert_eq!(recall.hits[1].evidence, second);
+
+    let exchanges = client.view.borrow().turn.exchanges().unwrap();
+    let results = &exchanges[1].results;
+    assert_eq!(results.len(), 2);
+    let sent = SENT.take().unwrap();
+    assert_eq!(sent.len(), 3);
+    let request: serde_json::Value = serde_json::from_slice(sent.last().unwrap()).unwrap();
+    let messages: Vec<_> = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| {
+            message["tool_call_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("read-"))
+        })
+        .collect();
+    assert_eq!(messages.len(), 2);
+    for (index, ((path, text), id)) in files.iter().zip(["read-0", "read-1"]).enumerate() {
+        let (wire, raw) = &results[index];
+        assert_eq!(wire.as_str(), id);
+        assert_eq!(messages[index]["tool_call_id"], id);
+        assert_eq!(messages[index]["content"].as_str().unwrap(), raw.as_str());
+        let page: Page = serde_json::from_str(raw).unwrap();
+        assert_eq!(page.items[0].path.as_str(), *path);
+        assert_eq!(page.text.as_deref(), Some(*text));
+    }
+    assert!(reads.try_recv().is_err());
+    tokio::time::timeout(Duration::from_secs(10), session.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[test]
