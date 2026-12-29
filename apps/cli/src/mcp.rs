@@ -506,6 +506,10 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
             eprintln!("kaji: cannot bind the review assignment");
             return ExitCode::FAILURE;
         };
+        if grant.requires_queue() && matches!(mode, workflow::Mode::Run) {
+            eprintln!("kaji: this assignment requires --queue");
+            return ExitCode::FAILURE;
+        }
         return serve(Bindings::Review(mode, Some(grant)));
     }
     let Some((path, files)) = parse(args) else {

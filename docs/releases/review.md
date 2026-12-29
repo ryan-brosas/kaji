@@ -55,7 +55,8 @@ Use an immutable checkout when exact snapshot isolation is required.
 
 Use `kaji review show "$dir"` for the latest assignment and outcome.
 For a local audit, `kaji review history "$dir"` returns the original
-assignment, each narrower assignment, any queue entry and the final outcome
+assignment, each narrower assignment, any queue entry, a passed check if
+present and the final outcome
 in order. Rust callers can use `kaji_runtime::review::history`. Both reads
 work after the program is removed.
 
@@ -66,6 +67,52 @@ current outcome of eligible assignments and excludes queued reviews.
 A crash before commit may require repeating local reads.
 The journal admits only one committed report. Separate VPS qualification
 remains deferred.
+
+## Require a check before review
+
+To run a reviewer only if the selected files meet a condition, put two
+distinct named programs in the trusted catalog. Both get the same pinned
+file grants. With the `load` reviewer from the example above, prepare a
+new assignment that checks for a matching function first.
+
+```sh
+cat > "$private/catalog/present.kaji" <<'PROGRAM'
+{
+    let hits = kaji.grep_all("fn load(").await?;
+    Ok(0 < hits.len())
+}
+PROGRAM
+dir="$private/checked"
+kaji review start-checked "$dir" "$private/catalog" present load --file lib.rs
+```
+
+Use [queue mode](mcp.md#queue-a-review-for-the-operator) with the final
+assignment digest. Synchronous MCP and SSH cannot run this assignment.
+The [watcher](#watch-one-queued-review) can handle both steps. It checks
+the deadline and takes the writer lock separately for each. To control
+the steps manually after `workflow_start`, inspect the queue and use the
+digest from its private output.
+
+```sh
+kaji review show "$dir"
+kaji review check "$dir" QUEUED_DIGEST
+```
+
+Only `Ok(true)` passes. The journal stays `queued` and records the check
+request and usage in `view.passed`. Use the **new** digest with
+`kaji review run "$dir" PASSED_DIGEST` or `kaji review cancel "$dir" PASSED_DIGEST`.
+Any other guest result ends the assignment with an error report. The
+reviewer never receives the check output. Each program has its own guest
+limits. The final report totals calls and bytes across the executed steps.
+
+If the process stops after the check commits, restart the watcher with
+the original assignment digest or use `review show` to recover the next
+decision. Retrying the check with the queued digest never runs the
+reviewer. Keep both programs and the granted files unchanged until the
+review finishes. Replacing a program with identical text invalidates
+its fingerprint. Cancel a blocked assignment before preparing a new one.
+Use a reader that understands checked reviews. Rust callers can use
+`start_checked` and `Action::Check` in `kaji_runtime::review`.
 
 ## Watch one queued review
 

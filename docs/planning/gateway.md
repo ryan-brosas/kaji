@@ -222,7 +222,16 @@ the first stays idle and interrupts the watcher after the second commit.
 Restarting recovers both reports. The [operator tests](../../apps/cli/tests/review.rs)
 check that invalid bindings leave an earlier queue untouched.
 An operator must supply the list and restart the watcher.
-Resident scheduling, multi-step templates, external
+
+One [two-step local template](../releases/review.md#require-a-check-before-review)
+binds a prerequisite and reviewer to one assignment and one file set.
+The [MCP test](../../apps/cli/tests/mcp/workflow.rs) loses the queue
+reply, recovers the passed check without its catalog and reconnects to
+read aggregate usage after review. [Operator tests](../../apps/cli/tests/review.rs)
+exercise cancellation between steps and refusal after program or input
+replacement. Both steps run read-only guest programs. The walkthrough's
+independent review and clean verification of the same patch still need
+separate evidence and a joined result. Resident scheduling, external
 delivery, remote execution and vendor-client qualification remain open.
 
 | Stage | Required evidence |
