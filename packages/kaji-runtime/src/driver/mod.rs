@@ -408,6 +408,26 @@ impl Owner {
         result
     }
 
+    fn after_drain(&mut self) -> Result<Mutation, Error> {
+        #[cfg(feature = "guest")]
+        if self.journal.borrow().turn.guest.is_some() {
+            // After joining all workers only the inspector knows the full
+            // physical debit. Keep the last committed guest frame intact.
+            let inspector = self
+                .services
+                .workspace
+                .inspector()
+                .and_then(|i| i.try_lock().ok())
+                .ok_or(Error::Conflict)?;
+            let calls = inspector.calls();
+            let bytes = inspector.bytes_read();
+            if self.journal.borrow().turn.ledger.costs() != (calls, bytes) {
+                return Ok(Mutation::HoldGuest { calls, bytes });
+            }
+        }
+        Ok(self.interrupted())
+    }
+
     async fn drive(&mut self) -> Result<(), Error> {
         let mut tasks = effects::Work::default();
         let result = self.dispatch(&mut tasks).await;
@@ -417,11 +437,28 @@ impl Owner {
             pending.clear();
         }
         self.cancel.cancel();
-        tasks.shutdown().await;
+        let drained = tasks.shutdown().await;
         result?;
         self.drain_response().await?;
+        #[cfg(feature = "guest")]
+        if let Some(effects::Completion::Guest(changes)) = drained {
+            // A lane can finish before its sibling sees cancellation. Keep
+            // those receipts, but do not start a new wait or publish an answer.
+            let crate::session::Status::Running(turn) = self.journal.borrow().snapshot().status
+            else {
+                return Err(Error::Conflict);
+            };
+            for (change, ledger) in changes {
+                if matches!(&change, crate::guest::execute::Advance::Suspend(p) if p.settled.is_some())
+                {
+                    self.commit(Mutation::Guest(turn, change, ledger)).await?;
+                }
+            }
+        }
+        #[cfg(not(feature = "guest"))]
+        drop(drained);
         if self.journal.borrow().needs_hold() {
-            let recovery = self.interrupted();
+            let recovery = self.after_drain()?;
             self.commit(recovery).await?;
         }
         Ok(())

@@ -137,6 +137,109 @@ fn invalid_or_exhausted_checkpoint_never_grants_additional_reads() {
 }
 
 #[cfg(feature = "guest")]
+#[test]
+fn guest_hold_rejects_impossible_charges_without_changing_the_ledger() {
+    let mut inspector = inspector(DATA, "v1");
+    inspector.execute("grep", GREP).unwrap();
+    let original = inspector.ledger();
+    let (calls, bytes) = original.costs();
+    let waiting = [("grep", GREP), ("find", r#"{"glob":"*.rs"}"#)];
+    for (name, next_calls, next_bytes) in [
+        ("fewer calls", calls - 1, bytes + 1),
+        ("fewer bytes", calls + 2, bytes - 1),
+        ("too many calls", CALLS + 1, bytes + 1),
+        ("too many bytes", calls + 2, BYTES + 1),
+        ("partial pair", calls + 1, bytes + 1),
+        ("double pair", calls + 4, bytes + 1),
+        ("no change", calls, bytes),
+    ] {
+        let mut ledger = original.clone();
+        assert!(
+            ledger.hold_guest(&waiting, next_calls, next_bytes).is_err(),
+            "{name}"
+        );
+        assert_eq!(ledger, original, "{name}");
+    }
+    for invalid in [&[][..], &[waiting[0], waiting[1], waiting[0]][..]] {
+        let mut ledger = original.clone();
+        assert!(
+            ledger
+                .hold_guest(invalid, calls + invalid.len().max(1), bytes + 1)
+                .is_err()
+        );
+        assert_eq!(ledger, original);
+    }
+    let mut held = original.clone();
+    held.hold_guest(&waiting, calls + 2, bytes + 1).unwrap();
+    let saved = held.clone();
+    assert!(held.hold_guest(&waiting, calls + 4, bytes + 2).is_err());
+    assert_eq!(held, saved);
+}
+
+#[cfg(feature = "guest")]
+#[test]
+fn guest_hold_reserves_exactly_the_ordered_waiting_pair() {
+    let mut source = inspector(DATA, "v1");
+    source.execute("grep", GREP).unwrap();
+    let original = source.ledger();
+    let (calls, bytes) = original.costs();
+    let waiting = [("grep", GREP), ("find", r#"{"glob":"*.rs"}"#)];
+    let mut held = original.clone();
+    held.hold_guest(&waiting, calls, bytes + 4).unwrap();
+    assert!(!held.has_reservation());
+    held.hold_guest(&waiting, calls + 2, bytes + 4).unwrap();
+    let reserved = held.reserved_lane;
+    held.hold_guest(&waiting, calls + 2, bytes + 6).unwrap();
+    assert_eq!(held.costs(), (calls + 2, bytes + 6));
+    assert_eq!(held.reserved_lane, reserved);
+    assert_eq!(held.refs, original.refs);
+    assert_eq!(held.pages, original.pages);
+
+    let mut resumed = inspector(DATA, "v1");
+    resumed.restore(held.clone()).unwrap();
+    assert!(resumed.matches_reservation(&waiting));
+    assert!(!resumed.matches_reservation(&[waiting[0]]));
+    let reversed = [waiting[1], waiting[0]];
+    assert!(!resumed.matches_reservation(&reversed));
+    assert!(!resumed.matches_reservation(&[("grep", GREP), ("find", r#"{"glob":"other*"}"#)]));
+    assert_eq!(resumed.guest_call("grep", GREP), Err(Fault::Denied));
+    assert_eq!(resumed.pair(reversed), Err(Fault::Denied));
+    assert_eq!(resumed.ledger(), held);
+    let replies = resumed.pair(waiting).unwrap();
+    assert_eq!(replies.len(), 2);
+    assert!(replies.iter().all(|(_, result, _)| result.is_ok()));
+    assert_eq!(resumed.calls(), calls + 2);
+    assert!(!resumed.has_reservation());
+}
+
+#[cfg(feature = "guest")]
+#[test]
+fn guest_duplicate_reservation_requires_the_exact_valid_trace_argument() {
+    let valid = json!({"trace":"a".repeat(64)}).to_string();
+    let other = json!({"trace":"b".repeat(64)}).to_string();
+    let mut held = Ledger::default();
+    held.hold_guest(&[("duplicates", &valid)], 1, 0).unwrap();
+    let mut resumed = inspector(DATA, "v1");
+    resumed.restore(held.clone()).unwrap();
+    assert!(resumed.matches_reservation(&[("duplicates", &valid)]));
+    assert!(!resumed.matches_reservation(&[("duplicates", &other)]));
+    assert_eq!(resumed.guest_duplicates(&other), Err(Fault::Denied));
+    assert_eq!(resumed.ledger(), held);
+
+    let malformed = r#"{"trace":"not-a-trace"}"#;
+    let bad = Ledger {
+        calls: 1,
+        reserved_lane: Some(lane_key(("duplicates", malformed))),
+        ..Ledger::default()
+    };
+    let mut resumed = inspector(DATA, "v1");
+    resumed.restore(bad.clone()).unwrap();
+    assert!(!resumed.matches_reservation(&[("duplicates", malformed)]));
+    assert_eq!(resumed.guest_duplicates(malformed), Err(Fault::Denied));
+    assert_eq!(resumed.ledger(), bad);
+}
+
+#[cfg(feature = "guest")]
 mod pair {
     use super::*;
     use std::sync::{Arc, Condvar, Mutex, mpsc};

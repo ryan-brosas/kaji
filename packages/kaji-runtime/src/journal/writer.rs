@@ -47,6 +47,11 @@ pub(crate) enum Mutation {
     Failed(TurnId, String, Ledger),
     #[cfg(feature = "guest")]
     Guest(TurnId, crate::guest::execute::Advance, Ledger),
+    #[cfg(feature = "guest")]
+    HoldGuest {
+        calls: usize,
+        bytes: usize,
+    },
     Recover,
 }
 
@@ -143,6 +148,24 @@ impl Mutation {
             }
             #[cfg(feature = "guest")]
             Self::Guest(turn, change, ledger) => j.guest(*turn, change.clone(), ledger.clone())?,
+            #[cfg(feature = "guest")]
+            Self::HoldGuest { calls, bytes } => {
+                if j.commit_version != 2
+                    || !j.needs_hold()
+                    || j.reserved
+                    || j.turn
+                        .pending()
+                        .is_none_or(|call| call.name != "fabric_exec")
+                {
+                    return Err(Error::Conflict);
+                }
+                let turn = j.turn_mut();
+                let saved = turn.guest.as_ref().ok_or(Error::Conflict)?;
+                turn.ledger
+                    .hold_guest(&saved.pending_calls(), *calls, *bytes)
+                    .map_err(|_| Error::Conflict)?;
+                j.hold();
+            }
             Self::Recover => j.recover(),
         }
         Ok(None)

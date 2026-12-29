@@ -1562,6 +1562,31 @@ fn busy_join_does_not_block_another_owner_with_one_blocking_thread() {
             );
             quiet.shutdown().await.unwrap();
 
+            let saved = busy.client.view.borrow().turn.ledger.clone();
+            let guest = busy.client.view.borrow().turn.guest.clone().unwrap();
+            let saved_ledger = serde_json::to_value(&saved).unwrap();
+            assert!(saved.has_reservation());
+            assert_eq!(saved_ledger["calls"], 4);
+            assert_eq!(saved_ledger["pages"].as_array().unwrap().len(), 2);
+            assert!(!saved_ledger["refs"].as_object().unwrap().is_empty());
+            let guest_json = serde_json::to_value(&guest).unwrap();
+            let waiting: Vec<_> = guest_json["waiting"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|intent| intent["ordinal"].as_u64().unwrap())
+                .collect();
+            assert_eq!(waiting, [2, 3]);
+            let bytes = ["src/main.rs", "tests/cli.rs"].map(|path| {
+                fs::metadata(busy_dir.path().join("repo").join(path))
+                    .unwrap()
+                    .len()
+            });
+            let tree = bytes[0] + bytes[1];
+            let remaining = |ledger: &serde_json::Value| ledger["remaining"].as_u64().unwrap();
+            let initial = serde_json::to_value(Ledger::default()).unwrap();
+            assert_eq!(remaining(&initial) - remaining(&saved_ledger), 7 * tree);
+
             let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             busy.client
                 .submit(
@@ -1597,11 +1622,40 @@ fn busy_join_does_not_block_another_owner_with_one_blocking_thread() {
                 .expect("shutdown did not drain")
                 .unwrap()
                 .unwrap();
-            open(busy_dir.path(), true, Some(MIXED))
-                .await
-                .shutdown()
-                .await
-                .unwrap();
+            let reopened = open(busy_dir.path(), true, Some(MIXED)).await;
+            let client = &reopened.client;
+            let snapshot = client.snapshot().await.unwrap();
+            assert_eq!(snapshot.status, Status::Held(turn));
+            assert_eq!(history(&snapshot), history(&held));
+            assert_eq!(operations(client), 4);
+            let recovered = client.view.borrow().turn.ledger.clone();
+            let recovered_ledger = serde_json::to_value(&recovered).unwrap();
+            for key in ["calls", "pages", "refs", "reserved_lane"] {
+                assert_eq!(recovered_ledger[key], saved_ledger[key], "{key}");
+            }
+            // One search revalidation and both file loads were spent on resume.
+            assert_eq!(
+                remaining(&saved_ledger) - remaining(&recovered_ledger),
+                tree + bytes[0] + bytes[1]
+            );
+            assert_eq!(client.view.borrow().turn.guest.as_ref(), Some(&guest));
+            assert!(
+                client.view.borrow().turn.exchanges().unwrap()[0]
+                    .results
+                    .is_empty()
+            );
+            assert!(reads.try_recv().is_err());
+            reopened.shutdown().await.unwrap();
+
+            let reopened = open(busy_dir.path(), true, Some(MIXED)).await;
+            assert_eq!(reopened.client.snapshot().await.unwrap(), snapshot);
+            assert_eq!(reopened.client.view.borrow().turn.ledger, recovered);
+            assert_eq!(
+                reopened.client.view.borrow().turn.guest.as_ref(),
+                Some(&guest)
+            );
+            assert!(reads.try_recv().is_err());
+            reopened.shutdown().await.unwrap();
         });
 }
 
@@ -1628,11 +1682,16 @@ async fn owner_stop_retries_only_interrupted_reads_on_explicit_resume() {
             .as_u64()
             .unwrap()
     };
-    for first in [None, Some(0), Some(1)] {
+    for (first, shutdown, shutdown_again) in [None, Some(0), Some(1)]
+        .into_iter()
+        .flat_map(|first| [(first, false, false), (first, true, false)])
+        .chain([(Some(0), true, true), (Some(1), true, true)])
+    {
         let dir = fixture();
         let root = dir.path();
         let session = open(root, true, Some(MIXED)).await;
-        let client = &session.client;
+        let observer = session.client.clone();
+        let client = &observer;
         let turn = client
             .submit(CommandId(1), ask(true))
             .await
@@ -1652,7 +1711,24 @@ async fn owner_stop_retries_only_interrupted_reads_on_explicit_resume() {
                 .unwrap()
                 .unwrap_err();
         }
-        let held = stop_paused_worker(client, turn, 2, || release_reads(active)).await;
+        let held = if shutdown {
+            let done = tokio::spawn(session.shutdown());
+            tokio::time::timeout(Duration::from_secs(5), client.commands.closed())
+                .await
+                .unwrap();
+            release_reads(active);
+            tokio::time::timeout(Duration::from_secs(5), done)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            client.snapshot().await.unwrap()
+        } else {
+            let held = stop_paused_worker(client, turn, 2, || release_reads(active)).await;
+            session.shutdown().await.unwrap();
+            held
+        };
+        assert_eq!(held.status, Status::Held(turn));
         assert_eq!(history(&held), (vec![1, 2, 4], receipts));
         assert_eq!(operations(client), 4);
         assert_eq!(client.view.borrow().turn.attempts, 1);
@@ -1667,10 +1743,11 @@ async fn owner_stop_retries_only_interrupted_reads_on_explicit_resume() {
             remaining(&Ledger::default()) - remaining(&saved),
             6 * tree + charged
         );
-        session.shutdown().await.unwrap();
 
         let session = open(root, true, Some(MIXED)).await;
-        let client = &session.client;
+        let id = session.id();
+        let observer = session.client.clone();
+        let client = &observer;
         assert_eq!(client.snapshot().await.unwrap(), held);
         assert_eq!(client.view.borrow().turn.ledger, saved);
         let resume = |expected| Command::Resume { turn, expected };
@@ -1680,7 +1757,41 @@ async fn owner_stop_retries_only_interrupted_reads_on_explicit_resume() {
             .await
             .unwrap();
         let active = paused_reads(&mut reads, &pending).await;
-        let stopped = stop_paused_worker(client, turn, 5, || release_reads(active)).await;
+        let (session, stopped) = if shutdown_again {
+            let done = tokio::spawn(session.shutdown());
+            tokio::time::timeout(Duration::from_secs(5), client.commands.closed())
+                .await
+                .unwrap();
+            release_reads(active);
+            tokio::time::timeout(Duration::from_secs(5), done)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let stopped = client.snapshot().await.unwrap();
+            let state = root.join("guest");
+            let (_, rows) = crate::journal::sqlite::Store::view(&state, None, Some(id)).unwrap();
+            let last: serde_json::Value = serde_json::from_slice(rows.last().unwrap()).unwrap();
+            let (calls, bytes) = client.view.borrow().turn.ledger.costs();
+            assert_eq!(calls, saved.costs().0);
+            assert!(bytes > saved.costs().1);
+            assert_eq!(
+                last["mutation"],
+                json!({"HoldGuest":{"calls":calls,"bytes":bytes}})
+            );
+            let verified = Session::verify(state, id).await.unwrap();
+            assert_eq!(verified.revision, stopped.revision);
+            assert_eq!(verified.cursor, stopped.cursor);
+            assert_eq!(verified.commands, 2);
+            let reopened = open(root, true, Some(MIXED)).await;
+            assert_eq!(reopened.id(), id);
+            assert_eq!(reopened.client.snapshot().await.unwrap(), stopped);
+            (reopened, stopped)
+        } else {
+            let stopped = stop_paused_worker(client, turn, 5, || release_reads(active)).await;
+            (session, stopped)
+        };
+        let client = &session.client;
         assert_eq!(history(&stopped), history(&held));
         assert_eq!(operations(client), 4);
         let again = client.view.borrow().turn.ledger.clone();

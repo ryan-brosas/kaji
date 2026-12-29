@@ -193,6 +193,20 @@ Use [`tokio::select!`](https://docs.rs/tokio/latest/tokio/macro.select.html) ove
 
 ## Cancellation and shutdown
 
+For local file operations the [owner](../../packages/kaji-runtime/src/driver/mod.rs)
+joins the active worker before releasing the journal. A completed sibling
+keeps its receipt. When reads or evidence checks spent additional bytes
+without a new receipt, the [writer](../../packages/kaji-runtime/src/journal/writer.rs)
+stores the call and byte counts in the same transition that holds the
+turn. It derives a prepaid reservation from the last committed waiting
+set and retains only committed proofs, handles and frame state.
+
+The [owner tests](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+pause before and after file loads, let either sibling finish first and
+check charges after reopening and resuming. These cases exercise orderly
+shutdown on one host. Abrupt loss can discard uncommitted work. Remote
+reconciliation and bounded filesystem drain time remain open.
+
 Use a child [`CancellationToken`](https://docs.rs/tokio-util/latest/tokio_util/sync/struct.CancellationToken.html) per outer call, invocation and active group. Parent cancellation propagates down. Cancelling a speculative read group cannot stop an unrelated turn. Scope commands to turn, invocation and control identity so a delayed stop cannot cancel a follow-up. The token wakes live tasks. The durable control record decides what a restarted worker may do.
 
 | Event | Admission and execution | Durable response |
