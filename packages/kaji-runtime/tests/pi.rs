@@ -52,6 +52,15 @@ if mode == "queued":
     release()
     emit("auto_retry_end")
     emit("agent_end")
+elif mode == "compaction":
+    emit("agent_end", messages=[], willRetry=False)
+    emit("compaction_start", reason="threshold")
+    emit("summarization_retry_scheduled", attempt=1, maxAttempts=3, delayMs=2000, errorMessage="terminated")
+    emit("summarization_retry_attempt_start", source="compaction", reason="threshold")
+    emit("summarization_retry_finished")
+    emit("compaction_end", reason="threshold", aborted=False, willRetry=False,
+         result=dict(summary="Summary", firstKeptEntryId="abc123", tokensBefore=150000))
+    release()
 elif mode == "abort":
     abort = receive("abort")
     assert abort != req
@@ -166,25 +175,34 @@ fn handled_finishes_without_settlement_and_survives_reopen() {
 
 #[test]
 fn queued_waits_through_agent_end_and_delayed_retry_for_settlement() {
-    let (mut peer, script) = Script::start("queued");
+    waits_for_settlement("queued", Disposition::Queued);
+}
+
+#[test]
+fn started_waits_through_compaction_and_summarization_retry_for_settlement() {
+    waits_for_settlement("compaction", Disposition::Started);
+}
+
+fn waits_for_settlement(mode: &str, disposition: Disposition) {
+    let (mut peer, script) = Script::start(mode);
     let state = script.state();
     let prompt = prompt();
     let mut delivery = Delivery::open(&state, Target::New, &prompt, &mut peer).unwrap();
     delivery.submit(deadline()).unwrap();
-    let queued = delivery.observe(deadline()).unwrap();
-    assert_eq!(queued.prompt, Disposition::Queued);
-    assert_eq!(queued.settled, None);
-    assert!(!queued.is_finished());
+    let pending = delivery.observe(deadline()).unwrap();
+    assert_eq!(pending.prompt, disposition);
+    assert_eq!(pending.settled, None);
+    assert!(!pending.is_finished());
     script.wait("received");
     let error = delivery
         .observe(Instant::now() + Duration::from_millis(200))
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::TimedOut);
-    assert_eq!(delivery.status(), queued);
+    assert_eq!(delivery.status(), pending);
 
     script.release();
     let settled = delivery.observe(deadline()).unwrap();
-    assert_eq!(settled.prompt, Disposition::Queued);
+    assert_eq!(settled.prompt, disposition);
     assert_eq!(settled.settled, Some(Settlement::Settled));
     assert!(settled.is_finished());
     drop(delivery);

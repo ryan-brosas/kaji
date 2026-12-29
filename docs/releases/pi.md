@@ -44,6 +44,9 @@ The host must enforce one journal per assignment. Creating another journal permi
 
 The [reader](../../packages/kaji-runtime/src/pi/wire.rs) accepts UTF-8 JSON records up to 64 KiB including LF.
 CRLF is valid. The decoder limits nesting to 32 levels and each container to 1,024 entries.
+Pi can compact the conversation and retry its summary after `agent_end`.
+These [progress events](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/docs/json.md#compaction-events)
+leave a running prompt open until `agent_settled`.
 An invalid record, unsupported event, or lost stream stops observation.
 The host must reconcile the last committed status before it attaches a replacement stream.
 Process exit alone leaves an unfinished turn open.
