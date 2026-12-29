@@ -80,7 +80,7 @@ forge run --no-llvm-fallback --locked --offline --manifest-path "$manifest" --ta
 forge test --no-llvm-fallback --locked --offline --manifest-path "$manifest" --target-dir target/native-guest
 ```
 
-For the full comparison install the Wasm standard library for the pinned toolchain from the repository root, then run the [comparison script](examples/native-guest/compare.sh).
+For the full comparison install the Wasm standard library for the [pinned toolchain](verification.md#prism-forge) from the repository root, then run the [comparison script](examples/native-guest/compare.sh). Forge builds the [Wasm adapter](examples/native-guest/wasm/Cargo.toml) separately so the host tests keep their native target.
 
 ```sh
 rustup target add wasm32-unknown-unknown

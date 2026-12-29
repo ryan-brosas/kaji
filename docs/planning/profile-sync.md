@@ -150,12 +150,10 @@ Promote a canary only after the required discovery, role and workflow checks pas
 
 ## Offline exercise
 
-Run the [Rust planner tests](examples/profile_sync.rs) from the repository root.
+Run the [Rust planner tests](examples/profile_sync.rs) from the repository root with [pinned Prism Forge](verification.md#prism-forge).
 
 ```sh
-mkdir -p target/evals
-rustc --edition 2024 --test -D warnings docs/planning/examples/profile_sync.rs -o target/evals/profile_sync
-target/evals/profile_sync
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --test profile_sync
 ```
 
 The fixture models one physical resource with synthetic values. It checks convergence, protection of unowned entries, local edits and deletions, shared skill consumers, disconnected and replaced workers, independent qualification and approval, and a report that omits native values. It does not parse vendor files, write settings, enforce real permissions or communicate with workers.

@@ -273,12 +273,10 @@ D–E remain open.
 forge test --no-llvm-fallback --locked -p kaji-runtime --all-features --test context comparing_review_seeds -- --nocapture
 ```
 
-Run the [standalone projection fixture](examples/context.rs) from the repo root.
+Run the [standalone projection fixture](examples/context.rs) from the repository root with [pinned Prism Forge](verification.md#prism-forge).
 
 ```sh
-mkdir -p target
-rustc --edition 2024 --test -D warnings docs/planning/examples/context.rs -o target/context-test
-./target/context-test
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --test context
 ```
 
 The fixture uses UTF-8 byte limits, immutable test records and caller-supplied selections. It tests that 1,000 unrelated team updates leave the selected prompt unchanged, cross-scope and stale records are excluded, membership changes block expansion, duplicate delivery has stable ordering and oversized optional blocks never split. It also rejects oversized required input. It does not implement a tokenizer, actual search, persistent authorization, branch traversal or model calls. Unchanged prompt size does not imply constant retrieval time.

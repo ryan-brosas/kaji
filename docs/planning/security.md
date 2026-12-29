@@ -149,11 +149,10 @@ Use pinned behavior and test cases as references under the [reuse plan](upstream
 
 ## Run the decision model
 
-From the repository root with stable Rust installed, run
+From the repository root, run the tests with [pinned Prism Forge](verification.md#prism-forge).
 
 ```sh
-rustc --edition 2024 --test -D warnings docs/planning/examples/security.rs -o /tmp/kaji-security
-/tmp/kaji-security
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --test security
 ```
 
 The [standalone example](examples/security.rs) compares typed intents, applies a small allow/ask/deny rule and serializes competing decisions and reservations under one in-process mutex. It uses synthetic IDs, trusted Boolean inputs and a simulated clock. It has no authentication, database, remote execution or OS sandbox. The mutex demonstrates the required critical section on one machine. It cannot establish crash safety or exactly-once execution across hosts.

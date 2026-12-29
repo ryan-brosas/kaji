@@ -250,8 +250,8 @@ Implement in dependency order. A phase ships only after its negative tests rejec
 
 The [Rust fixture](examples/guest_types.rs) uses hand-built constraints. It checks substitution through constructors, fresh generic calls, context for `None`, indirect cycles, nominal identity, disjoint fields, overlapping loans, suspension and callback eligibility. It uses pre-resolved IDs and explicit loan endings. It does not parse source, infer loan endpoints, generate bytecode or prove recovery. The cases are included in the [planning regression suite](examples/regressions.sh).
 
+From the repository root, run the tests with [pinned Prism Forge](verification.md#prism-forge).
+
 ```sh
-mkdir -p target/evals
-rustc --edition 2024 --test -D warnings docs/planning/examples/guest_types.rs -o target/evals/guest_types
-target/evals/guest_types
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --test guest_types
 ```

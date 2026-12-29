@@ -46,10 +46,12 @@ checks both installed binaries and runs `forge doctor`.
 
 Forge runs Cargo internally. Keep each manifest and lockfile. Use
 `FORGE_NO_LLVM_FALLBACK=1` so a missing or incompatible backend fails
-verification. Check the plugin line and any compiler warnings. Native
-dependencies, build scripts, linting and standalone Rust fixtures use
-their own tools. A passing workspace does not identify the backend for
-every dependency.
+verification. Check the plugin line and any compiler warnings. The
+[planning suite](evals.md#run-the-offline-exercises) and the optional
+[Wasm comparison](native-code-mode.md#run-the-comparison) also use Forge.
+Rustdoc runs the guide examples through `forge test`. Native dependencies,
+build scripts and linting can use their own tools. A passing workspace
+does not identify the backend for every dependency.
 
 ```sh
 export FORGE_NO_LLVM_FALLBACK=1

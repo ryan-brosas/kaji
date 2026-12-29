@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Run trusted local design fixtures. Cargo may need its dependency cache populated first.
+# Run trusted local design fixtures after fetching their locked dependencies.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+export FORGE_NO_LLVM_FALLBACK=1
+forge doctor
 # Check the links from release gates to their evidence before compiling fixtures.
 python3 -B - <<'PY'
 from pathlib import Path
@@ -45,14 +47,7 @@ print(len(rows), "offline release checks matched", "source and test results" if 
 PY
 
 examples=docs/planning/examples
-mkdir -p target/evals
-rustdoc --edition 2024 --test docs/planning/rust-architecture.md
-for name in guest_types composition context orchestration security environments external_actors profile_sync credential_grants; do
-    echo "Testing $name"
-    rustc --edition 2024 --test -D warnings "$examples/$name.rs" -o "target/evals/$name"
-    "target/evals/$name"
-done
-for name in native-guest rust-guest harness providers code-mode plugins tui replay protocol herdr; do
+for name in fixtures native-guest rust-guest harness providers code-mode plugins tui replay protocol herdr; do
     forge test --no-llvm-fallback --locked --offline --manifest-path "$examples/$name/Cargo.toml" --target-dir "target/$name"
 done
 if [[ $(uname -s) == Linux ]]; then
