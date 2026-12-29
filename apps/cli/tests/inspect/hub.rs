@@ -1,4 +1,4 @@
-use super::super::rows;
+use super::super::{MARKER, rows};
 use super::{QUESTION, Recording, history, run, run_scripted, unchanged};
 use serde_json::{Value, json};
 use std::{
@@ -94,6 +94,38 @@ impl<'a> Hub<'a> {
         }
     }
 
+    fn events(&self, headers: &[(&str, &str)]) -> EventStream {
+        let mut stream = UnixStream::connect(&self.socket).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        stream.set_write_timeout(Some(WAIT)).unwrap();
+        let mut request = String::from("GET /api/events HTTP/1.0\r\nConnection: close\r\n");
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            head.push_str(&line);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        self.no_cursors(&head);
+        assert_eq!(head.split_whitespace().nth(1), Some("200"), "{head}");
+        let head = head.to_ascii_lowercase();
+        assert!(head.contains("\r\ncontent-type: text/event-stream"));
+        assert!(head.contains("\r\ncache-control: no-store"));
+        EventStream {
+            reader,
+            wire: Vec::new(),
+        }
+    }
+
     fn no_cursors(&self, text: &str) {
         for (index, cursor) in self.session.cursors.iter().enumerate() {
             assert!(!text.contains(cursor), "private cursor {index} leaked");
@@ -156,6 +188,63 @@ impl Response {
             self.body
         );
     }
+}
+
+#[derive(Debug, PartialEq)]
+struct SseEvent {
+    event: String,
+    id: String,
+    data: String,
+}
+
+struct EventStream {
+    reader: BufReader<UnixStream>,
+    wire: Vec<u8>,
+}
+
+impl EventStream {
+    fn next(&mut self) -> Option<SseEvent> {
+        let (mut event, mut id, mut data) = (None, None, None);
+        loop {
+            let mut line = String::new();
+            if self.reader.read_line(&mut line).unwrap() == 0 {
+                assert!(event.is_none() && id.is_none() && data.is_none());
+                return None;
+            }
+            assert!(line.ends_with('\n'), "incomplete SSE line");
+            self.wire.extend_from_slice(line.as_bytes());
+            let line = line.trim_end_matches(&['\r', '\n'][..]);
+            if line.is_empty() {
+                if event.is_none() && id.is_none() && data.is_none() {
+                    continue;
+                }
+                return Some(SseEvent {
+                    event: event.unwrap(),
+                    id: id.unwrap(),
+                    data: data.unwrap(),
+                });
+            }
+            if line.starts_with(':') {
+                continue;
+            }
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value).to_owned();
+            match field {
+                "event" => assert!(event.replace(value).is_none()),
+                "id" => assert!(id.replace(value).is_none()),
+                "data" => assert!(data.replace(value).is_none()),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn assert_event_id(id: &str) {
+    assert_eq!(id.len(), 32);
+    assert!(
+        id.bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    );
 }
 
 #[test]
@@ -321,6 +410,239 @@ fn page_requests_check_identity_before_resolving_one_reference() {
 }
 
 #[test]
+fn event_stream_authenticates_before_validating_resume_headers() {
+    let session = Recording::new("direct");
+    let hub = Hub::start(&session, None);
+    let unknown = "00000000000000000000000000000000";
+
+    let mut headers = AUTH.to_vec();
+    headers[1].1 = "other";
+    headers.push(("Last-Event-ID", "malformed"));
+    assert_eq!(hub.request("GET", "/api/events", &headers).status, 403);
+    headers[1] = AUTH[1];
+    headers[2].1 = "0";
+    assert_eq!(hub.request("GET", "/api/events", &headers).status, 403);
+    assert_eq!(hub.request("GET", "/api/events", &AUTH[..2]).status, 403);
+
+    for token in [
+        "",
+        "0",
+        "0000000000000000000000000000000",
+        "000000000000000000000000000000000",
+        "0000000000000000000000000000000G",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
+        let mut headers = AUTH.to_vec();
+        headers.push(("Last-Event-ID", token));
+        assert_eq!(
+            hub.request("GET", "/api/events", &headers).status,
+            400,
+            "{token:?}"
+        );
+    }
+    let mut headers = AUTH.to_vec();
+    headers.push(("Last-Event-ID", unknown));
+    assert_eq!(hub.request("GET", "/api/events", &headers).status, 410);
+    headers.push(("Last-Event-ID", unknown));
+    assert_eq!(hub.request("GET", "/api/events", &headers).status, 400);
+    for name in ["X-Kaji-Page", "X-Kaji-Trace"] {
+        let mut headers = AUTH.to_vec();
+        headers.push((name, unknown));
+        assert_eq!(hub.request("GET", "/api/events", &headers).status, 400);
+        headers.push(("Last-Event-ID", unknown));
+        assert_eq!(hub.request("GET", "/api/events", &headers).status, 400);
+    }
+    hub.stop();
+}
+
+#[test]
+fn full_stream_capacity_does_not_block_the_session_timeline() {
+    let session = Recording::new("guest");
+    let hub = Hub::start(&session, None);
+    let first = hub.events(&AUTH);
+    let second = hub.events(&AUTH);
+    assert_eq!(hub.request("GET", "/api/events", &AUTH).status, 503);
+    assert_eq!(hub.request("GET", "/api/session", &AUTH).status, 200);
+    drop((first, second));
+    hub.stop();
+}
+
+// Start each branch from the same answer, advancing the session
+// revision. Keep the original receipt log available to the caller.
+fn branches<'a>(
+    session: &'a Recording,
+    mode: &'a str,
+    log: &[Value],
+) -> impl FnMut() -> Vec<Value> + use<'a> {
+    let parent = log.iter().find(|e| e["kind"] == "answer").unwrap()["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut revision = log.last().unwrap()["revision"].to_string();
+    move || {
+        let child = run_scripted(
+            &session.dir.path().join("repo"),
+            "../state",
+            mode,
+            &[
+                "session",
+                "branch",
+                &session.id,
+                "--from",
+                &parent,
+                "--expected",
+                &revision,
+                QUESTION,
+            ],
+            0,
+        );
+        revision = child.last().unwrap()["revision"].to_string();
+        child
+    }
+}
+
+#[test]
+fn event_stream_follows_a_live_append_without_exposing_private_data() {
+    let session = Recording::new("direct");
+    let root = session.dir.path();
+    let id = session.id.as_str();
+    let flags = ["--state-dir", "state", "--json"];
+    let log = rows(&run(root, &[&["session", "show", id][..], &flags].concat()));
+    let original = history(&log);
+    let answer = original.iter().find(|e| e["kind"] == "answer").unwrap()["payload"]["text"]
+        .as_str()
+        .unwrap();
+    let mut after = original.last().unwrap()["cursor"].as_str().unwrap();
+    let trace = |range: &[&str]| {
+        run(
+            root,
+            &[&["session", "trace", id][..], &flags, range].concat(),
+        )
+    };
+    let expected = trace(&[]);
+    let hub = Hub::start(&session, None);
+    let mut stream = hub.events(&AUTH);
+    let snapshot = stream.next().unwrap();
+    assert_eq!(snapshot.event, "snapshot");
+    assert_event_id(&snapshot.id);
+    assert_eq!(snapshot.data, expected.trim());
+
+    let started = Instant::now();
+    let appended = branches(&session, "direct", &log)();
+    let events = history(&appended);
+    assert!(!events.is_empty());
+    let mut count = 0;
+    let mut seen = vec![snapshot.id];
+    while let Some(event) = stream.next() {
+        assert_eq!(event.event, "updates");
+        assert_event_id(&event.id);
+        assert!(!seen.contains(&event.id));
+        seen.push(event.id);
+        let actual: Value = serde_json::from_str(&event.data).unwrap();
+        let n = actual["events"].as_array().unwrap().len();
+        assert!((1..=32).contains(&n));
+        count += n;
+        let through = events[count - 1]["cursor"].as_str().unwrap();
+        // A later append can change the through_head flag.
+        let expected: Value =
+            serde_json::from_str(&trace(&["--after", after, "--through", through])).unwrap();
+        assert_eq!(actual["events"], expected["events"]);
+        assert_eq!(actual["blake3"], expected["blake3"]);
+        after = through;
+    }
+    assert!(started.elapsed() < WAIT);
+    assert_eq!(count, events.len());
+    let wire = std::str::from_utf8(&stream.wire).unwrap();
+    for private in [
+        id,
+        QUESTION,
+        answer,
+        MARKER.trim(),
+        "src/main.rs",
+        "tests/cli.rs",
+    ] {
+        assert!(!wire.contains(private));
+    }
+    for event in original.iter().chain(&events) {
+        assert!(!wire.contains(event["cursor"].as_str().unwrap()));
+    }
+    hub.stop();
+    unchanged(&root.join("repo"));
+}
+
+#[test]
+fn event_stream_resumes_a_guest_session_in_bounded_replayable_batches() {
+    let session = Recording::new("guest");
+    let root = session.dir.path();
+    let id = session.id.as_str();
+    let flags = ["--state-dir", "state", "--json"];
+    let log = rows(&run(root, &[&["session", "show", id][..], &flags].concat()));
+    let after = history(&log).last().unwrap()["cursor"].as_str().unwrap();
+    let trace = |range: &[&str]| {
+        run(
+            root,
+            &[&["session", "trace", id][..], &flags, range].concat(),
+        )
+    };
+    let hub = Hub::start(&session, None);
+    let mut start = hub.events(&AUTH);
+    let snapshot = start.next().unwrap();
+    assert_eq!(snapshot.data, trace(&[]).trim());
+    let mut append = branches(&session, "guest", &log);
+    let mut later = append();
+    later.extend(append());
+    let events = history(&later);
+    assert!((33..=64).contains(&events.len()));
+    let split = events[31]["cursor"].as_str().unwrap();
+
+    let headers = |key| {
+        let mut h = AUTH.to_vec();
+        h.push(("Last-Event-ID", key));
+        h
+    };
+    // Discard unapplied updates and reconnect from the saved snapshot.
+    while start.next().is_some() {}
+    let mut resumed = hub.events(&headers(&snapshot.id));
+    let first = resumed.next().unwrap();
+    let second = resumed.next().unwrap();
+    assert_eq!(first.event, "updates");
+    assert_eq!(second.event, "updates");
+    assert_event_id(&first.id);
+    assert_event_id(&second.id);
+    assert_ne!(first.id, snapshot.id);
+    assert_ne!(first.id, second.id);
+    assert_eq!(
+        first.data,
+        trace(&["--after", after, "--through", split]).trim()
+    );
+    assert_eq!(second.data, trace(&["--after", split]).trim());
+    let mut retry = hub.events(&headers(&snapshot.id));
+    assert_eq!(retry.next().unwrap(), first);
+    assert_eq!(retry.next().unwrap(), second);
+    assert!(resumed.next().is_none());
+    let mut continuation = hub.events(&headers(&first.id));
+    assert_eq!(continuation.next().unwrap(), second);
+    for event in events {
+        assert!(
+            !std::str::from_utf8(&resumed.wire)
+                .unwrap()
+                .contains(event["cursor"].as_str().unwrap())
+        );
+    }
+    drop((retry, continuation));
+    hub.stop();
+    let restarted = Hub::start(&session, None);
+    assert_eq!(
+        restarted
+            .request("GET", "/api/events", &headers(&second.id))
+            .status,
+        410
+    );
+    restarted.stop();
+    unchanged(&root.join("repo"));
+}
+
+#[test]
 fn hub_walks_pinned_history_while_the_cli_appends() {
     for mode in ["direct", "guest"] {
         let session = Recording::new(mode);
@@ -328,31 +650,7 @@ fn hub_walks_pinned_history_while_the_cli_appends() {
         let id = session.id.as_str();
         let flags = ["--state-dir", "state", "--json"];
         let mut log = rows(&run(root, &[&["session", "show", id][..], &flags].concat()));
-        let parent = log.iter().find(|e| e["kind"] == "answer").unwrap()["cursor"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let mut revision = log.last().unwrap()["revision"].to_string();
-        let mut append = || {
-            let child = run_scripted(
-                &root.join("repo"),
-                "../state",
-                mode,
-                &[
-                    "session",
-                    "branch",
-                    id,
-                    "--from",
-                    &parent,
-                    "--expected",
-                    &revision,
-                    QUESTION,
-                ],
-                0,
-            );
-            revision = child.last().unwrap()["revision"].to_string();
-            child
-        };
+        let mut append = branches(&session, mode, &log);
         for _ in 0..16 {
             log.extend(append());
         }

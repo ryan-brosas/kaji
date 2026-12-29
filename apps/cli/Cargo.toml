@@ -13,6 +13,7 @@ kaji-runtime = { path = "../../packages/kaji-runtime" }
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "process"], optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"], optional = true }
 unicode-segmentation = { version = "1", optional = true }
 unicode-width = { version = "0.2", default-features = false, optional = true }
@@ -28,7 +29,7 @@ fix = ["kaji-runtime/fix"]
 author = ["fix", "kaji-runtime/deepseek", "dep:tokio"]
 inspect = ["kaji-runtime/guest", "kaji-runtime/deepseek", "dep:tokio", "dep:tempfile"]
 terminal = ["inspect", "dep:crossterm", "dep:unicode-segmentation", "dep:unicode-width"]
-hub = ["inspect", "dep:axum", "dep:url"]
+hub = ["inspect", "dep:axum", "dep:futures-util", "dep:url"]
 remote = ["kaji-runtime/guest"]
 
 [dependencies.tokio]
