@@ -29,7 +29,9 @@ Run `kaji --help` to see the commands in your build.
 | `remote` | [Request a review over SSH](docs/releases/remote.md) or run local programs and reviewers without a model provider |
 | `remote,fix` | [Verify an approved job](docs/releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [coordinate authenticated peers](docs/releases/team.md#connect-independent-peers-over-ssh) over SSH |
 
-Linux Rust hosts can enable two independent features of `kaji-runtime`.
+Rust hosts can enable independent features of `kaji-runtime`.
+`codex` [tracks one app-server turn](docs/releases/codex.md) and checks its status after reconnect.
+On Linux, two more features work with local processes.
 `pi` tracks [one Pi RPC prompt](docs/releases/pi.md) through acknowledgment and settlement.
 `herdr` reads [one screen from a local Core session](docs/releases/herdr.md).
 

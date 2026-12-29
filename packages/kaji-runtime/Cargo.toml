@@ -25,6 +25,7 @@ tokio-util = { version = "0.7", optional = true, default-features = false }
 serde = { version = "1", features = ["derive"] }
 
 [features]
+codex = ["dep:serde_json"]
 herdr = ["dep:serde_json"]
 pi = ["local", "rustix/event"]
 daemon = ["local"]

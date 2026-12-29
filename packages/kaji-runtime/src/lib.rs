@@ -6,6 +6,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod agent;
 pub mod fabric;
 
+#[cfg(feature = "codex")]
+pub mod codex;
+
 #[cfg(all(feature = "herdr", target_os = "linux"))]
 pub mod herdr;
 
@@ -16,6 +19,7 @@ pub mod pi;
 mod confined;
 
 #[cfg(any(
+    feature = "codex",
     feature = "local",
     feature = "profiles",
     all(feature = "herdr", target_os = "linux")
