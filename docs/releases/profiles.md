@@ -373,7 +373,7 @@ kaji skills list --root review "$root/1/project/.agents/skills"
 
 The catalog lists `review/kaji-review`. Codex and Pi use
 `.agents/skills` in the staged project. Claude Code uses `.claude/skills`
-and OpenCode V2 uses `.opencode/skills`. Only Kaji has read this project.
+and OpenCode V2 uses `.opencode/skills`. This example checks Kaji's catalog.
 Check discovery, trust and invocation rules in each client separately.
 
 The sandbox report adds `skill_digest` for the exact Markdown bytes.
@@ -400,3 +400,28 @@ roots. If verification fails, preserve the directory for inspection.
 Keep an independent copy of the last report. Local receipts cannot detect
 loss of the entire history or deletion of both the latest generation and
 its receipt. They cannot protect against a writer with your credentials.
+
+## Codex project pilot
+
+An offline Linux pilot launched Codex `0.172.0-alpha.2` app-server with
+a temporary home. The test mounted the generated `.codex` and `.agents`
+directories read-only in a disposable repository. With project trust,
+Codex discovered the staged MCP server and listed the project skill.
+Kaji initially rejected the [thread label](mcp.md#protocol-and-limits)
+that Codex adds to calls. After the fix, an empty argument object returned
+text from the granted file. An extra path argument still failed validation.
+
+Without project trust, Codex did not load the project MCP server but still
+listed the project skill. A fresh process launched without the staged
+configuration and skill mounts listed neither. In both cases a direct call
+reported an unknown server. An identical apply retry and the client launches
+left the staged generation unchanged. Sandbox status reported `active` as null.
+
+A second exercise used a fresh Codex process for each generation. Generation 2
+changed the file grant and skill name. A sandbox rollback created generation 3
+from generation 1. Each process listed the expected skill and returned text
+from its granted file. The restored configuration and skill digests matched
+generation 1.
+
+The pilot did not test automatic activation, live reload, in-place removal,
+existing user installations, live models, or other client builds.

@@ -340,6 +340,95 @@ fn entry() -> Value {
 }
 
 #[test]
+fn codex_thread_metadata_is_ignored_only_for_tool_calls() {
+    let work = fixture();
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join("profile.json");
+    let mut tool = entry();
+    tool["source"] = json!("{ Ok(42) }");
+    publish(&path, 1, json!([tool]));
+    let mut c = Client::start(&mut profile(work.path(), &path));
+    c.ready();
+
+    let list = c.request("tools/list", json!({"_meta":{"progressToken":0}}));
+    assert_eq!(list["result"]["tools"][0]["name"], "check_v1");
+    let baseline = c.request("tools/call", json!({"name":"check_v1","arguments":{}}));
+    let expected = &baseline["result"];
+    assert_eq!(expected["structuredContent"]["result"], 42);
+    assert_eq!(expected["isError"], false);
+    let thread = "THREAD_PRIVATE-83:AZaz09._";
+    let max_thread = "Z".repeat(128);
+    for meta in [
+        json!({"threadId":thread,"progressToken":1}),
+        json!({"threadId":"a"}),
+        json!({"threadId":max_thread,"progressToken":""}),
+        json!({"threadId":thread,"progressToken":-1}),
+        json!({"progressToken":"token with space"}),
+        json!({}),
+    ] {
+        let reply = c.request(
+            "tools/call",
+            json!({"name":"check_v1","arguments":{},"_meta":meta}),
+        );
+        assert_eq!(&reply["result"], expected);
+        assert_eq!(reply.as_object().unwrap().len(), 3);
+        assert!(!reply.to_string().contains(thread));
+        assert!(!reply.to_string().contains(&max_thread));
+    }
+
+    for bad in [
+        json!(""),
+        json!("Z".repeat(129)),
+        json!(null),
+        json!(42),
+        json!(true),
+        json!([]),
+        json!("bad/thread"),
+        json!("bad thread"),
+        json!("bad\nthread"),
+        json!("é"),
+    ] {
+        let reply = c.request(
+            "tools/call",
+            json!({"name":"check_v1","arguments":{},"_meta":{"threadId":bad}}),
+        );
+        assert_eq!(
+            reply["error"],
+            json!({"code":-32602,"message":"Invalid params"})
+        );
+        assert_eq!(reply.as_object().unwrap().len(), 3);
+    }
+
+    for (method, params) in [
+        (
+            "tools/call",
+            json!({"name":"check_v1","arguments":{"path":"two"},
+            "_meta":{"threadId":thread,"progressToken":2}}),
+        ),
+        ("tools/call", json!({"name":"check_v1","threadId":thread})),
+        (
+            "tools/call",
+            json!({"name":"check_v1","_meta":{"threadId":thread,"other":"private"}}),
+        ),
+        (
+            "tools/call",
+            json!({"name":"check_v1","_meta":{"threadId":thread,"progressToken":null}}),
+        ),
+        ("tools/list", json!({"_meta":{"threadId":thread}})),
+        ("prompts/list", json!({"_meta":{"threadId":thread}})),
+        ("ping", json!({"_meta":{"threadId":thread}})),
+    ] {
+        let reply = c.request(method, params);
+        assert_eq!(
+            reply["error"],
+            json!({"code":-32602,"message":"Invalid params"})
+        );
+        assert!(!reply.to_string().contains(thread));
+    }
+    c.close();
+}
+
+#[test]
 fn replacement_publishes_prompts_and_tools_as_one_generation() {
     let work = fixture();
     let private = tempfile::tempdir().unwrap();
