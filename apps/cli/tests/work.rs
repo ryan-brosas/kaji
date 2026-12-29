@@ -8,6 +8,9 @@ use std::{
 
 const RULE: &str = "def qualifies(points):\n    return points > 50\n";
 const FILE: &str = "loyalty/rules.py";
+const CREATE_FILE: &str = "loyalty/new_rule.py";
+const CREATE_CONTENT: &str = "def qualifies(points):\n    return points >= 50\n";
+const CREATE_CHECK: &str = "from loyalty.new_rule import qualifies\nassert [qualifies(x) for x in (49,50,51)] == [False,True,True]\n";
 
 struct Repo {
     home: tempfile::TempDir,
@@ -37,8 +40,35 @@ fn task(approved: bool) -> Value {
     })
 }
 
+fn create_task() -> Value {
+    let mut task = task(true);
+    task["goal"] = json!("Create the missing qualification rule.");
+    task["editable"] = json!([CREATE_FILE]);
+    task["models"]["lead"] = replies(
+        "check.py",
+        json!({"file":CREATE_FILE,"change":"Implement the threshold rule.","review":"Check the boundary."}),
+    );
+    task["models"]["edit"] = json!({"content":CREATE_CONTENT}).to_string().into();
+    task["models"]["reviewer"] = replies(
+        CREATE_FILE,
+        json!({"approved":true,"reason":"The new rule includes the threshold."}),
+    );
+    task
+}
+
 impl Repo {
     fn new() -> Self {
+        Self::with_check(
+            "from loyalty.rules import qualifies\nassert [qualifies(x) for x in (49,50,51)] == [False,True,True]\n",
+            None,
+        )
+    }
+
+    fn new_create() -> Self {
+        Self::with_check(CREATE_CHECK, Some(CREATE_FILE))
+    }
+
+    fn with_check(check: &str, ignored: Option<&str>) -> Self {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("project");
         fs::create_dir_all(root.join("loyalty")).unwrap();
@@ -48,7 +78,10 @@ impl Repo {
         )
         .unwrap();
         fs::write(root.join(FILE), RULE).unwrap();
-        fs::write(root.join("check.py"),"from loyalty.rules import qualifies\nassert [qualifies(x) for x in (49,50,51)] == [False,True,True]\n").unwrap();
+        fs::write(root.join("check.py"), check).unwrap();
+        if let Some(path) = ignored {
+            fs::write(root.join(".gitignore"), format!("/{path}\n")).unwrap();
+        }
         for args in [
             vec!["init", "-q"],
             vec!["add", "."],
@@ -73,6 +106,17 @@ impl Repo {
             );
         }
         Self { home, root }
+    }
+
+    fn git(&self, args: &[&str]) -> Vec<u8> {
+        let out = Command::new("git")
+            .env_clear()
+            .current_dir(&self.root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        out.stdout
     }
 
     fn call(&self, op: &str, args: &[&str]) -> Output {
@@ -105,6 +149,8 @@ impl Repo {
             assert_eq!(plan["plan"]["edit_mode"], "files");
         } else if operation == "plan-batch" {
             assert_eq!(plan["plan"]["edit_mode"], "batch");
+        } else if operation == "plan-create" {
+            assert_eq!(plan["plan"]["edit_mode"], "create");
         } else {
             assert!(plan["plan"].get("edit_mode").is_none());
         }
@@ -124,6 +170,118 @@ fn batch_task() -> Value {
     .to_string()
     .into();
     plan
+}
+
+#[test]
+fn work_create_reviews_and_exports_the_new_file_without_changing_checkout() {
+    let repo = Repo::new_create();
+    let before = repo.git(&["status", "--porcelain=v2", "-z"]);
+    assert!(before.is_empty());
+    let auth = repo.plan_as("plan-create", create_task());
+    let plan = repo.ok("show", &[]);
+    assert_eq!(
+        plan["plan"]["task"]["files"],
+        json!(["README.md", FILE, "check.py"])
+    );
+    assert_eq!(plan["plan"]["task"]["editable"], json!([CREATE_FILE]));
+    assert!(!repo.root.join(CREATE_FILE).exists());
+
+    let reviewed = repo.ok("run", &[&auth]);
+    let events = reviewed["events"].as_array().unwrap();
+    assert_eq!(events[1]["lead"]["paths"], json!(["check.py"]));
+    assert_eq!(events[1]["assignment"]["file"], CREATE_FILE);
+    assert_eq!(events[3]["lines"], json!([1, 2]));
+    assert_ne!(events[0]["session"], events[5]["session"]);
+    assert_eq!(events[6]["reviewer"]["paths"], json!([CREATE_FILE]));
+    assert_eq!(events[6]["verdict"]["approved"], true);
+    let steps = reviewed["fix"]["steps"].as_array().unwrap();
+    assert_eq!(steps[3]["step"], "baseline");
+    assert_eq!(steps[3]["report"]["code"], 1);
+    assert_eq!(steps[3]["report"]["success"], false);
+    assert_eq!(steps[6]["step"], "candidate");
+    assert_eq!(steps[6]["report"]["code"], 0);
+    assert_eq!(steps[6]["report"]["success"], true);
+    assert_eq!(
+        steps[0]["proposal"]["required_absent"],
+        json!([CREATE_FILE])
+    );
+    assert_eq!(reviewed, repo.ok("run", &[&auth]));
+    assert!(!repo.call("patch", &[]).status.success());
+
+    let patch = concat!(
+        "diff --git a/loyalty/new_rule.py b/loyalty/new_rule.py\n",
+        "new file mode 100644\n--- /dev/null\n+++ b/loyalty/new_rule.py\n",
+        "@@ -0,0 +1,2 @@\n+def qualifies(points):\n+    return points >= 50\n",
+    );
+    assert_eq!(steps[0]["proposal"]["patch"], patch);
+    let accepted = repo.ok("accept", &[reviewed["digest"].as_str().unwrap()]);
+    assert_eq!(accepted, repo.ok("run", &[&auth]));
+    let exported = repo.call("patch", &[]);
+    assert!(exported.status.success() && exported.stderr.is_empty());
+    assert_eq!(exported.stdout, patch.as_bytes());
+    assert!(!repo.root.join(CREATE_FILE).exists());
+    assert_eq!(fs::read_to_string(repo.root.join(FILE)).unwrap(), RULE);
+    assert_eq!(
+        fs::read_to_string(repo.root.join("check.py")).unwrap(),
+        CREATE_CHECK
+    );
+    assert_eq!(repo.git(&["status", "--porcelain=v2", "-z"]), before);
+
+    let repo = Repo::new_create();
+    let mut incomplete = create_task();
+    let raw = &mut incomplete["models"]["reviewer"][0]["calls"][0][2];
+    *raw = Value::String(raw.as_str().unwrap().replace("1, 6", "1, 1"));
+    let auth = repo.plan_as("plan-create", incomplete);
+    let out = repo.call("run", &[&auth]);
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("reviewer did not return the changed lines"),
+        "{out:?}"
+    );
+    let stopped = repo.ok("show", &[]);
+    assert_eq!(stopped["events"][3]["lines"], json!([1, 2]));
+    assert!(
+        stopped["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| event["stage"] != "reviewed")
+    );
+    assert!(!repo.call("patch", &[]).status.success());
+    assert!(!repo.root.join(CREATE_FILE).exists());
+}
+
+#[test]
+fn work_create_rejects_ignored_collisions_and_other_lead_targets() {
+    let repo = Repo::new_create();
+    let before = repo.git(&["status", "--porcelain=v2", "-z"]);
+    let auth = repo.plan_as("plan-create", create_task());
+    fs::write(repo.root.join(CREATE_FILE), "ignored local file\n").unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain=v2", "-z"]), before);
+    let out = repo.call("run", &[&auth]);
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(!repo.call("patch", &[]).status.success());
+    assert_eq!(
+        fs::read_to_string(repo.root.join(CREATE_FILE)).unwrap(),
+        "ignored local file\n"
+    );
+    assert!(!repo.home.path().join("state/draft/fix").exists());
+
+    let repo = Repo::new_create();
+    let mut task = create_task();
+    task["models"]["lead"] = replies(
+        "check.py",
+        json!({"file":"loyalty/other.py","change":"Implement the rule.","review":"Check it."}),
+    );
+    let auth = repo.plan_as("plan-create", task);
+    for _ in 0..2 {
+        let out = repo.call("run", &[&auth]);
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(!repo.home.path().join("state/draft").exists());
+    }
+    assert!(!repo.root.join(CREATE_FILE).exists());
+    assert!(!repo.root.join("loyalty/other.py").exists());
+    assert!(!repo.call("patch", &[]).status.success());
 }
 
 #[test]
@@ -778,6 +936,17 @@ mod team_budget {
     }
 
     fn prepare_with(repo: &Repo, dir: &Path, name: &str, task: Value, flags: &[&str]) -> String {
+        prepare_with_mode(repo, dir, name, task, flags, "plan-files")
+    }
+
+    fn prepare_with_mode(
+        repo: &Repo,
+        dir: &Path,
+        name: &str,
+        task: Value,
+        flags: &[&str],
+        operation: &str,
+    ) -> String {
         let path = repo.home.path().join("task.json");
         fs::write(&path, task.to_string()).unwrap();
         let mut args = vec![
@@ -787,10 +956,17 @@ mod team_budget {
             name,
         ];
         args.extend_from_slice(flags);
-        let plan = repo.ok("plan-files", &args);
+        let plan = repo.ok(operation, &args);
         assert_eq!(plan["plan"]["team"]["task"], name);
         assert_eq!(plan["plan"]["team"]["epoch"], 1);
-        assert_eq!(plan["plan"]["edit_mode"], "files");
+        assert_eq!(
+            plan["plan"]["edit_mode"],
+            if operation == "plan-create" {
+                "create"
+            } else {
+                "files"
+            }
+        );
         plan["authorization"].as_str().unwrap().to_owned()
     }
 
@@ -865,25 +1041,58 @@ mod team_budget {
 
     #[test]
     fn one_funded_proposal_waits_for_approval_and_completes_the_same_team_task() {
-        let repo = Repo::new();
+        funded_proposal_waits_for_approval(false);
+    }
+
+    #[test]
+    fn one_funded_create_waits_for_approval_and_completes_the_same_team_task() {
+        funded_proposal_waits_for_approval(true);
+    }
+
+    fn funded_proposal_waits_for_approval(create: bool) {
+        let repo = if create {
+            Repo::new_create()
+        } else {
+            Repo::new()
+        };
         let dir = repo.home.path().join("board");
         let fix = repo.home.path().join("state/draft/fix");
         board(&dir);
-        let auth = prepare_with(&repo, &dir, "left", multi_task(true), &["--await-approval"]);
+        let (operation, task) = if create {
+            ("plan-create", create_task())
+        } else {
+            ("plan-files", multi_task(true))
+        };
+        let auth = prepare_with_mode(&repo, &dir, "left", task, &["--await-approval"], operation);
         let run = || repo.ok("run", &[&auth]);
         let show = || team::show(&dir).unwrap();
         let pending = run();
+        assert_eq!(pending["plan"]["team"]["await_approval"], true);
         let proposal = pending["events"].as_array().unwrap().last().unwrap();
         assert_eq!(proposal["stage"], "proposed");
         assert_eq!(pending["fix"]["digest"], proposal["digest"]);
+        assert_eq!(
+            pending["fix"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|step| step["step"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["preparing", "proposed"]
+        );
         assert_eq!(run()["events"], pending["events"]);
         assert_eq!(show().remaining_models.unwrap().requests, 0);
 
+        let text = if create {
+            "Verify the new file"
+        } else {
+            "Verify both threshold changes"
+        };
         send(
             &dir,
             "ada",
             json!({"type":"plan","task":"left","epoch":1,
-            "text":"Verify both threshold changes","fix_dir":fix,"digest":proposal["digest"]}),
+            "text":text,"fix_dir":fix,"digest":proposal["digest"]}),
         );
         let plan = show().revision;
         assert_eq!(run(), pending);
@@ -896,9 +1105,18 @@ mod team_budget {
         );
         assert_eq!(show().verifications.unwrap().active, [plan]);
         let reviewed = run();
+        assert_reviewed(&repo, &pending, &reviewed, 5);
+        assert_eq!(
+            reviewed["events"][pending["events"].as_array().unwrap().len()]["plan"],
+            plan
+        );
         let review = reviewed["events"].as_array().unwrap().last().unwrap();
         assert_eq!(review["stage"], "reviewed");
         assert_eq!(review["verdict"]["approved"], true);
+        if create {
+            assert_eq!(review["reviewer"]["paths"], json!([CREATE_FILE]));
+            assert!(!repo.root.join(CREATE_FILE).exists());
+        }
         assert_eq!(reviewed, run());
         let accepted = repo.ok("accept", &[reviewed["digest"].as_str().unwrap()]);
         let digest = &accepted["fix"]["digest"];

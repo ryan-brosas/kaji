@@ -62,9 +62,12 @@ one or more approved targets, a fixed test command and a delegated review.
 The [recorded CLI suite](../../apps/cli/tests/work.rs) checks both inspection modes,
 missing evidence for a second file, reordered disclosures, an unchanged checkout,
 a reviewer veto, stale evidence, repeatable export and discard after either
-verdict. The [restart tests](../../packages/kaji-runtime/src/fix/work/tests.rs)
+verdict. The [creation workflow](../releases/work.md#plan-one-new-file)
+checks the exact exported patch, rejects a substituted path or an ignored
+file at the destination and waits for board approval when requested.
+The [restart tests](../../packages/kaji-runtime/src/fix/work/tests.rs)
 interrupt acceptance and the preceding workflow at eight points for
-single edits, batches and multi-file proposals. They also
+single edits, batches, multi-file proposals and gated creation. They also
 interrupt discard after intent, child discard and cleanup. The broader [Fabric comparison](fabric-compatibility.md)
 tracks the differences that remain.
 
