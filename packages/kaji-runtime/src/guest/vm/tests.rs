@@ -39,6 +39,28 @@ fn page(handle: &str, body: Option<&str>) -> Page {
 }
 
 #[test]
+fn sdk_search_restores_signatures_across_a_real_suspension() {
+    let image = compile(
+        r#"{
+        let methods = kaji.sdk_search("read_next");
+        let hit = kaji.grep("needle").await?;
+        Ok(methods)
+    }"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new(&image, "fixture", 1).unwrap();
+    let calls = waiting(&mut vm, &image);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "grep");
+    let mut vm = restore(&vm, &image);
+    vm.settle(0, Ok(page("hit", None))).unwrap();
+    let mut vm = restore(&vm, &image);
+    assert!(matches!(vm.run(&image).unwrap(), Step::Complete(Ok(value))
+        if value[0].as_str().unwrap().starts_with("kaji.read_next(")));
+    assert_eq!(vm.charged(), 1);
+}
+
+#[test]
 fn page_info_branches_on_the_restored_receipt() {
     let image = compile(
         r#"{

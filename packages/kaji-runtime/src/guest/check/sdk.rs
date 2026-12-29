@@ -1,68 +1,119 @@
 use super::*;
 
+// Local SDK metadata is part of the compiled image. It has no workspace,
+// Inspector trace or imported tool binding, even when the host has one.
+const READS: &[(&str, &str)] = &[
+    ("file", "(path: literal | payload) -> File"),
+    (
+        "find",
+        "(glob: checked text, optional literal limit: 1..=32, default 8) -> List<File>",
+    ),
+    ("grep", "(query: checked text) -> Hit"),
+    ("grep_all", "(query: checked text) -> List<Hit>"),
+    (
+        "grep_all_in",
+        "(file: File, query: checked text) -> List<Hit>",
+    ),
+    ("grep_in", "(file: File, query: checked text) -> Hit"),
+    ("lookup", "(query: checked text) -> Option<Hit>"),
+    (
+        "lookup_in",
+        "(file: File, query: checked text) -> Option<Hit>",
+    ),
+    ("ls", "(directory: literal | payload) -> List<String>"),
+    ("read", "(source: Hit | File, count: 1..=64) -> Page"),
+    (
+        "read_at",
+        "(file: File, line: positive, count: 1..=64) -> Page",
+    ),
+    ("read_next", "(page: Page, count: 1..=64) -> Page"),
+];
+
+fn literal_argument(call: &syn::ExprMethodCall) -> Result<String> {
+    let bad = || error("S001", call.span().byte_range());
+    if simple(&call.receiver).as_deref() != Some("kaji")
+        || call.turbofish.is_some()
+        || call.args.len() != 1
+    {
+        return Err(bad());
+    }
+    let Expr::Lit(lit) = &call.args[0] else {
+        return Err(bad());
+    };
+    let Lit::Str(text) = &lit.lit else {
+        return Err(bad());
+    };
+    if !text.suffix().is_empty() {
+        return Err(bad());
+    }
+    Ok(text.value())
+}
+
 impl Builder<'_> {
+    pub(super) fn sdk_search(&mut self, call: &syn::ExprMethodCall) -> Result<Reg> {
+        let fragment = literal_argument(call)?;
+        let matches = READS
+            .iter()
+            .filter(|(name, _)| name.contains(fragment.as_str()))
+            .map(|(name, args)| format!("kaji.{name}{args}"));
+        self.search_results(&fragment, matches)
+    }
+
+    fn search_results(
+        &mut self,
+        fragment: &str,
+        matches: impl Iterator<Item = String>,
+    ) -> Result<Reg> {
+        if fragment.len() > 129
+            || !fragment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(self.err("S001"));
+        }
+        let mut item = Ty::Unknown;
+        let mut regs = Vec::new();
+        for value in matches {
+            let ty = Ty::text(&value);
+            item = item.unify(&ty).ok_or_else(|| self.err("S001"))?;
+            let reg = self.reg(ty);
+            self.emit(Op::Text(reg, value));
+            regs.push(reg);
+        }
+        if regs.is_empty() {
+            item = Ty::Text {
+                find: false,
+                grep: false,
+            };
+        }
+        let list_ty = Ty::List(item.into(), regs.len());
+        let list = if regs.is_empty() {
+            None
+        } else {
+            let list = self.reg(list_ty.clone());
+            self.emit(Op::Array(list, regs));
+            Some(list)
+        };
+        let dst = self.reg(Ty::Option(list_ty.into()));
+        self.emit(Op::Wrap(
+            dst,
+            if list.is_some() { Tag::Some } else { Tag::None },
+            list,
+        ));
+        Ok(dst)
+    }
+
     #[cfg(all(feature = "deepseek", target_os = "linux"))]
     pub(super) fn catalog_expression(&mut self, call: &syn::ExprMethodCall) -> Result<Reg> {
         let bad = || error("S001", call.span().byte_range());
-        if simple(&call.receiver).as_deref() != Some("kaji")
-            || call.turbofish.is_some()
-            || call.args.len() != 1
-        {
-            return Err(bad());
-        }
-        let Expr::Lit(lit) = &call.args[0] else {
-            return Err(bad());
-        };
-        let Lit::Str(text) = &lit.lit else {
-            return Err(bad());
-        };
-        if !text.suffix().is_empty() {
-            return Err(bad());
-        }
-        let argument = text.value();
+        let argument = literal_argument(call)?;
         let tools = self.catalog.ok_or_else(bad)?;
-
         let result = if call.method == "tool_search" {
-            if argument.len() > 129
-                || !argument
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            {
-                return Err(bad());
-            }
-            let mut item = Ty::Unknown;
-            let mut regs = Vec::new();
-            for tool in tools
+            let matches = tools
                 .iter()
                 .filter(|tool| tool.alias.contains(argument.as_str()))
-            {
-                let ty = Ty::text(&tool.alias);
-                item = item.unify(&ty).ok_or_else(bad)?;
-                let reg = self.reg(ty);
-                self.emit(Op::Text(reg, tool.alias.clone()));
-                regs.push(reg);
-            }
-            if regs.is_empty() {
-                item = Ty::Text {
-                    find: false,
-                    grep: false,
-                };
-            }
-            let list_ty = Ty::List(item.into(), regs.len());
-            let list = if regs.is_empty() {
-                None
-            } else {
-                let list = self.reg(list_ty.clone());
-                self.emit(Op::Array(list, regs));
-                Some(list)
-            };
-            let dst = self.reg(Ty::Option(list_ty.into()));
-            self.emit(Op::Wrap(
-                dst,
-                if list.is_some() { Tag::Some } else { Tag::None },
-                list,
-            ));
-            dst
+                .map(|tool| tool.alias.clone());
+            self.search_results(&argument, matches)?
         } else {
             let tool = tools
                 .iter()

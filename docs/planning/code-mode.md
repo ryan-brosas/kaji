@@ -68,6 +68,14 @@ This covers part of gate 3 for one operator-run stdio server. Model-session
 discovery, active cancellation, recovery of the
 full outer result and multi-server dispatch remain open.
 
+For [built-in reads](../releases/program.md#discover-built-in-reads),
+model-authored guest blocks and saved programs can search twelve local
+method descriptions without invoking a tool. The [checker](../../packages/kaji-runtime/src/guest/check/sdk.rs)
+uses the same constant list representation as catalog search. A match
+does not grant a handle or authorize a call. Synchronizing descriptors
+with generated validators and exposing approved imports to model
+sessions remain open.
+
 ### How a turn executes
 
 ```mermaid

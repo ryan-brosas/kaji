@@ -113,6 +113,41 @@ so the result contains `[false, 1]`. A failed search propagates its error.
 The [length methods](../planning/guest-release-a.md#lengthsv1) leave the
 collector available for more pushes or for returning the hits.
 
+## Discover built-in reads
+
+Use a literal fragment of a method name to find matching reads in a saved
+program or a model-authored guest block.
+
+```rust
+{ Ok(kaji.sdk_search("read")) }
+```
+
+The result is `Some` with descriptions for `read`, `read_at` and
+`read_next`, in name order. The arrow describes the successful value
+after `.await?`. A `List` describes the result shape. Let the checker
+infer its type. The search itself takes no `await`, consumes no read
+budget and provides no evidence to cite.
+
+Match bare names case-sensitively. Use up to 129 ASCII letters, digits,
+dots, underscores or hyphens. An empty string lists all twelve methods.
+An unmatched fragment such as `"kaji.read"` returns `None`. The checker
+embeds the descriptions in the compiled image. It sees no granted paths,
+Inspector handles or [imported tools](import.md#search-an-approved-catalog).
+
+For `file` and `ls`, pass an exact relative path as a literal or
+`kaji.payload("key")` with the key supplied. Use `"."` for the root
+directory. [Directory entries](#list-granted-names) are names. Use
+[`find`](#find-granted-files) for file handles. For checked text,
+start with a literal or supplied payload. The checker must be able to
+validate its use. Globs and queries take 1 to 128 bytes. Globs must
+be relative without `..`. Queries must fit on one line.
+
+`grep` requires one hit. `lookup` also accepts zero hits and returns
+`None` in that case. Both reject multiple hits. `grep_all` accepts
+zero to eight hits. The same limits apply to the single-file `_in`
+forms. [Line numbers](#read-a-known-location) start at one. Use
+[`read_next`](#continue-a-partial-read) only on a partial page.
+
 ## Read several matches
 
 When a name appears in both a comment and a definition, use

@@ -75,6 +75,96 @@ fn check_needs_only_the_source_and_reports_compiler_errors_before_access() {
 }
 
 #[test]
+fn sdk_search_lists_only_local_reads_without_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("grant"), "UNGRANTED").unwrap();
+    let source = root.join("help.kaji");
+    let search = |fragment: &str| {
+        fs::write(
+            &source,
+            format!(r#"{{ Ok(kaji.sdk_search("{fragment}")) }}"#),
+        )
+        .unwrap();
+        let checked = report(root, &["check", "help.kaji"], 0);
+        assert_eq!(checked["bounds"]["calls"], 0);
+        assert_eq!(checked["operations"], serde_json::json!([]));
+        let run = report(
+            root,
+            &[
+                "run",
+                "help.kaji",
+                "--expect-image",
+                checked["image"].as_str().unwrap(),
+                "--file",
+                "grant",
+            ],
+            0,
+        );
+        assert_eq!(run["calls"], 0);
+        assert_eq!(run["bytes_read"], 0);
+        assert_eq!(run["evidence"], serde_json::json!([]));
+        run["result"]["Ok"].clone()
+    };
+    let names = search("");
+    let names: Vec<_> = names
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            s.as_str()
+                .unwrap()
+                .strip_prefix("kaji.")
+                .unwrap()
+                .split_once('(')
+                .unwrap()
+                .0
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "file",
+            "find",
+            "grep",
+            "grep_all",
+            "grep_all_in",
+            "grep_in",
+            "lookup",
+            "lookup_in",
+            "ls",
+            "read",
+            "read_at",
+            "read_next"
+        ]
+    );
+    assert_eq!(search("grep").as_array().unwrap().len(), 4);
+    for absent in ["GREP", "kaji.read", "duplicates", "import", "grant"] {
+        assert!(search(absent).is_null());
+    }
+    assert!(search(&"a".repeat(129)).is_null());
+    fs::write(
+        &source,
+        format!(r#"{{ Ok(kaji.sdk_search("{}")) }}"#, "a".repeat(130)),
+    )
+    .unwrap();
+    invoke(root, &["check", "help.kaji"], 1);
+    for bad in [
+        r#"{ let s = "read"; Ok(kaji.sdk_search(s)) }"#,
+        r#"{ Ok(kaji.sdk_search("bad query")) }"#,
+        r#"{ Ok(kaji.sdk_search("grep").await?) }"#,
+        r#"{ Ok(kaji.sdk_search("grep", "read")) }"#,
+        r#"{ Ok(other.sdk_search("grep")) }"#,
+    ] {
+        fs::write(&source, bad).unwrap();
+        assert!(
+            invoke(root, &["check", "help.kaji"], 1).stdout.is_empty(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn diagnostic_offsets_distinguish_eof_from_token_and_delimiter_errors() {
     let dir = tempfile::tempdir().unwrap();
     let prefix = "// 🦀 e\u{301}\r\n\tlet x = ";
@@ -258,6 +348,18 @@ fn isolated_run_matches_host_evidence_and_rejects_invalid_flags() {
     without_handles(&mut missing);
     without_handles(&mut isolated_missing);
     assert_eq!(isolated_missing, missing);
+
+    fs::write(
+        root.join("review.kaji"),
+        r#"{ Ok(kaji.sdk_search("read")) }"#,
+    )
+    .unwrap();
+    let help = report(root, &isolated_args, 0);
+    assert_eq!(help, report(root, &plain_args, 0));
+    assert_eq!(help["result"]["Ok"].as_array().unwrap().len(), 3);
+    assert_eq!(help["calls"], 0);
+    assert_eq!(help["bytes_read"], 0);
+    assert_eq!(help["evidence"], serde_json::json!([]));
 }
 
 #[test]
