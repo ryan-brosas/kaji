@@ -14,12 +14,14 @@ const HELP: &str = "Usage: kaji review start DIR CATALOG NAME --file RELATIVE [-
        kaji review steer DIR DIGEST --file RELATIVE [--file RELATIVE ...]
        kaji review run DIR DIGEST
        kaji review watch DIR ASSIGNMENT_DIGEST --until UNIX_SECONDS
+       kaji review watch-all DIR ASSIGNMENT_DIGEST [DIR ASSIGNMENT_DIGEST ...] --until UNIX_SECONDS
        kaji review cancel DIR DIGEST
 
 Select NAME.kaji from a trusted external catalog or inspect a skill before selecting it.
 The skill digest pins both files. Use the session digest for steering, running or cancelling.
 Run commits a single read-only report. Show retrieves its recorded contents.
-Watch authorizes one queued review until the deadline, at most one hour away.";
+Watch authorizes one queued review until the deadline, at most one hour away.
+Watch-all accepts up to 16 assignments and prints one private report per line.";
 
 pub fn run(args: &[OsString]) -> ExitCode {
     if args.is_empty() || matches!(args,[a] if a=="--help" || a=="-h") {
@@ -51,6 +53,24 @@ fn command(args: &[OsString]) -> io::Result<()> {
         return Err(usage());
     };
     let dir = Path::new(dir);
+    if op == "watch-all" {
+        let [pairs @ .., flag, until] = &args[1..] else {
+            return Err(usage());
+        };
+        let (pairs, trailing) = pairs.as_chunks::<2>();
+        if flag != "--until" || !trailing.is_empty() || !(1..=16).contains(&pairs.len()) {
+            return Err(usage());
+        }
+        let until = until
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(usage)?;
+        let mut assignments = Vec::new();
+        for [path, digest] in pairs {
+            assignments.push((Path::new(path), digest.to_str().ok_or_else(usage)?));
+        }
+        return review::watch_all(&assignments, until, print_review);
+    }
     if op == "skill" && rest.is_empty() {
         let preview = review::skill(dir)?;
         let mut out = io::stdout().lock();
@@ -152,7 +172,12 @@ fn command(args: &[OsString]) -> io::Result<()> {
         }
         _ => return Err(usage()),
     };
+    print_review(review)
+}
+
+fn print_review(review: review::Review) -> io::Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &review)?;
-    writeln!(out)
+    writeln!(out)?;
+    out.flush()
 }

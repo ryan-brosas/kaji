@@ -11,31 +11,89 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// and a fresh deadline to recover a queued report after a lost reply.
 /// Cancellation, reassignment, inbox work and direct reports are refused.
 pub fn watch(dir: &Path, digest: &str, until: u64) -> Result<Review> {
-    let grant = RunGrant::open(dir, digest, until)?;
+    let grant = RunGrant::for_queue(dir, digest, until)?;
     loop {
-        grant.active()?;
+        if let Some(report) = grant.poll_queue()? {
+            return Ok(report);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Watch up to 16 distinct local assignments under one admission deadline.
+/// Check every binding before running any review. Emit each private report
+/// as soon as it is available. An error stops polling without rolling back
+/// previous commits. Retry with the original assignment digests.
+pub fn watch_all(
+    assignments: &[(&Path, &str)],
+    until: u64,
+    mut emit: impl FnMut(Review) -> Result<()>,
+) -> Result<()> {
+    if !(1..=16).contains(&assignments.len()) {
+        return Err(denied("expected 1 to 16 review assignments"));
+    }
+    let mut pending = Vec::new();
+    for &(dir, digest) in assignments {
+        let grant = RunGrant::for_queue(dir, digest, until)?;
+        if pending.iter().any(|other: &RunGrant| other.id == grant.id) {
+            return Err(denied("duplicate review session"));
+        }
+        pending.push(grant);
+    }
+    while !pending.is_empty() {
+        let mut i = 0;
+        while i < pending.len() {
+            if let Some(report) = pending[i].poll_queue()? {
+                pending.remove(i);
+                emit(report)?;
+            } else {
+                i += 1;
+            }
+        }
+        if !pending.is_empty() {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    Ok(())
+}
+
+impl RunGrant {
+    fn for_queue(dir: &Path, digest: &str, until: u64) -> Result<Self> {
+        let (grant, review) = Self::bind(dir, digest, until)?;
+        let review = grant.validate(review)?;
+        if matches!(
+            review.view.outcome,
+            Outcome::Reported {
+                queued_by: None,
+                ..
+            }
+        ) {
+            return Err(denied("expected the assigned queue request"));
+        }
+        Ok(grant)
+    }
+
+    fn poll_queue(&self) -> Result<Option<Review>> {
+        self.active()?;
         // Observe the journal only. Idle polls must not acquire a writer
         // epoch or keep reopening the assigned program and source files.
-        let (id, rows) =
-            Store::view(dir, Some(PROFILE), Some(SessionId(grant.id))).map_err(Error::other)?;
+        let (id, rows) = Store::view(&self.dir, Some(PROFILE), Some(SessionId(self.id)))
+            .map_err(Error::other)?;
         let review = decode(id, &rows)?;
         match &review.view.outcome {
-            Outcome::Ready if review.digest == digest => {}
-            Outcome::Queued { request } if request == digest => match grant.acquire() {
+            Outcome::Ready if review.digest == self.digest => Ok(None),
+            Outcome::Queued { request } if request == &self.digest => match self.acquire() {
                 // Recheck the queued row under the writer, just like a manual run.
-                Ok(store) => return decide_locked(store, &review.digest, Action::Run),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e),
+                Ok(store) => decide_locked(store, &review.digest, Action::Run).map(Some),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
+                Err(e) => Err(e),
             },
             Outcome::Reported {
                 queued_by: Some(request),
                 ..
-            } if request == digest => {
-                return Ok(review);
-            }
-            _ => return Err(denied("expected the assigned queue request")),
+            } if request == &self.digest => Ok(Some(review)),
+            _ => Err(denied("expected the assigned queue request")),
         }
-        std::thread::sleep(Duration::from_millis(250));
     }
 }
 

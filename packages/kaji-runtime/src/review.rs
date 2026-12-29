@@ -9,7 +9,7 @@ pub use grant::watch_inbox;
 #[cfg(feature = "fix")]
 pub use inbox::{InboxWatch, Message};
 mod skill;
-pub use grant::{RunGrant, watch};
+pub use grant::{RunGrant, watch, watch_all};
 pub use skill::{Preview, Skill, SkillOrigin, skill};
 
 use crate::{

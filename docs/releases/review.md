@@ -95,6 +95,37 @@ and a fresh deadline. If the report committed, Kaji returns it without reading
 the inputs again. A crash before commit can repeat local reads. Rust hosts
 can call `kaji_runtime::review::watch`.
 
+## Watch several queued reviews
+
+Use one foreground process for 1 to 16 local assignments. Supply each
+canonical directory and its original ready assignment digest together.
+Give the watcher a single deadline up to one hour away.
+
+```sh
+kaji review watch-all "$first" "$first_digest" "$second" "$second_digest" \
+  --until "$(( $(date +%s) + 300 ))" > private-reports.jsonl
+```
+
+Protect the output file. Each line contains the full private report,
+including its `view.session`. Use the session ID to identify the result.
+The second review can finish before the first request arrives.
+
+The watcher checks all bindings before running any review. Duplicate
+sessions, direct reports and inbox assignments fail that check. It
+visits pending queues in order, runs one local program at a time and
+waits 250 ms between passes. An idle queue holds no writer lock.
+Drain the output as it arrives. A blocked output or slow run can delay
+the next admission.
+
+An error, cancellation of a pending assignment or deadline expiry stops
+the watcher. Completed reports stay committed and unstarted requests
+stay in their journals. After an interruption, restart with the original
+digests and a new deadline. Committed reports can appear in the new
+output again. Use a fresh output file for each run.
+
+Rust callers can pass a slice of directory and digest pairs, a deadline
+and a report callback to `kaji_runtime::review::watch_all`.
+
 ## Select a review skill
 
 An operator can explicitly inspect a directory containing `SKILL.md` and
