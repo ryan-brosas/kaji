@@ -596,8 +596,10 @@ fn session_trace_is_deterministic_redacted_and_cursor_bounded() {
         .filter(|row| row["kind"] == "source")
         .map(|row| row["links"][0].clone())
         .collect();
-    assert!(!sources.is_empty());
-    assert_eq!(answered["links"].as_array().unwrap(), &sources);
+    assert_eq!(sources.len(), 2);
+    let mut links = answered["links"].as_array().unwrap().clone();
+    links.sort_by_key(Value::as_u64);
+    assert_eq!(links, sources);
     for link in sources {
         assert_eq!(
             all[link.as_u64().unwrap() as usize - 1]["kind"],

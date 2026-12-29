@@ -42,6 +42,7 @@ pub(crate) enum Mutation {
         Option<crate::session::Diagnostic>,
     ),
     Tool(TurnId, Page, Ledger),
+    ReadSlot(TurnId, String, Page, Ledger),
     Duplicates(TurnId, crate::inspector::Duplicates, Ledger),
     Steer(TurnId, Ledger),
     Failed(TurnId, String, Ledger),
@@ -139,6 +140,9 @@ impl Mutation {
                 j.feedback(*turn, terminal.clone(), error.clone())?
             }
             Self::Tool(turn, page, ledger) => j.tool(*turn, page.clone(), ledger.clone())?,
+            Self::ReadSlot(turn, wire, page, ledger) => {
+                j.read_slot(*turn, Some(wire), page.clone(), ledger.clone())?;
+            }
             Self::Duplicates(turn, report, ledger) => {
                 j.duplicates(*turn, report, ledger.clone())?
             }
@@ -155,9 +159,10 @@ impl Mutation {
                 {
                     return Err(Error::Conflict);
                 }
+                let pair = j.turn.read_pair().is_some();
                 j.turn_mut()
                     .ledger
-                    .hold_read(*calls, *bytes)
+                    .hold_read(*calls, *bytes, pair)
                     .map_err(|_| Error::Conflict)?;
                 j.hold();
             }

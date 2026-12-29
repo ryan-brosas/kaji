@@ -164,7 +164,10 @@ impl Recall {
         matcher: &Matcher,
         answer: Option<&Cursor>,
     ) -> Result<RecallPage, Error> {
-        let reads = journal.turn.returned_reads()?;
+        let mut reads = journal.turn.returned_reads()?;
+        // IDs follow settlement time. Direct siblings can appear in the
+        // opposite order in the completed exchange.
+        reads.sort_unstable_by_key(|(id, _)| id.0);
         let mut page = RecallPage {
             scanned: reads.len(),
             hits: Vec::new(),

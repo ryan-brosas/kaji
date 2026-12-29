@@ -448,7 +448,7 @@ impl Owner {
         let drained = tasks.shutdown().await;
         result?;
         self.drain_response().await?;
-        if let Some(completion) = drained {
+        for completion in drained {
             // Keep finished reads, but never start another wait or publish
             // a late model answer while releasing the owner.
             let crate::session::Status::Running(turn) = self.journal.borrow().snapshot().status
@@ -456,6 +456,10 @@ impl Owner {
                 return Err(Error::Conflict);
             };
             match completion {
+                effects::Completion::ReadSlot(wire, page, ledger) => {
+                    self.commit(Mutation::ReadSlot(turn, wire, page, ledger))
+                        .await?;
+                }
                 effects::Completion::Tool(page, ledger) => {
                     self.commit(Mutation::Tool(turn, page, ledger)).await?;
                 }

@@ -25,6 +25,10 @@ pub(crate) struct Turn {
 pub(crate) struct Batch {
     calls: Vec<Call>,
     results: Vec<Outcome>,
+    // Only the immediate sibling can finish before the pending call.
+    // Keep the prefix in wire order, including across a checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ahead: Option<Outcome>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rejected: bool,
 }
@@ -54,6 +58,11 @@ impl Turn {
         let batch = self.batches.last()?;
         batch.calls.get(batch.results.len())
     }
+    pub(crate) fn read_pair(&self) -> Option<&[Call; 2]> {
+        let batch = self.batches.last()?;
+        let pair = batch.calls.get(batch.results.len()..)?.first_chunk::<2>()?;
+        (batch.ahead.is_none() && pair.iter().all(|call| call.name == "read")).then_some(pair)
+    }
     pub(crate) fn pending_read(&self) -> bool {
         self.pending().is_some_and(|call| {
             call.name == "duplicates" || crate::actions::CATALOG.contains(&call.name.as_str())
@@ -65,6 +74,9 @@ impl Turn {
 
     pub(crate) fn exchange(&self, index: usize) -> Result<Exchange, Error> {
         let batch = self.batches.get(index).ok_or(Error::Conflict)?;
+        if batch.ahead.is_some() {
+            return Err(Error::Conflict);
+        }
         let calls = batch
             .calls
             .iter()
@@ -119,7 +131,7 @@ impl Turn {
     pub fn pages(&self) -> impl Iterator<Item = &Page> {
         self.batches
             .iter()
-            .flat_map(|b| &b.results)
+            .flat_map(|b| b.results.iter().chain(&b.ahead))
             .flat_map(|o| o.pages.iter().map(|(_, page)| page))
     }
     fn visible_results(&self) -> impl Iterator<Item = &Outcome> {
@@ -294,6 +306,7 @@ impl Journal {
         self.turn_mut().batches.push(Batch {
             calls: terminal.calls,
             results,
+            ahead: None,
             rejected: true,
         });
         self.append(
@@ -337,6 +350,7 @@ impl Journal {
                 self.turn_mut().batches.push(Batch {
                     calls: terminal.calls,
                     results: vec![],
+                    ahead: None,
                     rejected: false,
                 });
                 self.append(revision, Some(turn), Change::CallsAccepted { count });
@@ -373,27 +387,54 @@ impl Journal {
     }
 
     pub(super) fn tool(&mut self, turn: TurnId, page: Page, ledger: Ledger) -> Result<(), Error> {
+        self.read_slot(turn, None, page, ledger)
+    }
+
+    pub(super) fn read_slot(
+        &mut self,
+        turn: TurnId,
+        wire: Option<&str>,
+        page: Page,
+        ledger: Ledger,
+    ) -> Result<(), Error> {
+        let pending = self.turn.pending().ok_or(Error::Conflict)?;
         if self.status != Status::Running(turn)
-            || self
-                .turn
-                .pending()
-                .is_none_or(|c| !crate::actions::CATALOG.contains(&c.name.as_str()))
+            || !crate::actions::CATALOG.contains(&pending.name.as_str())
         {
             return Err(Error::Conflict);
         }
+        let ahead = if let Some(id) = wire {
+            let ahead = pending.wire_id != id;
+            let call = if ahead {
+                &self.turn.read_pair().ok_or(Error::Conflict)?[1]
+            } else {
+                pending
+            };
+            if call.name != "read"
+                || call.wire_id != id
+                || !ledger.proves_read(&self.turn.ledger, (id, &call.arguments), &page)
+            {
+                return Err(Error::Conflict);
+            }
+            ahead
+        } else {
+            false
+        };
         let revision = Revision(self.head().0 + 1);
         let content = serde_json::to_string(&page).map_err(|_| Error::Conflict)?;
         let settled = self.settle_page(turn, revision, page);
-        self.complete_tool(
-            turn,
-            revision,
-            ledger,
-            Outcome {
-                content,
-                pages: vec![settled],
-                returned_report: false,
-            },
-        )
+        let outcome = Outcome {
+            content,
+            pages: vec![settled],
+            returned_report: false,
+        };
+        if ahead {
+            let state = self.turn_mut();
+            state.ledger = ledger;
+            state.batches.last_mut().ok_or(Error::Conflict)?.ahead = Some(outcome);
+            return Ok(());
+        }
+        self.complete_tool(turn, revision, ledger, outcome)
     }
 
     pub(super) fn duplicates(
@@ -434,12 +475,9 @@ impl Journal {
     ) -> Result<(), Error> {
         let state = self.turn_mut();
         state.ledger = ledger;
-        state
-            .batches
-            .last_mut()
-            .ok_or(Error::Conflict)?
-            .results
-            .push(outcome);
+        let batch = state.batches.last_mut().ok_or(Error::Conflict)?;
+        batch.results.push(outcome);
+        batch.results.extend(batch.ahead.take());
         if self.turn.pending().is_none() {
             self.apply_steering(revision, turn);
         }

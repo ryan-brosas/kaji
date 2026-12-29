@@ -165,6 +165,25 @@ four-call batch would exceed the sixteen-call ceiling. The model still
 sees the paired calls and results in context, with no new tools offered.
 Keep the original binary for sessions using an older wire contract.
 
+### When two reads finish out of order
+
+In direct mode, Kaji can run two adjacent `read` calls from the same
+model response together. Both must use handles the session already
+issued. The owner needs two operation credits and at least 2 MiB of
+remaining file I/O. With a smaller budget or while a one-shot tool
+pause is armed, it runs one call at a time. Searches and Inspector
+reports still run separately.
+
+History records reads in completion order. Match each source and
+citation by evidence ID. Recall starts at the latest receipt. The model
+sees both results in the order it requested them, even when the second
+read finished first. A partial batch cannot trigger another request.
+
+If the session stops between receipts, resume retries only the missing
+read. Kaji rechecks each file revision before using the evidence. Keep
+a compatible reader before rolling back a session with `ReadSlot`
+records. Older builds cannot replay those records.
+
 ## Stop, inspect, and resume
 
 Run this example in a terminal. Wait for the first tool result, then
@@ -195,8 +214,8 @@ the evidence and retries only the interrupted requests. A pair can have
 one or two requests left. Each keeps its original call charge. Every
 attempt and evidence check still spends the bytes it reads.
 
-When several sessions share one process, up to four guest read pairs can
-run at once. Additional pairs wait for capacity and can stop while waiting.
+Direct and guest sessions share a limit of four active read pairs per
+process. Additional pairs wait for capacity and can stop while waiting.
 An unrelated session can still use the host's blocking pool for a single
 read. Shutdown waits for started reads to finish before another owner can
 open the journal. A slow filesystem can delay that handoff.

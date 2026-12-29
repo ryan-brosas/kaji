@@ -2,6 +2,8 @@
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
+pub(super) const MAX_FILE: usize = 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     Denied,

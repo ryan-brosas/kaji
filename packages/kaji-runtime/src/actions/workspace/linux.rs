@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_FILE: usize = 1024 * 1024;
+use super::MAX_FILE;
 const MAX_DEPTH: usize = 16;
 const MAX_ENTRIES: usize = 10_000;
 const DIRECTORY: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC);
