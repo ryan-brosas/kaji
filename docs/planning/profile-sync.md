@@ -174,8 +174,9 @@ checks that an edit or replacement invalidates a read. Staged files
 cannot establish which sources an installed client would load.
 
 The [scope report](../releases/profiles.md#resolve-the-kaji-declaration)
-distinguishes missing snapshots, full Pi replacements and partial overrides.
-It leaves other same-name declarations unresolved. Pi's
+distinguishes missing snapshots, full Pi and OpenCode V2 replacements
+and partial Pi overrides. Same-name declarations across scopes remain
+unresolved for Claude Code and Codex. Pi's
 [tool lookup](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/src/core/mcp-servers.ts#L123-L146)
 uses exact entries before the first matching wildcard, then the server
 exposure or `codemode`. The [exposure report](../releases/profiles.md#inspect-pi-tool-exposure)
@@ -184,7 +185,16 @@ rules in their original order. A [project override](https://github.com/earendil-
 can replace the entire tool map. Preview and diff retain wildcard order
 from the project, base and each consumer when comparing Pi declarations.
 Exact-key order does not affect this comparison.
-OpenCode uses its [V2 guide](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/services/site/src/docs/content/mcp-servers.mdx).
+
+For OpenCode V2, [ordered snapshots](../releases/profiles.md#resolve-opencode-v2-layers)
+follow the [loader](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/packages/core/src/config.ts#L371-L453)
+for supplied user, direct, directory and managed settings. The
+[MCP plugin](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/packages/core/src/config/plugin/mcp.ts#L12-L29)
+replaces each server by exact name. [Inline tests](../../apps/cli/tests/profile.rs)
+and [staged tests](../../apps/cli/tests/profile/scan.rs) cover the winning
+declaration and file order. Discovery, integration overlays, managed
+policy and client activation remain open.
+
 The Claude Code format is a local fixture. An isolated offline run also
 exercised the Codex format. No installed client has been fully qualified.
 Version detection, complete scope resolution, trust and approval checks,

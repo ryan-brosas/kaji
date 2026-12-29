@@ -292,8 +292,7 @@ fn snapshots(envelope: &Value) -> Option<Snapshots> {
     })
 }
 
-fn inventory_input(bytes: &[u8]) -> Option<Snapshots> {
-    let envelope = envelope(bytes)?;
+fn inventory_input(envelope: &Value) -> Option<Snapshots> {
     let fields = envelope.as_object()?;
     if fields.len() < 2
         || fields
@@ -302,12 +301,12 @@ fn inventory_input(bytes: &[u8]) -> Option<Snapshots> {
     {
         return None;
     }
-    snapshots(&envelope)
+    snapshots(envelope)
 }
 
 /// Count declarations without disclosing commands, names or credentials.
 pub fn inventory(bytes: &[u8]) -> Option<Value> {
-    Some(inventory_input(bytes)?.inventory())
+    Some(inventory_input(&envelope(bytes)?)?.inventory())
 }
 
 impl Snapshots {
@@ -340,16 +339,68 @@ impl Snapshots {
                     Some(if explicit.is_some() { Declared } else { base }),
                 )
             }
-            (_, entry) if self.client == Dialect::PiV1 => ("project_replaces_user", Some(entry)),
+            (_, entry) if matches!(self.client, Dialect::PiV1 | Dialect::OpencodeV2) => {
+                ("project_replaces_user", Some(entry))
+            }
             _ => ("ambiguous", None),
         }
     }
 }
 
+// The OpenCode V2 loader merges all direct files before any .opencode
+// directories. The MCP plugin replaces a server by exact name in load order.
+const LAYERS: [&str; 4] = ["user", "direct", "directories", "managed"];
+
+fn layer_inputs<'a>(request: &'a Value, key: &str) -> Option<&'a Value> {
+    let layers = request.get(key)?;
+    if dialect(request)? != Dialect::OpencodeV2
+        || request.as_object()?.len() != 2
+        || layers.as_object()?.len() != LAYERS.len()
+    {
+        return None;
+    }
+    let mut count = 0;
+    for group in LAYERS {
+        count += layers[group].as_array()?.len();
+    }
+    (1..=32).contains(&count).then_some(layers)
+}
+
+fn resolve_layers(layers: &Value) -> Option<Value> {
+    let mut names = BTreeSet::new();
+    let mut conflict = false;
+    let mut reports = json!({});
+    let mut winner = ("absent", None, None);
+    for group in LAYERS {
+        let mut entries = Vec::new();
+        for (index, input) in layers[group].as_array()?.iter().enumerate() {
+            let parsed = scope(Dialect::OpencodeV2, input, false, &mut names, &mut conflict)?;
+            if !matches!(parsed.report.kaji, Declaration::Absent) {
+                winner = (group, Some(index), Some(parsed.report.kaji));
+            }
+            entries.push(parsed.report);
+        }
+        reports[group] = json!(entries);
+    }
+    let (source, index, declaration) = winner;
+    Some(json!({
+        "dialect": Dialect::OpencodeV2,
+        "layers": reports,
+        "source": source,
+        "index": index,
+        "declaration": declaration,
+        "name_conflict": conflict,
+    }))
+}
+
 /// Resolve the exact `kaji` declaration across supplied scopes. This cannot
 /// establish project trust, effective policy or installation authority.
 pub fn resolve(bytes: &[u8]) -> Option<Value> {
-    let input = inventory_input(bytes)?;
+    let request = envelope(bytes)?;
+    if request.get("layers").is_some() {
+        return resolve_layers(layer_inputs(&request, "layers")?);
+    }
+    let input = inventory_input(&request)?;
     let (source, declaration) = input.source();
     Some(json!({
         "dialect": input.client,
