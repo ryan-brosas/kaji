@@ -7,7 +7,7 @@ use crate::{
     model::{Failure, recorded::Recorded, stream::Terminal},
     session::{
         Change, ContextFold, ContextProjection, DeliveryReport, InspectorGrant, ModelProfile,
-        Recall, RecallPage, RequestFormat, Response, SessionOptions, Target, TurnId,
+        Recall, RecallPage, RecallQuery, RequestFormat, Response, SessionOptions, Target, TurnId,
     },
 };
 use std::path::PathBuf;
@@ -561,10 +561,20 @@ impl Session {
         query: &str,
         action: Recall,
     ) -> Result<RecallPage, Error> {
-        action.validate(query)?;
-        let query = query.to_owned();
+        Self::recall_matching(options, answer, RecallQuery::Literal(query), action).await
+    }
+
+    /// Search or follow returned reads with one matching rule. Keep the same
+    /// query text, rule and answer selection on subsequent pages and follows.
+    pub async fn recall_matching(
+        options: impl Into<SessionOptions>,
+        answer: Option<Cursor>,
+        query: RecallQuery<'_>,
+        action: Recall,
+    ) -> Result<RecallPage, Error> {
+        let matcher = action.validate(query)?;
         Self::read_context(options, answer.clone(), move |journal, owner, _, _, _| {
-            action.read(owner, journal, &query, answer.as_ref())
+            action.read(owner, journal, &matcher, answer.as_ref())
         })
         .await
     }
@@ -580,6 +590,26 @@ impl Session {
         offset: usize,
         max_bytes: usize,
     ) -> Result<(RecallPage, Option<usize>), Error> {
+        Self::recall_slice_matching(
+            options,
+            answer,
+            RecallQuery::Literal(query),
+            link,
+            offset,
+            max_bytes,
+        )
+        .await
+    }
+
+    /// Read a byte slice using the matching rule that produced the link.
+    pub async fn recall_slice_matching(
+        options: impl Into<SessionOptions>,
+        answer: Option<Cursor>,
+        query: RecallQuery<'_>,
+        link: &str,
+        offset: usize,
+        max_bytes: usize,
+    ) -> Result<(RecallPage, Option<usize>), Error> {
         if !(1..=8192).contains(&max_bytes) || offset >= 8192 {
             return Err(Error::Denied);
         }
@@ -591,7 +621,7 @@ impl Session {
             link: link.to_owned(),
             max_bytes: 8192,
         };
-        let mut page = Self::recall_at(options, answer, query, follow).await?;
+        let mut page = Self::recall_matching(options, answer, query, follow).await?;
         let [hit] = page.hits.as_mut_slice() else {
             return Err(Error::Conflict);
         };

@@ -147,6 +147,16 @@ compare a selected guest exchange with the original joined results.
 The limit bounds the returned messages. Each request still revalidates
 all sources in the turn. Cumulative retrieval budgets remain open.
 
+The [literal and term comparison](../../apps/cli/tests/inspect.rs)
+uses the same two returned reads from the scripted invalid-input question
+in direct and guest modes. Literal `invalid program` misses
+`rejects_invalid_program`. Term search for `program INVALID` returns the
+same evidence ID, file revision and byte range as a literal search for
+the identifier. `invalid extra` spans two different reads and yields no hit.
+The paraphrase `invalid input` still misses. These checks cover code
+words in one excerpt. They do not measure general retrieval quality or
+justify an embedding index.
+
 This covers local retrieval in E. Search across multiple turns, guest memory,
 remote reconnect and switching model windows remain open.
 

@@ -948,7 +948,18 @@ recall=("$bin" session recall "$id" --state-dir "$state" --profile scripted
 "${recall[@]}" --follow "$link" --max-bytes 1024
 ```
 
-Search takes a nonblank case-sensitive literal of up to 128 UTF-8 bytes.
+By default, search takes a nonblank case-sensitive literal of up to
+128 UTF-8 bytes. Add `--terms` to find code words in any order. For
+example, `--query "arguments extra" --terms` matches
+`rejects_extra_arguments`. All query words must occur within 256 UTF-8
+bytes in one returned read. Words are runs of Unicode letters and numbers.
+Underscores and punctuation separate words. Only ASCII case is ignored.
+The same query byte limit applies. Include at least one word.
+
+Repeat `--terms` and the original query text for each page, follow and
+slice. In Rust, pass `RecallQuery::Terms(text)` to
+`Session::recall_matching` or `Session::recall_slice_matching`.
+
 The `recall` record reports how many returned reads the search covers in
 `payload.scanned`. Each of up to four `payload.hits` shows the first match
 in a different read, newest first. Pass a non-null `payload.next` to

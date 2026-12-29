@@ -424,11 +424,19 @@ async fn guest_keeps_intermediate_reads_private_and_returns_the_same_page_as_dir
         {
             let journal = client.view.borrow();
             let (turn, _) = journal.context().unwrap();
-            let recall = crate::session::Recall::Search { after: None }
-                .read((session.id(), turn), &journal, MARKER, None)
-                .unwrap();
-            assert_eq!(recall.hits.len(), usize::from(source.is_none()));
-            assert_eq!(recall.scanned, if source.is_some() { 1 } else { 2 });
+            use crate::session::{Recall, RecallQuery};
+            for query in [
+                RecallQuery::Literal(MARKER),
+                RecallQuery::Terms("486 private"),
+            ] {
+                let action = Recall::Search { after: None };
+                let matcher = action.validate(query).unwrap();
+                let recall = action
+                    .read((session.id(), turn), &journal, &matcher, None)
+                    .unwrap();
+                assert_eq!(recall.hits.len(), usize::from(source.is_none()));
+                assert_eq!(recall.scanned, if source.is_some() { 1 } else { 2 });
+            }
             let last = journal.turn.batches.len() - 1;
             let group = journal.turn.exchange(last).unwrap().render(6912).unwrap();
             assert_eq!(

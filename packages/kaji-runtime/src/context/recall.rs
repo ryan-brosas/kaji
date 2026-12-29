@@ -8,6 +8,80 @@ use crate::{
 const EXCERPT: usize = 256;
 const PAGE: usize = 4;
 
+/// Select matching behavior without changing the default literal search.
+#[derive(Clone, Copy)]
+pub enum RecallQuery<'a> {
+    /// A case-sensitive substring.
+    Literal(&'a str),
+    /// All alphanumeric words in any order within one excerpt. ASCII case is ignored.
+    Terms(&'a str),
+}
+
+pub(crate) struct Matcher {
+    query: String,
+    terms: Vec<String>,
+}
+
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let separator = |ch: char| !ch.is_alphanumeric();
+    let mut offset = 0;
+    text.split_inclusive(separator).filter_map(move |part| {
+        let start = offset;
+        offset += part.len();
+        let word = part.trim_end_matches(separator);
+        (!word.is_empty()).then_some((start, word))
+    })
+}
+
+impl Matcher {
+    fn new(query: RecallQuery<'_>) -> Result<Self, Error> {
+        let (RecallQuery::Literal(raw) | RecallQuery::Terms(raw)) = query;
+        if raw.len() > 128 || raw.trim().is_empty() {
+            return Err(Error::Denied);
+        }
+        let mut terms = Vec::new();
+        if matches!(query, RecallQuery::Terms(_)) {
+            terms.extend(words(raw).map(|(_, word)| word.to_ascii_lowercase()));
+            terms.sort_unstable();
+            terms.dedup();
+            if terms.is_empty() {
+                return Err(Error::Denied);
+            }
+        }
+        Ok(Self {
+            query: raw.to_owned(),
+            terms,
+        })
+    }
+
+    fn locate(&self, text: &str) -> Option<std::ops::Range<usize>> {
+        if self.terms.is_empty() {
+            let at = text.find(&self.query)?;
+            return Some(at..at + self.query.len());
+        }
+        // For each possible end, the latest start for each word gives the
+        // narrowest complete window. No word can come from another read.
+        let mut latest = vec![None; self.terms.len()];
+        for (at, word) in words(text) {
+            let Some(i) = self
+                .terms
+                .iter()
+                .position(|term| word.eq_ignore_ascii_case(term))
+            else {
+                continue;
+            };
+            latest[i] = Some(at);
+            let end = at + word.len();
+            if let Some(start) = latest.iter().copied().min().flatten()
+                && end - start <= EXCERPT
+            {
+                return Some(start..end);
+            }
+        }
+        None
+    }
+}
+
 /// One operation against the selected turn. A link conveys no authority.
 pub enum Recall {
     /// Continue after a previous page's last match, or start at the newest read.
@@ -66,10 +140,8 @@ pub struct RecallPage {
 }
 
 impl Recall {
-    pub(crate) fn validate(&self, query: &str) -> Result<(), Error> {
-        if query.trim().is_empty() || query.len() > 128 {
-            return Err(Error::Denied);
-        }
+    pub(crate) fn validate(&self, query: RecallQuery<'_>) -> Result<Matcher, Error> {
+        let matcher = Matcher::new(query)?;
         let link = match self {
             Self::Search { after } => after.as_ref(),
             Self::Follow { link, max_bytes } => {
@@ -82,14 +154,14 @@ impl Recall {
         if link.is_some_and(|s| s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit())) {
             return Err(Error::ExpiredCursor);
         }
-        Ok(())
+        Ok(matcher)
     }
 
     pub(crate) fn read(
         self,
         owner: (SessionId, TurnId),
         journal: &Journal,
-        query: &str,
+        matcher: &Matcher,
         answer: Option<&Cursor>,
     ) -> Result<RecallPage, Error> {
         let reads = journal.turn.returned_reads()?;
@@ -107,14 +179,20 @@ impl Recall {
             let (Some(text), [span]) = (&read.text, read.items.as_slice()) else {
                 return Err(Error::Conflict);
             };
-            let Some(at) = text.find(query) else { continue };
-            let mut hash = blake3::Hasher::new_derive_key("kaji private read recall v1");
+            let Some(found) = matcher.locate(text) else {
+                continue;
+            };
+            let mut hash = blake3::Hasher::new_derive_key(if matcher.terms.is_empty() {
+                "kaji private read recall v1"
+            } else {
+                "kaji private read term recall v1"
+            });
             // A historical projection can coincide with an earlier live head.
             // Keep those links separate without changing active-turn links.
             if let Some(at) = answer {
                 serde_json::to_writer(&mut hash, at).map_err(|_| Error::Conflict)?;
             }
-            serde_json::to_writer(&mut hash, &(owner, &cursor, query, evidence, read))
+            serde_json::to_writer(&mut hash, &(owner, &cursor, &matcher.query, evidence, read))
                 .map_err(|_| Error::Conflict)?;
             let link = hash.finalize().to_hex().to_string();
             if let Some(previous) = after {
@@ -143,7 +221,10 @@ impl Recall {
                     }
                     // Align the preview to UTF-8 while retaining the whole match.
                     let start = text.ceil_char_boundary(
-                        at.saturating_sub(64)
+                        found
+                            .start
+                            .saturating_sub(64)
+                            .max(found.end.saturating_sub(EXCERPT))
                             .min(text.len().saturating_sub(EXCERPT)),
                     );
                     (start, text.floor_char_boundary(start + EXCERPT))
@@ -169,5 +250,34 @@ impl Recall {
             return Err(Error::ExpiredCursor);
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terms_require_whole_words_within_one_utf8_excerpt() {
+        let query = Matcher::new(RecallQuery::Terms("B_é b")).unwrap();
+        let exact = format!("é{}b", " ".repeat(EXCERPT - 3));
+        assert_eq!(query.locate(&exact), Some(0..EXCERPT));
+        let wide = format!("é{}b", " ".repeat(EXCERPT - 2));
+        assert_eq!(query.locate(&wide), None);
+        // A later occurrence can bring the whole match into view.
+        assert_eq!(
+            query.locate(&format!("{wide}_é")),
+            Some(EXCERPT..EXCERPT + 4)
+        );
+        for text in ["é beta", "É B", "aé B", "é1 B"] {
+            assert_eq!(query.locate(text), None);
+        }
+        for raw in ["", "___", &"x".repeat(129)] {
+            assert!(matches!(
+                Matcher::new(RecallQuery::Terms(raw)),
+                Err(Error::Denied)
+            ));
+        }
+        assert!(Matcher::new(RecallQuery::Literal("___")).is_ok());
     }
 }

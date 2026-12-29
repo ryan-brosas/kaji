@@ -207,10 +207,12 @@ async fn recall_recovers_a_folded_read_in_a_smaller_budget_without_advancing_the
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::create_dir(dir.join("repo")).unwrap();
-    let long = format!("LOG {}海岸{}\n", "界".repeat(696), "語".repeat(695));
+    let window = format!("海岸 {} tides", "界".repeat(81));
+    assert_eq!(window.len(), 256);
+    let long = format!("LOG {} {window} {}\n", "界".repeat(654), "語".repeat(653));
     let path = dir.join("repo/report");
     fs::write(&path, format!("{long}second\nfinal\n")).unwrap();
-    let (id, _, _, head) = corrected_session(|target| options(dir, target)).await;
+    let (id, _, answer, head) = corrected_session(|target| options(dir, target)).await;
     let existing = || options(dir, Target::Existing(id));
     let fold = Session::context(existing(), 6912, None)
         .await
@@ -237,6 +239,24 @@ async fn recall_recovers_a_folded_read_in_a_smaller_budget_without_advancing_the
     assert!(hit.truncated && hit.text.len() <= 256 && hit.text.contains("海岸"));
     assert_eq!(hit.text, long[hit.start..hit.end]);
     assert!(fold.evidence.contains(&hit.evidence));
+    let at = Some(answer.cursor);
+    let query = RecallQuery::Terms("tides 海岸");
+    let selected = Session::recall_matching(existing(), at.clone(), query, search())
+        .await
+        .unwrap();
+    let [matched] = selected.hits.as_slice() else {
+        panic!("one term match")
+    };
+    assert_eq!(matched.evidence, hit.evidence);
+    assert_eq!(matched.text, window);
+    assert_eq!(&long[matched.start..matched.end], window);
+    let (piece, next) =
+        Session::recall_slice_matching(existing(), at, query, &matched.link, matched.start, 6)
+            .await
+            .unwrap();
+    assert_eq!(piece.hits[0].text, "海岸");
+    assert_eq!(piece.hits[0].start, matched.start);
+    assert_eq!(next, Some(matched.start + 6));
     let slice =
         |offset, cap| Session::recall_slice(existing(), None, "海岸", &hit.link, offset, cap);
     for (offset, cap) in [
@@ -549,6 +569,7 @@ async fn repeated_guest_folds_preserve_a_correction_and_expand_every_joined_read
     assert_eq!(first.scanned, 11);
     assert_eq!(first.hits.len(), 4);
     let last = search(Some(first.next.clone().unwrap())).await.unwrap();
+    assert_eq!(last.scanned, 11);
     assert_eq!(last.hits.len(), 1);
     assert_eq!(last.next, None);
     assert!(
@@ -557,6 +578,62 @@ async fn repeated_guest_folds_preserve_a_correction_and_expand_every_joined_read
             .iter()
             .all(|h| h.evidence != last.hits[0].evidence)
     );
+    let evidence: std::collections::HashSet<_> = first
+        .hits
+        .iter()
+        .chain(&last.hits)
+        .map(|hit| hit.evidence)
+        .collect();
+    assert_eq!(evidence.len(), 5);
+    let page = |after| Recall::Search { after };
+    let terms = |text: &'static str, action| {
+        Session::recall_matching(open(target), None, RecallQuery::Terms(text), action)
+    };
+    let mut terms_first = terms("PRIVATE_LOG", page(None)).await.unwrap();
+    assert_eq!((terms_first.scanned, terms_first.hits.len()), (11, 4));
+    let mut terms_last = terms("PRIVATE_LOG", page(Some(terms_first.next.clone().unwrap())))
+        .await
+        .unwrap();
+    assert_eq!((terms_last.scanned, terms_last.hits.len()), (11, 1));
+    assert_eq!(terms_last.next, None);
+    for result in [
+        terms("PRIVATE_LOG", page(first.next.clone())).await,
+        search(terms_first.next.clone()).await,
+    ] {
+        assert_eq!(result, Err(Error::ExpiredCursor));
+    }
+    let reordered = terms("log private", page(None)).await.unwrap();
+    assert_eq!(reordered.hits[0].evidence, first.hits[0].evidence);
+    let follow = |link| Recall::Follow {
+        link,
+        max_bytes: log.len(),
+    };
+    for result in [
+        terms("PRIVATE_LOG", follow(last.hits[0].link.clone())).await,
+        Session::recall(
+            open(target),
+            "PRIVATE_LOG",
+            follow(terms_last.hits[0].link.clone()),
+        )
+        .await,
+        terms("log private", follow(terms_first.hits[0].link.clone())).await,
+    ] {
+        assert_eq!(result, Err(Error::ExpiredCursor));
+    }
+    let reordered_read = terms("log private", follow(reordered.hits[0].link.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reordered_read.hits[0].text, log);
+    for (literal, matched) in first
+        .hits
+        .iter()
+        .chain(&last.hits)
+        .zip(terms_first.hits.iter_mut().chain(&mut terms_last.hits))
+    {
+        assert_ne!(literal.link, matched.link);
+        matched.link.clone_from(&literal.link);
+        assert_eq!(literal, &*matched);
+    }
     assert_eq!(
         Session::recall(
             open(target),
