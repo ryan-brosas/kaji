@@ -1,4 +1,4 @@
-//! One read-only screen preview from an authenticated Herdr Core 0.1.23 session.
+//! Read-only program status and screen previews from authenticated Herdr Core 0.1.23 sessions.
 //! The host retains the launch record and authorizes the viewer. Screen contents
 //! are sensitive, untrusted text and never establish task completion.
 
@@ -21,7 +21,7 @@ pub struct Binding<'a> {
     pub launch: &'a str,
 }
 
-/// Program state reported on both sides of the screen read.
+/// Program state reported by Core for a bound launch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     /// Core reports the original program is running.
@@ -40,6 +40,21 @@ pub struct Preview {
 
 fn invalid() -> Error {
     Error::new(ErrorKind::InvalidData, "invalid Herdr observation")
+}
+
+/// Check the bound program once without requesting screen contents.
+///
+/// Core can recover a live program after a crash with an incomplete screen.
+/// Use a fresh, authenticated connection and authorize the launch as for
+/// [`preview`]. A status observation grants no authority to retry a launch
+/// or to conclude that its work succeeded.
+///
+/// # Errors
+///
+/// An invalid binding fails before any write. Connection, protocol, deadline
+/// and launch checks are the same as for [`preview`].
+pub fn status(stream: UnixStream, binding: &Binding<'_>, deadline: Instant) -> io::Result<State> {
+    connect(stream, binding, deadline)?.state(3, binding)
 }
 
 /// Consume a fresh plain-mode channel. The host must authenticate the endpoint,
@@ -68,6 +83,30 @@ pub fn preview(
     binding: &Binding<'_>,
     deadline: Instant,
 ) -> io::Result<Preview> {
+    let mut rpc = connect(stream, binding, deadline)?;
+    let state = rpc.state(3, binding)?;
+    let screen = rpc.call(
+        4,
+        "terminal.read",
+        json!({"terminal":binding.address,"lines":0}),
+    )?;
+    let text = screen["text"].as_str().ok_or_else(invalid)?;
+    if screen["complete"] != true
+        || screen["how"] != "screen"
+        || text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+        || rpc.state(5, binding)? != state
+    {
+        return Err(invalid());
+    }
+    Ok(Preview {
+        state,
+        text: text.to_owned(),
+    })
+}
+
+fn connect(stream: UnixStream, binding: &Binding<'_>, deadline: Instant) -> io::Result<Connection> {
     let address = binding.address.strip_prefix('t').unwrap_or_default();
     if address.is_empty()
         || address.starts_with('0')
@@ -100,26 +139,7 @@ pub fn preview(
     if server["core"]["id"] != binding.core_id || server["version"] != hello["version"] {
         return Err(invalid());
     }
-    let state = rpc.state(3, binding)?;
-    let screen = rpc.call(
-        4,
-        "terminal.read",
-        json!({"terminal":binding.address,"lines":0}),
-    )?;
-    let text = screen["text"].as_str().ok_or_else(invalid)?;
-    if screen["complete"] != true
-        || screen["how"] != "screen"
-        || text
-            .chars()
-            .any(|c| c.is_control() && c != '\n' && c != '\t')
-        || rpc.state(5, binding)? != state
-    {
-        return Err(invalid());
-    }
-    Ok(Preview {
-        state,
-        text: text.to_owned(),
-    })
+    Ok(rpc)
 }
 
 struct Connection {

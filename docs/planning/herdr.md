@@ -4,7 +4,7 @@
 
 **Use Herdr Core as an optional process and terminal owner on a trusted worker.** Kaji should be able to start an interactive agent on a VPS, close the laptop, inspect the live screen from a phone and take over from another terminal. Keep the Kaji session, workspace lease, decisions and verified outcomes in the project supervisor.
 
-The Linux runtime supports [a read-only preview](../releases/herdr.md) on [Herdr Core v0.1.23](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), protocol generation 1. The rest of the proposal uses a [later development snapshot](https://github.com/herdrdev/herdr-core/tree/d8bfa75a6a2544c1f15f5fa3525c69c117a8f600). Git worktrees have a separate [reuse decision](workspaces.md#where-herdr-fits).
+The Linux runtime supports [read-only status and previews](../releases/herdr.md) on [Herdr Core v0.1.23](https://github.com/herdrdev/herdr-core/tree/d21484342a1431b018f41e753b328ad049983649), protocol generation 1. The rest of the proposal uses a [later development snapshot](https://github.com/herdrdev/herdr-core/tree/d8bfa75a6a2544c1f15f5fa3525c69c117a8f600). Git worktrees have a separate [reuse decision](workspaces.md#where-herdr-fits).
 
 ## Read-only release pilot
 
@@ -22,6 +22,30 @@ The host saved the Core ID, address, creation time, and launch label.
 After the program exited, the Rust query rejected a stale label.
 With the original binding, its screen text matched the direct marker and the exit code was zero.
 The pilot covered one finished program. Kaji distributes no Core binary.
+
+## Local reconnect pilot
+
+On Linux x86-64 a disposable host ran six isolated trials against the same
+release binary. It launched one program with `keep` and `rm` disabled.
+The program recorded its PID and a fresh marker once, printed the marker
+in two stages and exited with code zero. Two readers used fresh connections
+before and after the interruption and after exit.
+
+| Action between stages | Result with the launch reply received or deliberately dropped |
+| --- | --- |
+| Reconnect to the running Core | Both readers saw the updated screen and the exit code |
+| Run `hc server restart` | Core changed PID. The same holder and program survived. Both previews updated |
+| Kill only the Core server and start it again | The holder survived. Core returned `complete: false` even after program exit. Both readers rejected the screen. Status reported live and then exited |
+
+The host checked the socket peer, Core ID, holder instance and PID,
+terminal address, creation time, command and launch label. With a lost
+reply it checked the one matching record and the program's independent
+launch log before continuing. Each trial ended with one launch. Both
+queries rejected a stale label. No test sent terminal input.
+
+These were local snapshot reads. The test host owned launch and recovery.
+Kaji still needs durable launch reconciliation, kept-shell and cleanup
+tests, and measurements with simultaneous attached viewers.
 
 ## What should stay alive?
 
