@@ -236,4 +236,69 @@ processing or send a reply through the board. If recovery is impossible,
 cancel the pending review. A committed reservation stays with that
 session, even if you repeat the cancellation. Cancelling leaves the board
 and any existing acknowledgment unchanged. A new assignment needs a new
-message. There is no automatic wake, reply or task approval.
+message. These selection commands do not run the review, reply or approve a
+task automatically.
+
+## Watch for one future message
+
+Use a Linux build with `--features inspect,fix` or `--features remote,fix`.
+Keep the board, trusted local catalog and new review directory outside the
+checkout. Choose the current board ID and revision. The sender and reviewer
+must be active board members, and the sender must differ from the reviewer.
+Inspect the board before selecting a future message from `lead` to `lint`.
+
+```sh
+kaji team show "$board_dir"
+```
+
+Copy `board` and `revision` into `$board_id` and `$board_revision`. The
+catalog must contain the selected `lint.kaji` program described above.
+
+```sh
+private="$(mktemp -d)"
+dir="$private/inbox-review"
+kaji review start-inbox "$dir" "$catalog" lint "$board_dir" "$board_id" "$board_revision" lead --file lib.rs
+kaji review show "$dir"
+```
+
+`start-inbox` checks the board snapshot and records the reviewer, sender,
+program and file grants. It neither reserves a message nor runs the program.
+Messages at or before the pinned revision are ignored. The assignment can
+select only the first later direct message from `lead` to `lint`. Other
+senders and recipients do not match.
+
+Copy the ready assignment's `digest`. Use an absolute, canonical path for
+`$dir` and replace `ASSIGNMENT_DIGEST` with that value.
+
+```sh
+dir="$(cd "$dir" && pwd -P)"
+kaji review watch-inbox "$dir" ASSIGNMENT_DIGEST --until "$(( $(date +%s) + 300 ))"
+```
+
+The foreground watcher waits for the match and runs at most one review.
+It retries a busy review or board writer until the same deadline. Other board
+traffic can advance the revision while the watcher checks the first match.
+Admission rechecks that message under the board lock.
+The Unix deadline must be one second to one hour ahead. It limits when the
+watcher can acquire the review writer. An admitted review can finish later.
+To check once without waiting, run `kaji review run "$dir" ASSIGNMENT_DIGEST`.
+If no message matches, the assignment remains ready.
+
+`review steer` can narrow the file grants and returns a new assignment digest.
+Use that digest for the watch or run. Cancel a pending assignment with
+`review cancel` and its current digest. Steering or cancellation invalidates
+a watch using the earlier digest.
+
+If the first matching message was withdrawn, processed or reserved by another
+session, the review fails. It cannot take a later message instead. A successful
+run records one board admission before execution, but does not acknowledge the
+message, send a reply or approve a task. Keep the command output and review
+journal private. Inbox watches are local only and cannot be served through MCP
+or SSH.
+
+After interruption, repeat `watch-inbox` with the same assignment digest and a
+fresh deadline. A committed report can be recovered even if the board is offline.
+A crash before the report commits can repeat local reads. Changed inputs, a
+replaced board or revoked members block fresh execution.
+Rust callers can use `review::start_inbox` with an `InboxWatch`, then
+`review::watch_inbox` with the resulting digest and Unix deadline.

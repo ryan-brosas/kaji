@@ -27,7 +27,12 @@ pub fn run(args: &[OsString]) -> ExitCode {
         #[cfg(feature = "fix")]
         println!(
             "       kaji review start-message DIR CATALOG NAME BOARD_DIR BOARD_ID MESSAGE_REVISION --file RELATIVE ...
-       kaji review start-next DIR CATALOG NAME BOARD_DIR BOARD_ID BOARD_REVISION --file RELATIVE ..."
+       kaji review start-next DIR CATALOG NAME BOARD_DIR BOARD_ID BOARD_REVISION --file RELATIVE ...
+       kaji review start-inbox DIR CATALOG NAME BOARD_DIR BOARD_ID BOARD_REVISION FROM --file RELATIVE ...
+       kaji review watch-inbox DIR DIGEST --until EPOCH_SECONDS
+
+Start-inbox pins a sender and the current board revision without running anything.
+Watch-inbox authorizes one later matching review until the given Unix timestamp."
         );
         return ExitCode::SUCCESS;
     }
@@ -83,6 +88,27 @@ fn command(args: &[OsString]) -> io::Result<()> {
             };
             review::start_message(dir, &root, Path::new(catalog), name, message, files)?
         }
+        #[cfg(feature = "fix")]
+        (Some("start-inbox"), [catalog, name, board, id, revision, from, files @ ..]) => {
+            let root = std::env::current_dir()?;
+            let watch = review::InboxWatch {
+                dir: board.into(),
+                board: id.to_str().ok_or_else(usage)?.into(),
+                after: revision
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(usage)?,
+                sender: from.to_str().ok_or_else(usage)?.into(),
+            };
+            review::start_inbox(
+                dir,
+                &root,
+                Path::new(catalog),
+                name.to_str().ok_or_else(usage)?,
+                watch,
+                super::program::files(files).ok_or_else(usage)?,
+            )?
+        }
         (Some("start"), [catalog, name, files @ ..]) => review::start(
             dir,
             &std::env::current_dir()?,
@@ -99,6 +125,15 @@ fn command(args: &[OsString]) -> io::Result<()> {
         )?,
         (Some("show"), []) => review::show(dir)?,
         (Some("watch"), [digest, flag, until]) if flag == "--until" => review::watch(
+            dir,
+            digest.to_str().ok_or_else(usage)?,
+            until
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(usage)?,
+        )?,
+        #[cfg(feature = "fix")]
+        (Some("watch-inbox"), [digest, flag, until]) if flag == "--until" => review::watch_inbox(
             dir,
             digest.to_str().ok_or_else(usage)?,
             until

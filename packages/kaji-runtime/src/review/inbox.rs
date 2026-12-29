@@ -11,6 +11,66 @@ pub struct Message {
     pub revision: u64,
 }
 
+/// One future direct message after an operator-reviewed board snapshot.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxWatch {
+    pub dir: PathBuf,
+    pub board: String,
+    pub after: u64,
+    pub sender: String,
+}
+
+impl InboxWatch {
+    fn snapshot(&self, name: &str) -> Result<Board> {
+        let board = team::show(&self.dir)?;
+        if board.board != self.board
+            || board.revision < self.after
+            || self.sender == name
+            || !board.member(name)
+            || !board.member(&self.sender)
+        {
+            return Err(denied("stale inbox watch or inactive members"));
+        }
+        Ok(board)
+    }
+
+    pub(super) fn pin(mut self, root: &Path, name: &str, source: &str) -> Result<Self> {
+        self.dir = external(root, &self.dir)?;
+        if self.snapshot(name)?.revision != self.after {
+            return Err(denied("stale board revision"));
+        }
+        // Check the program now. Rebind the actual message before admission.
+        program::Invocation::bind(source, inputs(&self.sender, "message"))
+            .map_err(|_| denied("reviewer rejected message inputs"))?;
+        Ok(self)
+    }
+
+    pub(super) fn first(&self, name: &str) -> Result<Option<Message>> {
+        // Search the append-only log, not the filtered inbox. A withdrawn,
+        // processed or claimed first match must never authorize its successor.
+        let board = self.snapshot(name)?;
+        let row = board.log.iter().find(|row| {
+            row.revision > self.after
+                && row.request.actor == self.sender
+                && matches!(&row.request.action, team::Action::Message { to, .. } if to == name)
+        });
+        Ok(row.map(|r| Message {
+            dir: self.dir.clone(),
+            board: self.board.clone(),
+            revision: r.revision,
+        }))
+    }
+}
+
+fn inputs(sender: &str, text: &str) -> std::collections::BTreeMap<String, String> {
+    [
+        ("message".into(), text.into()),
+        ("sender".into(), sender.into()),
+    ]
+    .into()
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Delivery {
@@ -56,20 +116,25 @@ impl Message {
         }
         let (sender, text) = board.pending_message(name, self.revision)?;
         let sender = sender.to_owned();
-        let inputs = [
-            ("message".into(), text.to_owned()),
-            ("sender".into(), sender.clone()),
-        ]
-        .into();
-        let invocation = program::Invocation::bind(source, inputs)
+        let invocation = program::Invocation::bind(source, inputs(&sender, text))
             .map_err(|_| denied("reviewer rejected message inputs"))?;
         Ok((board, sender, invocation))
     }
 
-    pub(super) fn pin(mut self, root: &Path, name: &str, source: &str) -> Result<Delivery> {
+    pub(super) fn pin(
+        mut self,
+        root: &Path,
+        name: &str,
+        source: &str,
+        owner: Option<&str>,
+    ) -> Result<Delivery> {
         self.dir = external(root, &self.dir)?;
         let (board, sender, invocation) = self.load(name, source)?;
-        if board.log.iter().any(|r| matches!(r.request.action, team::Action::AdmitReview {message,..} if message == self.revision)) {
+        if board.log.iter().any(|r| {
+            matches!(&r.request.action,
+            team::Action::AdmitReview {message, session}
+            if *message == self.revision && owner != Some(session.as_str()))
+        }) {
             return Err(denied("message already admitted"));
         }
         Ok(Delivery {

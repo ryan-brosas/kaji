@@ -213,7 +213,7 @@ impl Board {
             < MAX_MESSAGES
     }
 
-    pub(super) fn member(&self, actor: &str) -> bool {
+    pub(crate) fn member(&self, actor: &str) -> bool {
         self.lead == actor || self.peers.iter().any(|peer| peer == actor)
     }
 

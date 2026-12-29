@@ -393,7 +393,11 @@ mod inbox {
     use super::*;
     use kaji_runtime::fix::team;
     use serde_json::json;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{
+        process::{Child, Output, Stdio},
+        thread,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
 
     fn prepare(root: &Path) -> team::Board {
         prepare_for(root, "lint")
@@ -448,6 +452,281 @@ mod inbox {
             ],
             ok,
         )
+    }
+
+    fn message(dir: &Path, actor: &str, to: &str, text: &str) -> team::Receipt {
+        let board = team::show(dir).unwrap();
+        let request = team::Request {
+            board: board.board,
+            actor: actor.into(),
+            expected: board.revision,
+            id: format!("mail-{}", board.revision),
+            action: team::Action::Message {
+                to: to.into(),
+                text: text.into(),
+            },
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match team::send(dir, request.clone()) {
+                Ok(receipt) => return receipt,
+                Err(error)
+                    if error
+                        .get_ref()
+                        .and_then(|e| e.downcast_ref::<kaji_runtime::session::Error>())
+                        == Some(&kaji_runtime::session::Error::Busy)
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("sending inbox message: {error}"),
+            }
+        }
+    }
+
+    fn start_inbox(root: &Path, state: &Path, board: &str, sender: &str, ok: bool) -> Value {
+        invoke(
+            root,
+            "start-inbox",
+            state,
+            &[
+                "../catalog",
+                "lint",
+                "../board",
+                board,
+                "2",
+                sender,
+                "--file",
+                "b",
+            ],
+            ok,
+        )
+    }
+
+    struct Watch(Option<Child>);
+
+    impl Watch {
+        fn child(&mut self) -> &mut Child {
+            self.0.as_mut().unwrap()
+        }
+
+        fn finish(mut self) -> Output {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while self.child().try_wait().unwrap().is_none() {
+                assert!(Instant::now() < deadline, "inbox watcher did not finish");
+                thread::sleep(Duration::from_millis(10));
+            }
+            self.0.take().unwrap().wait_with_output().unwrap()
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            if let Some(child) = &mut self.0
+                && child.try_wait().ok().flatten().is_none()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[test]
+    fn inbox_watch_waits_for_one_new_matching_message_and_recovers_offline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let board = prepare(root);
+        let dir = root.join("board");
+        let state = root.join("inbox-watch");
+        let invalid = root.join("invalid");
+        for sender in ["lint", "absent"] {
+            start_inbox(root, &invalid, &board.board, sender, false);
+            assert!(!invalid.exists());
+        }
+        let ready = start_inbox(root, &state, &board.board, "lead", true);
+        assert_eq!(ready["view"]["assignment"]["reviewer"], "lint");
+        assert_eq!(ready["view"]["outcome"]["status"], "ready");
+        assert!(!ready.to_string().contains("PRIVATE_"));
+        let digest = ready["digest"].as_str().unwrap();
+        for invalid in ["0".to_owned(), (now() + 7200).to_string()] {
+            invoke(
+                root,
+                "watch-inbox",
+                &state,
+                &[digest, "--until", &invalid],
+                false,
+            );
+        }
+        assert_eq!(team::show(&dir).unwrap().log, board.log);
+
+        let until = (now() + 30).to_string();
+        let mut watch = Watch(Some(
+            Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(root.join("repo"))
+                .env_clear()
+                .args(["review", "watch-inbox"])
+                .arg(&state)
+                .args([digest, "--until", &until])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ));
+        thread::sleep(Duration::from_millis(300));
+        assert!(watch.child().try_wait().unwrap().is_none());
+        message(&dir, "other", "lint", "PRIVATE_WRONG_SENDER");
+        message(&dir, "lead", "other", "PRIVATE_WRONG_RECIPIENT");
+        thread::sleep(Duration::from_millis(600));
+        assert!(watch.child().try_wait().unwrap().is_none());
+        let mut expected = team::show(&dir).unwrap().log;
+        let first = message(&dir, "lead", "lint", "PRIVATE_FIRST");
+        expected.push(first.clone());
+
+        let output = watch.finish();
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["view"]["outcome"]["status"], "reported");
+        assert_eq!(
+            report["view"]["outcome"]["result"]["Ok"],
+            json!(["lead", "PRIVATE_FIRST"])
+        );
+        for secret in [
+            "PRIVATE_INPUT",
+            "PRIVATE_WRONG_SENDER",
+            "PRIVATE_WRONG_RECIPIENT",
+        ] {
+            assert!(!report.to_string().contains(secret));
+        }
+        let admitted = team::show(&dir).unwrap().log;
+        let (claim, prior) = admitted.split_last().unwrap();
+        assert_eq!(prior, expected);
+        assert_eq!(claim.request.actor, "lint");
+        assert_eq!(
+            claim.request.action,
+            team::Action::AdmitReview {
+                message: first.revision,
+                session: ready["view"]["session"].as_str().unwrap().into(),
+            }
+        );
+
+        message(&dir, "lead", "lint", "PRIVATE_LATER");
+        let settled = team::show(&dir).unwrap().log;
+        let offline = root.join("offline-board");
+        fs::rename(&dir, &offline).unwrap();
+        let until = (now() + 30).to_string();
+        assert_eq!(
+            invoke(
+                root,
+                "watch-inbox",
+                &state,
+                &[digest, "--until", &until],
+                true
+            ),
+            report
+        );
+        fs::rename(&offline, &dir).unwrap();
+        assert_eq!(team::show(&dir).unwrap().log, settled);
+    }
+
+    #[test]
+    fn inbox_watch_selects_the_first_of_multiple_new_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let board = prepare(root);
+        let dir = root.join("board");
+        let state = root.join("inbox-watch");
+        let ready = start_inbox(root, &state, &board.board, "lead", true);
+        let rival_state = root.join("rival");
+        let rival = start_inbox(root, &rival_state, &board.board, "lead", true);
+        let first = message(&dir, "lead", "lint", "PRIVATE_FIRST");
+        message(&dir, "lead", "lint", "PRIVATE_SECOND");
+        let before = team::show(&dir).unwrap().log;
+        // Both messages are visible while another writer holds the board.
+        let writer = fs::File::open(&dir).unwrap();
+        writer.lock().unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(600));
+            drop(writer);
+        });
+        let report = invoke(
+            root,
+            "watch-inbox",
+            &state,
+            &[
+                ready["digest"].as_str().unwrap(),
+                "--until",
+                &(now() + 10).to_string(),
+            ],
+            true,
+        );
+        assert_eq!(
+            report["view"]["outcome"]["result"]["Ok"],
+            json!(["lead", "PRIVATE_FIRST"])
+        );
+        release.join().unwrap();
+        assert!(!report.to_string().contains("PRIVATE_SECOND"));
+        let admitted = team::show(&dir).unwrap().log;
+        let (claim, prior) = admitted.split_last().unwrap();
+        assert_eq!(prior, before);
+        assert_eq!(
+            claim.request.action,
+            team::Action::AdmitReview {
+                message: first.revision,
+                session: ready["view"]["session"].as_str().unwrap().into(),
+            }
+        );
+        invoke(
+            root,
+            "watch-inbox",
+            &rival_state,
+            &[
+                rival["digest"].as_str().unwrap(),
+                "--until",
+                &(now() + 5).to_string(),
+            ],
+            false,
+        );
+        assert_eq!(invoke(root, "show", &rival_state, &[], true), rival);
+        assert_eq!(team::show(&dir).unwrap().log, admitted);
+    }
+
+    #[test]
+    fn inbox_watch_cannot_skip_a_withdrawn_message_or_use_a_queue_grant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let board = prepare(root);
+        let dir = root.join("board");
+        let state = root.join("watch");
+        let ready = start_inbox(root, &state, &board.board, "lead", true);
+        let digest = ready["digest"].as_str().unwrap();
+        assert!(kaji_runtime::review::RunGrant::open(&state, digest, now() + 30).is_err());
+        let first = message(&dir, "lead", "lint", "PRIVATE_FIRST");
+        team::send(
+            &dir,
+            team::Request {
+                board: board.board.clone(),
+                actor: "lead".into(),
+                expected: first.revision,
+                id: "withdraw".into(),
+                action: team::Action::WithdrawMessage {
+                    message: first.revision,
+                },
+            },
+        )
+        .unwrap();
+        message(&dir, "lead", "lint", "PRIVATE_LATER");
+        let before = team::show(&dir).unwrap().log;
+        start_inbox(root, &root.join("stale"), &board.board, "lead", false);
+        invoke(
+            root,
+            "watch-inbox",
+            &state,
+            &[digest, "--until", &(now() + 10).to_string()],
+            false,
+        );
+        assert_eq!(invoke(root, "show", &state, &[], true), ready);
+        assert_eq!(team::show(&dir).unwrap().log, before);
     }
 
     #[test]

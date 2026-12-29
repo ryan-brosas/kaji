@@ -228,8 +228,14 @@ both adapters. Admission checks both members under the writer lock even
 on a retry. [Actor context](context.md#actor-context-on-a-local-board)
 filters the current board at each read. The operator retains the full
 audit history. These checks cover local read-only submission in gate 1.
-Automatic wakeups, delivery
-to external actors, mixed adapters and live migration remain open.
+
+An operator can also [watch for one future message](../releases/review.md#watch-for-one-future-message).
+The local watcher runs a pinned guest program for the first matching
+sender and recipient after an exact board revision. A withdrawn or
+claimed first message blocks that assignment. The same four crash cuts
+exercise this path. The watcher cannot submit a model turn or post the
+private result. Model wakeups, external delivery, mixed adapters and
+live migration remain open.
 
 1. Port the transaction cases to the Rust storage layer. Race claims, exhaust a shared budget and inject a crash between inbox admission and native submission. Verify every admitted item has a recoverable next action.
 2. Use scripted adapters with different delivery semantics. Simulate lost acknowledgments, cycles, expiry, partial tool batches, pending takeover and a reused terminal address. Assert no duplicate model wake or unauthorized input.

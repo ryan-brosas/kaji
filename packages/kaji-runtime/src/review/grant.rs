@@ -39,6 +39,49 @@ pub fn watch(dir: &Path, digest: &str, until: u64) -> Result<Review> {
     }
 }
 
+/// Wait locally for the first direct message matching the pinned sender
+/// and board cursor. The Unix deadline limits entry to the writer, as in
+/// `watch`. Only the original assignment digest can recover the report.
+#[cfg(feature = "fix")]
+pub fn watch_inbox(dir: &Path, digest: &str, until: u64) -> Result<Review> {
+    let (grant, mut review) = RunGrant::bind(dir, digest, until)?;
+    loop {
+        grant.active()?;
+        let assignment = &review.view.assignment;
+        let watch = assignment
+            .watch
+            .as_ref()
+            .ok_or_else(|| denied("expected an inbox watch"))?;
+        match &review.view.outcome {
+            Outcome::Reported { request, .. } if request == digest => return Ok(review),
+            Outcome::Ready if review.digest == digest => {
+                if watch.first(&assignment.reviewer)?.is_some() {
+                    let result = grant
+                        .acquire()
+                        .and_then(|store| decide_locked(store, digest, Action::Run));
+                    // Retry only contention at a journal writer (review or
+                    // board). An arbitrary I/O error can follow execution.
+                    if !matches!(
+                        result
+                            .as_ref()
+                            .err()
+                            .and_then(Error::get_ref)
+                            .and_then(|e| e.downcast_ref()),
+                        Some(crate::session::Error::Busy)
+                    ) {
+                        return result;
+                    }
+                }
+            }
+            _ => return Err(denied("inbox watch no longer current")),
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        let (id, rows) =
+            Store::view(dir, Some(PROFILE), Some(SessionId(grant.id))).map_err(Error::other)?;
+        review = decode(id, &rows)?;
+    }
+}
+
 pub struct RunGrant {
     dir: PathBuf,
     id: u128,
@@ -50,6 +93,12 @@ impl RunGrant {
     /// Use the digest of the operator's pending assignment, including
     /// after a lost reply. A report's own digest cannot start another run.
     pub fn open(dir: &Path, digest: &str, until: u64) -> Result<Self> {
+        let (grant, review) = Self::bind(dir, digest, until)?;
+        grant.validate(review)?;
+        Ok(grant)
+    }
+
+    fn bind(dir: &Path, digest: &str, until: u64) -> Result<(Self, Review)> {
         if !dir.is_absolute() || dir.canonicalize()?.as_os_str() != dir.as_os_str() {
             return Err(denied("expected a canonical review directory"));
         }
@@ -60,8 +109,7 @@ impl RunGrant {
             digest: digest.into(),
             until,
         };
-        grant.validate(decode(id, &rows)?)?;
-        Ok(grant)
+        Ok((grant, decode(id, &rows)?))
     }
 
     fn active(&self) -> Result<()> {

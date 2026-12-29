@@ -5,7 +5,9 @@ mod grant;
 #[cfg(feature = "fix")]
 mod inbox;
 #[cfg(feature = "fix")]
-pub use inbox::Message;
+pub use grant::watch_inbox;
+#[cfg(feature = "fix")]
+pub use inbox::{InboxWatch, Message};
 mod skill;
 pub use grant::{RunGrant, watch};
 pub use skill::{Preview, Skill, SkillOrigin, skill};
@@ -38,6 +40,9 @@ pub struct Assignment {
     #[cfg(feature = "fix")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery: Option<inbox::Delivery>,
+    #[cfg(feature = "fix")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    watch: Option<InboxWatch>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -142,6 +147,20 @@ pub fn start_message(
     admit(dir, root, catalog, Selection::Inbox(name, message), files)
 }
 
+/// Pin a sender and the current board snapshot for one future local review.
+/// No message is claimed and no program runs at this point.
+#[cfg(feature = "fix")]
+pub fn start_inbox(
+    dir: &Path,
+    root: &Path,
+    catalog: &Path,
+    name: &str,
+    watch: InboxWatch,
+    files: Vec<String>,
+) -> Result<Review> {
+    admit(dir, root, catalog, Selection::Watch(name, watch), files)
+}
+
 fn catalog_program(
     catalog: &Path,
     name: &str,
@@ -177,6 +196,8 @@ enum Selection<'a> {
     Catalog(&'a str),
     #[cfg(feature = "fix")]
     Inbox(&'a str, Message),
+    #[cfg(feature = "fix")]
+    Watch(&'a str, InboxWatch),
     Skill(&'a str),
 }
 
@@ -206,11 +227,19 @@ fn admit(
     }
     #[cfg(feature = "fix")]
     let mut delivery = None;
+    #[cfg(feature = "fix")]
+    let mut watch = None;
     let (reviewer, path, fingerprint, skill) = match selection {
         #[cfg(feature = "fix")]
         Selection::Inbox(name, message) => {
             let (path, source, fingerprint) = catalog_program(&catalog, name, true)?;
-            delivery = Some(message.pin(&root, name, &source)?);
+            delivery = Some(message.pin(&root, name, &source, None)?);
+            (name.into(), path, fingerprint, None)
+        }
+        #[cfg(feature = "fix")]
+        Selection::Watch(name, selector) => {
+            let (path, source, fingerprint) = catalog_program(&catalog, name, true)?;
+            watch = Some(selector.pin(&root, name, &source)?);
             (name.into(), path, fingerprint, None)
         }
         Selection::Catalog(name) => {
@@ -242,6 +271,8 @@ fn admit(
         skill,
         #[cfg(feature = "fix")]
         delivery,
+        #[cfg(feature = "fix")]
+        watch,
     };
     if assignment.skill.is_some() {
         assignment.current()?;
@@ -267,7 +298,7 @@ impl Assignment {
     pub fn is_inbox_review(&self) -> bool {
         #[cfg(feature = "fix")]
         {
-            self.delivery.is_some()
+            self.delivery.is_some() || self.watch.is_some()
         }
         #[cfg(not(feature = "fix"))]
         {
@@ -378,6 +409,13 @@ fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
         }
         Action::Run => {
             let text = a.current()?;
+            #[cfg(feature = "fix")]
+            if let Some(watch) = &a.watch {
+                let message = watch
+                    .first(&a.reviewer)?
+                    .ok_or_else(|| denied("no matching inbox message"))?;
+                a.delivery = Some(message.pin(&a.root, &a.reviewer, &text, Some(&view.session))?);
+            }
             let report = a.execute(&view.session, &text)?;
             a.current()?;
             view.outcome = Outcome::Reported {

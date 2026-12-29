@@ -529,7 +529,15 @@ fn review_admission_rechecks_withdrawal_and_sender_even_on_retry() {
         send(&dir, command(&b, "bob", message)).unwrap();
         let snapshot = show(&dir).unwrap();
         let (actor, action) = if admitted {
+            // A concurrent, unrelated delivery between lookup and admission
+            // must not invalidate the original pending message.
+            let other = json!({"type":"message","to":"bob","text":"other"});
+            send(&dir, command(&snapshot, "lee", other)).unwrap();
             admit_review(&dir, &snapshot, "ada", 2, "7").unwrap();
+            admit_review(&dir, &snapshot, "ada", 2, "7").unwrap();
+            let current = show(&dir).unwrap();
+            assert_eq!(current.revision, 4);
+            assert_eq!(current.log.last().unwrap().request.expected, 3);
             ("lee", json!({"type":"revoke","peer":"bob"}))
         } else {
             ("bob", json!({"type":"withdraw_message","message":2}))
@@ -720,17 +728,31 @@ fn racing_work_claims_cannot_spend_the_same_model_allowance() {
 #[cfg(feature = "guest")]
 #[test]
 fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
-    use crate::review::{self, Action::Run, Outcome};
-    use std::{env, fs};
+    use crate::review;
+    use std::env;
     if let Some(dir) = env::var_os("KAJI_INBOX_CUT") {
-        review::decide(
-            Path::new(&dir),
-            &env::var("KAJI_INBOX_DIGEST").unwrap(),
-            Run,
-        )
-        .unwrap();
+        let digest = env::var("KAJI_INBOX_DIGEST").unwrap();
+        if env::var("KAJI_INBOX_WATCH").unwrap() == "true" {
+            let until = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 30;
+            review::watch_inbox(Path::new(&dir), &digest, until).unwrap();
+        } else {
+            review::decide(Path::new(&dir), &digest, review::Action::Run).unwrap();
+        }
         panic!("did not interrupt delivery");
     }
+    for watch in [false, true] {
+        recover_inbox_review(watch);
+    }
+}
+
+#[cfg(feature = "guest")]
+fn recover_inbox_review(watch: bool) {
+    use crate::review::{self, Action::Run, Outcome};
+    use std::{env, fs};
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("board");
     let repo = tmp.path().join("repo");
@@ -747,6 +769,22 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
     )
     .unwrap();
     let initial = create(&dir, graph()).unwrap();
+    let waiting = watch.then(|| {
+        review::start_inbox(
+            &state,
+            &repo,
+            tmp.path(),
+            "ada",
+            review::InboxWatch {
+                dir: dir.clone(),
+                board: initial.board.clone(),
+                after: initial.revision,
+                sender: "lee".into(),
+            },
+            vec!["index".into()],
+        )
+        .unwrap()
+    });
     let message = json!({"type":"message","to":"ada","text":"index"});
     send(&dir, command(&initial, "lee", message.clone())).unwrap();
     let stage = |path: &Path| {
@@ -763,7 +801,7 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
             vec!["index".into()],
         )
     };
-    let first = stage(&state).unwrap();
+    let first = waiting.unwrap_or_else(|| stage(&state).unwrap());
     let other = stage(&second).unwrap();
     let before = show(&dir).unwrap();
     let forged = json!({"type":"admit_review","message":2,"session":first.view.session});
@@ -772,6 +810,7 @@ fn inbox_review_recovers_the_same_admission_and_report_after_each_crash() {
         let out=std::process::Command::new(env::current_exe().unwrap())
             .args(["--exact","fix::team::tests::inbox_review_recovers_the_same_admission_and_report_after_each_crash"])
             .env("KAJI_INBOX_CUT",&state)
+            .env("KAJI_INBOX_WATCH",watch.to_string())
             .env("KAJI_INBOX_DIGEST",&first.digest)
             .env("KAJI_TEST_CUT",at)
             .output().unwrap();
