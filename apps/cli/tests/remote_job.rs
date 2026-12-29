@@ -1,15 +1,17 @@
 #![cfg(all(feature = "remote", feature = "fix", target_os = "linux"))]
 
+#[path = "support/lost_start.rs"]
+mod lost_start;
+
 // Exercise the real helper and detached process through pipes, entirely offline.
 use kaji_runtime::fix::{self, Decision, Review};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     process::{Command, Output, Stdio},
-    thread,
-    time::{Duration, Instant},
 };
 
 const PATCH: &str = "--- a/answer\n+++ b/answer\n@@ -1 +1 @@\n-wrong\n+right\n";
@@ -76,12 +78,19 @@ impl Job {
         }
     }
 
-    fn send(&self, request: &Value, stdout: Stdio) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_kaji"))
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        command
             .args(["remote", "job-helper"])
             .args(self.from_draft.then_some("--draft"))
             .env_clear()
-            .current_dir(self.login.path())
+            .current_dir(self.login.path());
+        command
+    }
+
+    fn send(&self, request: &Value, stdout: Stdio) -> Output {
+        let mut child = self
+            .command()
             .stdin(Stdio::piped())
             .stdout(stdout)
             .stderr(Stdio::piped())
@@ -163,25 +172,19 @@ async fn only_the_forced_draft_helper_can_verify_the_preview_without_a_model_key
 fn verify(job: &Job, patch: &str) {
     assert_eq!(job.ok("show")["status"], "not_submitted");
     job.reject("action", json!("collect"));
-    let full = File::options().write(true).open("/dev/full").unwrap();
-    assert!(!job.send(&job.request, full.into()).status.success());
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let result = loop {
-        let state = job.ok("show");
-        if matches!(
-            state["status"].as_str(),
-            Some("failed" | "awaiting_acceptance")
-        ) {
-            break state;
-        }
-        assert!(Instant::now() < deadline, "job did not finish: {state}");
-        thread::sleep(Duration::from_millis(30));
-    };
+    let request = job.request.to_string();
+    let (retry, worker_exit) = lost_start::retry(job.command(), request.as_bytes());
+    assert_eq!(retry["request"], job.request);
+    assert_eq!(retry["id"], job.request["id"]);
+    assert_eq!(retry["reused"], true);
+    // The observer has already reaped the worker.
+    let result = job.ok("show");
     assert_eq!(job.ok("start")["reused"], true);
     assert_eq!(job.ok("show"), result);
     job.reject("action", json!("accept"));
     job.reject("action", json!("collect"));
     if result["status"] == "failed" {
+        assert_eq!(worker_exit, Some(1));
         let review = Review::show(&job.dir).unwrap();
         assert!(
             matches!(review.steps().last(),Some(fix::Step::Failed{reason}) if reason=="sandbox unavailable")
@@ -189,6 +192,8 @@ fn verify(job: &Job, patch: &str) {
         assert!(std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none());
         return;
     }
+    assert_eq!(worker_exit, Some(0));
+    assert_eq!(result["status"], "awaiting_acceptance");
     assert_eq!(result["revision"], 7);
     assert_eq!(result["baseline"]["code"], 1);
     assert_eq!(result["candidate"]["code"], 0);
@@ -220,6 +225,31 @@ fn verify(job: &Job, patch: &str) {
         fs::read(job.login.path().join("project/answer")).unwrap(),
         b"wrong\n"
     );
+}
+
+#[test]
+fn an_unconfirmed_reservation_stays_uncertain_across_reconnects() {
+    let job = Job::new();
+    let id = job.request["id"].as_str().unwrap();
+    let digest = job.request["digest"].as_str().unwrap();
+    // Crash after the durable reservation, before a worker claims it.
+    File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(job.dir.join(format!("job-{id}-{digest}")))
+        .unwrap()
+        .sync_all()
+        .unwrap();
+    let before = job.ok("show");
+    assert_eq!(before["status"], "uncertain");
+    assert_eq!(before["digest"], digest);
+    let (retry, worker_exit) = lost_start::retry(job.command(), job.request.to_string().as_bytes());
+    assert_eq!(worker_exit, None);
+    assert_eq!(retry["reused"], true);
+    assert_eq!(retry["status"], "uncertain");
+    assert_eq!(job.ok("show"), before);
+    job.reject("action", json!("collect"));
 }
 
 #[test]

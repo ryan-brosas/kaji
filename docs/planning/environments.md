@@ -182,6 +182,15 @@ The example models an attached VPS and one disposable allocation. It assumes tru
 
 ## Delivery gates
 
+The [remote job tests](../../apps/cli/tests/remote_job.rs) exercise the Linux
+helper over local pipes. For both a prepared patch and a recorded model
+draft, the first start loses its reply. An immediate retry uses the same
+request and returns the existing receipt. A [process observer](../../apps/cli/tests/support/lost_start.rs)
+counts one detached worker across both calls. The worker can finish
+before the retry. A reservation without a confirmed launch stays uncertain
+and starts no worker on retry. The tests cover the helper and its local
+journal. SSH and host recovery still need a separate VPS run.
+
 1. **Workspace adapter.** Compare local and remote fixture reads, path behavior, cancellation and interrupted writes. Demonstrate that disconnects never redirect work to the controller checkout.
 2. **Existing VPS.** Pair an operator-owned Linux worker, claim a bounded process job, disconnect the terminal, resume on mobile and drain. Verify result integrity and that detaching leaves the host intact.
 3. **Infrastructure simulation.** Inject lost create and delete replies, eventually consistent inventory, duplicate claims, quote changes, late reports and failed uploads. Restart the controller after each persisted transition. Check resource and budget invariants.
