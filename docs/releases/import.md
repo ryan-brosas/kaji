@@ -123,9 +123,10 @@ kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
 	--guest conditional.kaji --file src/lib.rs
 ```
 
-The program must contain exactly one `import_query` with the literal alias
-you approved. The call can occur in a branch. Loops, helpers, callbacks and
-parallel calls cannot contain it. The guest cannot supply the argument.
+Use exactly one `import_query` or [`import_field`](#use-a-declared-string-field)
+with the literal alias you approved. The call can occur in a branch.
+Keep it outside loops, helpers, callbacks and parallel calls.
+The guest cannot supply the argument.
 The server receives only the operator's input. Whether the server receives a
 request can reveal the outcome of the branch. Use only a trusted server.
 
@@ -133,7 +134,7 @@ Kaji checks the program, registration, alias and file snapshot before
 execution. If the branch skips the call, Kaji starts no server, reports
 `import.calls` as zero and returns a null receipt. It cannot check a live
 descriptor on that path. When the call runs, Kaji checks the descriptor
-again before dispatch. The response must be one nonblank text block of at
+again before dispatch. The search term must be one nonblank string of at
 most 128 UTF-8 bytes with no carriage return or newline. It can supply a
 literal search term. It cannot supply a file grant or glob.
 
@@ -143,6 +144,30 @@ The receipt also covers the returned text. Treat any program output as
 private. A tool failure stops execution and withholds earlier evidence.
 The lookup can finish even if the program later fails. Kaji never retries
 it automatically. By default the client keeps no record after exit.
+
+## Use a declared string field
+
+Run `kaji import list` and review the permitted tool's descriptor. Each
+listing includes a `guest.query` expression that reads the entire text
+block. If the output schema requires one string, the listing also includes
+a `guest.field` expression that reads just that value.
+
+For example, if `ci.lookup` returns `{"check":"rejects_extra_arguments"}`,
+use the listed expression in the conditional program above.
+
+```rust
+let query = kaji.import_field("ci.lookup", "check").await?;
+```
+
+Run the same `--guest` command with the approved digest. The program
+receives `rejects_extra_arguments`. Kaji checks the literal field against
+the approved schema before calling the tool. It verifies the full response
+and its JSON text mirror before extracting the string. The usual search
+term limits apply to the extracted value.
+
+Changing the field changes the program image. A recorded run saves only
+the validated term and cannot resume under a different field selection.
+The guest cannot list tools, change the alias or supply arguments.
 
 ## Recover a conditional lookup
 
@@ -202,8 +227,8 @@ per request, up to 32 KiB per frame. It rejects reverse requests, progress,
 schema references, resource links, media and independent structured results.
 For a successful result with a declared output schema, `structuredContent`
 must be an object that matches the schema. The result must also contain one
-text block that parses to the same object with unique keys. Kaji discards
-the duplicate structure and returns the text. Without an output schema,
+text block that parses to the same object with unique keys. A direct
+`call` returns the text. Without an output schema,
 `structuredContent` is optional. On a tool error, Kaji does not require the
 declared shape. In both cases, any `structuredContent` must still match one
 text block with unique keys. The [Kaji server](mcp.md) uses this mirrored

@@ -43,6 +43,12 @@ resumes against the same local inputs without dispatching again. A pending
 request with no saved value stays uncertain. The [recovery tests](../../packages/kaji-runtime/src/program/import/tests.rs)
 check competing attempts and damaged records.
 
+For a [declared string field](../releases/import.md#use-a-declared-string-field),
+the CLI generates a guest expression from the permitted descriptor. It
+checks the field again before dispatch and validates both representations
+of the result. The [CLI tests](../../apps/cli/tests/import.rs) run the
+listed expression and recover the projected term without another call.
+
 This covers part of gate 3 for one operator-run stdio lookup. Model-session
 discovery, structured lists of checks, active cancellation, recovery of the
 full outer result and multi-server dispatch remain open.

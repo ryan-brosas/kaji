@@ -26,15 +26,32 @@ pub struct QueryProgram(super::Invocation);
 impl QueryProgram {
     /// Check every path and require exactly one static import of this alias.
     pub fn compile(source: &str, alias: &str) -> Result<Self, super::Error> {
+        let (program, field) = Self::compile_lookup(source, alias)?;
+        if field.is_some() {
+            return Err(super::Error::Runtime("expected_text_lookup"));
+        }
+        Ok(program)
+    }
+
+    /// The optional field names the one required string in the approved
+    /// output schema. Validate it before dispatch and supply just its value
+    /// to the program after validating the response and its text mirror.
+    pub fn compile_lookup(
+        source: &str,
+        alias: &str,
+    ) -> Result<(Self, Option<String>), super::Error> {
         if !alias
             .split_once('.')
             .is_some_and(|(id, name)| valid_label(id) && valid_label(name))
         {
             return Err(super::Error::Runtime("invalid_alias"));
         }
-        let (image, _) = super::check::compile_bound(source, Default::default(), Some(alias))
+        let (image, field) = super::check::compile_bound(source, Default::default(), Some(alias))
             .map_err(super::compile_error)?;
-        super::Invocation::from_image(image).map(Self)
+        if field.as_deref().is_some_and(|name| !valid_label(name)) {
+            return Err(super::Error::Runtime("invalid_field"));
+        }
+        Ok((Self(super::Invocation::from_image(image)?), field))
     }
 
     pub fn requirements(&self) -> super::Requirements {

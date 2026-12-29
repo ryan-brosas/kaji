@@ -465,6 +465,12 @@ search term before execution continues. File receipts stay separate.
 Only an in-memory continuation can use the imported value. Restoring
 this image's frame from disk fails before replay.
 
+[`import_field`](../releases/import.md#use-a-declared-string-field) uses
+the same import instruction. The host receives the literal field name
+from `QueryProgram::compile_lookup` and supplies the checked string.
+The source in the image binds the selected field. The text-only
+`QueryProgram::compile` rejects a field request.
+
 ## InspectorV1
 
 Compiler and image 17 apply only when a session grants the

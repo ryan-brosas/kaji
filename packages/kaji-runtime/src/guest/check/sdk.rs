@@ -77,22 +77,29 @@ impl Builder<'_> {
 
     pub(super) fn awaited(&mut self, expr: &Expr) -> Result<Reg> {
         if let Expr::MethodCall(call) = expr
-            && call.method == "import_query"
+            && (call.method == "import_query" || call.method == "import_field")
         {
             let bad = || error("S001", call.span().byte_range());
-            let Some(Expr::Lit(lit)) = call.args.first() else {
-                return Err(bad());
+            let literal = |arg: Option<&Expr>| {
+                if let Some(Expr::Lit(lit)) = arg
+                    && let Lit::Str(text) = &lit.lit
+                    && text.suffix().is_empty()
+                {
+                    return Ok(text.value());
+                }
+                Err(bad())
             };
-            let Lit::Str(alias) = &lit.lit else {
-                return Err(bad());
-            };
+            let mut args = call.args.iter();
+            let alias = literal(args.next())?;
+            if call.method == "import_field" {
+                self.query_field = Some(literal(args.next())?);
+            }
             if simple(&call.receiver).as_deref() != Some("kaji")
                 || call.turbofish.is_some()
-                || call.args.len() != 1
-                || !alias.suffix().is_empty()
+                || args.next().is_some()
                 || !self.loops.is_empty()
                 || self.callback_first.is_some()
-                || self.query_alias.take() != Some(alias.value().as_str())
+                || self.query_alias.take() != Some(alias.as_str())
             {
                 return Err(bad());
             }
