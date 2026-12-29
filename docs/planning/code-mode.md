@@ -38,9 +38,12 @@ The operator pins the read-only alias, descriptor and argument. The
 [process tests](../../apps/cli/tests/import.rs) cover a local search before
 dispatch, a skipped lookup, subsequent local reads and withheld results
 on failure. The [optional run file](../releases/import.md#recover-a-conditional-lookup)
-records one validated query or a skipped branch. The [host](../../packages/kaji-runtime/src/program/import/run.rs)
-resumes against the same local inputs without dispatching again. A pending
-request with no saved value stays uncertain. The [recovery tests](../../packages/kaji-runtime/src/program/import/tests.rs)
+records a decision with `--record` or a complete operator report with
+`--record-report`. The [host](../../packages/kaji-runtime/src/program/import/run.rs)
+checks pinned revisions before returning a completed report. Original
+evidence and costs survive lost output without restarting the guest or
+the server. A pending request with no saved outcome stays uncertain.
+The [recovery tests](../../packages/kaji-runtime/src/program/import/tests.rs)
 check competing attempts and damaged records.
 
 For a [declared string field](../releases/import.md#use-a-declared-string-field),
@@ -65,8 +68,8 @@ callback. The [catalog tests](../../packages/kaji-runtime/src/program/import/tes
 cover descriptor changes, membership, ordering and registration drift.
 
 This covers part of gate 3 for one operator-run stdio server. Model-session
-discovery, active cancellation, recovery of the
-full outer result and multi-server dispatch remain open.
+discovery, active cancellation, recovery of the full outer result within
+a model turn and multi-server dispatch remain open.
 
 For [built-in reads](../releases/program.md#discover-built-in-reads),
 model-authored guest blocks and saved programs can search twelve local

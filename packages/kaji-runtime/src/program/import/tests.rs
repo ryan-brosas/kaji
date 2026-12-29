@@ -383,6 +383,118 @@ fn pending_is_written_before_lookup_and_excludes_competing_runs() {
 }
 
 #[test]
+fn completed_report_replay_checks_private_data_bounds_and_grants() {
+    let mut f = Fixture::new();
+    fs::write(f.root.join("a"), "needle PRIVATE_LOCAL\n").unwrap();
+    f.revisions = revisions(&f.root, vec!["a".into(), "b".into()]).unwrap();
+    let source = r#"{
+        let q = kaji.import_query("docs.lookup").await?;
+        let hit = kaji.grep(q).await?;
+        Ok(kaji.read(hit, 1).await?)
+    }"#;
+    let legacy = f.private.join("decision");
+    f.call(source, BINDING, RunFile::Record(&legacy), || {
+        Ok(QUERY.into())
+    })
+    .unwrap();
+    let decision = fs::read_to_string(&legacy).unwrap();
+    assert!(decision.ends_with(&format!("\n{QUERY}")));
+    assert!(!decision.contains("PRIVATE_LOCAL") && !decision.contains("report-v1"));
+
+    let (report, receipt) = program(source)
+        .record_report(&f.root, &f.revisions, BINDING, &f.run, || Ok(QUERY.into()))
+        .unwrap();
+    assert_eq!(report.calls, 2);
+    assert_eq!(report.evidence.len(), 2);
+    let expected = serde_json::to_value(&report).unwrap();
+    let saved = fs::read_to_string(&f.run).unwrap();
+    assert!(saved.contains("PRIVATE_LOCAL"));
+    let resume = || f.call(source, BINDING, RunFile::Resume(&f.run), unexpected_lookup);
+    let (replayed, replayed_receipt) = resume().unwrap();
+    assert_eq!(serde_json::to_value(&replayed).unwrap(), expected);
+    assert_eq!(replayed_receipt, receipt);
+    let mut fresh = crate::actions::Inspector::open(&f.root, vec!["a".into(), "b".into()]).unwrap();
+    let read = serde_json::json!({
+        "handle": replayed.evidence[0].items[0].handle, "count": 1
+    });
+    assert_eq!(
+        fresh.execute("read", &read.to_string()),
+        Err(crate::actions::Fault::Denied)
+    );
+
+    let mut corrupt = saved.as_bytes().to_vec();
+    corrupt.push(b'!');
+    for bytes in [
+        saved.as_bytes()[..saved.len() / 2].to_vec(),
+        corrupt,
+        vec![0; 2 * 1024 * 1024 + 1],
+    ] {
+        fs::write(&f.run, bytes).unwrap();
+        assert!(resume().is_err());
+    }
+
+    let (id, tail) = saved.split_once('\n').unwrap();
+    let (_, payload) = tail.split_once('\n').unwrap();
+    let original: serde_json::Value =
+        serde_json::from_str(payload.strip_prefix("report-v1\n").unwrap()).unwrap();
+    for kind in ["few-calls", "many-calls", "bytes", "revision"] {
+        let mut data = original.clone();
+        match kind {
+            "few-calls" => data[1]["calls"] = serde_json::json!(0),
+            "many-calls" => data[1]["calls"] = serde_json::json!(1_000_000),
+            "bytes" => data[1]["bytes_read"] = serde_json::json!(usize::MAX),
+            _ => data[1]["evidence"][0]["items"][0]["revision"] = serde_json::json!("forged"),
+        }
+        let payload = format!("report-v1\n{data}");
+        fs::write(
+            &f.run,
+            format!("{id}\n{}\n{payload}", query_receipt(id, &payload)),
+        )
+        .unwrap();
+        let result = resume();
+        if kind == "revision" {
+            assert!(matches!(
+                result,
+                Err(Error::Workspace(crate::actions::Fault::Stale))
+            ));
+        } else {
+            assert!(
+                matches!(result, Err(Error::Runtime("invalid_import_run"))),
+                "{kind}"
+            );
+        }
+    }
+    fs::write(&f.run, &saved).unwrap();
+    assert!(resume().is_ok());
+
+    let interrupted = f.private.join("interrupted-report");
+    let calls = Cell::new(0);
+    assert!(
+        program(source)
+            .record_report(&f.root, &f.revisions, BINDING, &interrupted, || {
+                calls.set(calls.get() + 1);
+                Err("synthetic_interruption")
+            })
+            .is_err()
+    );
+    assert_eq!(calls.get(), 1);
+    assert!(matches!(
+        f.call(
+            source,
+            BINDING,
+            RunFile::Resume(&interrupted),
+            unexpected_lookup
+        ),
+        Err(Error::Runtime("import_uncertain"))
+    ));
+    fs::write(f.root.join("b"), "changed\n").unwrap();
+    assert!(matches!(
+        resume(),
+        Err(Error::Workspace(crate::actions::Fault::Stale))
+    ));
+}
+
+#[test]
 fn interrupted_lookup_cannot_be_retried_or_resumed() {
     let f = Fixture::new();
     let calls = Cell::new(0);

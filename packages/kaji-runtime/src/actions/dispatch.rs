@@ -1,5 +1,5 @@
 use super::{
-    Action, Fault, Page, Partial, Read, Span,
+    Action, Fault, Page, Partial, READ_BUDGET as BYTES, Read, Span,
     workspace::{Local, Source},
 };
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,6 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-const BYTES: usize = 16 * 1024 * 1024;
 const CALLS: usize = 32;
 
 pub(super) trait Files: Send + Sync {

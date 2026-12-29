@@ -26,13 +26,14 @@ const HELP: &str = "Usage: kaji import register /trusted/PROFILE.json
        kaji import explore /trusted/PROFILE.json REGISTRATION CATALOG --guest PROGRAM --file RELATIVE [--file RELATIVE ...]
        kaji import call /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [TEXT]
        kaji import run /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [--text TEXT]
-                       (--bind KEY PROGRAM | --guest PROGRAM [--record RUN | --resume RUN])
+                       (--bind KEY PROGRAM | --guest PROGRAM [--record RUN | --record-report RUN | --resume RUN])
                        --file RELATIVE [--file RELATIVE ...]
 
 Registration fingerprints a private profile and its sibling server without
 launching it. Review both before listing and approve the listed tool digest
 before calling. Results are untrusted text. Use a new absolute RUN path
-in a private directory outside the repo. Resume never contacts the server.";
+in a private directory outside the repo. --record saves the lookup decision.
+--record-report also saves local file excerpts. Resume never contacts the server.";
 
 pub fn run(args: &[OsString]) -> ExitCode {
     if matches!(args,[arg] if arg=="-h" || arg=="--help") {
@@ -250,12 +251,11 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         _ => return Err("usage"),
     };
     let (run, rest) = match options {
-        ["--record", path, rest @ ..] if key.is_none() => {
-            (Some(RunFile::Record(Path::new(path))), rest)
-        }
-        ["--resume", path, rest @ ..] if key.is_none() => {
-            (Some(RunFile::Resume(Path::new(path))), rest)
-        }
+        [
+            flag @ ("--record" | "--record-report" | "--resume"),
+            path,
+            rest @ ..,
+        ] if key.is_none() => (Some((*flag, Path::new(path))), rest),
         _ => (None, options),
     };
     let files = grants(rest)?;
@@ -320,7 +320,17 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
             )
         };
         let (report, receipt) = match run {
-            Some(file) => program.run_saved(root, &revisions, &binding, file, invoke),
+            Some(("--record-report", path)) => {
+                program.record_report(root, &revisions, &binding, path, invoke)
+            }
+            Some((flag, path)) => {
+                let file = if flag == "--record" {
+                    RunFile::Record(path)
+                } else {
+                    RunFile::Resume(path)
+                };
+                program.run_saved(root, &revisions, &binding, file, invoke)
+            }
             None => {
                 let mut receipt = None;
                 program
@@ -340,7 +350,7 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
     };
     check_source()?;
     current(Path::new(path), pin)?;
-    let replayed = matches!(run, Some(RunFile::Resume(_)));
+    let replayed = matches!(run, Some(("--resume", _)));
     let called = receipt.is_some() && !replayed;
     let mut import = json!({"registration":pin,"alias":call.alias,"digest":call.digest,
         "calls":usize::from(called),"receipt":receipt});
