@@ -876,7 +876,12 @@ impl Inspector {
                 let mut lane = self.isolated(allowance);
                 let sender = tx.clone();
                 let spawn = std::thread::Builder::new().spawn_scoped(scope, move || {
-                    let result = lane.run(request);
+                    // Only the byte debit survives a failed isolated read.
+                    // Settle it here so an unwind cannot discard its sibling.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        lane.run(request)
+                    }))
+                    .unwrap_or(Err(Fault::Unsupported));
                     let _ = sender.send((
                         index,
                         result,

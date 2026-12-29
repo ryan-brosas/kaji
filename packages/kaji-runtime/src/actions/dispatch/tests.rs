@@ -146,6 +146,7 @@ mod pair {
     struct OrderedReads {
         first: usize,
         faults: [Option<Fault>; 2],
+        panics: [bool; 2],
         entries: Mutex<[usize; 2]>,
         entered: Condvar,
         sender: Mutex<Option<mpsc::Sender<()>>>,
@@ -203,6 +204,9 @@ mod pair {
                 None => "v1",
             };
             *remaining -= DATA.len();
+            if self.panics[lane] {
+                panic!("injected panic after read charge");
+            }
             Ok(Source {
                 text: DATA.into(),
                 revision: revision.into(),
@@ -213,6 +217,15 @@ mod pair {
     fn prepared(
         first: usize,
         faults: [Option<Fault>; 2],
+        count: usize,
+    ) -> (Inspector, [String; 2], Arc<OrderedReads>) {
+        prepared_with_panics(first, faults, [false; 2], count)
+    }
+
+    fn prepared_with_panics(
+        first: usize,
+        faults: [Option<Fault>; 2],
+        panics: [bool; 2],
         count: usize,
     ) -> (Inspector, [String; 2], Arc<OrderedReads>) {
         let mut i = inspector(DATA, "v1");
@@ -226,6 +239,7 @@ mod pair {
         let reads = Arc::new(OrderedReads {
             first,
             faults,
+            panics,
             entries: Mutex::default(),
             entered: Condvar::new(),
             sender: Mutex::new(Some(tx)),
@@ -349,6 +363,50 @@ mod pair {
                 assert_eq!(i.ledger.pages.len(), pages);
                 assert_eq!(i.ledger, replies[1].2);
                 assert!(!i.has_reservation());
+            }
+        }
+    }
+
+    #[test]
+    fn worker_panics_preserve_sibling_receipts_and_both_read_charges() {
+        for first in [0, 1] {
+            for panics in [[true, false], [false, true], [true, true]] {
+                let (mut i, [left, right], reads) =
+                    prepared_with_panics(first, [None, None], panics, 1);
+                let calls = [("read", left.as_str()), ("read", right.as_str())];
+                let mut expected = i.ledger();
+                expected.calls += 2;
+                expected.remaining -= 2 * DATA.len();
+                let replies = i.pair(calls).unwrap();
+                assert_eq!(*reads.entries.lock().unwrap(), [1, 1]);
+                assert_eq!(replies.len(), 2);
+
+                for (position, (lane, result, ledger)) in replies.iter().enumerate() {
+                    assert_eq!(*lane, [first, 1 - first][position]);
+                    if panics[*lane] {
+                        assert_eq!(*result, Err(Fault::Unsupported));
+                    } else {
+                        let page = result.as_ref().unwrap();
+                        let span = &page.items[0];
+                        assert_eq!(span.path, ["src.rs", "right.rs"][*lane]);
+                        assert_eq!(page.text.as_deref(), Some("hello\n"));
+                        expected.pages.push(Proof::Read(page_digest(page).unwrap()));
+                        expected
+                            .refs
+                            .insert(span.handle.clone(), Reference::File(span.clone()));
+                        if let Some(next) = &page.next {
+                            let offset = &ledger.refs[next];
+                            assert!(matches!(offset, Reference::Offset(_)));
+                            expected.refs.insert(next.clone(), offset.clone());
+                        }
+                    }
+                    expected.reserved_lane = (position == 0).then(|| lane_key(calls[1 - lane]));
+                    assert_eq!(*ledger, expected);
+                }
+                assert_eq!(i.ledger(), expected);
+                assert!(!i.has_reservation());
+                assert_eq!(i.resume_lane("read", &left), Err(Fault::Denied));
+                assert_eq!(i.resume_lane("read", &right), Err(Fault::Denied));
             }
         }
     }
