@@ -18,6 +18,9 @@ pub mod pi;
 #[cfg(all(target_os = "linux", any(feature = "local", feature = "profiles")))]
 mod confined;
 
+#[cfg(all(target_os = "linux", any(feature = "guest", feature = "fix")))]
+mod supervisor;
+
 #[cfg(any(
     feature = "codex",
     feature = "local",

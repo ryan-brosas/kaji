@@ -8,16 +8,17 @@ use std::{
 };
 
 const USAGE: &str = "Usage: kaji program check FILE [--payloads-stdin]
-       kaji program run FILE [--payloads-stdin] [--expect-image ID] --file RELATIVE [--file RELATIVE ...]
+       kaji program run FILE [--payloads-stdin] [--isolated] [--expect-image ID] --file RELATIVE [--file RELATIVE ...]
 
 Check a kaji-rust/1 block or run it offline with up to 32 file grants.
 Use --payloads-stdin to supply one JSON object of named strings.
+Use --isolated on Linux to run the VM in a restricted worker with a 10-second deadline.
 Use the image ID from check to require the same compiled program.
 Grants are relative to the working directory. Output is JSON.";
 
 enum Command {
     Check,
-    Run(Vec<String>, Option<String>),
+    Run(Vec<String>, Option<String>, bool),
 }
 
 pub(super) fn files(rest: &[OsString]) -> Option<Vec<String>> {
@@ -44,6 +45,12 @@ fn parse(args: &[OsString]) -> Option<(&Path, bool, Command)> {
     let command = match verb.to_str()? {
         "check" if rest.is_empty() => Command::Check,
         "run" => {
+            let (isolated, rest) = match rest {
+                [flag, rest @ ..] if flag == "--isolated" && cfg!(target_os = "linux") => {
+                    (true, rest)
+                }
+                _ => (false, rest),
+            };
             let (expected, rest) = match rest {
                 [flag, value, rest @ ..] if flag == "--expect-image" => {
                     let id = value.to_str()?;
@@ -58,7 +65,7 @@ fn parse(args: &[OsString]) -> Option<(&Path, bool, Command)> {
                 }
                 _ => (None, rest),
             };
-            Command::Run(files(rest)?, expected)
+            Command::Run(files(rest)?, expected, isolated)
         }
         _ => return None,
     };
@@ -94,8 +101,19 @@ fn execute(
             output["language"] = json!("kaji-rust/1");
             (output, true)
         }
-        Command::Run(files, expected) => {
-            let report = invocation.run(Path::new("."), files, expected.as_deref())?;
+        Command::Run(files, expected, isolated) => {
+            let report = if isolated {
+                #[cfg(target_os = "linux")]
+                {
+                    invocation.run_isolated(Path::new("."), files, expected.as_deref())?
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    return Err("guest_sandbox_unavailable".into());
+                }
+            } else {
+                invocation.run(Path::new("."), files, expected.as_deref())?
+            };
             let success = report.result.is_ok();
             let output = json!({
                 "v": 1,
@@ -119,6 +137,14 @@ fn execute(
 }
 
 pub fn run(args: &[OsString]) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if matches!(args,[flag] if flag=="--worker") {
+        return if program::isolated_worker().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
