@@ -201,8 +201,9 @@ and check the receipt. Repeating the request cannot add another queue
 entry. Rust callers can use `RunGrant::queue`.
 
 The adapter starts no worker. As the operator, you can [watch one assigned
-review](review.md#watch-one-queued-review) using its original digest and a
-separate deadline. For a manual decision, run `kaji review show "$dir"` and
+review](review.md#watch-one-queued-review) or [several queues](review.md#watch-several-queued-reviews)
+using the original assignment digests and a separate deadline.
+For a manual decision, run `kaji review show "$dir"` and
 check that `view.outcome.status` is `queued`. Use the **new digest** in that
 private output for one of these actions.
 

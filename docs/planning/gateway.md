@@ -213,8 +213,16 @@ An operator can also [watch one queued review](../releases/review.md#watch-one-q
 The [foreground watcher](../../packages/kaji-runtime/src/review/grant.rs)
 waits for a matching queue entry and checks the deadline before admitting
 the run. The stdio tests interrupt the watcher after commit and recover
-the same private report after removing a required input. A host must
-restart the watcher. Resident scheduling, multi-step templates, external
+the same private report after removing a required input.
+
+The [multi-queue watcher](../releases/review.md#watch-several-queued-reviews)
+checks up to 16 distinct local assignments before the first run. The
+[MCP test](../../apps/cli/tests/mcp/workflow.rs) queues the second while
+the first stays idle and interrupts the watcher after the second commit.
+Restarting recovers both reports. The [operator tests](../../apps/cli/tests/review.rs)
+check that invalid bindings leave an earlier queue untouched.
+An operator must supply the list and restart the watcher.
+Resident scheduling, multi-step templates, external
 delivery, remote execution and vendor-client qualification remain open.
 
 | Stage | Required evidence |

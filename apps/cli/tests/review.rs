@@ -147,6 +147,150 @@ fn queued_review_requires_the_new_digest_and_cancel_retries_are_idempotent() {
 }
 
 #[test]
+fn watch_all_preflights_every_binding_before_running_queued_work() {
+    use kaji_runtime::review::RunGrant;
+    use std::{
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ready = setup(root);
+    let original = ready["digest"].as_str().unwrap();
+    let first_dir = root.join("state");
+    let grant = RunGrant::open(&first_dir, original, now() + 120).unwrap();
+    let queued = serde_json::to_value(grant.queue().unwrap()).unwrap();
+    assert_eq!(queued["view"]["outcome"]["status"], "queued");
+
+    let other_dir = root.join("other");
+    let other = invoke(
+        root,
+        "start",
+        &other_dir,
+        &["../catalog", "lint", "--file", "b"],
+        true,
+    );
+    let direct_dir = root.join("direct");
+    let direct_ready = invoke(
+        root,
+        "start",
+        &direct_dir,
+        &["../catalog", "lint", "--file", "b"],
+        true,
+    );
+    let direct_digest = direct_ready["digest"].as_str().unwrap();
+    let direct = invoke(root, "run", &direct_dir, &[direct_digest], true);
+    assert_eq!(direct["view"]["outcome"]["status"], "reported");
+
+    let watch = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(root.join("repo"))
+            .env_clear()
+            .args(["review", "watch-all"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= limit {
+                let _ = child.kill();
+                let output = child.wait_with_output().unwrap();
+                panic!("watch-all did not exit: {output:?}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().unwrap()
+    };
+    let first = first_dir.to_str().unwrap();
+    let other_path = other_dir.to_str().unwrap();
+    let direct_path = direct_dir.to_str().unwrap();
+    let until = (now() + 120).to_string();
+    let wrong = "0".repeat(64);
+    assert_ne!(wrong, other["digest"].as_str().unwrap());
+    for args in [
+        vec![first, original, first, original, "--until", &until],
+        vec![first, original, other_path, &wrong, "--until", &until],
+        vec![
+            first,
+            original,
+            direct_path,
+            direct_digest,
+            "--until",
+            &until,
+        ],
+        vec![first, original, other_path, "--until", &until],
+        vec![first, original, "--until", "0"],
+    ] {
+        let output = watch(&args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert_eq!(run(root, "show", &[], true), queued);
+    }
+    assert_eq!(invoke(root, "show", &other_dir, &[], true), other);
+    assert_eq!(invoke(root, "show", &direct_dir, &[], true), direct);
+
+    let output = watch(&[first, original, "--until", &until]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["view"]["session"], queued["view"]["session"]);
+    assert_eq!(report["view"]["outcome"]["status"], "reported");
+    assert_eq!(report["view"]["outcome"]["queued_by"], original);
+    assert_eq!(report["view"]["outcome"]["request"], queued["digest"]);
+    assert_eq!(run(root, "show", &[], true), report);
+}
+
+#[test]
+fn watch_all_refuses_seventeen_before_admission_and_runs_sixteen() {
+    use kaji_runtime::review::{self, RunGrant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    setup(root);
+    let until = now() + 120;
+    let mut sessions = Vec::new();
+    for i in 0..17 {
+        let path = root.join(format!("review-{i}"));
+        let ready = review::start(
+            &path,
+            &root.join("repo"),
+            &root.join("catalog"),
+            "lint",
+            vec!["b".into()],
+        )
+        .unwrap();
+        let grant = RunGrant::open(&path, &ready.digest, until).unwrap();
+        grant.queue().unwrap();
+        sessions.push((path, ready.digest));
+    }
+    let bindings: Vec<_> = sessions
+        .iter()
+        .map(|(p, d)| (p.as_path(), d.as_str()))
+        .collect();
+    for invalid in [&bindings[..0], &bindings[..]] {
+        assert!(review::watch_all(invalid, until, |_| panic!("unexpected run")).is_err());
+    }
+    assert!(
+        sessions
+            .iter()
+            .all(|(p, _)| review::history(p).unwrap().len() == 2)
+    );
+    let mut reported = std::collections::BTreeSet::new();
+    review::watch_all(&bindings[..16], until, |report| {
+        assert_eq!(report.view.revision, 3);
+        assert!(reported.insert(report.view.session));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(reported.len(), 16);
+    assert_eq!(review::history(bindings[16].0).unwrap().len(), 2);
+}
+
+#[test]
 fn lost_cancellation_reply_replays_only_for_the_last_ready_assignment() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -315,6 +315,101 @@ fn operator_watch_recovers_a_queued_report_after_kill_before_reply() {
 }
 
 #[test]
+fn operator_watch_all_advances_another_queue_and_recovers_after_interruption() {
+    let first = Fixture::new();
+    let second = Fixture::new();
+    let queue = |fixture: &Fixture| {
+        let mut client = fixture.queue_client();
+        let pending = call(&mut client, "workflow_start", json!({}));
+        client.close();
+        let queued = review::show(&fixture.dir).unwrap();
+        assert_eq!(
+            pending,
+            json!({"id":queued.view.session,"revision":2,"state":"queued"})
+        );
+        assert!(
+            matches!(&queued.view.outcome, Outcome::Queued { request } if request == &fixture.digest)
+        );
+        queued
+    };
+    let queued_second = queue(&second);
+
+    let operator = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        command
+            .env_clear()
+            .args(["review", "watch-all"])
+            .arg(&first.dir)
+            .arg(&first.digest)
+            .arg(&second.dir)
+            .arg(&second.digest)
+            .args(["--until", &deadline().to_string()]);
+        command
+    };
+    let (mut writer, reader) = UnixStream::pair().unwrap();
+    let bytes = fill_socket(&mut writer);
+    let db = second.dir.join("state.sqlite3");
+    let before = fs::read(&db).unwrap();
+    let watcher = operator()
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .spawn()
+        .unwrap();
+    kill_blocked(watcher, reader, bytes, || {
+        fs::read(&db).unwrap() != before
+            && review::show(&second.dir)
+                .is_ok_and(|r| matches!(r.view.outcome, Outcome::Reported { .. }))
+    });
+
+    let idle = review::show(&first.dir).unwrap();
+    assert_eq!(idle.digest, first.digest);
+    assert_eq!(idle.view.revision, 1);
+    assert!(matches!(idle.view.outcome, Outcome::Ready));
+    assert_eq!(review::history(&first.dir).unwrap().len(), 1);
+    let committed = serde_json::to_value(review::show(&second.dir).unwrap()).unwrap();
+    fs::remove_file(second.home.path().join("review.kaji")).unwrap();
+    fs::remove_file(second.home.path().join("repo/one")).unwrap();
+
+    let queued_first = queue(&first);
+    let mut retry = operator()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while retry.try_wait().unwrap().is_none() {
+        if Instant::now() >= until {
+            retry.kill().unwrap();
+            panic!("watch-all did not finish: {:?}", retry.wait_with_output());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = retry.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(stdout.ends_with('\n'));
+    let lines: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        serde_json::to_value(review::show(&second.dir).unwrap()).unwrap(),
+        committed
+    );
+    for (fixture, queued) in [(&first, &queued_first), (&second, &queued_second)] {
+        let report = review::show(&fixture.dir).unwrap();
+        assert_eq!(report.view.revision, 3);
+        assert!(matches!(&report.view.outcome, Outcome::Reported {
+            request, queued_by: Some(by), result: Ok(_), calls: 2, ..
+        } if request == &queued.digest && by == &fixture.digest));
+        let report = serde_json::to_value(report).unwrap();
+        assert!(report.to_string().contains("UNGRANTED"));
+        assert_eq!(lines.iter().filter(|line| *line == &report).count(), 1);
+        assert_eq!(review::history(&fixture.dir).unwrap().len(), 3);
+    }
+}
+
+#[test]
 fn workflow_rechecks_assignment_and_program_before_admission() {
     for change in ["cancel", "steer", "replace", "input"] {
         let f = Fixture::new();
