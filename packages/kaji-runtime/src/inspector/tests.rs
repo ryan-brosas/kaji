@@ -68,7 +68,7 @@ async fn rejecting_each_contribution_keeps_the_previous_handler_and_descriptor()
         #[cfg(feature = "guest")]
         assert_eq!(current.help(), old.help());
         let mut dispatcher = Inspector::simulated();
-        dispatcher.grant = Some(current);
+        dispatcher.grants.inspector = Some(current);
         assert_eq!(dispatcher.duplicates(&raw).unwrap().repeated, [1]);
     }
 }
@@ -79,7 +79,7 @@ async fn replacement_preserves_pins_and_revocation_applies_to_every_clone() {
     let old = package.grant().unwrap();
     let raw = json!({"trace":old.trace().unwrap()}).to_string();
     let mut dispatcher = Inspector::simulated();
-    dispatcher.grant = Some(old.clone());
+    dispatcher.grants.inspector = Some(old.clone());
     package
         .install(dir.path().join("source"), id, vec![cursor], |_| Ok(()))
         .await
@@ -160,7 +160,7 @@ async fn duplicate_reads_and_file_calls_share_one_turn_limit() {
     let grant = package.grant().unwrap();
     let raw = json!({"trace":grant.trace().unwrap()}).to_string();
     let mut inspector = Inspector::simulated();
-    inspector.grant = Some(grant);
+    inspector.grants.inspector = Some(grant);
     inspector.execute("find", r#"{"glob":"**/*.rs"}"#).unwrap();
     for _ in 1..32 {
         inspector.duplicates(&raw).unwrap();
@@ -194,9 +194,21 @@ async fn revocation_blocks_dispatch_and_continuation_from_a_settled_receipt() {
     let grant = package.grant().unwrap();
     let trace = grant.trace().unwrap();
     let raw = json!({"source": format!("{{ Ok(kaji.duplicates({trace:?}).await?) }}")}).to_string();
-    let image = validate_for(&raw, Some(trace)).unwrap();
     let mut inspector = Inspector::simulated();
-    inspector.grant = Some(grant.clone());
+    inspector.grants.inspector = Some(grant.clone());
+    let image = validate_for(&raw, &inspector.grants).unwrap();
+    #[cfg(feature = "deepseek")]
+    {
+        // Metadata adds no authority and does not change an unrelated image.
+        let catalog =
+            crate::program::import::Catalog::new(&"a".repeat(64), "docs", &json!({}), vec![])
+                .unwrap();
+        inspector.grants.catalog = Some(catalog);
+        assert_eq!(
+            validate_for(&raw, &inspector.grants).unwrap().id(),
+            image.id()
+        );
+    }
     let step = |i: &mut Inspector, prior| advance(i, &raw, "fixture", prior, Some(&image));
     let Advance::Suspend(waiting) = step(&mut inspector, None).unwrap().remove(0).0 else {
         panic!("expected wait")
@@ -206,12 +218,13 @@ async fn revocation_blocks_dispatch_and_continuation_from_a_settled_receipt() {
         panic!("expected receipt")
     };
     grant.revoke();
+    assert!(validate_for(&raw, &inspector.grants).is_err());
     assert_eq!(
         step(&mut inspector, Some(&received)),
         Err("guest_inspector_denied")
     );
     let mut fresh = Inspector::simulated();
-    fresh.grant = Some(grant);
+    fresh.grants.inspector = Some(grant);
     assert_eq!(
         step(&mut fresh, Some(&waiting)),
         Err("guest_inspector_denied")
@@ -227,7 +240,7 @@ async fn prepaid_guest_duplicates_consumes_one_charge_and_honors_revocation() {
     let trace = grant.trace().unwrap();
     let raw = json!({"trace":trace}).to_string();
     let mut inspector = Inspector::simulated();
-    inspector.grant = Some(grant.clone());
+    inspector.grants.inspector = Some(grant.clone());
     let mut held = inspector.ledger();
     held.hold_guest(&[("duplicates", &raw)], 1, 0).unwrap();
     assert_eq!(held.costs(), (1, 0));
@@ -236,7 +249,7 @@ async fn prepaid_guest_duplicates_consumes_one_charge_and_honors_revocation() {
     // duplicates read starts. Reopen with the debit and retry it once.
     for prepaid in [true, false] {
         let mut interrupted = Inspector::simulated();
-        interrupted.grant = Some(grant.clone());
+        interrupted.grants.inspector = Some(grant.clone());
         if prepaid {
             interrupted.restore(held.clone()).unwrap();
         }
@@ -248,7 +261,7 @@ async fn prepaid_guest_duplicates_consumes_one_charge_and_honors_revocation() {
             "prepaid={prepaid}"
         );
         let mut resumed = Inspector::simulated();
-        resumed.grant = Some(grant.clone());
+        resumed.grants.inspector = Some(grant.clone());
         resumed.restore(interrupted.ledger()).unwrap();
         assert_eq!(resumed.guest_duplicates(&raw).unwrap().total, 1);
         assert_eq!(resumed.ledger().costs(), (1, 0));
@@ -269,7 +282,7 @@ async fn prepaid_guest_duplicates_consumes_one_charge_and_honors_revocation() {
 
     grant.revoke();
     let mut revoked = Inspector::simulated();
-    revoked.grant = Some(grant);
+    revoked.grants.inspector = Some(grant);
     revoked.restore(held).unwrap();
     assert_eq!(revoked.guest_duplicates(&raw), Err(Fault::Denied));
     assert_eq!(revoked.ledger().costs(), (1, 0));

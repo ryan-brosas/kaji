@@ -482,6 +482,60 @@ async fn neither_the_feed_nor_the_model_receives_source_identifiers() {
     }
 }
 
+#[cfg(all(feature = "guest", feature = "deepseek"))]
+#[tokio::test]
+async fn metadata_disclosure_does_not_replace_or_extend_inspector_authority() {
+    use kaji_runtime::program::import::{Catalog, ToolSummary};
+    let f = Fixture::new().await;
+    let grant = f.package.grant().unwrap();
+    let trace = grant.trace().unwrap().to_owned();
+    let tool = ToolSummary {
+        alias: "docs.check".into(),
+        digest: "d".repeat(64),
+        input: None,
+        output: Some("status".into()),
+    };
+    let catalog = Catalog::new(&"a".repeat(64), "docs", &json!({}), vec![tool]).unwrap();
+    let source = r#"{ Ok(kaji.tool_output("docs.check")) }"#;
+    let script = [
+        response(vec![(
+            "discover".into(),
+            "fabric_exec".into(),
+            json!({"source":source}).to_string(),
+        )]),
+        response(vec![call("report", &trace, true)]),
+        response(vec![]),
+    ];
+    let open = |target| {
+        options(f.temp.path(), "mixed", target, &script, false)
+            .with_inspector(&grant)
+            .with_catalog(&catalog, catalog.digest())
+            .unwrap()
+    };
+    let owner = Session::open(open(Target::New)).await.unwrap();
+    let client = owner.handle();
+    let mut feed = client.subscribe(None);
+    client
+        .submit(CommandId(1), ask("Review the deliveries"))
+        .await
+        .unwrap();
+    until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+    let existing = Target::Existing(owner.id());
+    owner.shutdown().await.unwrap();
+    let view = Session::context(open(existing), 32768, None).await.unwrap();
+    let request: Value = serde_json::from_slice(&view.input).unwrap();
+    let result = |i: usize| {
+        serde_json::from_str::<Value>(request["messages"][i]["content"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(result(3), json!({"Ok":"status"}));
+    assert_eq!(result(5)["Ok"]["trace"], trace);
+    grant.revoke();
+    assert!(matches!(
+        Session::context(open(existing), 32768, None).await,
+        Err(Error::Denied)
+    ));
+}
+
 #[tokio::test]
 async fn revocation_denies_context_after_a_completed_answer() {
     let f = Fixture::new().await;

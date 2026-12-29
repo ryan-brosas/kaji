@@ -102,10 +102,17 @@ pub struct InspectorGrant {
     revoked: CancellationToken,
 }
 
-/// Session options with an optional host-supplied Inspector grant.
+/// Session options with explicit host grants.
 pub struct SessionOptions {
     pub(crate) options: OpenOptions,
-    pub(crate) grant: Option<InspectorGrant>,
+    pub(crate) grants: Grants,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Grants {
+    pub(crate) inspector: Option<InspectorGrant>,
+    #[cfg(all(feature = "guest", feature = "deepseek", target_os = "linux"))]
+    pub(crate) catalog: Option<crate::program::import::Catalog>,
 }
 
 impl InspectorPackage {
@@ -241,7 +248,7 @@ impl From<OpenOptions> for SessionOptions {
     fn from(options: OpenOptions) -> Self {
         Self {
             options,
-            grant: None,
+            grants: Grants::default(),
         }
     }
 }
@@ -249,10 +256,9 @@ impl From<OpenOptions> for SessionOptions {
 impl OpenOptions {
     /// Pin this Inspector generation for the session, including recovery.
     pub fn with_inspector(self, grant: &InspectorGrant) -> SessionOptions {
-        SessionOptions {
-            options: self,
-            grant: Some(grant.clone()),
-        }
+        let mut options = SessionOptions::from(self);
+        options.grants.inspector = Some(grant.clone());
+        options
     }
 }
 

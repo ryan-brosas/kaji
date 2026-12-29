@@ -157,7 +157,7 @@ pub struct Inspector {
     cancel: CancellationToken,
     scope: RandomState,
     model_pages: bool,
-    pub(crate) grant: Option<crate::inspector::InspectorGrant>,
+    pub(crate) grants: crate::inspector::Grants,
     ledger: Ledger,
 }
 impl Inspector {
@@ -182,7 +182,7 @@ impl Inspector {
             cancel: CancellationToken::new(),
             scope: RandomState::new(),
             model_pages: false,
-            grant: None,
+            grants: Default::default(),
             ledger: Ledger::default(),
         }
     }
@@ -393,7 +393,7 @@ impl Inspector {
             cancel: self.cancel.clone(),
             scope: RandomState::new(),
             model_pages: self.model_pages,
-            grant: None,
+            grants: Default::default(),
             ledger: Ledger {
                 remaining: allowance,
                 ..Ledger::default()
@@ -472,7 +472,8 @@ impl Inspector {
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
-        self.grant
+        self.grants
+            .inspector
             .as_ref()
             .ok_or(Fault::Denied)?
             .read(raw)
