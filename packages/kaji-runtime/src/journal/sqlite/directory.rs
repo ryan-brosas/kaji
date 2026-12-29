@@ -64,7 +64,7 @@ pub(super) fn open(path: &Path, writer: bool) -> Result<Guard, Error> {
 }
 
 pub(super) struct Guard {
-    dir: File,
+    pub(super) dir: File,
     locked: bool,
 }
 

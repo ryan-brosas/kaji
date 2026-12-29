@@ -13,6 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod artifact;
 #[cfg(test)]
 mod tests;
 
@@ -542,7 +543,21 @@ impl Controller {
         digest: &str,
         artifact: &[u8],
     ) -> Result<()> {
-        let mut lease = self.get(key)?;
+        let Some(lease) = self.export_candidate(provider, key, worker, digest, artifact)? else {
+            return Ok(());
+        };
+        self.acknowledge(provider, lease, digest)
+    }
+
+    fn export_candidate(
+        &self,
+        provider: &impl Provider,
+        key: &str,
+        worker: &str,
+        digest: &str,
+        artifact: &[u8],
+    ) -> Result<Option<Lease>> {
+        let lease = self.get(key)?;
         require(
             self.ledger.profile == provider.profile()
                 && lease.worker.as_deref() == Some(worker)
@@ -551,12 +566,23 @@ impl Controller {
             "wrong worker or incomplete artifact",
         )?;
         if lease.exported.as_deref() == Some(digest) {
-            return Ok(());
+            return Ok(None);
         }
         require(
-            lease.phase == Phase::Claimed
-                && self.ledger.predecessors_clear(&lease.plan)
-                && self.reconcile(provider, key)? == Phase::Claimed
+            lease.phase == Phase::Claimed && self.ledger.predecessors_clear(&lease.plan),
+            "export window closed",
+        )?;
+        Ok(Some(lease))
+    }
+
+    fn acknowledge(
+        &mut self,
+        provider: &mut impl Provider,
+        mut lease: Lease,
+        digest: &str,
+    ) -> Result<()> {
+        require(
+            self.reconcile(provider, &lease.operation)? == Phase::Claimed
                 && (self.clock)()? < lease.plan.export_before,
             "export window closed",
         )?;
