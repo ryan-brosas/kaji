@@ -32,7 +32,7 @@ const USAGE:&str="Usage: kaji ask --state-dir DIR --profile scripted|deepseek|zr
        kaji session backup-history ID --state-dir BACKUP_DIR [--after CURSOR] [--compact] [--json [--response-digests]]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] [--expand [--exchange N]] [--json]
        kaji session context ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] [--max-bytes N] --for responses|messages --json
-       kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] --query TEXT [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
+       kaji session recall ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--at ANSWER_CURSOR] --query TEXT [--terms] [--after LINK | --follow LINK [--offset N] [--max-bytes N]] --json
        kaji resume ID --state-dir DIR --profile scripted|deepseek|zro [--mode direct|guest] [--file RELATIVE ...] [--replace-uncertain ATTEMPT --expected REVISION] [--json]
 Replacing an uncertain request can incur a second charge. Check the original with the provider first.
 Resume accepts --command COMMAND_ID to require the latest execution command.
@@ -70,6 +70,7 @@ struct Context {
     expand: bool,
     exchange: Option<usize>,
     recall: Option<(String, Recall)>,
+    terms: bool,
     offset: Option<usize>,
 }
 
@@ -223,6 +224,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 expected = Some(words.next()??.parse().ok()?)
             }
             "--query" if recall && query.is_none() => query = Some(words.next()??.to_owned()),
+            "--terms" if recall && !context.as_ref()?.terms => context.as_mut()?.terms = true,
             "--follow" if recall && follow.is_none() => follow = Some(words.next()??.to_owned()),
             "--offset" if recall && context.as_ref()?.offset.is_none() => {
                 context.as_mut()?.offset = Some(words.next()??.parse().ok()?);
@@ -683,16 +685,21 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     if let Some(context) = args.context {
         let id = args.id.ok_or(Error::Denied)?;
         if let Some((query, action)) = context.recall {
+            let query = if context.terms {
+                RecallQuery::Terms(&query)
+            } else {
+                RecallQuery::Literal(&query)
+            };
             let (page, continuation) = match (action, context.offset) {
                 (Recall::Follow { link, max_bytes }, Some(offset)) => {
-                    let (page, next) = Session::recall_slice(
-                        options, context.at, &query, &link, offset, max_bytes,
+                    let (page, next) = Session::recall_slice_matching(
+                        options, context.at, query, &link, offset, max_bytes,
                     )
                     .await?;
                     (page, Some(next))
                 }
                 (action, None) => (
-                    Session::recall_at(options, context.at, &query, action).await?,
+                    Session::recall_matching(options, context.at, query, action).await?,
                     None,
                 ),
                 _ => return Err(Error::Denied.into()),

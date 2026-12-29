@@ -1716,6 +1716,122 @@ fn recall_follows_only_the_original_query_and_source_revision() {
 }
 
 #[test]
+fn recall_terms_matches_one_read_and_binds_links_to_the_search_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    for mode in ["direct", "guest"] {
+        let state = dir.path().join(mode);
+        let state = state.to_str().unwrap();
+        let profile = [
+            "--state-dir",
+            state,
+            "--profile",
+            "scripted",
+            "--mode",
+            mode,
+        ];
+        let question = "Which test checks invalid input?";
+        let ask = rows(&run(
+            &root,
+            &[&["ask", question, "--json"][..], &profile].concat(),
+        ));
+        let id = ask[0]["session"].as_str().unwrap();
+        let base = [&["session", "recall", id, "--case", question][..], &profile].concat();
+        let recall = |query: &str, flags: &[&str]| {
+            let args = [&base[..], &["--json", "--query", query], flags].concat();
+            let mut row: Value = serde_json::from_str(&run(&root, &args)).unwrap();
+            assert_eq!(row["v"], 1);
+            assert_eq!(row["kind"], "recall");
+            let payload = row["payload"].take();
+            assert_eq!(payload["scanned"], 2);
+            payload
+        };
+
+        assert!(
+            recall("invalid program", &[])["hits"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        for query in ["invalid extra", "invalid input", "program inval"] {
+            assert!(
+                recall(query, &["--terms"])["hits"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let extra = recall("extra", &["--terms"]);
+        assert_eq!(extra["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(extra["hits"][0]["first"], 28);
+
+        let exact = "rejects_invalid_program";
+        let literal = recall(exact, &[]);
+        let terms = recall(exact, &["--terms"]);
+        let reordered = recall("program INVALID", &["--terms"]);
+        let span = &ask
+            .iter()
+            .find(|event| event["kind"] == "source" && event["payload"]["first"] == 40)
+            .unwrap()["payload"];
+        let (path, source) = FILES[1];
+        let offsets: Vec<_> = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+            .collect();
+        assert_eq!(span["path"], path);
+        assert_eq!(span["first"], 40);
+        assert_eq!(span["last"], 44);
+        assert_eq!(span["start"], offsets[39]);
+        assert_eq!(span["end"], offsets[44]);
+        assert!(!span["evidence"].as_str().unwrap().is_empty());
+        assert!(!span["revision"].as_str().unwrap().is_empty());
+        let answer = ask.iter().find(|event| event["kind"] == "answer").unwrap();
+        assert!(
+            answer["payload"]["cites"]
+                .as_array()
+                .unwrap()
+                .contains(&span["evidence"])
+        );
+        let start = offsets[39];
+        let end = offsets[44];
+        for result in [&literal, &terms, &reordered] {
+            let hits = result["hits"].as_array().unwrap();
+            assert_eq!(hits.len(), 1);
+            let hit = &hits[0];
+            for key in ["path", "revision", "first", "start", "end", "evidence"] {
+                assert_eq!(hit[key], span[key], "{mode}: {key}");
+            }
+            assert_eq!(hit["text"], &source[start..end]);
+        }
+
+        let literal_link = literal["hits"][0]["link"].as_str().unwrap();
+        let terms_link = terms["hits"][0]["link"].as_str().unwrap();
+        assert_ne!(literal_link, terms_link);
+        for (flags, link) in [(&[][..], literal_link), (&["--terms"][..], terms_link)] {
+            let follow = [flags, &["--follow", link]].concat();
+            let found = recall(exact, &follow);
+            assert_eq!(found["hits"][0]["evidence"], span["evidence"]);
+            assert_eq!(found["hits"][0]["text"], &source[start..end]);
+        }
+        for (flags, link) in [(&[][..], terms_link), (&["--terms"][..], literal_link)] {
+            let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
+                .current_dir(&root)
+                .env_clear()
+                .args(&base)
+                .args(["--json", "--query", exact, "--follow", link])
+                .args(flags)
+                .output()
+                .unwrap();
+            assert!(
+                !out.status.success() && out.stdout.is_empty(),
+                "{mode}: {out:?}"
+            );
+        }
+    }
+    unchanged(&root);
+}
+
+#[test]
 fn request_preview_renders_both_provider_formats_without_changing_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repo");
