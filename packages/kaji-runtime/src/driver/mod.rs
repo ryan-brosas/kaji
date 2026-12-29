@@ -404,15 +404,14 @@ impl Owner {
     }
 
     async fn drive(&mut self) -> Result<(), Error> {
-        // One JoinSet entry reserves the model's completion independently of
-        // preview capacity. Only the owner can start another attempt.
-        let mut tasks = JoinSet::new();
+        let mut tasks = effects::Work::default();
         let result = self.dispatch(&mut tasks).await;
         self.admissions.close();
         self.stops.close();
         if let Ok(mut pending) = self.pending.lock() {
             pending.clear();
         }
+        self.cancel.cancel();
         tasks.shutdown().await;
         result?;
         self.drain_response().await?;

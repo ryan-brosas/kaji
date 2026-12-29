@@ -115,6 +115,23 @@ The [language](kaji-rust-1.md#parallel-async-protocol) exposes sequential awaits
 
 Keep operation identity stable across attempts and moves. Bind `(invocation, ordinal, lane)` to a request digest, snapshot, descriptor version and result schema. Store epoch, worker and attempt separately. A replayed step cannot mint a second logical ticket. A new transport attempt costs actual resources and needs separate authorization under the [budget ledger](guest-resources.md#budget-and-reservation-ledger).
 
+### Local owner isolation
+
+The [local driver](../../packages/kaji-runtime/src/driver/effects.rs)
+waits for capacity before starting a pair. Each session owns at most one
+pending pair. Four process-wide permits cap the work at four coordinator
+threads and eight scoped read threads. A waiting owner can cancel without
+starting a coordinator. Once started, both reads drain before the owner
+releases its journal. Tokio's blocking pool only joins the coordinator
+after the result channel settles.
+
+The [owner regression](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+holds both reads with a single Tokio blocking thread. An unrelated owner
+must read and answer before either lane is released. A second phase checks
+that a shutdown cannot free the journal while the pair is still running.
+This covers local read isolation. The capacity bound says nothing about
+remote adapters, a stalled filesystem or fairness among queued invocations.
+
 ## Cooperative scheduling
 
 Tokio schedules host tasks. Kaji schedules **runnable invocations**. A tight bytecode loop could spend an entire poll in ordinary Rust without touching a Tokio resource. [Tokio's cooperative budget](https://docs.rs/tokio/latest/tokio/task/coop/index.html) alone cannot bound that loop.
@@ -291,8 +308,9 @@ owner reached its read before the first pair was released.
 All 40 short turns eventually answered. All 80 busy turns stopped with
 only their two earlier searches settled. The experiment measured read
 progress under deliberate contention. It gives no general latency bound.
-Each pair held a blocking worker until both reads drained. Keep the
-two-lane limit while investigating isolation from a saturated pool.
+Each pair held a blocking worker until both reads drained. The
+[local owner isolation](#local-owner-isolation) change keeps the
+two-lane limit and frees that worker while reads are in progress.
 
 ## Integration gates
 

@@ -1262,6 +1262,112 @@ fn release_reads(active: Vec<ActiveRead>) {
     }
 }
 
+#[test]
+fn busy_join_does_not_block_another_owner_with_one_blocking_thread() {
+    if env::var_os("KAJI_QUIET_OWNER_CHILD").is_none() {
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "driver::guest_tests::busy_join_does_not_block_another_owner_with_one_blocking_thread",
+                "--nocapture",
+            ])
+            .env("KAJI_QUIET_OWNER_CHILD", "1")
+            .env("KAJI_ACTIVE_PAIR", "loaded")
+            .env_remove("KAJI_GUEST_FIRST")
+            .env_remove("KAJI_MATRIX_ROOT")
+            .env_remove("KAJI_READ_TRACE")
+            .env_remove("KAJI_TEST_CUT")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let busy_dir = fixture();
+            let quiet_dir = fixture();
+            let busy = open(busy_dir.path(), true, Some(MIXED)).await;
+            let quiet = open(quiet_dir.path(), false, Some(DEPENDENT)).await;
+            let (sender, mut reads) = tokio::sync::mpsc::unbounded_channel();
+            ACTIVE_READS.set(sender).unwrap();
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let turn =
+                tokio::time::timeout_at(deadline, busy.client.submit(CommandId(1), ask(true)))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .turn
+                    .unwrap();
+            let active = tokio::time::timeout_at(
+                deadline,
+                paused_reads(&mut reads, &["src/main.rs", "tests/cli.rs"]),
+            )
+            .await
+            .expect("busy reads did not start");
+            let progress = tokio::time::timeout_at(deadline, async {
+                quiet.client.submit(CommandId(1), ask(false)).await.unwrap();
+                release_reads(paused_reads(&mut reads, &["tests/cli.rs"]).await);
+                terminal(&quiet.client).await
+            })
+            .await;
+
+            let held = stop_paused_worker(&busy.client, turn, 2, || release_reads(active)).await;
+            assert_eq!(history(&held), (vec![1, 2, 4], vec![0, 1]));
+            assert!(
+                matches!(progress, Ok(Change::Answer { .. })),
+                "quiet owner did not finish while busy reads were held: {progress:?}"
+            );
+            quiet.shutdown().await.unwrap();
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            busy.client
+                .submit(
+                    CommandId(4),
+                    Command::Resume {
+                        turn,
+                        expected: held.revision,
+                    },
+                )
+                .await
+                .unwrap();
+            let active = tokio::time::timeout_at(
+                deadline,
+                paused_reads(&mut reads, &["src/main.rs", "tests/cli.rs"]),
+            )
+            .await
+            .expect("resumed busy reads did not start");
+            let client = busy.client.clone();
+            let shutdown = tokio::spawn(busy.shutdown());
+            tokio::time::timeout_at(deadline, client.commands.closed())
+                .await
+                .expect("owner did not begin shutdown");
+            assert!(matches!(
+                tokio::time::timeout_at(deadline, try_open(busy_dir.path(), true, Some(MIXED)))
+                    .await
+                    .expect("second owner did not try to open"),
+                Err(Error::Busy)
+            ));
+            assert!(!shutdown.is_finished());
+            release_reads(active);
+            tokio::time::timeout(Duration::from_secs(5), shutdown)
+                .await
+                .expect("shutdown did not drain")
+                .unwrap()
+                .unwrap();
+            open(busy_dir.path(), true, Some(MIXED))
+                .await
+                .shutdown()
+                .await
+                .unwrap();
+        });
+}
+
 #[tokio::test]
 async fn owner_stop_retries_only_interrupted_reads_on_explicit_resume() {
     let Ok(stage) = env::var("KAJI_ACTIVE_PAIR") else {

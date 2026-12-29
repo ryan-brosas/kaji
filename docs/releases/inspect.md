@@ -192,6 +192,12 @@ the evidence and retries only the interrupted requests. A pair can have
 one or two requests left. Each keeps its original call charge. Every
 attempt and evidence check still spends the bytes it reads.
 
+When several sessions share one process, up to four guest read pairs can
+run at once. Additional pairs wait for capacity and can stop while waiting.
+An unrelated session can still use the host's blocking pool for a single
+read. Shutdown waits for started reads to finish before another owner can
+open the journal. A slow filesystem can delay that handoff.
+
 Older builds could save `Cancelled` as a completed guest result.
 This build preserves those results. Keep this reader available for
 sessions stopped with prepaid requests before rolling back.
