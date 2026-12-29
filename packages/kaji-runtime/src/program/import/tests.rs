@@ -22,6 +22,27 @@ mod discovery {
 
     const SEARCH_SOURCE: &str = r#"{ Ok(kaji.tool_search("docs.")) }"#;
 
+    #[test]
+    fn private_listing_rejects_ambiguous_shared_and_oversized_input() {
+        use crate::program::import::read_listing;
+        let f = Fixture::new();
+        let file = f.private.join("list.json");
+        fs::write(&file, "{}").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_listing(&file).is_none());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_listing(&file), Some(serde_json::json!({})));
+        std::os::unix::fs::symlink(&file, &f.run).unwrap();
+        assert!(read_listing(&f.run).is_none());
+        fs::write(&file, r#"{"catalog":"a","catalog":"b"}"#).unwrap();
+        assert!(read_listing(&file).is_none());
+        fs::write(&file, format!("{{}}{}", " ".repeat(256 * 1024))).unwrap();
+        assert!(read_listing(&file).is_none());
+        fs::write(&file, "{}").unwrap();
+        fs::hard_link(&file, f.private.join("second")).unwrap();
+        assert!(read_listing(&file).is_none());
+    }
+
     fn entry(alias: &str) -> ToolSummary {
         ToolSummary {
             alias: alias.to_owned(),

@@ -279,6 +279,39 @@ fn private_parent(path: &Path, root: &Path) -> Option<File> {
     (folder.uid() == geteuid().as_raw() && folder.mode() & 0o077 == 0).then_some(dir)
 }
 
+/// Read a private, saved `import list` response without contacting a server.
+/// Its contents are untrusted. Reconstruct the catalog and verify the
+/// operator's digest before sharing any fields with a guest.
+pub fn read_listing(path: &Path) -> Option<Value> {
+    let dir = private_parent(path, &std::env::current_dir().ok()?)?;
+    let file = File::from(
+        openat(
+            &dir,
+            path.file_name()?,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
+    // Four 32 KiB list frames plus room for generated aliases and examples.
+    const LIMIT: u64 = 256 * 1024;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.uid() != geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+        || meta.len() > LIMIT
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 != meta.len() {
+        return None;
+    }
+    super::decode_object(&bytes)
+}
+
 /// Load an operator-owned profile and its fixed sibling executable. Supplying
 /// a profile cannot select a program elsewhere or load checkout configuration.
 pub fn snapshot(path: &Path) -> Option<(Value, Vec<u8>, String)> {

@@ -1,5 +1,8 @@
 #![cfg(all(feature = "inspect", target_os = "linux"))]
 
+#[path = "support/paused.rs"]
+mod paused;
+
 // The only server used here is an isolated synthetic stdio fixture.
 use serde_json::{Value, json};
 use std::{
@@ -747,6 +750,165 @@ impl CatalogFixture {
             "explore",
             &[&self.pin, digest, "--guest", "ci.kaji", "--file", "cli.rs"],
         )
+    }
+}
+
+#[test]
+fn disclosed_catalog_is_required_to_resume_a_guest_session() {
+    let Some(f) = CatalogFixture::new() else {
+        return;
+    };
+    let root = f.repo.path();
+    for (path, contents) in [
+        (
+            "src/main.rs",
+            include_str!("../../../tests/fixtures/inspect/repo/src/main.rs"),
+        ),
+        (
+            "tests/cli.rs",
+            include_str!("../../../tests/fixtures/inspect/repo/tests/cli.rs"),
+        ),
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let listing = f.fixture.0.path().join("listing.json");
+    assert!(listing.is_absolute());
+    let listing_text = f.list.to_string();
+    f.fixture.file("listing.json", &listing_text, 0o600);
+    fs::remove_file(f.fixture.0.path().join("server")).unwrap();
+    let listing = listing.to_str().unwrap();
+    let catalog = f.list["catalog"].as_str().unwrap();
+    let wrong = format!(
+        "{}{}",
+        if catalog.starts_with('0') { '1' } else { '0' },
+        &catalog[1..]
+    );
+    let state = f.fixture.0.path().join("state");
+    let state = state.to_str().unwrap();
+    let opts = [
+        "--profile",
+        "scripted",
+        "--mode",
+        "guest",
+        "--state-dir",
+        state,
+        "--json",
+    ];
+    let invoke = |args: &[&str], extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .current_dir(root)
+            .env_clear()
+            .args(args)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let denied = |args: &[&str]| {
+        let out = invoke(args, &opts);
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{args:?} {out:?}"
+        );
+    };
+    let events = |out: &Output| -> Vec<Value> {
+        assert!(out.status.success(), "{out:?}");
+        std::str::from_utf8(&out.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    const QUESTION: &str = "Where does this CLI reject extra arguments, and which test covers it?";
+    denied(&["ask", QUESTION, "--disclose-catalog", listing, &wrong]);
+    assert!(!Path::new(state).exists());
+
+    let approved = [&opts[..], &["--disclose-catalog", listing, catalog]].concat();
+    let run = |args: &[&str]| events(&invoke(args, &approved));
+    let id = paused::interrupt(root, QUESTION, &approved);
+    let saved = |action: &str| {
+        let out = invoke(&["session", action, &id], &["--state-dir", state, "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        out
+    };
+    let held = saved("show");
+    assert_eq!(events(&held).last().unwrap()["payload"]["status"], "held");
+    denied(&["resume", &id]);
+    let mut changed = f.list.clone();
+    changed["tools"][0]["alias"] = json!("docs.changed");
+    f.fixture.file("listing.json", &changed.to_string(), 0o600);
+    denied(&["resume", &id, "--disclose-catalog", listing, catalog]);
+    assert_eq!(saved("show").stdout, held.stdout);
+
+    f.fixture.file("listing.json", &listing_text, 0o600);
+    let rows = run(&["resume", &id]);
+    let answer = rows.iter().find(|row| row["kind"] == "answer").unwrap();
+    assert!(
+        answer["payload"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("rejects_extra_arguments")
+    );
+
+    let preview = run(&[
+        "session",
+        "context",
+        &id,
+        "--for",
+        "messages",
+        "--max-bytes",
+        "65536",
+    ]);
+    let [record] = preview.as_slice() else {
+        panic!("expected one preview")
+    };
+    let input = &record["payload"]["input"];
+    assert!(input["system"].to_string().contains(catalog));
+    assert_eq!(input["tools"].as_array().unwrap().len(), 1);
+    assert!(listing_text.contains("Untrusted description"));
+    assert!(!input.to_string().contains("Untrusted description"));
+
+    // A new turn requires the same explicit disclosure.
+    let before = saved("show");
+    let from = answer["cursor"].as_str().unwrap();
+    let expected = rows.last().unwrap()["revision"].to_string();
+    let branch = [
+        "session",
+        "branch",
+        &id,
+        "--from",
+        from,
+        "--expected",
+        &expected,
+        QUESTION,
+    ];
+    denied(&branch);
+    assert_eq!(saved("show").stdout, before.stdout);
+    let child = run(&branch);
+    let link = child.iter().find(|row| row["kind"] == "branched").unwrap();
+    assert_eq!(link["payload"]["from"], from);
+    let reply = child.iter().find(|row| row["kind"] == "answer").unwrap();
+    assert_eq!(reply["turn"], link["turn"]);
+    assert_ne!(reply["turn"], answer["turn"]);
+
+    let recall = [
+        "session",
+        "recall",
+        &id,
+        "--query",
+        "Invalid arguments",
+        "--at",
+        from,
+    ];
+    denied(&recall);
+    let page = run(&recall);
+    assert_eq!(page[0]["payload"]["hits"][0]["path"], "src/main.rs");
+
+    let prior = [("show", saved("show")), ("history", saved("history"))];
+    fs::remove_file(listing).unwrap();
+    for (action, before) in prior {
+        assert_eq!(saved(action).stdout, before.stdout);
     }
 }
 
