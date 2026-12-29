@@ -22,6 +22,63 @@ pub(super) enum Completion {
     Model(Result<Terminal, Failure>),
 }
 
+// The owner runs one effect at a time. Paired reads must drain even after
+// cancellation, before another owner can acquire the journal.
+#[derive(Default)]
+pub(super) struct Work {
+    tasks: JoinSet<Completion>,
+    #[cfg(feature = "guest")]
+    pair: Option<std::pin::Pin<Box<dyn Future<Output = Option<Completion>> + Send>>>,
+}
+
+impl Work {
+    async fn next(&mut self) -> Option<Completion> {
+        #[cfg(feature = "guest")]
+        if let Some(pair) = &mut self.pair {
+            let result = pair.await;
+            self.pair = None;
+            return result;
+        }
+        self.tasks.join_next().await?.ok()
+    }
+
+    pub(super) async fn shutdown(&mut self) {
+        #[cfg(feature = "guest")]
+        if let Some(pair) = self.pair.take() {
+            pair.await;
+        }
+        self.tasks.shutdown().await;
+    }
+}
+
+#[cfg(feature = "guest")]
+async fn paired_read(
+    cancel: CancellationToken,
+    prepare: impl FnOnce() -> Completion + Send + 'static,
+) -> Option<Completion> {
+    // Reserve capacity before starting the coordinator and its two scoped
+    // workers. Leave the host blocking pool free for other owners' reads.
+    static PAIRS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let _permit = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return None,
+        permit = PAIRS.acquire() => permit.ok()?,
+    };
+    let (send, receive) = oneshot::channel();
+    let worker = std::thread::Builder::new()
+        .name("kaji-pair".into())
+        .spawn(move || {
+            let _ = send.send(prepare());
+        })
+        .ok()?;
+    let result = receive.await.ok();
+    tokio::task::spawn_blocking(move || worker.join())
+        .await
+        .ok()?
+        .ok()?;
+    result
+}
+
 impl Session {
     /// Run a trusted recorded non-thinking profile. An optional private state
     /// directory outside the repository enables fenced recovery.
@@ -1004,7 +1061,7 @@ impl Owner {
         Ok(None)
     }
 
-    pub(super) async fn dispatch(&mut self, tasks: &mut JoinSet<Completion>) -> Result<(), Error> {
+    pub(super) async fn dispatch(&mut self, work: &mut Work) -> Result<(), Error> {
         let mut active = None;
         let mut paused = false;
         let mut previous = match self.journal.borrow().snapshot().status {
@@ -1021,16 +1078,16 @@ impl Owner {
                 Some(start) = Self::response_ready(&mut self.response_start) => {
                     self.bind_response(start).await?;
                 }
-                Some(result) = tasks.join_next(), if active.is_some() => {
+                result = work.next(), if active.is_some() => {
                     self.drain_response().await?;
                     let turn = active.take().ok_or(Error::Conflict)?;
-                    if let Some((prompt,input)) = self.complete(turn, result.ok(), tools).await? {
+                    if let Some((prompt,input)) = self.complete(turn, result, tools).await? {
                         attempt += 1;
                         if self.cancel.is_cancelled() {
                             self.commit(Mutation::NotSent(turn, attempt)).await?;
                             break;
                         }
-                        self.send(tasks, turn, attempt, prompt, input);
+                        self.send(&mut work.tasks, turn, attempt, prompt, input);
                         active = Some(turn);
                     }
                 }
@@ -1041,7 +1098,7 @@ impl Owner {
                 self.services.pause_after_tool = false;
                 cancel.cancel();
                 if active.is_some() {
-                    tasks.abort_all();
+                    work.tasks.abort_all();
                 } else {
                     self.commit(Mutation::Recover).await?;
                 }
@@ -1081,7 +1138,9 @@ impl Owner {
                 let token = cancel.clone();
                 let model = self.services.model.clone();
                 let owner = (self.journal.borrow().id(), turn);
-                tasks.spawn_blocking(move || {
+                #[cfg(feature = "guest")]
+                let paired = state.guest.as_ref().is_some_and(|p| p.waiting_for_pair());
+                let prepare = move || {
                     with_inspector(workspace, |i| {
                         if reset {
                             i.reset()
@@ -1089,7 +1148,13 @@ impl Owner {
                         i.set_cancel(token);
                         prepare(i, &state, &prompt, model.as_ref(), owner)
                     })
-                });
+                };
+                #[cfg(feature = "guest")]
+                if paired {
+                    work.pair = Some(Box::pin(paired_read(cancel.clone(), prepare)));
+                    continue;
+                }
+                work.tasks.spawn_blocking(prepare);
             } else {
                 attempt += 1;
                 if self.disk.is_some() {
@@ -1099,7 +1164,7 @@ impl Owner {
                         break;
                     }
                 }
-                self.send(tasks, turn, attempt, prompt, Vec::new());
+                self.send(&mut work.tasks, turn, attempt, prompt, Vec::new());
             }
         }
         Ok(())

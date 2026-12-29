@@ -20,6 +20,12 @@ pub(crate) struct Progress {
     pub settled: Option<u32>,
 }
 
+impl Progress {
+    pub(crate) fn waiting_for_pair(&self) -> bool {
+        self.waiting.len() == 2
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Advance {
     Suspend(Progress),
