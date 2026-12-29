@@ -229,11 +229,15 @@ impl Drop for Daemons {
 struct Client(BufReader<UnixStream>);
 
 impl Client {
-    fn connect(socket: &Path, session: &str, instance: &str) -> Self {
+    fn open(socket: &Path) -> Self {
         let stream = UnixStream::connect(socket).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         stream.set_write_timeout(Some(WAIT)).unwrap();
-        let mut client = Self(BufReader::new(stream));
+        Self(BufReader::new(stream))
+    }
+
+    fn connect(socket: &Path, session: &str, instance: &str) -> Self {
+        let mut client = Self::open(socket);
         let hello = client.request(json!({"id":"hello","body":{
             "op":"hello","major":1,"minor":0,"required":["control","receipt","verify"]
         }}));
@@ -337,6 +341,33 @@ fn competing_daemon_launches_recover_the_committed_queue_in_both_modes() {
         assert_eq!(daemons.owners().len(), 1);
         let instance = first["instance"].as_str().unwrap();
         let pid = first["pid"].as_u64().unwrap() as u32;
+        let connect_changes = |instance: &str| {
+            let mut reader = Client::open(&socket);
+            let hello = reader.request(json!({"id":"hello","body":{
+                "op":"hello","major":1,"minor":0,"required":["changes"]
+            }}));
+            assert_eq!(hello["ok"]["features"], json!(["changes"]));
+            assert_eq!(hello["ok"]["instance"], instance);
+            assert!(hello["ok"].get("session").is_none());
+            reader
+        };
+        let changes = |reader: &mut Client, after: &str| {
+            let reply = reader.request(json!({"id":"changes","body":{
+                "op":"changes","after":after
+            }}));
+            assert_eq!(reply["id"], "changes");
+            let page = reply["ok"].clone();
+            assert_eq!(page.as_object().unwrap().len(), 2);
+            let next = page["next"].as_str().unwrap();
+            assert!(
+                next.len() == 64 && next.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            );
+            page
+        };
+        let mut reader = connect_changes(instance);
+        let empty = changes(&mut reader, "start");
+        assert!(empty["trace"].is_null());
+        let origin = empty["next"].as_str().unwrap().to_owned();
         let show = [
             "session",
             "show",
@@ -463,6 +494,16 @@ fn competing_daemon_launches_recover_the_committed_queue_in_both_modes() {
         let rejected = client.request(json!({"id":"r","body":{"op":"receipt","command":"15"}}));
         assert_eq!(rejected["ok"]["admitted"], false);
 
+        let pending_changes = changes(&mut reader, &origin);
+        assert_ne!(pending_changes["next"].as_str().unwrap(), origin);
+        let trace = pending_changes["trace"].as_str().unwrap();
+        for private in [session, QUESTION, private_steering] {
+            assert!(!trace.contains(private));
+        }
+        let before_crash: Value = serde_json::from_str(trace).unwrap();
+        assert_eq!(before_crash["through_head"], true);
+        let before_crash = before_crash["events"].as_array().unwrap().clone();
+        assert!(!before_crash.is_empty() && before_crash.len() <= 32);
         let mut watch = Client::connect(&socket, session, instance);
         daemons.signal(pid, "-KILL");
         watch.closed();
@@ -479,6 +520,20 @@ fn competing_daemon_launches_recover_the_committed_queue_in_both_modes() {
         let next_instance = restarted["instance"].as_str().unwrap();
         let next_pid = restarted["pid"].as_u64().unwrap() as u32;
         assert_eq!(daemons.owners().len(), 1);
+        let mut reader = connect_changes(next_instance);
+        let recovered = changes(&mut reader, &origin);
+        let recovered: Value = serde_json::from_str(recovered["trace"].as_str().unwrap()).unwrap();
+        assert!(
+            recovered["events"]
+                .as_array()
+                .unwrap()
+                .starts_with(&before_crash)
+        );
+        let after = changes(&mut reader, pending_changes["next"].as_str().unwrap());
+        let suffix: Value = serde_json::from_str(after["trace"].as_str().unwrap()).unwrap();
+        assert_eq!(suffix["events"].as_array().unwrap().len(), 1);
+        assert_eq!(suffix["events"][0]["kind"], "stopped");
+        assert_eq!(suffix["through_head"], true);
         let mut client = Client::connect(&socket, session, next_instance);
         let held = client.request(json!({"id":"held","body":{"op":"status","session":session}}));
         assert_eq!(held["ok"]["status"], "held");
@@ -556,10 +611,48 @@ fn competing_daemon_launches_recover_the_committed_queue_in_both_modes() {
         }}));
         assert_eq!(after_steer, json!({"id":"after-steer","ok":original_steer}));
 
+        let first_page = changes(&mut reader, &origin);
+        let token = first_page["next"].as_str().unwrap().to_owned();
+        let saved = changes(&mut reader, &token);
+        assert!(saved["trace"].is_string());
+        let mut head = token.clone();
+        let mut page = saved.clone();
+        for _ in 0..=events.len() {
+            if page["trace"].is_null() {
+                break;
+            }
+            assert!(page["trace"].is_string());
+            let next = page["next"].as_str().unwrap();
+            assert_ne!(next, head);
+            head = next.to_owned();
+            page = changes(&mut reader, &head);
+        }
+        assert_eq!(page, json!({"trace":null,"next":head.as_str()}));
+
         let mut watch = Client::connect(&socket, session, next_instance);
         daemons.signal(next_pid, "-TERM");
         watch.closed();
         wait_for("owner shutdown", || (!daemons.owns(next_pid)).then_some(()));
+        wait_for("socket cleanup", || (!socket.exists()).then_some(()));
+
+        let reopened = daemons.launch(&state, mode, Some(session));
+        let reopened = daemons.result(reopened);
+        assert_eq!(reopened["session"], session);
+        let reopened_instance = reopened["instance"].as_str().unwrap();
+        assert_ne!(reopened_instance, next_instance);
+        assert_eq!(history(&root, state_arg, session), events);
+        let mut reader = connect_changes(reopened_instance);
+        assert_eq!(changes(&mut reader, &token), saved);
+        assert_eq!(
+            changes(&mut reader, &head),
+            json!({"trace":null,"next":head.as_str()})
+        );
+        let reopened_pid = reopened["pid"].as_u64().unwrap() as u32;
+        daemons.signal(reopened_pid, "-TERM");
+        reader.closed();
+        wait_for("reopened owner shutdown", || {
+            (!daemons.owns(reopened_pid)).then_some(())
+        });
         wait_for("socket cleanup", || (!socket.exists()).then_some(()));
         unchanged(&root);
     }

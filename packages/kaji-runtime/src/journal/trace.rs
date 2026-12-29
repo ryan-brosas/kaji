@@ -62,6 +62,14 @@ fn event_kind(change: &Change) -> &'static str {
 impl Journal {
     pub(crate) fn trace_updates(&self, after: &Cursor) -> Result<Option<TracePage>, Error> {
         let start = self.position(Some(after))?;
+        self.updates_from(start, TRACE_BYTES_MAX)
+    }
+
+    pub(super) fn updates_from(
+        &self,
+        start: usize,
+        limit: usize,
+    ) -> Result<Option<TracePage>, Error> {
         if start == self.events.len() {
             return Ok(None);
         }
@@ -70,7 +78,7 @@ impl Journal {
             .saturating_add(TRACE_UPDATE_EVENTS_MAX)
             .min(self.events.len());
         loop {
-            match self.trace_window(start, end, TRACE_BYTES_MAX) {
+            match self.trace_window(start, end, limit.min(TRACE_BYTES_MAX)) {
                 Ok(json) => {
                     return Ok(Some(TracePage {
                         json,

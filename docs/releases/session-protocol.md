@@ -1,7 +1,8 @@
 # Session protocol v1 over stdio
 
 With [inspect enabled](inspect.md#install-a-private-copy), a trusted local
-client can check admissions and verify one existing journal over a pipe.
+client can check admissions, verify a journal and catch up on committed
+events in one existing session over a pipe.
 
 ```sh
 "$bin" session stdio "$id" --state-dir "$state"
@@ -9,7 +10,8 @@ client can check admissions and verify one existing journal over a pipe.
 
 The launcher grants access by choosing the session, state directory and
 peer. Keep the pipes private. Anyone who can write requests and read
-replies can check any command ID in that session. The process verifies
+replies can check any command ID and read the structural history of that
+session. The process verifies
 the session before reading input. It exits on a mismatch.
 
 The reader runs alongside the CLI owner. It opens no workspace, starts
@@ -74,6 +76,38 @@ order. The opaque `instance` labels this connection and grants no access.
 Command IDs, turn IDs, revisions and counts use decimal strings. The
 response omits journal cursors, session IDs, paths and conversation text.
 
+## Catch up after disconnecting
+
+Request `changes` in `hello`. Use `required` if the client needs it.
+This works over both stdio and the private daemon socket. A client
+can request it without `control`, `receipt` or `verify`.
+
+```json
+{"id":"h","body":{"op":"hello","major":1,"minor":0,"required":["changes"]}}
+{"id":"p","body":{"op":"changes","after":"start"}}
+```
+
+Start at the origin with `"start"`. Each success returns `ok.trace` and
+`ok.next`. The trace string holds one [structural trace](inspect.md#export-a-structural-trace)
+in its original JSON encoding. Decode the string before checking the
+trace digest. Each page has at most 32 events and fits in one reply.
+Sequence, commit and turn numbers start over on each page. A link to an
+event outside the page is null. A page can end within a commit.
+
+Apply the complete page and save its `next` token together. Send that
+token unchanged as `after` to read subsequent events. If the connection
+breaks, discard any partial reply. Reconnect to the same session, send a
+new `hello` and retry from the last saved token. A retry can include
+more events if the owner has appended since the earlier read.
+
+At the current head, `trace` is null. Save the token even for an empty
+session. Poll with it later to see new commits. Each request verifies
+the entire journal, so allow time between polls.
+
+Keep tokens private. These 64 lowercase hexadecimal characters bind a
+position to the session and its verified history through the containing
+commit. They grant no access. A journal cursor cannot replace a token.
+
 ## Handle errors
 
 | Error | Meaning |
@@ -84,6 +118,7 @@ response omits journal cursors, session IDs, paths and conversation text.
 | `feature_required` | Open a new connection and request the operation in hello. |
 | `duplicate_id` | The ID is still in use. This error carries a null ID. Keep waiting for the original reply. |
 | `busy` | Wait for an outstanding reply before sending another request. |
+| `reset_required` | The token does not match this history. Confirm the session, then rebuild the local view from `"start"`. |
 | `unavailable` | The journal read failed. Check the state directory and access before retrying. |
 
 ## Client examples
