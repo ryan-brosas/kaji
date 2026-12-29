@@ -192,6 +192,9 @@ async fn board_schedule_checks_all_lists_before_work_and_releases_locks_on_error
 
     let (first_tmp, first_dir, first_board, first_work) = proposed_team_work().await;
     let (second_tmp, second_dir, second_board, second_work) = proposed_team_work().await;
+    for home in [&first_tmp, &second_tmp] {
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
     submit_and_approve(&first_dir, &first_board, &first_work);
     assert_eq!(
         approval_status(&first_dir, &first_work.authorization).unwrap(),
