@@ -19,7 +19,7 @@ impl Write for Sink {
 
     fn flush(&mut self) -> io::Result<()> {
         self.lines
-            .send(std::mem::take(&mut self.bytes))
+            .try_send(std::mem::take(&mut self.bytes))
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         self.bytes = self
             .results

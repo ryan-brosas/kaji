@@ -1,4 +1,5 @@
-//! In-memory draft for one normal ask. The session opens only after submission.
+//! In-memory terminal drafts. Only submitted text enters the session.
+pub(super) mod guide;
 use super::{
     Event, IsTerminal, KeyCode, KeyEventKind, KeyModifiers, Result, Screen, event, io, terminal,
 };
@@ -109,17 +110,86 @@ impl Draft {
     }
 }
 
+#[derive(Default)]
+struct Editor {
+    draft: Draft,
+    undo: Option<Draft>,
+}
+
+enum Input {
+    Enter,
+    Escape,
+    Stop,
+    Withdraw,
+    Updated(&'static str),
+}
+
+impl Editor {
+    fn input(&mut self, event: Event, small: bool) -> Input {
+        let previous = self.draft.clone();
+        match event {
+            Event::Paste(text) if !small => {
+                if text.is_empty() || !self.draft.insert(&text) {
+                    return Input::Updated("Paste rejected");
+                }
+            }
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                let plain = key.modifiers.is_empty();
+                let control = key.modifiers == KeyModifiers::CONTROL;
+                match key.code {
+                    KeyCode::Esc if plain => return Input::Escape,
+                    KeyCode::Char('c') if control => return Input::Stop,
+                    _ if small => {}
+                    KeyCode::Char('u') if control => return Input::Withdraw,
+                    KeyCode::Char('z') if control => {
+                        if let Some(draft) = self.undo.take() {
+                            self.draft = draft;
+                        }
+                        return Input::Updated("");
+                    }
+                    KeyCode::Char(c)
+                        if key.modifiers.difference(KeyModifiers::SHIFT).is_empty() =>
+                    {
+                        if !self.draft.insert(c.encode_utf8(&mut [0; 4])) {
+                            return Input::Updated("Character rejected");
+                        }
+                    }
+                    KeyCode::Enter if plain => return Input::Enter,
+                    code if plain => self.draft.edit(code),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if self.draft.text != previous.text {
+            self.undo = Some(previous);
+        }
+        Input::Updated("")
+    }
+}
+
+async fn read() -> Result<Event> {
+    // Yield even under continuous input so the owner can service interrupts.
+    tokio::task::yield_now().await;
+    while !event::poll(std::time::Duration::ZERO)? {
+        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+    }
+    Ok(event::read()?)
+}
+
+pub(in crate::inspect) fn interactive() -> bool {
+    io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && !std::env::var_os("TERM").is_some_and(|s| s == "dumb")
+}
+
 pub(in crate::inspect) async fn compose(profile: &str, guest: bool) -> Result<Option<String>> {
-    if !io::stdin().is_terminal()
-        || !io::stdout().is_terminal()
-        || std::env::var_os("TERM").is_some_and(|s| s == "dumb")
-    {
+    if !interactive() {
         return Err("compose needs an interactive terminal".into());
     }
     let mode = if guest { "guest" } else { "direct" };
-    let screen = Screen::open()?;
-    let mut draft = Draft::default();
-    let mut undo = None;
+    let mut screen = Screen::open()?;
+    let mut editor = Editor::default();
     let mut discard = false;
     let mut notice = "";
     loop {
@@ -143,8 +213,8 @@ pub(in crate::inspect) async fn compose(profile: &str, guest: bool) -> Result<Op
                 }
                 .into(),
                 String::new(),
-                draft.line(width),
-                format!("{}/{LIMIT} bytes", draft.text.len()),
+                editor.draft.line(width),
+                format!("{}/{LIMIT} bytes", editor.draft.text.len()),
                 String::new(),
                 "Enter send   Esc cancel   Ctrl-Z undo".into(),
                 if discard {
@@ -155,71 +225,34 @@ pub(in crate::inspect) async fn compose(profile: &str, guest: bool) -> Result<Op
                 .into(),
             ])?;
         }
-        // Keep the current-thread runtime responsive to a process interrupt,
-        // both when idle and when input is arriving continuously.
-        tokio::task::yield_now().await;
-        while !event::poll(std::time::Duration::ZERO)? {
-            tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        let event = read().await?;
+        if matches!(event, Event::Resize(..)) {
+            continue;
         }
-        let key = match event::read()? {
-            Event::Paste(text) if !small => {
-                discard = false;
-                let previous = draft.clone();
-                notice = if !text.is_empty() && draft.insert(&text) {
-                    undo = Some(previous);
-                    ""
-                } else {
-                    "Paste rejected"
-                };
+        match editor.input(event, small) {
+            Input::Escape | Input::Stop => {
+                if editor.draft.text.is_empty() || discard {
+                    return Ok(None);
+                }
+                discard = true;
                 continue;
             }
-            Event::Key(key) if key.kind != KeyEventKind::Release => key,
-            _ => continue,
-        };
-        if (key.code == KeyCode::Esc && key.modifiers.is_empty())
-            || (key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL)
-        {
-            if draft.text.is_empty() || discard {
-                return Ok(None);
+            Input::Enter => {
+                let text = &editor.draft.text;
+                notice = if text.trim().is_empty() {
+                    "Enter a question"
+                } else if profile == "scripted"
+                    && super::super::scripted::recording(text, guest).is_none()
+                {
+                    "No recording for this question"
+                } else {
+                    return Ok(Some(editor.draft.text));
+                }
             }
-            discard = true;
-            continue;
+            Input::Updated(message) => notice = message,
+            Input::Withdraw => {}
         }
         discard = false;
-        notice = "";
-        if small {
-            continue;
-        }
-        if key.code == KeyCode::Char('z') && key.modifiers == KeyModifiers::CONTROL {
-            if let Some(previous) = undo.take() {
-                draft = previous;
-            }
-            continue;
-        }
-        let previous = draft.clone();
-        match key.code {
-            KeyCode::Char(c) if key.modifiers.difference(KeyModifiers::SHIFT).is_empty() => {
-                if !draft.insert(c.encode_utf8(&mut [0; 4])) {
-                    notice = "Character rejected";
-                }
-            }
-            KeyCode::Enter if key.modifiers.is_empty() => {
-                if draft.text.trim().is_empty() {
-                    notice = "Enter a question";
-                } else if profile == "scripted"
-                    && super::super::scripted::recording(&draft.text, guest).is_none()
-                {
-                    notice = "No recording for this question";
-                } else {
-                    return Ok(Some(draft.text));
-                }
-            }
-            code if key.modifiers.is_empty() => draft.edit(code),
-            _ => {}
-        }
-        if draft.text != previous.text {
-            undo = Some(previous);
-        }
     }
 }
 

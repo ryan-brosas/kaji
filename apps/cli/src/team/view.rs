@@ -28,7 +28,7 @@ pub(super) fn show(dir: &Path, id: &str) -> io::Result<()> {
         ));
     }
     let mut board = snapshot(dir, id, 0)?;
-    let screen = Screen::open()?;
+    let mut screen = Screen::open()?;
     let mut page = Page::Tasks;
     let mut selected = 0;
     let mut offset = 0;

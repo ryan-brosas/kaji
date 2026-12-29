@@ -142,6 +142,41 @@ The scripted profile requires an exact recorded question. The `deepseek`
 and `zro` profiles use the usual live configuration and can incur charges
 after submission. Only the scripted path has been tested end to end here.
 
+### Steer a question in the terminal
+
+With the Linux `terminal` feature, add `--guide` to an ask. Try the
+fixture in a new state directory. The pause keeps the editor open at the
+first settled tool so you can try queuing and withdrawing instructions.
+
+```bash
+"$bin" ask --guide --profile scripted --mode guest --pause-after-tool \
+  --state-dir "$trial/guide" "$question"
+```
+
+| Key | Effect |
+| --- | --- |
+| Enter | Queue the draft for this turn at the displayed revision |
+| Ctrl-U | Withdraw the newest pending instruction shown on screen |
+| Ctrl-Z | Undo the last edit |
+| Esc | Clear the draft |
+| Ctrl-C | Request a stop and leave undelivered instructions queued |
+
+The editor shows the pending count and newest command ID. If the revision
+changes before admission, review the refreshed queue before trying again.
+Kaji keeps the draft on conflict. It discards unsent text when the screen
+closes. [Inspect queued IDs](#inspect-and-withdraw-queued-input) before
+[resuming](#stop-inspect-and-resume) a held turn.
+
+Use `--compose --guide` to edit the initial question too. Both input and
+output must be terminals. The guide accepts the same single-line edits
+as the composer. At less than 56 columns or 12 rows, resize to keep
+editing. During a turn, `Refreshing` means Kaji discarded an unsent
+request after checking evidence. On exit the CLI prints committed events
+without replaying previews.
+
+Scripted sessions keep their recorded answer. Steering a live session can
+lead to additional paid requests. The guide has been tested offline.
+
 ### Correct a rejected tool call
 
 A confirmed, well-formed batch can fail before dispatch when a reference

@@ -7,26 +7,27 @@ use crossterm::{
 };
 use std::io::{self, Write};
 
-pub(crate) struct Screen;
+pub(crate) struct Screen<W: Write = io::Stdout>(W);
 
 impl Screen {
     pub(crate) fn open() -> io::Result<Self> {
+        Self::with_output(io::stdout())
+    }
+}
+
+impl<W: Write> Screen<W> {
+    pub(crate) fn with_output(output: W) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        let screen = Self;
+        let mut screen = Self(output);
         // Register the resize listener before the first frame. Otherwise a
         // resize between painting and the first read can go unnoticed.
         crossterm::event::poll(std::time::Duration::ZERO)?;
-        execute!(
-            io::stdout(),
-            EnterAlternateScreen,
-            Hide,
-            EnableBracketedPaste
-        )?;
+        execute!(screen.0, EnterAlternateScreen, Hide, EnableBracketedPaste)?;
         Ok(screen)
     }
 
-    pub(crate) fn paint(&self, rows: &[String]) -> io::Result<()> {
-        let mut out = io::stdout().lock();
+    pub(crate) fn paint(&mut self, rows: &[String]) -> io::Result<()> {
+        let out = &mut self.0;
         queue!(out, Clear(ClearType::All))?;
         for (index, row) in rows.iter().enumerate() {
             queue!(out, MoveTo(0, index as u16))?;
@@ -36,14 +37,9 @@ impl Screen {
     }
 }
 
-impl Drop for Screen {
+impl<W: Write> Drop for Screen<W> {
     fn drop(&mut self) {
-        let _ = execute!(
-            io::stdout(),
-            DisableBracketedPaste,
-            Show,
-            LeaveAlternateScreen
-        );
+        let _ = execute!(self.0, DisableBracketedPaste, Show, LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
     }
 }
