@@ -4,6 +4,17 @@
 
 Start with a conversation. Bring up the team when work splits, inspect the workflow when progress stalls and return to the same unfinished sentence. **Looking at another actor must never redirect the next message.** This is a proposed interaction contract. The preview exercises a small part of it.
 
+## Compose a question
+
+The Linux [single-line editor](../releases/inspect.md#edit-a-question-in-the-terminal)
+starts one ordinary ask. Its [draft](../../apps/cli/src/inspect/terminal/compose.rs)
+edits graphemes, clips by terminal cells and never writes unsent text to
+the session. The [terminal test](../../apps/cli/tests/inspect/compose.py)
+compares a submitted answer with an ordinary scripted ask in both modes.
+It checks resize, paste, undo, discard, external interruption, terminal
+restoration and one accepted command. Live providers, IME composition and
+retaining multiple drafts across focus changes still need qualification.
+
 ## Inspect a saved delivery list
 
 The Linux [Inspector panel](../releases/inspect.md#inspect-repeated-events-in-the-terminal)
@@ -23,7 +34,7 @@ The [keyboard test](../../apps/cli/tests/fix/team_terminal.py) uses
 offers it to a peer. The [journal comparison](../../apps/cli/tests/fix/team.rs)
 checks that the only change was the external offer.
 
-The conversation editor, streaming thread switches, reassignment during
+Ongoing conversation editing, streaming thread switches, reassignment during
 conversation, unread counts and remote decisions remain open. The preview
 below simulates those interactions independently of the operator view.
 

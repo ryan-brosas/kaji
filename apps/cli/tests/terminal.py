@@ -10,7 +10,7 @@ import termios
 import time
 
 
-def drive_terminal(command, interact, stdin=None):
+def drive_terminal(command, interact, stdin=None, signal_after_interaction=None):
     master, slave = pty.openpty()
     output = bytearray()
     proc = None
@@ -57,6 +57,8 @@ def drive_terminal(command, interact, stdin=None):
             stdout=slave, stderr=slave, preexec_fn=enter_session, pass_fds=(slave,),
         )
         interact(expect, send, resize)
+        if signal_after_interaction is not None:
+            proc.send_signal(signal_after_interaction)
         deadline = time.monotonic() + 10
         while proc.poll() is None and time.monotonic() < deadline:
             read_available(0.1)

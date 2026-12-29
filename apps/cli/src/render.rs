@@ -743,15 +743,18 @@ impl<W: Write> Renderer<W> {
     }
 }
 
+pub(crate) fn unsafe_terminal_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+
 // Avoid untrusted terminal escapes, line injection and bidi overrides. JSON
 // already quotes C0 controls, but leaves C1 and Unicode format controls raw.
 fn safe_line(line: &str, json: bool) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(line.len());
     for c in line.chars() {
-        if c.is_control()
-            || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-        {
+        if unsafe_terminal_char(c) {
             if json {
                 write!(out, "\\u{:04x}", c as u32).expect("writing to String");
             } else {
