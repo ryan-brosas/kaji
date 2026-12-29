@@ -371,6 +371,8 @@ struct Builder<'a> {
     used_payload: bool,
     // Only a saved program with an explicit host binding may consume this.
     query_alias: Option<&'a str>,
+    // The host validates this literal against the pinned output schema.
+    query_field: Option<String>,
     // Only an Inspector invocation may use its active trace handle.
     inspector_trace: Option<&'a str>,
     calls: Vec<functions::Call>,
@@ -406,15 +408,16 @@ pub(crate) fn compile_with_payload_usage(
     source: &str,
     payloads: super::Payloads,
 ) -> Result<(Image, bool)> {
-    compile_bound(source, payloads, None)
+    compile_context(source, payloads, None, None).map(|(image, used, _)| (image, used))
 }
 
+#[cfg(any(test, all(feature = "deepseek", target_os = "linux")))]
 pub(crate) fn compile_bound(
     source: &str,
     payloads: super::Payloads,
     query_alias: Option<&str>,
-) -> Result<(Image, bool)> {
-    compile_context(source, payloads, query_alias, None)
+) -> Result<(Image, Option<String>)> {
+    compile_context(source, payloads, query_alias, None).map(|(image, _, field)| (image, field))
 }
 
 pub(crate) fn compile_inspector(
@@ -422,7 +425,7 @@ pub(crate) fn compile_inspector(
     payloads: super::Payloads,
     trace: &str,
 ) -> Result<Image> {
-    compile_context(source, payloads, None, Some(trace)).map(|(image, _)| image)
+    compile_context(source, payloads, None, Some(trace)).map(|(image, _, _)| image)
 }
 
 fn compile_context<'a>(
@@ -430,7 +433,7 @@ fn compile_context<'a>(
     payloads: super::Payloads,
     query_alias: Option<&'a str>,
     inspector_trace: Option<&'a str>,
-) -> Result<(Image, bool)> {
+) -> Result<(Image, bool, Option<String>)> {
     if source.len() > 8192 {
         return Err(error("L001", 0..source.len()));
     }
@@ -565,7 +568,7 @@ fn compile_context<'a>(
         b.cost,
     )
     .ok_or_else(|| error("V001", 0..source.len()))?;
-    Ok((image, b.used_payload))
+    Ok((image, b.used_payload, b.query_field))
 }
 
 // A naked awaited request is a Result too, but returning it directly would

@@ -28,6 +28,7 @@ query=dict(type="object",properties={"query":dict(type="string")},required=["que
 answer=dict(type="object",properties={"answer":dict(type="string")},required=["answer"],additionalProperties=False)
 outputs={
     "output-empty":empty,
+    "output-empty-trap":empty,
     "output-empty-required":dict(type="object",properties={},required=[],additionalProperties=False),
     "output-string":answer,
     "output-renamed":dict(type="object",properties={"value":dict(type="string")},required=["value"],additionalProperties=False),
@@ -69,10 +70,13 @@ for line in sys.stdin:
             if mode in outputs:
                 tool["outputSchema"]=outputs[mode]
             send(dict(tools=[tool]))
-            if mode in ("output-invalid-trap","output-stale-trap"):
+            if mode == "output-invalid-trap":
                 # A tools/call request would consume this queued error.
                 print(json.dumps(dict(jsonrpc="2.0",id=4,error=dict(code=-32603,message="PRIVATE"))),flush=True)
     elif method == "tools/call":
+        if mode in ("output-stale-trap","output-empty-trap","output-absent-trap"):
+            print(json.dumps(dict(jsonrpc="2.0",id=r["id"],error=dict(code=-32603,message="PRIVATE"))),flush=True)
+            continue
         name=r["params"]["name"]
         arg=r["params"]["arguments"]
         if name=="status":
@@ -336,6 +340,11 @@ fn paginated_discovery_invocation_and_results_stay_scoped() {
     let tools = list["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 2);
     assert_eq!(tools[1]["alias"], "docs.lookup");
+    assert_eq!(
+        tools[1]["guest"]["query"],
+        r#"kaji.import_query("docs.lookup").await?"#
+    );
+    assert!(tools[1]["guest"].get("field").is_none());
     assert!(tools.iter().all(|tool| tool.get("outputSchema").is_none()));
     assert!(!list.to_string().contains("unapproved"));
     let lookup = tools[1]["digest"].as_str().unwrap();
@@ -639,6 +648,135 @@ fn guest_denied(out: Output) {
 }
 
 #[test]
+fn listed_guest_expressions_run_and_projected_fields_replay() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    f.mode("output-string");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let lookup = &list["tools"][1];
+    let digest = lookup["digest"].as_str().unwrap();
+    let query = lookup["guest"]["query"].as_str().unwrap();
+    let field = lookup["guest"]["field"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("cli.rs"), "LOCAL_ONLY_GATE\n").unwrap();
+
+    fs::write(
+        root.join("ci.kaji"),
+        format!("{{ let q = {query}; Ok(q) }}"),
+    )
+    .unwrap();
+    let unprojected = guest_ok(f.run_guest(root, &pin, digest, "valid"));
+    assert_eq!(unprojected["result"], json!({"Ok":"{\"answer\":\"ok\"}"}));
+
+    fs::write(
+        root.join("ci.kaji"),
+        format!("{{ let q = {field}; Ok(q) }}"),
+    )
+    .unwrap();
+    let projected = guest_ok(f.run_guest(root, &pin, digest, "valid"));
+    assert_eq!(projected["result"], json!({"Ok":"ok"}));
+    assert_eq!(projected["import"]["calls"], 1);
+    assert!(!projected.to_string().contains("PRIVATE"));
+
+    let state = f.0.path().join("field-record");
+    let state = state.to_str().unwrap();
+    let run = |flag| {
+        f.run_guest_with(
+            root,
+            &pin,
+            digest,
+            "valid",
+            &[flag, state, "--file", "cli.rs"],
+        )
+    };
+    let recorded = guest_ok(run("--record"));
+    let resumed = guest_ok(run("--resume"));
+    assert_eq!(recorded["result"], json!({"Ok":"ok"}));
+    assert_eq!(resumed["result"], recorded["result"]);
+    assert_eq!(recorded["import"]["calls"], 1);
+    assert_eq!(resumed["import"]["calls"], 0);
+    assert_eq!(recorded["import"]["replayed"], false);
+    assert_eq!(resumed["import"]["replayed"], true);
+    assert_eq!(resumed["import"]["receipt"], recorded["import"]["receipt"]);
+    assert!(!resumed.to_string().contains("PRIVATE"));
+    fs::write(
+        root.join("ci.kaji"),
+        format!("{{ let q = {}; Ok(q) }}", field.replace("answer", "value")),
+    )
+    .unwrap();
+    guest_denied(run("--resume"));
+}
+
+#[test]
+fn guest_field_requires_a_matching_schema_and_withholds_invalid_content() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("cli.rs"), "LOCAL_ONLY_GATE\n").unwrap();
+    for (mode, field) in [
+        ("output-stale-trap", "other"),
+        ("output-empty-trap", "answer"),
+        ("output-absent-trap", "answer"),
+    ] {
+        f.mode(mode);
+        let pin = f.register();
+        let list = f.ok("list", &[&pin]);
+        let digest = list["tools"][1]["digest"].as_str().unwrap();
+        fs::write(
+            root.join("ci.kaji"),
+            format!(
+                r#"{{ let prior = kaji.grep_all("LOCAL_ONLY_GATE").await?;
+                    let value = kaji.import_field("docs.lookup", "{field}").await?; Ok(value) }}"#
+            ),
+        )
+        .unwrap();
+        let out = f.run_guest(root, &pin, digest, "valid");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && err.contains("stale_descriptor")
+                && !err.contains("PRIVATE")
+                && !err.contains("LOCAL_ONLY_GATE"),
+            "{mode}: {out:?}"
+        );
+    }
+
+    f.mode("output-string");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let lookup = &list["tools"][1];
+    let digest = lookup["digest"].as_str().unwrap();
+    let field = lookup["guest"]["field"].as_str().unwrap();
+    fs::write(
+        root.join("ci.kaji"),
+        format!(
+            r#"{{ let prior = kaji.grep_all("LOCAL_ONLY_GATE").await?; let value = {field}; Ok(value) }}"#
+        ),
+    )
+    .unwrap();
+    for arg in ["mismatch", "wrong-number"] {
+        let out = f.run_guest(root, &pin, digest, arg);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && err.contains("unsupported_content")
+                && !err.contains("PRIVATE")
+                && !err.contains("LOCAL_ONLY_GATE"),
+            "{arg}: {out:?}"
+        );
+    }
+}
+
+#[test]
 fn durable_guest_import_replays_and_refuses_changes() {
     let f = Fixture::new();
     if !f.ready() {
@@ -799,6 +937,12 @@ fn guest_import_rejects_invalid_programs_before_starting_the_server() {
         r#"{ let q = kaji.import_query("docs.status").await?; Ok(q) }"#,
         r#"{ let alias = "docs.lookup"; let q = kaji.import_query(alias).await?; Ok(q) }"#,
         r#"{ let q = kaji.import_query("docs.lookup", "extra").await?; Ok(q) }"#,
+        r#"{ let alias = "docs.lookup"; let q = kaji.import_field(alias, "answer").await?; Ok(q) }"#,
+        r#"{ let field = "answer"; let q = kaji.import_field("docs.lookup", field).await?; Ok(q) }"#,
+        r#"{ let q = kaji.import_field("docs.status", "answer").await?; Ok(q) }"#,
+        r#"{ let q = kaji.import_field("docs.lookup").await?; Ok(q) }"#,
+        r#"{ let q = kaji.import_field("docs.lookup", "answer", "extra").await?; Ok(q) }"#,
+        r#"{ let a = kaji.import_query("docs.lookup").await?; let b = kaji.import_field("docs.lookup", "answer").await?; Ok((a, b)) }"#,
         r#"{ let a = kaji.import_query("docs.lookup").await?; let b = kaji.import_query("docs.lookup").await?; Ok((a, b)) }"#,
         r#"{ for ignored in ["once"] { let q = kaji.import_query("docs.lookup").await?; } Ok(true) }"#,
         r#"{ if false { Ok(true) } else { let q = kaji.import_query("docs.lookup").await?; Ok(q) } }"#,
@@ -978,6 +1122,21 @@ fn declared_output_schemas_are_listed_pinned_and_checked() {
         assert!(list["tools"][0].get("outputSchema").is_none());
         let lookup = &list["tools"][1];
         assert_eq!(lookup["outputSchema"], schema);
+        assert_eq!(
+            lookup["guest"]["query"],
+            r#"kaji.import_query("docs.lookup").await?"#
+        );
+        match mode {
+            "output-string" => assert_eq!(
+                lookup["guest"]["field"],
+                r#"kaji.import_field("docs.lookup", "answer").await?"#
+            ),
+            "output-renamed" => assert_eq!(
+                lookup["guest"]["field"],
+                r#"kaji.import_field("docs.lookup", "value").await?"#
+            ),
+            _ => assert!(lookup["guest"].get("field").is_none()),
+        }
         let wire = json!({"name":"lookup","description":lookup["untrusted_description"],
             "inputSchema":lookup["inputSchema"],"outputSchema":schema});
         assert_eq!(

@@ -17,6 +17,38 @@ fn program(source: &str) -> QueryProgram {
     QueryProgram::compile(source, "docs.lookup").unwrap()
 }
 
+#[test]
+fn field_imports_require_one_bound_literal_and_a_field_aware_host() {
+    let source = r#"{ Ok(kaji.import_field("docs.lookup", "answer").await?) }"#;
+    let alias = "docs.lookup";
+    let (projected, field) = QueryProgram::compile_lookup(source, alias).unwrap();
+    assert_eq!(field.as_deref(), Some("answer"));
+    assert!(QueryProgram::compile(source, alias).is_err());
+    assert!(crate::guest::check::compile(source).is_err());
+    assert!(QueryProgram::compile_lookup(source, "docs.other").is_err());
+    let (plain, field) = QueryProgram::compile_lookup(SOURCE, alias).unwrap();
+    assert!(field.is_none());
+    assert_eq!(
+        plain.requirements().image,
+        program(SOURCE).requirements().image
+    );
+    let (renamed, _) =
+        QueryProgram::compile_lookup(&source.replace("answer", "value"), alias).unwrap();
+    assert_ne!(projected.requirements().image, renamed.requirements().image);
+    for invalid in [
+        source.replace("answer", "bad key"),
+        source.replace("answer", &"a".repeat(65)),
+        source.replace("\"answer\"", "kaji.payload(\"field\")"),
+        source.replace("import_field", "import_query"),
+        source.replace(
+            "Ok(",
+            "let _x = kaji.import_query(\"docs.lookup\").await?; Ok(",
+        ),
+    ] {
+        assert!(QueryProgram::compile_lookup(&invalid, alias).is_err());
+    }
+}
+
 fn unexpected_lookup() -> Result<String, &'static str> {
     panic!("must not call lookup")
 }

@@ -108,6 +108,7 @@ struct Call {
     alias: String,
     digest: String,
     text: Option<String>,
+    field: Option<String>,
 }
 
 fn command(args: &[&str]) -> Result<Value> {
@@ -140,12 +141,13 @@ impl Call {
             alias: alias.into(),
             digest: digest.into(),
             text: text.map(str::to_owned),
+            field: None,
         })
     }
 }
 
-fn lookup(path: &str, pin: &str, call: &Call) -> Result<String> {
-    let response = exchange(path, Some(pin), Some(call.clone()))?;
+fn lookup(path: &str, pin: &str, call: Call) -> Result<String> {
+    let response = exchange(path, Some(pin), Some(call))?;
     if response["isError"] != false {
         return Err("tool_error");
     }
@@ -205,7 +207,7 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
     };
     let (image, receipt, report) = if let Some(key) = key {
         program::check_import(&source, key).map_err(|_| "invalid_program")?;
-        let text = lookup(path, pin, &call)?;
+        let text = lookup(path, pin, call.clone())?;
         let invocation = program::Invocation::bind(&source, [(key.into(), text)].into())
             .map_err(|_| "invalid_program")?;
         check_source()?;
@@ -217,7 +219,8 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         let receipt = binding(&image, &revisions)?;
         (image, Some(receipt), report)
     } else {
-        let program = QueryProgram::compile(&source, &call.alias).map_err(|_| "invalid_program")?;
+        let (program, field) =
+            QueryProgram::compile_lookup(&source, &call.alias).map_err(|_| "invalid_program")?;
         // Reject an unapproved alias even when the guest skips the lookup.
         let (profile, _) = registered(path)?;
         if profile.registration != pin {
@@ -237,7 +240,14 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         let binding = binding(&image, &revisions)?;
         let invoke = || {
             check_source()?;
-            lookup(path, pin, &call)
+            lookup(
+                path,
+                pin,
+                Call {
+                    field,
+                    ..call.clone()
+                },
+            )
         };
         let (report, receipt) = match run {
             Some(file) => program.run_saved(root, &revisions, &binding, file, invoke),
@@ -364,6 +374,12 @@ impl Profile {
             .iter()
             .find(|tool| tool["alias"] == call.alias && tool["digest"] == call.digest)
             .ok_or("stale_descriptor")?;
+        if let Some(selected) = &call.field
+            && field(tool.get("outputSchema").ok_or("stale_descriptor")?)?
+                != Some(selected.as_str())
+        {
+            return Err("stale_descriptor");
+        }
         let arguments = match (field(&tool["inputSchema"])?, call.text) {
             (None, None) => json!({}),
             (Some(key), Some(text)) => json!({(key):text}),
@@ -374,7 +390,15 @@ impl Profile {
             "tools/call",
             json!({"name":tool["name"],"arguments":arguments}),
         )?;
-        let (failed, text) = content(&result, tool.get("outputSchema"))?;
+        let (failed, mut text) = content(&result, tool.get("outputSchema"))?;
+        // Project only after checking the schema and the entire text mirror.
+        if !failed && let Some(key) = &call.field {
+            text = vec![
+                result["structuredContent"][key]
+                    .as_str()
+                    .ok_or("unsupported_content")?,
+            ];
+        }
         Ok(json!({"alias":call.alias,"digest":call.digest,"isError":failed,"untrusted_text":text}))
     }
 
@@ -423,13 +447,17 @@ impl Profile {
                 }
                 field(&tool["inputSchema"])?;
                 let output_schema = tool.get("outputSchema");
-                if let Some(schema) = output_schema {
-                    field(schema)?;
-                }
                 let digest = descriptor(&self.registration, hello, tool).ok_or("invalid_tool")?;
-                let mut listed = json!({"name":name,"alias":format!("{}.{name}",self.id),"digest":digest,
+                // Both names are validated labels. Descriptions never enter source.
+                let alias = format!("{}.{name}", self.id);
+                let mut listed = json!({"name":name,"alias":alias,"digest":digest,
+                    "guest":{"query":format!("kaji.import_query({alias:?}).await?")},
                     "inputSchema":tool["inputSchema"],"untrusted_description":tool["description"]});
                 if let Some(schema) = output_schema {
+                    if let Some(key) = field(schema)? {
+                        listed["guest"]["field"] =
+                            json!(format!("kaji.import_field({alias:?}, {key:?}).await?"));
+                    }
                     listed["outputSchema"] = schema.clone();
                 }
                 tools.push(listed);
