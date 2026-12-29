@@ -3,7 +3,7 @@
 use super::{QueryProgram, private_parent, query_receipt};
 use crate::{
     confined,
-    guest::vm::validate_import_query,
+    guest::vm::{import_list, validate_import_query},
     program::{Error, Report, open_files},
 };
 use rustix::{
@@ -54,11 +54,17 @@ impl QueryProgram {
             .open(root, &scope, &self.0.image.id(), expected, binding)
             .map_err(Error::Runtime)?;
         let mut receipt = None;
+        let list = self.0.image.profile() == crate::program::ImageProfile::ImportListV1;
         let report = match run {
             RunFile::Record(_) => {
                 let report = self.run_pinned(root, expected, || {
                     let query = lookup()?;
-                    validate_import_query(&query)?;
+                    // Never mark malformed responses as completed lookups.
+                    if list {
+                        import_list(&query)?;
+                    } else {
+                        validate_import_query(&query)?;
+                    }
                     record.finish(&query)?;
                     receipt = Some(query_receipt(binding, &query));
                     Ok(query)
@@ -70,10 +76,13 @@ impl QueryProgram {
                 report
             }
             RunFile::Resume(_) => {
-                let query = record.read().map_err(Error::Runtime)?;
+                let query = record
+                    .read(if list { 8192 } else { 512 })
+                    .map_err(Error::Runtime)?;
                 let skipped = query.is_empty();
                 let report = self.run_pinned(root, expected, || {
-                    validate_import_query(&query)?;
+                    // The VM validates the saved response at the same typed
+                    // instruction as a fresh result.
                     receipt = Some(query_receipt(binding, &query));
                     Ok(query)
                 })?;
@@ -186,14 +195,14 @@ impl Record<'_> {
             .map_err(|_| UNCERTAIN)
     }
 
-    fn read(self) -> Result<String, &'static str> {
+    fn read(self, limit: usize) -> Result<String, &'static str> {
         let mut bytes = String::new();
         (&self.file)
-            .take(513)
+            .take(limit as u64 + 1)
             .read_to_string(&mut bytes)
             .map_err(|_| INVALID)?;
         let (id, rest) = bytes.split_once('\n').ok_or(UNCERTAIN)?;
-        if id != self.id || bytes.len() > 512 {
+        if id != self.id || bytes.len() > limit {
             return Err(INVALID);
         }
         let (digest, query) = rest.split_once('\n').ok_or(UNCERTAIN)?;
@@ -224,6 +233,6 @@ fn completed_record_releases_the_lock_even_if_a_child_inherited_the_file() {
     assert!(matches!(open(), Err(UNCERTAIN)));
     drop(writer);
     let reader = open().unwrap();
-    assert_eq!(reader.read().unwrap(), "needle");
+    assert_eq!(reader.read(512).unwrap(), "needle");
     drop(inherited);
 }

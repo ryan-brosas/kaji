@@ -165,8 +165,9 @@ kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
 	--guest conditional.kaji --file src/lib.rs
 ```
 
-Use exactly one `import_query` or [`import_field`](#use-a-declared-string-field)
-with the literal alias you approved. The call can occur in a branch.
+Use exactly one lookup with the literal alias you approved. Choose
+`import_query`, [`import_field`](#use-a-declared-string-field) or
+[`import_list`](#use-a-list-of-checks). The call can occur in a branch.
 Keep it outside loops, helpers, callbacks and parallel calls.
 The guest cannot supply the argument.
 The server receives only the operator's input. Whether the server receives a
@@ -176,9 +177,9 @@ Kaji checks the program, registration, alias and file snapshot before
 execution. If the branch skips the call, Kaji starts no server, reports
 `import.calls` as zero and returns a null receipt. It cannot check a live
 descriptor on that path. When the call runs, Kaji checks the descriptor
-again before dispatch. The search term must be one nonblank string of at
-most 128 UTF-8 bytes with no carriage return or newline. It can supply a
-literal search term. It cannot supply a file grant or glob.
+again before dispatch. Each search term must be a nonblank string of at
+most 128 UTF-8 bytes with no carriage return or newline. Use these values
+for literal searches. They cannot supply file grants or globs.
 
 The static limit of 32 calls includes the query. The report counts local
 calls and evidence separately. The image covers the program and alias.
@@ -212,6 +213,45 @@ the validated term and cannot resume under a different field selection.
 This lookup cannot enumerate tools, change the alias or supply arguments.
 Use [catalog search](#search-an-approved-catalog) separately for discovery.
 
+## Use a list of checks
+
+If the descriptor declares a bounded array of strings, `kaji import list`
+includes a `guest.list` expression. For example, a tool named `docs.lookup`
+could declare this output schema.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "checks": {"type": "array", "items": {"type": "string"}, "maxItems": 8}
+  },
+  "required": ["checks"],
+  "additionalProperties": false
+}
+```
+
+Use the listed expression once, then loop over the result locally.
+
+```rust
+{
+    let checks = kaji.import_list("docs.lookup", "checks").await?;
+    let mut counts = kaji.collector(8)?;
+    for check in checks {
+        let hits = kaji.grep_all(check).await?;
+        counts.push(hits.len())?;
+    }
+    Ok(counts)
+}
+```
+
+The tool receives one request. Kaji checks the array against the declared
+limit and validates every term before the first search. For a response
+of `{"checks":["needle","missing","other"]}` and one match each for
+`needle` and `other`, the result is `[1,0,1]`. Order and duplicates survive.
+An empty array returns an empty collection and still has a receipt.
+The compiler budgets for eight iterations even if the schema sets a
+smaller limit.
+
 ## Recover a conditional lookup
 
 Use `--record` with `--guest` when you need to recover after a lost reply.
@@ -226,8 +266,8 @@ kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
 ```
 
 Kaji creates the file exclusively and saves the request fingerprint
-before starting the server. It saves the validated search term before
-the guest uses it. A branch that skips the lookup saves that decision.
+before starting the server. It saves the validated term or compact JSON
+array before the guest uses it. A branch that skips the lookup saves that decision.
 The report includes `import.replayed: false`.
 
 If you lose the output, replace `--record` with `--resume` and keep the
@@ -242,7 +282,7 @@ Kaji checks the registration, alias, descriptor digest, argument, program,
 workspace and granted file revisions. It repeats local reads with fresh
 handles and uses the saved decision. It never starts a server on resume.
 The report shows `import.replayed: true`, `import.calls: 0` and the
-original receipt, or a null receipt for a skipped lookup. The saved term
+original receipt, or a null receipt for a skipped lookup. The saved value
 describes the earlier response. It cannot confirm current server data.
 
 If Kaji reports `import_uncertain`, the original process may still be
@@ -259,7 +299,9 @@ Their advertisements are pinned in the handshake. The client uses only
 `tools/list` and `tools/call` after initialization.
 It supports closed object input and output schemas with
 `additionalProperties: false` and either no properties or one required
-plain string. Supply the input string as one argument of at most 1,024 UTF-8
+plain string. An output object may instead require one array of strings
+with an explicit integer `maxItems` from 1 through 8. Inputs cannot be
+arrays. Supply the input string as one argument of at most 1,024 UTF-8
 bytes. The listing includes an advertised `outputSchema` and the descriptor
 digest binds it. Keep secrets out of arguments, profiles and output. Shell
 history and process listings may retain them.

@@ -149,7 +149,9 @@ impl Builder<'_> {
 
     pub(super) fn awaited(&mut self, expr: &Expr) -> Result<Reg> {
         if let Expr::MethodCall(call) = expr
-            && (call.method == "import_query" || call.method == "import_field")
+            && (call.method == "import_query"
+                || call.method == "import_field"
+                || call.method == "import_list")
         {
             let bad = || error("S001", call.span().byte_range());
             let literal = |arg: Option<&Expr>| {
@@ -163,7 +165,8 @@ impl Builder<'_> {
             };
             let mut args = call.args.iter();
             let alias = literal(args.next())?;
-            if call.method == "import_field" {
+            let list = call.method == "import_list";
+            if call.method == "import_field" || list {
                 self.query_field = Some(literal(args.next())?);
             }
             if simple(&call.receiver).as_deref() != Some("kaji")
@@ -187,8 +190,17 @@ impl Builder<'_> {
                 find: false,
                 grep: true,
             };
-            let dst = self.reg(Ty::Result(query.into()));
-            self.emit(Op::ImportQuery(dst));
+            let result = if list {
+                Ty::List(query.into(), ir::IMPORT_LIST_LIMIT)
+            } else {
+                query
+            };
+            let dst = self.reg(Ty::Result(result.into()));
+            self.emit(if list {
+                Op::ImportList(dst)
+            } else {
+                Op::ImportQuery(dst)
+            });
             return Ok(dst);
         }
         let (requests, ty) = if let Expr::MethodCall(join) = expr
@@ -208,7 +220,11 @@ impl Builder<'_> {
                 || self.code[start..].iter().any(|op| {
                     matches!(
                         op,
-                        Op::Call(..) | Op::ImportQuery(_) | Op::Push(..) | Op::Collector(..)
+                        Op::Call(..)
+                            | Op::ImportQuery(_)
+                            | Op::ImportList(_)
+                            | Op::Push(..)
+                            | Op::Collector(..)
                     )
                 })
             {

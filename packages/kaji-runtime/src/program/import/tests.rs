@@ -258,6 +258,109 @@ impl Fixture {
 }
 
 #[test]
+fn list_imports_validate_every_item_before_local_search_or_replay() {
+    let source = r#"{
+        let checks = kaji.import_list("docs.lookup", "checks").await?;
+        let mut counts = kaji.collector(8)?;
+        for check in checks {
+            let hits = kaji.grep_all(check).await?;
+            counts.push(hits.len())?;
+        }
+        Ok(counts)
+    }"#;
+    let alias = "docs.lookup";
+    assert!(QueryProgram::compile_lookup(source, alias).is_err());
+    let compile = || {
+        let (program, projection) = QueryProgram::compile_projection(source, alias).unwrap();
+        assert_eq!(projection, super::Projection::List("checks".into()));
+        assert_eq!(
+            program.requirements().operations,
+            ["grep_all", "import_list"]
+        );
+        program
+    };
+    let f = Fixture::new();
+    let report = compile()
+        .run_pinned(&f.root, &f.revisions, || {
+            Ok(r#"["needle","missing","other"]"#.into())
+        })
+        .unwrap();
+    assert_eq!(report.result.unwrap(), serde_json::json!([1, 0, 1]));
+    assert_eq!(report.calls, 3);
+    for invalid in [
+        r#"["needle",""]"#.to_owned(),
+        r#"["x",1]"#.into(),
+        serde_json::json!(vec!["x"; 9]).to_string(),
+        serde_json::json!(["x".repeat(129)]).to_string(),
+    ] {
+        let f = Fixture::new();
+        let run = |mode, callback: fn() -> Result<String, &'static str>| {
+            compile().run_saved(&f.root, &f.revisions, BINDING, mode, callback)
+        };
+        assert!(
+            compile()
+                .run_saved(
+                    &f.root,
+                    &f.revisions,
+                    BINDING,
+                    RunFile::Record(&f.run),
+                    || Ok(invalid)
+                )
+                .is_err()
+        );
+        assert!(run(RunFile::Record(&f.run), unexpected_lookup).is_err());
+        assert!(matches!(
+            run(RunFile::Resume(&f.run), unexpected_lookup),
+            Err(Error::Runtime("import_uncertain"))
+        ));
+    }
+
+    compile()
+        .run_saved(
+            &f.root,
+            &f.revisions,
+            BINDING,
+            RunFile::Record(&f.run),
+            || Ok(r#"["needle"]"#.into()),
+        )
+        .unwrap();
+    let (replayed, _) = compile()
+        .run_saved(
+            &f.root,
+            &f.revisions,
+            BINDING,
+            RunFile::Resume(&f.run),
+            unexpected_lookup,
+        )
+        .unwrap();
+    assert_eq!(replayed.result.unwrap(), serde_json::json!([1]));
+    let saved = fs::read_to_string(&f.run).unwrap();
+    let (id, _) = saved.split_once('\n').unwrap();
+    // Keep the same record identity and recompute its receipt for each payload.
+    for (invalid, reason) in [
+        (r#"["needle",1]"#, "invalid_import_list"),
+        (r#"["needle",""]"#, "invalid_import_query"),
+        (r#"["needle", "other"]"#, "invalid_import_list"),
+    ] {
+        fs::write(
+            &f.run,
+            format!("{id}\n{}\n{invalid}", query_receipt(id, invalid)),
+        )
+        .unwrap();
+        assert!(matches!(
+            compile().run_saved(
+                &f.root,
+                &f.revisions,
+                BINDING,
+                RunFile::Resume(&f.run),
+                unexpected_lookup,
+            ),
+            Err(Error::Runtime(code)) if code == reason
+        ));
+    }
+}
+
+#[test]
 fn pending_is_written_before_lookup_and_excludes_competing_runs() {
     let f = Fixture::new();
     let calls = Cell::new(0);

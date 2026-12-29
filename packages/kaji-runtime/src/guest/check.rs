@@ -528,7 +528,9 @@ fn compile_context(
         if b.query_alias.is_some() {
             return Err(b.err("S001"));
         }
-        b.profile = if bounded_find {
+        b.profile = if b.code.iter().any(|op| matches!(op, Op::ImportList(_))) {
+            ir::Profile::ImportListV1
+        } else if bounded_find {
             ir::Profile::ImportQueryV3
         } else if page_info {
             ir::Profile::ImportQueryV2

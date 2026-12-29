@@ -3,6 +3,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
+pub use crate::guest::ir::IMPORT_LIST_LIMIT;
 pub use run::RunFile;
 use rustix::{
     fs::{CWD, Mode, OFlags, ResolveFlags, openat, openat2},
@@ -97,6 +98,15 @@ impl Catalog {
 /// argument and the host callback are never visible in guest code.
 pub struct QueryProgram(super::Invocation);
 
+/// Exact result channel the host must match against the pinned descriptor
+/// before calling a tool. The two named variants require a closed object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Projection {
+    Text,
+    Field(String),
+    List(String),
+}
+
 impl QueryProgram {
     /// Check every path and require exactly one static import of this alias.
     pub fn compile(source: &str, alias: &str) -> Result<Self, super::Error> {
@@ -114,6 +124,20 @@ impl QueryProgram {
         source: &str,
         alias: &str,
     ) -> Result<(Self, Option<String>), super::Error> {
+        let (program, projection) = Self::compile_projection(source, alias)?;
+        match projection {
+            Projection::Text => Ok((program, None)),
+            Projection::Field(key) => Ok((program, Some(key))),
+            Projection::List(_) => Err(super::Error::Runtime("expected_text_lookup")),
+        }
+    }
+
+    /// For a list, supply a compact JSON array of at most eight validated
+    /// search strings. An empty list is a complete answer, distinct from a skip.
+    pub fn compile_projection(
+        source: &str,
+        alias: &str,
+    ) -> Result<(Self, Projection), super::Error> {
         if !alias
             .split_once('.')
             .is_some_and(|(id, name)| valid_label(id) && valid_label(name))
@@ -125,7 +149,14 @@ impl QueryProgram {
         if field.as_deref().is_some_and(|name| !valid_label(name)) {
             return Err(super::Error::Runtime("invalid_field"));
         }
-        Ok((Self(super::Invocation::from_image(image)?), field))
+        let projection = match field {
+            None => Projection::Text,
+            Some(key) if image.profile() == super::ImageProfile::ImportListV1 => {
+                Projection::List(key)
+            }
+            Some(key) => Projection::Field(key),
+        };
+        Ok((Self(super::Invocation::from_image(image)?), projection))
     }
 
     pub fn requirements(&self) -> super::Requirements {
