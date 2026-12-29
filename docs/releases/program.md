@@ -351,6 +351,10 @@ takes a `BTreeMap<String, String>`. Use `requirements()`, `run()` or
 - Each invocation starts with new handles and a fresh budget of 32 child
   calls and 16 MiB of physical file reads. Evidence checks count toward
   that allowance. Kaji rechecks earlier receipts as it executes the program.
+- A local `join2` waits for both workers. If one read panics and unwinds,
+  that lane returns `Err("Unsupported")`. Its sibling keeps its own result.
+  Kaji charges bytes already read by either worker and publishes handles
+  only for successful reads. A process abort still interrupts the run.
 - A completed run prints one version 1 JSON object. `result.Ok` holds the
   return value or `result.Err` holds the guest error. `evidence` contains
   successful pages in request order, including paths, revisions, byte

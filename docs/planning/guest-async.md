@@ -265,6 +265,35 @@ This command runs the [migration tests](guest-migration.md#run-the-experiment), 
 
 The local fixture uses one coordinator per epoch, a current-thread Tokio runtime, synchronous SQLite calls, a single database authority and trusted assertion-based decoding. Its only tools are repeatable lookups. It models ownership transfer between local connections and controls lane completion explicitly. It omits transport claims, actual process migration, a production writer thread, physical capacity pools, live credentials and network faults. The [planning regression runner](examples/regressions.sh) includes it.
 
+## Local paired reads
+
+The [dispatcher](../../packages/kaji-runtime/src/actions/dispatch.rs)
+runs two isolated reads and joins both threads. A worker that unwinds
+reports a failed read in its original slot. The first settlement carries
+both physical debits and reserves only the missing slot. A failed read
+cannot contribute handles. The [paired tests](../../packages/kaji-runtime/src/actions/dispatch/tests.rs)
+inject a panic after charging either or both workers, with each side
+finishing first. This covers local reads with unwinding enabled.
+
+An offline experiment at `7577b3d` used three recorded session owners with
+separate SQLite journals. Two owners ran the mixed guest block. The
+[test read gate](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+held both pairs after loading their files. A third owner then submitted a
+dependent search and read. The host began stopping and releasing the
+pairs after a 150 ms timer. Each cell below counts runs where the third
+owner reached its read before the first pair was released.
+
+| Tokio runtime | Two blocking threads | Four blocking threads |
+| --- | --- | --- |
+| Current thread | 0 of 10 | 10 of 10 |
+| Two async workers | 0 of 10 | 10 of 10 |
+
+All 40 short turns eventually answered. All 80 busy turns stopped with
+only their two earlier searches settled. The experiment measured read
+progress under deliberate contention. It gives no general latency bound.
+Each pair held a blocking worker until both reads drained. Keep the
+two-lane limit while investigating isolation from a saturated pool.
+
 ## Integration gates
 
 1. **Local driver.** Run mixed single calls and joins through the production writer. Differentially compare inline and supervised runs over varied quanta, lane orders and yields. Run current-thread and multithreaded Tokio tests. Require identical logical effects, charges and ordered output.
