@@ -13,6 +13,6 @@ mod workflow;
 pub use git::Snapshot;
 pub use runner::Report;
 pub use workflow::{
-    Decision, Integration, MAX_PATCH, Parent, Proposal, Regression, Review, Step, decide, fork,
-    integrate, propose, regression, replace,
+    Checkout, Decision, Integration, MAX_PATCH, Parent, Proposal, Regression, Review, Step,
+    checkout, decide, fork, integrate, propose, regression, replace, verify_checkout,
 };

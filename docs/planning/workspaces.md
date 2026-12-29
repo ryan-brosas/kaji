@@ -150,6 +150,13 @@ The test uses real Git with synthetic files and deterministic interleavings. Bot
 
 ## Delivery gates
 
+Local handoff now includes an [independent review checkout](../releases/fix.md#stage-an-accepted-fix-for-review).
+The [CLI regression](../../apps/cli/tests/fix.rs) races two publishers for
+one new directory, rechecks the receipt and preserves the dirty source,
+its index and refs. The accepted tree is staged on a local branch at the
+base. This covers a new standalone checkout. Linked worktree recovery,
+publication to a protected remote and cross-host transfer remain open.
+
 1. Run the fixture plus the [dirty handoff tests](examples/handoff_test.py). Add non-UTF-8 paths where supported, symlinks, executable bits, renames, deletions, ignored files, nested repositories and unsupported states.
 2. Race two real tasks, crash after worktree registration and recover without deleting pre-existing branches. Verify stale reports and active terminals block cleanup.
 3. Round-trip a candidate through an enrolled VPS and disposable worker, verify tree and artifact digests, then advance the destination while approval is open. Require a new decision.

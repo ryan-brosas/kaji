@@ -27,6 +27,8 @@ const HELP: &str = "Review a local patch in a private checkout of committed HEAD
   kaji fix accept DIR DIGEST
   kaji fix discard DIR DIGEST
   kaji fix patch DIR
+  kaji fix checkout DIR ACCEPTED_DIGEST NEW_DIR
+  kaji fix verify-checkout DIR ACCEPTED_DIGEST CHECKOUT_DIR
 
 Choose a fresh DIR outside the repository. Review the JSON preview before
 verifying. Verification runs the command against the base and proposed tree.
@@ -222,6 +224,17 @@ fn command(args: &[&str]) -> io::Result<()> {
             argv(test),
         )?,
         ["show", dir] => Review::show(Path::new(dir))?,
+        [op @ ("checkout" | "verify-checkout"), dir, digest, target] => {
+            let run = if *op == "checkout" {
+                fix::checkout
+            } else {
+                fix::verify_checkout
+            };
+            let receipt = run(Path::new(dir), digest, Path::new(target))?;
+            let mut out = io::stdout().lock();
+            serde_json::to_writer(&mut out, &receipt)?;
+            return writeln!(out);
+        }
         ["patch", dir] => {
             let review = Review::show(Path::new(dir))?;
             return io::stdout()

@@ -682,6 +682,10 @@ impl Repo {
     }
 
     fn check_admin(&self, base: &str) -> Result<()> {
+        self.check_layout(base, None)
+    }
+
+    fn check_layout(&self, base: &str, branch: Option<&str>) -> Result<()> {
         require(self.admin.symlink_metadata()?.is_dir())?;
         for entry in fs::read_dir(&self.admin)? {
             let entry = entry?;
@@ -693,8 +697,23 @@ impl Repo {
                 _ => return Err(invalid()),
             }
         }
-        for name in ["HEAD", "shallow"] {
-            require(read_regular(&self.admin.join(name), 65)? == format!("{base}\n").as_bytes())?;
+        let head = self.admin.join("HEAD");
+        let refs = self.admin.join("refs");
+        let detached = format!("{base}\n");
+        require(read_regular(&self.admin.join("shallow"), 65)? == detached.as_bytes())?;
+        if let Some(branch) = branch {
+            let heads = refs.join("heads");
+            require(
+                fs::read_dir(&refs)?.count() == 1
+                    && heads.symlink_metadata()?.is_dir()
+                    && fs::read_dir(&heads)?.count() == 1
+                    && read_regular(&heads.join(branch), 65)? == detached.as_bytes()
+                    && read_regular(&head, 128)?
+                        == format!("ref: refs/heads/{branch}\n").as_bytes(),
+            )?;
+        } else {
+            require(fs::read_dir(refs)?.next().is_none())?;
+            require(read_regular(&head, 65)? == detached.as_bytes())?;
         }
         require(read_regular(&self.admin.join("config"), 128)? == config(base)?.as_bytes())?;
         let info = self.admin.join("info");
@@ -704,7 +723,6 @@ impl Repo {
                 && read_regular(&info.join("attributes"), 128)? == RAW_ATTRS,
         )?;
         require(self.admin.join("index").symlink_metadata()?.is_file())?;
-        require(fs::read_dir(self.admin.join("refs"))?.next().is_none())?;
         for dir in fs::read_dir(self.admin.join("objects"))? {
             let dir = dir?;
             let name = dir.file_name();
@@ -780,6 +798,61 @@ pub(super) fn verify_base(dir: &Path, base: &str) -> Result<()> {
 pub(super) fn verify_candidate(dir: &Path, base: &str, expected: &str) -> Result<()> {
     let repo = Repo::at(&dir.join("tree"))?;
     require(repo.checked_index(base)? == expected && repo.base_tree()? != expected)
+}
+
+/// The caller supplies a new, private staging root. Keep the accepted delta
+/// staged on its base so review does not invent a commit or an author.
+pub(super) fn stage_checkout(
+    source: &Path,
+    dir: &Path,
+    patch: &[u8],
+    receipt: &super::Checkout,
+) -> Result<()> {
+    create(source, &receipt.base, dir)?;
+    apply(dir, &receipt.base, patch, &receipt.tree)?;
+    let root = dir.join("tree");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+    let repo = Repo::at(&root)?;
+    let name = format!("refs/heads/{}", receipt.branch);
+    repo.run(
+        &[
+            "-c",
+            "core.logAllRefUpdates=false",
+            "update-ref",
+            &name,
+            &receipt.base,
+            "",
+        ],
+        &[],
+    )?;
+    repo.run(
+        &[
+            "-c",
+            "core.logAllRefUpdates=false",
+            "symbolic-ref",
+            "HEAD",
+            &name,
+        ],
+        &[],
+    )?;
+    verify_checkout(&root, receipt)
+}
+
+pub(super) fn verify_checkout(root: &Path, receipt: &super::Checkout) -> Result<()> {
+    let repo = Repo::at(root)?;
+    repo.check_layout(&receipt.base, Some(&receipt.branch))?;
+    // A complete replacement can leave the entire candidate readable
+    // even when the commit at HEAD and its base objects have gone away.
+    require(repo.base_tree()? != receipt.tree)?;
+    repo.run(&["fsck", "--strict", "--full"], &[])?;
+    // Compare the index directly. Writing a tree here could repair an
+    // incomplete checkout while we were trying to diagnose it.
+    repo.run(
+        &["diff-index", "--quiet", "--cached", &receipt.tree, "--"],
+        &[],
+    )?;
+    repo.verify_files(&receipt.tree, true)?;
+    repo.check_layout(&receipt.base, Some(&receipt.branch))
 }
 
 pub(super) fn copy_inputs(source: &Path, destination: &Path) -> Result<()> {
