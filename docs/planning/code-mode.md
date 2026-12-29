@@ -49,7 +49,14 @@ checks the field again before dispatch and validates both representations
 of the result. The [CLI tests](../../apps/cli/tests/import.rs) run the
 listed expression and recover the projected term without another call.
 
-This covers part of gate 3 for one operator-run stdio lookup. Model-session
+For [catalog search](../releases/import.md#search-an-approved-catalog),
+a separate saved program can inspect the authorized aliases, field names
+and digests of one freshly listed server. The [checker](../../packages/kaji-runtime/src/guest/check/sdk.rs)
+lowers literal queries to bounded constants. It receives no dispatch
+callback. The [catalog tests](../../packages/kaji-runtime/src/program/import/tests.rs)
+cover descriptor changes, membership, ordering and registration drift.
+
+This covers part of gate 3 for one operator-run stdio server. Model-session
 discovery, structured lists of checks, active cancellation, recovery of the
 full outer result and multi-server dispatch remain open.
 

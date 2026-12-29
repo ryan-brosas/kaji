@@ -1,6 +1,88 @@
 use super::*;
 
 impl Builder<'_> {
+    #[cfg(all(feature = "deepseek", target_os = "linux"))]
+    pub(super) fn catalog_expression(&mut self, call: &syn::ExprMethodCall) -> Result<Reg> {
+        let bad = || error("S001", call.span().byte_range());
+        if simple(&call.receiver).as_deref() != Some("kaji")
+            || call.turbofish.is_some()
+            || call.args.len() != 1
+        {
+            return Err(bad());
+        }
+        let Expr::Lit(lit) = &call.args[0] else {
+            return Err(bad());
+        };
+        let Lit::Str(text) = &lit.lit else {
+            return Err(bad());
+        };
+        if !text.suffix().is_empty() {
+            return Err(bad());
+        }
+        let argument = text.value();
+        let tools = self.catalog.ok_or_else(bad)?;
+
+        let result = if call.method == "tool_search" {
+            if argument.len() > 129
+                || !argument
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Err(bad());
+            }
+            let mut item = Ty::Unknown;
+            let mut regs = Vec::new();
+            for tool in tools
+                .iter()
+                .filter(|tool| tool.alias.contains(argument.as_str()))
+            {
+                let ty = Ty::text(&tool.alias);
+                item = item.unify(&ty).ok_or_else(bad)?;
+                let reg = self.reg(ty);
+                self.emit(Op::Text(reg, tool.alias.clone()));
+                regs.push(reg);
+            }
+            if regs.is_empty() {
+                item = Ty::Text {
+                    find: false,
+                    grep: false,
+                };
+            }
+            let list_ty = Ty::List(item.into(), regs.len());
+            let list = if regs.is_empty() {
+                None
+            } else {
+                let list = self.reg(list_ty.clone());
+                self.emit(Op::Array(list, regs));
+                Some(list)
+            };
+            let dst = self.reg(Ty::Option(list_ty.into()));
+            self.emit(Op::Wrap(
+                dst,
+                if list.is_some() { Tag::Some } else { Tag::None },
+                list,
+            ));
+            dst
+        } else {
+            let tool = tools
+                .iter()
+                .find(|tool| tool.alias == argument)
+                .ok_or_else(bad)?;
+            let value = if call.method == "tool_input" {
+                tool.input.as_deref().unwrap_or("")
+            } else if call.method == "tool_output" {
+                tool.output.as_deref().unwrap_or("")
+            } else {
+                tool.digest.as_str()
+            };
+            let dst = self.reg(Ty::text(value));
+            self.emit(Op::Text(dst, value.to_owned()));
+            dst
+        };
+        self.used_catalog = true;
+        Ok(result)
+    }
+
     pub(super) fn propagate(&mut self, expr: &Expr) -> Result<Reg> {
         if let Expr::MethodCall(call) = expr {
             if call.method == "get" || call.method == "copied" || call.method == "nth" {

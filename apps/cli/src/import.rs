@@ -5,8 +5,8 @@ mod stdio;
 use kaji_runtime::program::{
     self, decode_object,
     import::{
-        QueryProgram, RunFile, binding_receipt, descriptor, query_receipt, snapshot,
-        valid_label as label,
+        Catalog, QueryProgram, RunFile, ToolSummary, binding_receipt, descriptor, query_receipt,
+        snapshot, valid_label as label,
     },
 };
 use serde_json::{Value, json};
@@ -23,6 +23,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 const VERSION: &str = "2025-11-25";
 const HELP: &str = "Usage: kaji import register /trusted/PROFILE.json
        kaji import list /trusted/PROFILE.json REGISTRATION
+       kaji import explore /trusted/PROFILE.json REGISTRATION CATALOG --guest PROGRAM --file RELATIVE [--file RELATIVE ...]
        kaji import call /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [TEXT]
        kaji import run /trusted/PROFILE.json REGISTRATION SERVER.TOOL DIGEST [--text TEXT]
                        (--bind KEY PROGRAM | --guest PROGRAM [--record RUN | --resume RUN])
@@ -114,7 +115,14 @@ struct Call {
 fn command(args: &[&str]) -> Result<Value> {
     let (path, pin, call) = match args {
         ["register", path] => (*path, None, None),
-        ["list", path, pin] => (*path, Some(*pin), None),
+        ["list", path, pin] => {
+            let mut listing = exchange(path, Some(pin), None)?;
+            listing["catalog"] = json!(catalog(&listing)?.digest());
+            return Ok(listing);
+        }
+        ["explore", path, pin, digest, "--guest", file, rest @ ..] => {
+            return explore(path, pin, digest, file, rest);
+        }
         ["call", path, pin, alias, digest, tail @ ..] if tail.len() <= 1 => (
             *path,
             Some(*pin),
@@ -161,37 +169,99 @@ fn lookup(path: &str, pin: &str, call: Call) -> Result<String> {
     Ok(text.clone())
 }
 
+fn grants(args: &[&str]) -> Result<Vec<String>> {
+    if args.len() > 64 {
+        return Err("usage");
+    }
+    super::program::files(&args.iter().map(OsString::from).collect::<Vec<_>>()).ok_or("usage")
+}
+
+fn current_program(path: &Path, fingerprint: &str) -> Result<()> {
+    if program::source(path).is_ok_and(|(_, id)| id == fingerprint) {
+        Ok(())
+    } else {
+        Err("program_changed")
+    }
+}
+
+// Only the approved aliases and schema field names cross into the checker.
+fn catalog(listing: &Value) -> Result<Catalog> {
+    let invalid = "invalid_catalog";
+    let mut tools = Vec::new();
+    for tool in listing["tools"].as_array().ok_or(invalid)? {
+        tools.push(ToolSummary {
+            alias: tool["alias"].as_str().ok_or(invalid)?.into(),
+            digest: tool["digest"].as_str().ok_or(invalid)?.into(),
+            input: field(&tool["inputSchema"])?.map(str::to_owned),
+            output: tool
+                .get("outputSchema")
+                .map(field)
+                .transpose()?
+                .flatten()
+                .map(str::to_owned),
+        });
+    }
+    Catalog::new(
+        listing["registration"].as_str().ok_or(invalid)?,
+        listing["server"].as_str().ok_or(invalid)?,
+        &listing["handshake"],
+        tools,
+    )
+    .ok_or(invalid)
+}
+
+fn explore(path: &str, pin: &str, digest: &str, file: &str, args: &[&str]) -> Result<Value> {
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("usage");
+    }
+    let files = grants(args)?;
+    let file = Path::new(file);
+    let (source, fingerprint) = program::source(file).map_err(|_| "invalid_program")?;
+    let root = Path::new(".");
+    let revisions = program::revisions(root, files).map_err(|_| "invalid_grants")?;
+    // This is a fresh list operation. Close the channel before compiling
+    // the program, and never give it an import callback.
+    let listing = exchange(path, Some(pin), None)?;
+    let invocation = catalog(&listing)?
+        .compile(&source, digest)
+        .map_err(|e| match e {
+            program::Error::Runtime(code) => code,
+            _ => "invalid_program",
+        })?;
+    current_program(file, &fingerprint)?;
+    let report = invocation
+        .run_pinned(root, &revisions)
+        .map_err(|_| "program_failed")?;
+    current_program(file, &fingerprint)?;
+    current(Path::new(path), pin)?;
+    Ok(program_report(
+        json!({"registration":pin,"catalog":digest,"calls":0}),
+        invocation.requirements().image,
+        report,
+    ))
+}
+
 fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value> {
-    let (key, file, grants) = match args {
+    let (key, file, options) = match args {
         ["--bind", key, file, rest @ ..] if program::valid_payload_key(key) => {
             (Some(*key), file, rest)
         }
         ["--guest", file, rest @ ..] => (None, file, rest),
         _ => return Err("usage"),
     };
-    let (run, grants) = match grants {
+    let (run, rest) = match options {
         ["--record", path, rest @ ..] if key.is_none() => {
             (Some(RunFile::Record(Path::new(path))), rest)
         }
         ["--resume", path, rest @ ..] if key.is_none() => {
             (Some(RunFile::Resume(Path::new(path))), rest)
         }
-        _ => (None, grants),
+        _ => (None, options),
     };
-    if grants.len() > 64 {
-        return Err("usage");
-    }
-    let files = super::program::files(&grants.iter().map(OsString::from).collect::<Vec<_>>())
-        .ok_or("usage")?;
+    let files = grants(rest)?;
     let source_path = Path::new(file);
     let (source, fingerprint) = program::source(source_path).map_err(|_| "invalid_program")?;
-    let check_source = || {
-        if program::source(source_path).is_ok_and(|(_, id)| id == fingerprint) {
-            Ok(())
-        } else {
-            Err("program_changed")
-        }
-    };
+    let check_source = || current_program(source_path, &fingerprint);
     let root = Path::new(".");
     let binding = |image: &str, revisions: &[(String, String)]| {
         binding_receipt(
@@ -280,11 +350,15 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
     if run.is_some() {
         import["replayed"] = json!(replayed);
     }
-    Ok(json!({
+    Ok(program_report(import, image, report))
+}
+
+fn program_report(import: Value, image: String, report: program::Report) -> Value {
+    json!({
         "import":import,
         "image":image, "result":report.result, "isError": report.result.is_err(),
         "evidence":report.evidence,"calls":report.calls,"bytes_read":report.bytes_read,
-    }))
+    })
 }
 
 fn registered(path: &str) -> Result<(Profile, Vec<u8>)> {

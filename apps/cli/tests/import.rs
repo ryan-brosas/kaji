@@ -647,6 +647,221 @@ fn guest_denied(out: Output) {
     assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
 }
 
+fn catalog_server() -> String {
+    let call = "    elif method == \"tools/call\":\n";
+    assert_eq!(SERVER.matches(call).count(), 1);
+    SERVER
+        .replace("mode = \"normal\"", "mode = \"output-string\"")
+        .replace(
+            call,
+            "    elif method == \"tools/call\":\n        raise AssertionError(\"unexpected tools/call\")\n",
+        )
+}
+
+struct CatalogFixture {
+    fixture: Fixture,
+    repo: tempfile::TempDir,
+    pin: String,
+    list: Value,
+}
+
+impl CatalogFixture {
+    fn new() -> Option<Self> {
+        let fixture = Fixture::new();
+        fixture.file(
+            "profile.json",
+            r#"{"id":"docs","read_only":["lookup","status","Lookup"]}"#,
+            0o600,
+        );
+        fixture.file(
+            "server",
+            &catalog_server().replace(
+                "dict(name=\"status\",inputSchema=empty)],nextCursor=\"more\"",
+                "dict(name=\"status\",inputSchema=empty),dict(name=\"Lookup\",inputSchema=empty)],nextCursor=\"more\"",
+            ),
+            0o700,
+        );
+        if !fixture.ready() {
+            return None;
+        }
+        let pin = fixture.register();
+        let list = fixture.ok("list", &[&pin]);
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("cli.rs"), "fn query() {}\n").unwrap();
+        fs::write(repo.path().join("hidden.rs"), "query HIDDEN_FILE_SECRET\n").unwrap();
+        Some(Self {
+            fixture,
+            repo,
+            pin,
+            list,
+        })
+    }
+
+    fn run(&self, source: &str, digest: &str) -> Output {
+        let root = self.repo.path();
+        fs::write(root.join("ci.kaji"), source).unwrap();
+        self.fixture.run_in(
+            root,
+            "explore",
+            &[&self.pin, digest, "--guest", "ci.kaji", "--file", "cli.rs"],
+        )
+    }
+}
+
+#[test]
+fn guest_catalog_lists_only_approved_tools_with_a_stable_digest() {
+    let Some(f) = CatalogFixture::new() else {
+        return;
+    };
+    let catalog = f.list["catalog"].as_str().unwrap();
+    assert!(catalog.len() == 64 && catalog.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(f.fixture.ok("list", &[&f.pin])["catalog"], catalog);
+    let tools = f.list["tools"].as_array().unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|t| t["alias"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["docs.status", "docs.Lookup", "docs.lookup"]
+    );
+    assert!(!f.list.to_string().contains("unapproved"));
+    let lookup = tools.iter().find(|t| t["alias"] == "docs.lookup").unwrap();
+    let descriptor = lookup["digest"].as_str().unwrap();
+    assert_ne!(catalog, descriptor);
+}
+
+#[test]
+fn guest_catalog_search_and_fields_return_approved_metadata() {
+    let Some(f) = CatalogFixture::new() else {
+        return;
+    };
+    let catalog = f.list["catalog"].as_str().unwrap();
+    let tools = f.list["tools"].as_array().unwrap();
+    let lookup = tools.iter().find(|t| t["alias"] == "docs.lookup").unwrap();
+    let descriptor = lookup["digest"].as_str().unwrap();
+    for (source, expected) in [
+        (
+            r#"{ Ok(kaji.tool_search("")) }"#,
+            json!(["docs.Lookup", "docs.lookup", "docs.status"]),
+        ),
+        (
+            r#"{ Ok(kaji.tool_search("Look")) }"#,
+            json!(["docs.Lookup"]),
+        ),
+        (
+            r#"{ Ok(kaji.tool_search("lookup")) }"#,
+            json!(["docs.lookup"]),
+        ),
+        (r#"{ Ok(kaji.tool_search("LOOKUP")) }"#, Value::Null),
+        (r#"{ Ok(kaji.tool_search("unapproved")) }"#, Value::Null),
+        (r#"{ Ok(kaji.tool_input("docs.lookup")) }"#, json!("query")),
+        (
+            r#"{ Ok(kaji.tool_output("docs.lookup")) }"#,
+            json!("answer"),
+        ),
+        (
+            r#"{ Ok(kaji.tool_digest("docs.lookup")) }"#,
+            json!(descriptor),
+        ),
+        (r#"{ Ok(kaji.tool_input("docs.status")) }"#, json!("")),
+        (r#"{ Ok(kaji.tool_output("docs.status")) }"#, json!("")),
+    ] {
+        let report = guest_ok(f.run(source, catalog));
+        assert_eq!(report["result"], json!({"Ok":expected}), "{source}");
+        assert_eq!(
+            report["import"],
+            json!({"registration":f.pin,"catalog":catalog,"calls":0})
+        );
+        assert!(
+            report["image"]
+                .as_str()
+                .is_some_and(|s| { s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) })
+        );
+        assert_eq!(report["calls"], 0);
+        let text = report.to_string();
+        assert!(
+            !text.contains("unapproved")
+                && !text.contains("Untrusted description")
+                && !text.contains("PRIVATE")
+        );
+    }
+}
+
+#[test]
+fn guest_catalog_field_can_drive_a_granted_local_read() {
+    let Some(f) = CatalogFixture::new() else {
+        return;
+    };
+    let catalog = f.list["catalog"].as_str().unwrap();
+    let report = guest_ok(f.run(
+        r#"{ let q = kaji.tool_input("docs.lookup"); let hit = kaji.grep(q).await?; Ok(kaji.read(hit, 1).await?) }"#,
+        catalog,
+    ));
+    assert_eq!(report["result"]["Ok"]["text"], "fn query() {}\n");
+    assert_eq!(report["evidence"][0]["items"][0]["path"], "cli.rs");
+    assert_eq!(report["calls"], 2);
+    assert_eq!(
+        report["import"],
+        json!({"registration":f.pin,"catalog":catalog,"calls":0})
+    );
+    assert!(!report.to_string().contains("HIDDEN_FILE_SECRET"));
+    assert!(!report.to_string().contains("hidden.rs"));
+}
+
+#[test]
+fn guest_catalog_rejects_invalid_programs_without_disclosing_secrets() {
+    let Some(f) = CatalogFixture::new() else {
+        return;
+    };
+    let catalog = f.list["catalog"].as_str().unwrap();
+    for source in [
+        r#"{ Ok(kaji.tool_input("docs.unapproved")) }"#,
+        r#"{ Ok(kaji.tool_output("docs.unapproved")) }"#,
+        r#"{ Ok(kaji.tool_digest("docs.unapproved")) }"#,
+        r#"{ Ok(kaji.tool_input("docs.missing")) }"#,
+        r#"{ let alias = "docs.lookup"; Ok(kaji.tool_digest(alias)) }"#,
+        r#"{ Ok(kaji.tool_search("lookup").await?) }"#,
+        r#"{ Ok(kaji.import_query("docs.lookup").await?) }"#,
+        r#"{ Ok(kaji.import_field("docs.lookup", "answer").await?) }"#,
+    ] {
+        let out = f.run(source, catalog);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && err.contains("invalid_program")
+                && !err.contains("unapproved")
+                && !err.contains("HIDDEN_FILE_SECRET"),
+            "{source}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn guest_catalog_rejects_stale_and_descriptor_digests() {
+    let Some(f) = CatalogFixture::new() else {
+        return;
+    };
+    let catalog = f.list["catalog"].as_str().unwrap();
+    let tools = f.list["tools"].as_array().unwrap();
+    let lookup = tools.iter().find(|t| t["alias"] == "docs.lookup").unwrap();
+    let descriptor = lookup["digest"].as_str().unwrap();
+    let wrong = format!(
+        "{}{}",
+        if catalog.starts_with('0') { '1' } else { '0' },
+        &catalog[1..]
+    );
+    for digest in [wrong.as_str(), descriptor] {
+        let out = f.run(r#"{ Ok(kaji.tool_search("")) }"#, digest);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && String::from_utf8_lossy(&out.stderr).contains("stale_catalog"),
+            "{out:?}"
+        );
+    }
+}
+
 #[test]
 fn listed_guest_expressions_run_and_projected_fields_replay() {
     let f = Fixture::new();
