@@ -1,6 +1,6 @@
-# Read-only Herdr previews on Linux
+# Read-only Herdr status and previews on Linux
 
-The `herdr` feature of `kaji-runtime` exposes [one screen query](../../packages/kaji-runtime/src/herdr.rs) for Herdr Core 0.1.23.
+The `herdr` feature of `kaji-runtime` exposes [two read-only queries](../../packages/kaji-runtime/src/herdr.rs) for Herdr Core 0.1.23.
 The CLI has no Core commands. Kaji neither installs Core nor starts a terminal.
 
 ## Host contract
@@ -21,11 +21,21 @@ The host keeps the socket away from viewers and untrusted processes.
 
 ## Result and limits
 
-`herdr::preview(stream, &binding, deadline)` consumes the connection.
+Both queries consume the connection, including on failure.
 The absolute `std::time::Instant` deadline covers socket waits.
-The query checks protocol generation 1, version, advertised methods and Core ID.
-It checks the launch facts and program state before and after a zero-history screen read.
-Both observations must agree. The terminal must report `keep` and `rm` as false.
+Each query checks protocol generation 1, version, advertised methods, Core ID
+and the launch facts. The terminal must report `keep` and `rm` as false.
+
+Use `herdr::status(stream, &binding, deadline)` to check the program without
+requesting its screen. It returns one observation of `State::Live` or
+`State::Exited(code)`. A [Core crash](../planning/herdr.md#local-reconnect-pilot)
+can leave a running program with an incomplete screen. Clear the old preview
+and request status over a fresh authorized connection. A missing observation
+leaves the outcome unknown. Reconcile the original launch before any retry.
+
+Use `herdr::preview(stream, &binding, deadline)` to read a zero-history screen.
+It checks the launch facts and program state before and after the read.
+Both observations must agree.
 
 A `Preview` contains `State::Live` or `State::Exited(code)` and the screen text.
 A complete screen can still contain private or misleading information.
@@ -35,8 +45,9 @@ Neither screen content nor an exit code verifies a task.
 
 The decoder accepts one UTF-8 JSON-RPC record per request, up to 64 KiB including LF.
 Each container has at most 512 entries and nesting is limited to 16 levels.
-A changed launch, interrupted program, incomplete screen, or malformed reply fails the query.
-An error returns no screen. A retry needs a fresh connection and authorization.
+A changed launch, interrupted program or malformed reply fails either query.
+Only `preview` reads the screen. An incomplete screen fails that query
+without returning any text. A retry needs a fresh connection and authorization.
 
 ## Verification
 

@@ -1,6 +1,6 @@
 #![cfg(all(feature = "herdr", target_os = "linux"))]
 
-use kaji_runtime::herdr::{Binding, Preview, State, preview};
+use kaji_runtime::herdr::{Binding, Preview, State, preview, status};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
@@ -23,6 +23,25 @@ fn deadline() -> Instant {
 // Check every command including its arguments. A failed check must close the
 // channel without issuing any later request.
 fn scripted(last: u8, edit: impl Fn(u8, &mut Value) + Send + 'static) -> io::Result<Preview> {
+    scripted_with_disconnect(last, None, edit)
+}
+
+fn scripted_with_disconnect(
+    last: u8,
+    disconnect_before: Option<u8>,
+    edit: impl Fn(u8, &mut Value) + Send + 'static,
+) -> io::Result<Preview> {
+    scripted_call(last, disconnect_before, edit, |stream| {
+        preview(stream, &BINDING, deadline())
+    })
+}
+
+fn scripted_call<T>(
+    last: u8,
+    disconnect_before: Option<u8>,
+    edit: impl Fn(u8, &mut Value) + Send + 'static,
+    call: impl FnOnce(UnixStream) -> io::Result<T>,
+) -> io::Result<T> {
     let (stream, other) = UnixStream::pair().unwrap();
     other
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -65,6 +84,9 @@ fn scripted(last: u8, edit: impl Fn(u8, &mut Value) + Send + 'static) -> io::Res
                 serde_json::from_str::<Value>(&line).unwrap(),
                 json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
             );
+            if disconnect_before == Some(id) {
+                return;
+            }
             let mut reply = json!({"jsonrpc":"2.0","id":id,"result":result});
             edit(id, &mut reply);
             write!(reader.get_mut(), "{reply}\r\n").unwrap();
@@ -73,9 +95,54 @@ fn scripted(last: u8, edit: impl Fn(u8, &mut Value) + Send + 'static) -> io::Res
         reader.read_to_end(&mut extra).unwrap();
         assert!(extra.is_empty());
     });
-    let result = preview(stream, &BINDING, deadline());
+    let result = call(stream);
     worker.join().unwrap();
     result
+}
+
+#[test]
+fn status_returns_live_without_reading_the_screen() {
+    let state = scripted_call(
+        3,
+        None,
+        |_, _| {},
+        |stream| status(stream, &BINDING, deadline()),
+    )
+    .unwrap();
+    assert_eq!(state, State::Live);
+}
+
+#[test]
+fn status_returns_exit_code_without_reading_the_screen() {
+    let state = scripted_call(
+        3,
+        None,
+        |id, reply| {
+            if id == 3 {
+                reply["result"]["state"] = json!("finished");
+                reply["result"]["reason"] = json!("exited");
+                reply["result"]["exit_code"] = json!(17);
+            }
+        },
+        |stream| status(stream, &BINDING, deadline()),
+    )
+    .unwrap();
+    assert_eq!(state, State::Exited(17));
+}
+
+#[test]
+fn status_rejects_a_stale_launch_without_reading_the_screen() {
+    let result = scripted_call(
+        3,
+        None,
+        |id, reply| {
+            if id == 3 {
+                reply["result"]["labels"]["kaji_launch"] = json!("replacement");
+            }
+        },
+        |stream| status(stream, &BINDING, deadline()),
+    );
+    assert!(result.is_err());
 }
 
 #[test]
@@ -92,6 +159,47 @@ fn preview_only_reads_a_bound_screen_and_rechecks_the_launch() {
     })
     .unwrap();
     assert_eq!(end.state, State::Exited(17));
+}
+
+#[test]
+fn reconnect_discards_unchecked_screen_and_rejects_a_replacement() {
+    let first = scripted(5, |id, reply| {
+        if id == 4 {
+            reply["result"]["text"] = json!("before disconnect");
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        (first.state, first.text.as_str()),
+        (State::Live, "before disconnect")
+    );
+
+    // The peer has received the postcheck request but drops before replying.
+    let interrupted = scripted_with_disconnect(5, Some(5), |id, reply| {
+        if id == 4 {
+            reply["result"]["text"] = json!("unchecked screen");
+        }
+    });
+    assert_eq!(interrupted.err().unwrap().kind(), ErrorKind::UnexpectedEof);
+
+    assert!(
+        scripted(3, |id, reply| if id == 3 {
+            reply["result"]["created_ms"] = json!(101);
+            reply["result"]["labels"]["kaji_launch"] = json!("replacement");
+        })
+        .is_err()
+    );
+
+    let rejoined = scripted(5, |id, reply| {
+        if id == 4 {
+            reply["result"]["text"] = json!("after reconnect");
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        (rejoined.state, rejoined.text.as_str()),
+        (State::Live, "after reconnect")
+    );
 }
 
 fn reject_field(step: u8, key: &'static str, value: Value) {
