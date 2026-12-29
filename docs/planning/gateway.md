@@ -189,6 +189,14 @@ revision. They also race two senders and exercise a changed payload,
 an unrelated sender, a stale revision and binding replacement. This is a
 local board append.
 
+The [team workflow grant](../releases/mcp.md#check-one-verified-patch)
+joins recorded baseline and candidate results to the assigned peer's
+decision on one accepted patch. The [process test](../../apps/cli/tests/peer.rs)
+uses the owner's binding across reconnects before review, after approval
+and after completion. It rejects the wrong peer, a different request and
+moved evidence. The grant reads an existing local request. Starting a
+patch review from a client and qualifying the external reviewer remain open.
+
 The [assigned review](../releases/mcp.md#run-one-assigned-review) uses
 the existing review journal. [Workflow tests](../../apps/cli/tests/mcp/workflow.rs)
 and [message tests](../../apps/cli/tests/mcp/team_reader.rs) block stdout after
@@ -229,10 +237,11 @@ The [MCP test](../../apps/cli/tests/mcp/workflow.rs) loses the queue
 reply, recovers the passed check without its catalog and reconnects to
 read aggregate usage after review. [Operator tests](../../apps/cli/tests/review.rs)
 exercise cancellation between steps and refusal after program or input
-replacement. Both steps run read-only guest programs. The walkthrough's
-independent review and clean verification of the same patch still need
-separate evidence and a joined result. Resident scheduling, external
-delivery, remote execution and vendor-client qualification remain open.
+replacement. Both steps run read-only guest programs. For a team patch,
+the workflow grant reports the clean verification and independent
+review recorded on its board. A client cannot yet initiate that patch
+review. Resident scheduling, external delivery, remote execution and
+vendor-client qualification remain open.
 
 | Stage | Required evidence |
 |---|---|

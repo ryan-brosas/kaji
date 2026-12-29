@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::fs::symlink,
     path::Path,
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, Command, Stdio},
 };
 use tempfile::TempDir;
 
@@ -44,90 +44,17 @@ fn command(root: &Path) -> Command {
     cmd
 }
 
-struct Client {
-    child: Child,
-    output: BufReader<ChildStdout>,
-    id: usize,
-}
+#[path = "mcp/client.rs"]
+mod client;
+use client::{Client, call, deadline};
 
 impl Client {
     fn open(root: &Path, file: &str) -> Self {
         Self::start(command(root).args(["--file", file]))
     }
 
-    fn start(cmd: &mut Command) -> Self {
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
-        Self {
-            child,
-            output,
-            id: 0,
-        }
-    }
-
-    fn send(&mut self, frame: &str) {
-        self.child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(frame.as_bytes())
-            .unwrap();
-    }
-
-    fn read(&mut self) -> Value {
-        let mut line = String::new();
-        let len = self.output.read_line(&mut line).unwrap();
-        assert!((1..=65536).contains(&len) && line.ends_with('\n'));
-        assert!(!line.contains("UNGRANTED"));
-        let reply: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["jsonrpc"], "2.0");
-        reply
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        let request = json!({"jsonrpc":"2.0", "id":self.id, "method":method, "params":params});
-        self.send(&format!("{request}\n"));
-        let reply = self.read();
-        assert_eq!(reply["id"], self.id);
-        reply
-    }
-
-    fn initialize(&mut self, version: &str) -> Value {
-        self.request("initialize", json!({
-            "protocolVersion":version, "clientInfo":{"name":"test","version":"1"}, "capabilities":{}
-        }))
-    }
-
-    fn ready(&mut self) {
-        let hello = self.initialize("2025-06-18");
-        assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
-        self.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
-    }
-
     fn call(&mut self) -> Value {
-        let reply = self.request("tools/call", json!({"name":"evidence_read","arguments":{}}));
-        let result = &reply["result"];
-        let fallback: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(fallback, result["structuredContent"]);
-        assert_eq!(result["isError"], fallback.get("error").is_some());
-        fallback
-    }
-
-    fn close(mut self) {
-        drop(self.child.stdin.take());
-        assert!(self.output.fill_buf().unwrap().is_empty());
-        let output = self.child.wait_with_output().unwrap();
-        assert!(
-            output.status.success() && output.stderr.is_empty(),
-            "{output:?}"
-        );
+        call(self, "evidence_read", json!({}))
     }
 }
 
@@ -673,19 +600,3 @@ mod team_reader;
 
 #[path = "mcp/workflow.rs"]
 mod workflow;
-
-fn call(c: &mut Client, tool: &str, args: Value) -> Value {
-    let reply = c.request("tools/call", json!({"name":tool,"arguments":args}));
-    let result = &reply["result"];
-    let data: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(result["structuredContent"], data);
-    data
-}
-
-fn deadline() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 300
-}

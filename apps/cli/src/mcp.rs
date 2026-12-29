@@ -6,7 +6,7 @@ mod skills;
 mod team;
 mod workflow;
 #[cfg(feature = "fix")]
-use kaji_runtime::fix::team::peer::{MessageGrant, Observer};
+use kaji_runtime::fix::team::peer::{MessageGrant, Observer, Workflow};
 use kaji_runtime::program;
 use profile::Profile;
 use serde_json::{Value, json};
@@ -291,11 +291,9 @@ impl Server {
                 self.bindings = Bindings::Single(None);
             }
             #[cfg(feature = "fix")]
-            if let Bindings::Team(_, slot) = &mut self.bindings
+            if let Bindings::Team(view, slot) = &mut self.bindings
                 && !exhausted
-                && slot
-                    .as_ref()
-                    .is_some_and(|reader| reader.assignments().is_err())
+                && slot.as_ref().is_some_and(|reader| !view.available(reader))
             {
                 *slot = None;
             }
@@ -452,14 +450,33 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     if let [op, path, flags @ ..] = args
         && op == "team"
     {
-        let view = match flags {
-            [] => team::View::Standard,
-            [flag] if flag == "--trace-only" => team::View::TraceOnly,
+        let workflow = match flags {
+            [] => None,
+            [flag] if flag == "--trace-only" => None,
+            [flag, revision, deadline, until]
+                if flag == "--workflow"
+                    && deadline == "--until"
+                    && let Some(revision) = revision.to_str().and_then(|v| v.parse().ok())
+                    && let Some(until) = until.to_str().and_then(|v| v.parse().ok()) =>
+            {
+                Some((revision, until))
+            }
             _ => return ExitCode::from(2),
         };
         let Ok(reader) = Observer::open(Path::new(path)) else {
             eprintln!("kaji: cannot bind the team observer");
             return ExitCode::FAILURE;
+        };
+        let view = if let Some((revision, until)) = workflow {
+            let Ok(grant) = Workflow::open(&reader, revision, until) else {
+                eprintln!("kaji: cannot bind the review request");
+                return ExitCode::FAILURE;
+            };
+            team::View::Workflow(grant)
+        } else if flags.is_empty() {
+            team::View::Standard
+        } else {
+            team::View::TraceOnly
         };
         return serve(Bindings::Team(view, Some(reader)));
     }
@@ -518,7 +535,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         eprintln!("       kaji mcp skills --root LABEL ABS_DIR ...");
         #[cfg(feature = "fix")]
         eprintln!(
-            "       kaji mcp team ABSOLUTE_BINDING [--trace-only]\n       kaji mcp message ABSOLUTE_BINDING --to MEMBER --key KEY --at REVISION --until UNIX_SECONDS"
+            "       kaji mcp team ABSOLUTE_BINDING [--trace-only | --workflow REQUEST_REVISION --until UNIX_SECONDS]\n       kaji mcp message ABSOLUTE_BINDING --to MEMBER --key KEY --at REVISION --until UNIX_SECONDS"
         );
         return if matches!(args, [flag] if flag == "-h" || flag == "--help") {
             ExitCode::SUCCESS

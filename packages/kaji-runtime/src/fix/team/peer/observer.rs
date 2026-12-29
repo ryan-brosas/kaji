@@ -8,6 +8,95 @@ pub struct Observer {
     pub(super) stamp: blake3::Hash,
 }
 
+/// Status of one local request for independent review. The owner may
+/// observe the decision, never a patch or another peer's work.
+#[derive(Clone, Copy)]
+pub struct Workflow {
+    revision: u64,
+    until: u64,
+    id: blake3::Hash,
+}
+
+impl Workflow {
+    fn target<'a>(
+        reader: &Observer,
+        revision: u64,
+        binding: &Binding,
+        board: &'a Board,
+    ) -> Result<(blake3::Hash, &'a Path, &'a Artifact, Status)> {
+        let unavailable = || denied("review request unavailable");
+        let receipt = board
+            .log
+            .iter()
+            .find(|row| row.revision == revision)
+            .ok_or_else(unavailable)?;
+        let Action::RequestReview {
+            task,
+            epoch,
+            plan,
+            digest,
+        } = &receipt.request.action
+        else {
+            return Err(unavailable());
+        };
+        let work = board.tasks.get(task).ok_or_else(unavailable)?;
+        let current = work.plan.as_ref().ok_or_else(unavailable)?;
+        let proof = receipt.verified.as_ref().ok_or_else(unavailable)?;
+        // Board replay enforces the assigned reviewer's decision for this
+        // exact plan and digest before either Reviewed or Completed.
+        if receipt.request.actor != binding.member
+            || work.owner.as_ref() != Some(&binding.member)
+            || work.epoch != *epoch
+            || current.revision != *plan
+            || current.verified.as_ref() != Some(proof)
+            || &proof.digest != digest
+            || !matches!(
+                work.status,
+                Status::AwaitingReview | Status::Reviewed | Status::Completed
+            )
+        {
+            return Err(unavailable());
+        }
+        let mut hash = blake3::Hasher::new_derive_key("kaji/team/1 workflow");
+        hash.update(reader.stamp.as_bytes());
+        serde_json::to_writer(&mut hash, &(receipt, &work.reviewer, &current.fix_dir))?;
+        Ok((hash.finalize(), &current.fix_dir, proof, work.status))
+    }
+
+    pub fn open(reader: &Observer, revision: u64, until: u64) -> Result<Self> {
+        active(until)?;
+        let (binding, board) = reader.snapshot()?;
+        let (id, ..) = Self::target(reader, revision, &binding, &board)?;
+        let grant = Self {
+            id,
+            revision,
+            until,
+        };
+        grant.get(reader)?;
+        Ok(grant)
+    }
+
+    pub fn get(&self, reader: &Observer) -> Result<Value> {
+        active(self.until)?;
+        let (binding, board) = reader.snapshot()?;
+        let (id, dir, expected, _) = Self::target(reader, self.revision, &binding, &board)?;
+        require(id == self.id, "changed review request")?;
+        // Observe only an immediate child of the operator's private fix
+        // root. Accepted requires the failing baseline and passing candidate.
+        let proof = binding.observe(dir, Evidence::Accepted)?;
+        require(&proof == expected, "changed verification")?;
+        // A release or a binding change during the evidence read revokes access.
+        let (binding, board) = reader.snapshot()?;
+        let (id, .., state) = Self::target(reader, self.revision, &binding, &board)?;
+        require(id == self.id, "changed review request")?;
+        active(self.until)?;
+        Ok(
+            json!({"id":id.to_hex().as_str(),"state":state,"baseline":"failed",
+            "candidate":"passed","review":if state==Status::AwaitingReview {"pending"} else {"recorded"}}),
+        )
+    }
+}
+
 impl Observer {
     /// Keep the same binding for the lifetime of this local connection.
     pub fn open(path: &Path) -> Result<Self> {

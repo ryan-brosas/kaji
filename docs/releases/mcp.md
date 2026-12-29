@@ -271,6 +271,37 @@ The Rust entry point is `kaji_runtime::fix::team::peer::Observer`. The
 reassignment, replacement and restart. External client installations and
 network transports have separate qualification gates.
 
+### Check one verified patch
+
+To let a task owner follow an [independent team review](team.md#require-independent-review),
+use the owner's private binding and the board revision of the owner's
+`request_review` receipt. The deadline must be 1 to 3,600 seconds in the
+future. Pass it as an absolute Unix time in seconds.
+
+```sh
+kaji mcp team /trusted/ada.json --workflow "$request_revision" --until "$deadline"
+```
+
+This connection offers only `workflow_get`. Call it with `{}`. The result
+gives an opaque `id`, `baseline: "failed"`, `candidate: "passed"` and
+the current board decision.
+
+| `state` | `review` | Meaning |
+|---|---|---|
+| `awaiting_review` | `pending` | The assigned peer has yet to approve the patch. |
+| `reviewed` | `recorded` | The peer approved the exact accepted digest. |
+| `completed` | `recorded` | The owner also completed the task. |
+
+Each read reopens the accepted fix under the bound fix root and checks
+the recorded test results against the same request and plan. Reconnecting
+with the same binding and request recovers the same ID. Expiry, release,
+rejection, lost access or missing evidence invalidates the grant.
+
+This tool reports recorded decisions. It cannot start a review, rerun a
+test or determine how the reviewer inspected the patch. The patch,
+digest, paths, commands and test output stay private. Rust callers can
+use `kaji_runtime::fix::team::peer::Workflow` with an `Observer`.
+
 ### Read-only action history
 
 To let a client inspect one peer's recorded activity without granting

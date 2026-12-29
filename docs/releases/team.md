@@ -331,6 +331,11 @@ until completion. Rejection and release both invalidate pending reviews
 and approvals. A revised plan requires fresh decisions, even within the
 same claim. Use a new fix session if the old proposal was already tested.
 
+To let the owner check both the test outcome and the peer's decision,
+give a trusted client [read-only status for this request](mcp.md#check-one-verified-patch).
+Use the board revision from step 2. The plan revision selects an earlier
+action and cannot open this grant.
+
 ## Export review evidence
 
 During `awaiting_review`, the local operator can prepare a private snapshot.

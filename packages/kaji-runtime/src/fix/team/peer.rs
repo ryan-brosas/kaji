@@ -20,7 +20,19 @@ use std::{
 mod message;
 pub use message::MessageGrant;
 mod observer;
-pub use observer::Observer;
+pub use observer::{Observer, Workflow};
+
+fn active(until: u64) -> Result<()> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_secs();
+    require(
+        (1..=3600).contains(&until.saturating_sub(now)),
+        "invalid peer grant deadline",
+    )
+}
 
 const PROTOCOL: &str = "kaji-team/1";
 
