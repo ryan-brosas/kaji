@@ -7,7 +7,7 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{Error, ErrorKind, Read, Result, Seek, Write},
     os::unix::{
@@ -816,9 +816,19 @@ pub(super) fn verify_copy(root: &Path, copied: &Path, expected: &str) -> Result<
     repo.verify_files(&target, false)
 }
 
+pub(super) struct StagedDelta {
+    pub baseline: String,
+    pub paths: BTreeSet<String>,
+}
+
 /// Supply the exact staged delta to Contour. A synthetic commit points to
 /// the original base tree without exposing history, commit text or identities.
-pub(super) fn stage_delta(root: &Path, copy: &Path, base: &str, expected: &str) -> Result<()> {
+pub(super) fn stage_delta(
+    root: &Path,
+    copy: &Path,
+    base: &str,
+    expected: &str,
+) -> Result<StagedDelta> {
     let src = Repo::at(root)?;
     src.check_admin(base)?;
     // The source commit itself will be omitted from the sandbox. Check its
@@ -841,7 +851,25 @@ pub(super) fn stage_delta(root: &Path, copy: &Path, base: &str, expected: &str) 
     }
     staged.run(&["read-tree", expected], &[])?;
     staged.run(&["fsck", "--strict", "--full"], &[])?;
-    require(staged.base_tree()? == tree && staged.checked_index(head)? == expected)
+    require(staged.base_tree()? == tree && staged.checked_index(head)? == expected)?;
+    let names = staged.run(
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            "HEAD",
+        ],
+        &[],
+    )?;
+    Ok(StagedDelta {
+        baseline: head.to_owned(),
+        paths: utf8(&names)?
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect(),
+    })
 }
 
 // Only headers contain paths. Count each side of a hunk so a deletion

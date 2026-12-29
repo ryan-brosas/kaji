@@ -101,6 +101,30 @@ pub fn pin(node: &Path, script: &Path) -> Result<String> {
     capture(node, script, None)
 }
 
+fn contour(text: &str, mut delta: git::StagedDelta) -> Result<Value> {
+    require(crate::json::bounded(text, 32, 1024), "invalid Contour JSON")?;
+    let value: Value =
+        serde_json::from_str(text).map_err(|_| Error::other("invalid Contour JSON"))?;
+    let changed = value["changed"]
+        .as_array()
+        .ok_or_else(|| Error::other("missing Contour paths"))?;
+    // Contour can exit successfully while omitting every unsupported path.
+    require(
+        value["schemaVersion"] == 1
+            && value["root"] == "/work"
+            && value["target"] == "staged"
+            && value["baseline"] == delta.baseline
+            && value.get("truncated").is_none_or(|flag| flag == false)
+            && !changed.is_empty()
+            && changed.len() == delta.paths.len()
+            && changed
+                .iter()
+                .all(|item| item.as_str().is_some_and(|path| delta.paths.remove(path))),
+        "expected a complete Contour report for the staged files",
+    )?;
+    Ok(value)
+}
+
 /// Inspect a tested candidate before acceptance. Both pins are mandatory.
 pub fn inspect(
     dir: &Path,
@@ -136,10 +160,9 @@ pub fn inspect(
             "--v8-pool-size=1".into(),
             format!("/tool/{}", script_name(script)?),
         ];
-        let args: &[&str] = match tool {
-            Tool::Fovea => &["sketch", "/work", "900"],
-            Tool::Contour => {
-                git::stage_delta(&root, &work, &proposal.base.head, tree)?;
+        let (args, delta): (&[&str], _) = match tool {
+            Tool::Fovea => (&["sketch", "/work", "900"], None),
+            Tool::Contour => (
                 &[
                     "review",
                     "--root",
@@ -147,8 +170,9 @@ pub fn inspect(
                     "--json",
                     "--max-tokens",
                     "1000",
-                ]
-            }
+                ],
+                Some(git::stage_delta(&root, &work, &proposal.base.head, tree)?),
+            ),
         };
         argv.extend(args.iter().map(|s| String::from(*s)));
         let report = runner::run_adapter(&work, &tools, &argv)?;
@@ -161,17 +185,9 @@ pub fn inspect(
                 && !report.stdout.trim().is_empty(),
             "adapter failed or returned incomplete output",
         )?;
-        let output = match tool {
-            Tool::Fovea => Value::String(report.stdout),
-            Tool::Contour => {
-                let value: Value = serde_json::from_str(&report.stdout)
-                    .map_err(|_| Error::other("invalid Contour JSON"))?;
-                require(
-                    value.is_object() && value["truncated"] != true,
-                    "expected a complete Contour report",
-                )?;
-                value
-            }
+        let output = match delta {
+            None => Value::String(report.stdout),
+            Some(delta) => contour(&report.stdout, delta)?,
         };
         Ok(json!({
             "adapter":tool, "pin":pin, "session":review.session, "revision":review.revision,

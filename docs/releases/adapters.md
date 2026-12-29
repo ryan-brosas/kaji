@@ -47,7 +47,7 @@ kaji fix adapter "$state" "$digest" contour /opt/tools/node /opt/tools/contour.m
 | Tool | Fixed CLI arguments | Read-only input | Output |
 | --- | --- | --- | --- |
 | Fovea | `sketch /work 900` | Verified candidate files, excluding Git metadata | UTF-8 map |
-| Contour | `review --root /work --json --max-tokens 1000` | Candidate files and a freshly constructed staged Git diff | JSON object |
+| Contour | `review --root /work --json --max-tokens 1000` | Candidate files and a freshly constructed staged Git diff | Version 1 staged report |
 
 Contour's synthetic commit uses the exact base tree. Its index points to
 the tested candidate tree. This omits the source commit message, author,
@@ -57,14 +57,23 @@ session, journal revision, digest, base commit and candidate tree. Treat
 the output as untrusted project content. Keep it private. Acceptance and
 patch export remain separate local operations.
 
+Kaji compares Contour's `baseline` with the synthetic commit ID. The
+report must have `schemaVersion` 1, `root` set to `/work` and `target` set
+to `staged`. The nonempty `changed` list must name every staged path
+exactly once and no others. Git supplies the names with rename detection
+disabled. A mixed-language change loses the entire report if the tool
+omits one path. Matching names do not establish analysis quality or
+confirm that every finding appears in the report.
+
 ## Limits and recovery
 
 The operator's current fix digest and the approved tool pin are required.
 Kaji holds the session writer lock and rechecks the source, candidate,
 workspace identity and approval window before releasing output. A stale
 or final session, tool mismatch, timeout, nonzero exit, oversized stream,
-empty output or invalid UTF-8 on stdout yields no report. A Contour object
-declaring `"truncated": true` is also rejected. Inspect the session with
+empty output or invalid UTF-8 on stdout yields no report. Contour JSON must
+have unique keys, at most 32 levels and at most 1,024 entries per container.
+If present, `truncated` must be boolean false. Inspect the session with
 `kaji fix show` before retrying.
 
 The [fix sandbox](fix.md) runs the copied executable and bundle in
@@ -87,6 +96,19 @@ KAJI_TEST_NODE=/opt/tools/node KAJI_REQUIRE_SANDBOX=1 \
   forge test --no-llvm-fallback --offline --locked -p kaji --features fix --test adapter
 ```
 
-The upstream packages still need separate qualification. Confirm that
-each chosen bundle runs within these limits and produces the expected
-map or staged review before relying on its output.
+## Installed tool checks
+
+An offline Linux pilot used Node 24.22.3 with two separate one-file
+candidates. The operator must still verify and pin each local installation.
+
+| Tool | Observed behavior |
+| --- | --- |
+| [pi-fovea 0.33.5](https://www.npmjs.com/package/pi-fovea/v/0.33.5) | The published CLI mapped an R function. The JavaScript case needed an unavailable `ast-grep` binary and yielded no map. |
+| [pi-contour 0.5.4](https://www.npmjs.com/package/pi-contour/v/0.5.4) | The published entry point imports sibling chunks. A standalone ESM build produced with esbuild 0.28.1 for Node 24 reported the staged JavaScript file. On the R candidate it returned an empty `changed` list. Kaji withheld that report. |
+
+On a third candidate with both JavaScript and R edits, Kaji withheld
+the partial Contour review. Both successful single-file cases returned
+identical output on repeat. Kaji also withheld output after a session
+digest, script or source changed. These checks used temporary tools
+outside the repository. Kaji distributes neither bundle and grants no
+additional tools to the sandbox.
