@@ -43,6 +43,23 @@ outputs={
     "output-many":dict(type="object",properties={"one":dict(type="string"),"two":dict(type="string")},required=["one","two"],additionalProperties=False),
     "output-extra":dict(type="object",properties={},additionalProperties=False,description="extra"),
 }
+def list_spec(limit):
+    return dict(type="array",items=dict(type="string"),maxItems=limit)
+def list_schema(spec):
+    return dict(type="object",properties={"checks":spec},required=["checks"],additionalProperties=False)
+outputs.update({
+    "output-list":list_schema(list_spec(8)),
+    "output-list-one":list_schema(list_spec(1)),
+    "output-list-trap":list_schema(list_spec(8)),
+    "output-list-bad-zero":list_schema(list_spec(0)),
+    "output-list-bad-nine":list_schema(list_spec(9)),
+    "output-list-bad-missing":list_schema(dict(type="array",items=dict(type="string"))),
+    "output-list-bad-items":list_schema(dict(type="array",items=dict(type="integer"),maxItems=8)),
+    "output-list-bad-item-rule":list_schema(dict(type="array",items=dict(type="string",minLength=1),maxItems=8)),
+    "output-list-bad-array-rule":list_schema(dict(type="array",items=dict(type="string"),maxItems=8,minItems=1)),
+    "output-list-bad-open":dict(type="object",properties={"checks":list_spec(8)},required=["checks"],additionalProperties=True),
+    "output-list-bad-optional":dict(type="object",properties={"checks":list_spec(8)},additionalProperties=False),
+})
 calls=0
 for line in sys.stdin:
     r=json.loads(line)
@@ -66,6 +83,8 @@ for line in sys.stdin:
         else:
             if mode=="ref":
                 query["properties"]["query"]={"$ref":"never-load"}
+            if mode=="input-list-trap":
+                query["properties"]["query"]=list_spec(8)
             tool=dict(name="lookup",description="Untrusted description",inputSchema=query)
             if mode in outputs:
                 tool["outputSchema"]=outputs[mode]
@@ -74,7 +93,7 @@ for line in sys.stdin:
                 # A tools/call request would consume this queued error.
                 print(json.dumps(dict(jsonrpc="2.0",id=4,error=dict(code=-32603,message="PRIVATE"))),flush=True)
     elif method == "tools/call":
-        if mode in ("output-stale-trap","output-empty-trap","output-absent-trap"):
+        if mode in ("output-stale-trap","output-empty-trap","output-absent-trap","output-list-trap","input-list-trap") or mode.startswith("output-list-bad-"):
             print(json.dumps(dict(jsonrpc="2.0",id=r["id"],error=dict(code=-32603,message="PRIVATE"))),flush=True)
             continue
         name=r["params"]["name"]
@@ -89,7 +108,7 @@ for line in sys.stdin:
             calls+=1
             if calls>1:
                 # A retry would return a valid result instead.
-                body={} if mode.startswith("output-empty") else {"answer":"retry"}
+                body={"checks":["retry"]} if mode.startswith("output-list") else ({} if mode.startswith("output-empty") else {"answer":"retry"})
                 send(dict(content=[dict(type="text",text=json.dumps(body))],structuredContent=body))
                 continue
             if text=="error-no-output":
@@ -105,7 +124,7 @@ for line in sys.stdin:
                 send(dict(content=[dict(type="text",text='["PRIVATE"]')],structuredContent=["PRIVATE"]))
                 continue
             key="value" if mode=="output-renamed" else "answer"
-            body={} if mode.startswith("output-empty") else {key:"ok"}
+            body={"checks":["second","first"]} if mode.startswith("output-list") else ({} if mode.startswith("output-empty") else {key:"ok"})
             if text=="extra":
                 body={"answer":"ok","secret":"PRIVATE"}
             elif text=="missing-field":
@@ -125,11 +144,33 @@ for line in sys.stdin:
                 body={"answer":"X"*(size-len('{"answer":""}'))}
             elif text=="error-other-output":
                 body={"other":"error"}
+            elif text=="list-one":
+                body={"checks":["only"]}
+            elif text=="list-empty":
+                body={"checks":[]}
+            elif text=="list-ceiling":
+                body={"checks":["X"*128 for _ in range(8)]}
+            elif text=="list-too-many":
+                body={"checks":["ok"]*9}
+            elif text=="list-not-array":
+                body={"checks":"PRIVATE"}
+            elif text=="list-extra":
+                body={"checks":["ok"],"secret":"PRIVATE"}
+            elif text=="list-wrong-item":
+                body={"checks":["ok",42]}
+            elif text=="list-empty-item":
+                body={"checks":[""]}
+            elif text=="list-space-item":
+                body={"checks":["   "]}
+            elif text=="list-control-item":
+                body={"checks":["PRIVATE\nline"]}
+            elif text=="list-long-item":
+                body={"checks":["X"*129]}
             raw=json.dumps(body,separators=(",",":"))
             if text in ("mismatch","error-bad-mirror"):
-                raw='{"answer":"PRIVATE"}'
+                raw='{"checks":["PRIVATE"]}' if mode.startswith("output-list") else '{"answer":"PRIVATE"}'
             elif text=="duplicate":
-                raw='{"answer":"ok","answer":"ok"}'
+                raw='{"checks":[],"checks":[]}' if mode.startswith("output-list") else '{"answer":"ok","answer":"ok"}'
             blocks=[dict(type="text",text=raw)]
             if text=="multiple-mirrors":
                 blocks.append(dict(type="text",text=raw))
@@ -924,6 +965,216 @@ fn listed_guest_expressions_run_and_projected_fields_replay() {
     )
     .unwrap();
     guest_denied(run("--resume"));
+}
+
+#[test]
+fn listed_guest_list_preserves_order_and_replays_the_compact_receipt() {
+    use kaji_runtime::program::{
+        self,
+        import::{binding_receipt, query_receipt},
+    };
+
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    f.mode("output-list");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let lookup = &list["tools"][1];
+    assert_eq!(
+        lookup["outputSchema"],
+        json!({"type":"object","properties":{
+            "checks":{"type":"array","items":{"type":"string"},"maxItems":8}},
+            "required":["checks"],"additionalProperties":false})
+    );
+    let guest = lookup["guest"]["list"].as_str().unwrap();
+    assert_eq!(guest, r#"kaji.import_list("docs.lookup", "checks").await?"#);
+    assert!(lookup["guest"].get("field").is_none());
+    let digest = lookup["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("cli.rs"), "LOCAL_ONLY_GATE\n").unwrap();
+    fs::write(
+        root.join("ci.kaji"),
+        format!("{{ let checks = {guest}; Ok(checks) }}"),
+    )
+    .unwrap();
+
+    let (_, fingerprint) = program::source(&root.join("ci.kaji")).unwrap();
+    let revisions = program::revisions(root, vec!["cli.rs".into()]).unwrap();
+    for (argument, expected) in [
+        ("valid", json!(["second", "first"])),
+        ("list-empty", json!([])),
+        ("list-ceiling", json!(vec!["X".repeat(128); 8])),
+    ] {
+        let state = f.0.path().join(format!("list-record-{argument}"));
+        let run = |flag| {
+            f.run_guest_with(
+                root,
+                &pin,
+                digest,
+                argument,
+                &[flag, state.to_str().unwrap(), "--file", "cli.rs"],
+            )
+        };
+        let recorded = guest_ok(run("--record"));
+        // Fresh staging would require write access to the profile directory.
+        fs::set_permissions(f.0.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let replay = run("--resume");
+        fs::set_permissions(f.0.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let resumed = guest_ok(replay);
+        let binding = binding_receipt(
+            &pin,
+            "docs.lookup",
+            digest,
+            Some(argument),
+            &fingerprint,
+            recorded["image"].as_str().unwrap(),
+            &revisions,
+        )
+        .unwrap();
+        let receipt = query_receipt(&binding, &expected.to_string());
+        for (result, replayed) in [(recorded, false), (resumed, true)] {
+            assert_eq!(result["result"], json!({"Ok":expected}), "{argument}");
+            assert_eq!(result["calls"], 0);
+            assert_eq!(result["import"]["calls"], usize::from(!replayed));
+            assert_eq!(result["import"]["replayed"], replayed);
+            assert_eq!(result["import"]["receipt"], receipt);
+        }
+    }
+
+    f.mode("output-list-one");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let lookup = &list["tools"][1];
+    assert_eq!(
+        lookup["outputSchema"]["properties"]["checks"]["maxItems"],
+        1
+    );
+    let digest = lookup["digest"].as_str().unwrap();
+    let report = guest_ok(f.run_guest(root, &pin, digest, "list-one"));
+    assert_eq!(report["result"], json!({"Ok":["only"]}));
+    // The server's smaller cap still applies to an otherwise valid list.
+    guest_denied(f.run_guest(root, &pin, digest, "valid"));
+}
+
+#[test]
+fn guest_list_refuses_invalid_schemas_and_projection_types_before_calling() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    for mode in [
+        "output-list-bad-zero",
+        "output-list-bad-nine",
+        "output-list-bad-missing",
+        "output-list-bad-items",
+        "output-list-bad-item-rule",
+        "output-list-bad-array-rule",
+        "output-list-bad-open",
+        "output-list-bad-optional",
+        "input-list-trap",
+    ] {
+        f.mode(mode);
+        let pin = f.register();
+        f.denied("list", &[&pin], "unsupported_schema");
+        f.denied(
+            "call",
+            &[&pin, "docs.lookup", &"0".repeat(64), "valid"],
+            "unsupported_schema",
+        );
+    }
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("cli.rs"), "LOCAL_ONLY_GATE\n").unwrap();
+    for (mode, expression) in [
+        (
+            "output-list-trap",
+            r#"kaji.import_field("docs.lookup", "checks").await?"#,
+        ),
+        (
+            "output-stale-trap",
+            r#"kaji.import_list("docs.lookup", "answer").await?"#,
+        ),
+        (
+            "output-list-trap",
+            r#"kaji.import_list("docs.lookup", "other").await?"#,
+        ),
+    ] {
+        f.mode(mode);
+        let pin = f.register();
+        let list = f.ok("list", &[&pin]);
+        let digest = list["tools"][1]["digest"].as_str().unwrap();
+        fs::write(
+            root.join("ci.kaji"),
+            format!(
+                r#"{{ let prior = kaji.grep_all("LOCAL_ONLY_GATE").await?; let checks = {expression}; Ok(checks) }}"#
+            ),
+        )
+        .unwrap();
+        let out = f.run_guest(root, &pin, digest, "valid");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && err.contains("stale_descriptor")
+                && !err.contains("PRIVATE")
+                && !err.contains("LOCAL_ONLY_GATE"),
+            "{mode}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn guest_list_withholds_invalid_arrays_and_mirrors() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    f.mode("output-list");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("cli.rs"), "LOCAL_ONLY_GATE\n").unwrap();
+    fs::write(
+        root.join("ci.kaji"),
+        r#"{
+        let prior = kaji.grep_all("LOCAL_ONLY_GATE").await?;
+        let checks = kaji.import_list("docs.lookup", "checks").await?;
+        Ok(checks)
+    }"#,
+    )
+    .unwrap();
+    for argument in [
+        "list-too-many",
+        "list-not-array",
+        "list-extra",
+        "list-wrong-item",
+        "list-empty-item",
+        "list-space-item",
+        "list-control-item",
+        "list-long-item",
+        "error-no-output",
+        "error-other-output",
+        "missing",
+        "mismatch",
+        "duplicate",
+        "multiple-mirrors",
+        "no-mirror",
+    ] {
+        let out = f.run_guest(root, &pin, digest, argument);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && out.stdout.is_empty()
+                && !err.contains("PRIVATE")
+                && !err.contains("LOCAL_ONLY_GATE"),
+            "{argument}: {out:?}"
+        );
+    }
 }
 
 #[test]

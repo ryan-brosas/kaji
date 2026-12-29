@@ -209,6 +209,8 @@ fn requirements_for(image: &Image) -> Requirements {
     for op in &image.code {
         if matches!(op, Op::ImportQuery(_)) {
             operations.push("import_query");
+        } else if matches!(op, Op::ImportList(_)) {
+            operations.push("import_list");
         }
         if let Op::Call(_, requests) = op {
             operations.extend(requests.iter().map(|request| match request {

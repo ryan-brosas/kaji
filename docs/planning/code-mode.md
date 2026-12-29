@@ -49,6 +49,14 @@ checks the field again before dispatch and validates both representations
 of the result. The [CLI tests](../../apps/cli/tests/import.rs) run the
 listed expression and recover the projected term without another call.
 
+A [list of checks](../releases/import.md#use-a-list-of-checks) can now
+drive up to eight local searches from one approved lookup. The
+[compiler](../../packages/kaji-runtime/src/guest/check/sdk.rs) limits
+the items to literal search terms. The [runtime tests](../../packages/kaji-runtime/src/program/import/tests.rs)
+check counts in response order and reject invalid terms before saving a
+completed lookup. The CLI tests cover empty results, descriptor limits,
+the JSON mirror and recovery without contacting the server.
+
 For [catalog search](../releases/import.md#search-an-approved-catalog),
 a separate saved program can inspect the authorized aliases, field names
 and digests of one freshly listed server. The [checker](../../packages/kaji-runtime/src/guest/check/sdk.rs)
@@ -57,7 +65,7 @@ callback. The [catalog tests](../../packages/kaji-runtime/src/program/import/tes
 cover descriptor changes, membership, ordering and registration drift.
 
 This covers part of gate 3 for one operator-run stdio server. Model-session
-discovery, structured lists of checks, active cancellation, recovery of the
+discovery, active cancellation, recovery of the
 full outer result and multi-server dispatch remain open.
 
 ### How a turn executes
@@ -163,7 +171,7 @@ For a move, wait for the outer program and its admitted batch to settle. A hando
 
 Kaji is the MCP client. Use the [official Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) as the first transport candidate and compare its behavior with Pi's client fixtures. Pin the negotiated protocol version and supported capabilities. The guest never connects to an MCP server itself.
 
-The current [stdio import](../releases/import.md#results-and-limits) pins optional output schemas for approved tools. It checks successful structured content against the same closed object shapes as input schemas and requires an identical JSON text mirror. Tool errors and results without an output schema retain the existing mirror rule. The broader behavior below remains planned.
+The current [stdio import](../releases/import.md#results-and-limits) pins optional output schemas for approved tools. It checks successful structured content against a closed object and requires a matching JSON text mirror. Only outputs may declare a bounded array of strings. Tool errors and results without an output schema retain the existing mirror rule. The broader behavior below remains planned.
 
 1. **Enroll.** Bind a trusted server ID to one configuration revision, account, environment and transport. Local stdio requires an approved executable and argument list, a minimal environment and dedicated working directory. A remote server on a VPS needs an explicit worker binding. Streamable HTTP requires a configured endpoint, authenticated transport and per-principal session isolation. Credentials stay in a host broker.
 2. **Initialize.** Perform the MCP initialization handshake, record the negotiated capabilities, then page through `tools/list` with limits on pages, bytes and schema complexity. Keep servers optional. One unreachable server should not prevent unrelated local work.

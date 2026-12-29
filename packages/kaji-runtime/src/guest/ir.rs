@@ -6,6 +6,7 @@ use std::ops::Range;
 pub(crate) type Reg = usize;
 pub(super) const MAX_REGISTERS: usize = 1024;
 pub(crate) const HANDLE_LIST_LIMIT: usize = 8;
+pub const IMPORT_LIST_LIMIT: usize = 8;
 pub(super) const MAX_OWNED: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +103,7 @@ pub(crate) enum Op {
     Text(Reg, String),
     Payload(Reg, String),
     ImportQuery(Reg),
+    ImportList(Reg),
     Int(Reg, u64),
     Bool(Reg, bool),
     Unit(Reg),
@@ -202,6 +204,7 @@ pub enum Profile {
     BoundedFindV1,
     ImportQueryV3,
     InspectorV3,
+    ImportListV1,
 }
 
 impl Profile {
@@ -264,7 +267,7 @@ impl Profile {
     pub(super) fn imports(self) -> bool {
         matches!(
             self,
-            Self::ImportQueryV1 | Self::ImportQueryV2 | Self::ImportQueryV3
+            Self::ImportQueryV1 | Self::ImportQueryV2 | Self::ImportQueryV3 | Self::ImportListV1
         )
     }
 
@@ -368,6 +371,7 @@ impl Image {
             Profile::BoundedFindV1 => "kaji-rust/1 bounded-find-v1 compiler 19 image 19",
             Profile::ImportQueryV3 => "kaji-rust/1 import-query-v3 compiler 19 image 19",
             Profile::InspectorV3 => "kaji-rust/1 inspector-v3 compiler 19 image 19",
+            Profile::ImportListV1 => "kaji-rust/1 import-list-v1 compiler 20 image 20",
         });
         if !self.payloads.is_empty() {
             serde_json::to_writer(&mut hash, &self.payloads).ok()?;
@@ -404,9 +408,12 @@ impl Image {
         let n = self.must_handle.len();
         let cost = self.cost;
         (1..=8192).contains(&self.source.len())
-            && self.profile.bounded_find() == self.code.iter().any(Op::uses_bounded_find)
-            && (self.profile.bounded_find()
-                || self.profile.requires_page_info() == self.code.iter().any(Op::reads_page_info))
+            // The list profile includes both page info and bounded find.
+            // Older images select their profile by use of these instructions.
+            && (self.profile == Profile::ImportListV1 ||
+                (self.profile.bounded_find() == self.code.iter().any(Op::uses_bounded_find)
+                && (self.profile.bounded_find()
+                    || self.profile.requires_page_info() == self.code.iter().any(Op::reads_page_info))))
             && match self.profile {
                 Profile::PageInfoV1 | Profile::BoundedFindV1 => true,
                 Profile::InspectorV1 | Profile::InspectorV2 | Profile::InspectorV3 => {
@@ -415,14 +422,14 @@ impl Image {
                         .next()
                         .is_some_and(|first| handles.all(|handle| handle == first))
                 }
-                Profile::ImportQueryV1 | Profile::ImportQueryV2 | Profile::ImportQueryV3 => {
+                Profile::ImportQueryV1 | Profile::ImportQueryV2 | Profile::ImportQueryV3 | Profile::ImportListV1 => {
                     cost.children >= 1
                         && cost.parallel >= 1
                         && self.payloads.is_empty()
                         && self
                             .code
                             .iter()
-                            .filter(|op| matches!(op, Op::ImportQuery(_)))
+                            .filter(|op| matches!(op, Op::ImportQuery(_) | Op::ImportList(_)))
                             .count()
                             == 1
                 }
@@ -500,6 +507,7 @@ impl Op {
             Self::Payload(_, name) => payloads.get(name).map_or(0, String::len),
             // Reserve the largest permitted search string before dispatch.
             Self::ImportQuery(_) => 128,
+            Self::ImportList(_) => IMPORT_LIST_LIMIT * 128,
             Self::Text(_, s) | Self::Wrap(_, Tag::Variant(s) | Tag::UnitVariant(s), _) => s.len(),
             Self::Record(_, fields) => fields.iter().map(|(name, _)| name.len()).sum(),
             Self::Call(_, requests) => requests
@@ -528,8 +536,9 @@ impl Op {
         match *self {
             Text(d, ref s) => d < n && s.len() <= 8192,
             Payload(d, ref name) => d < n && payloads.contains_key(name),
-            ImportQuery(d) => {
+            ImportQuery(d) | ImportList(d) => {
                 profile.imports()
+                    && matches!(self, ImportList(_)) == (profile == Profile::ImportListV1)
                     && d < n
                     && !code[pc + 1..]
                         .iter()
@@ -937,6 +946,46 @@ mod tests {
     }
 
     #[test]
+    fn imported_lists_reserve_the_full_bound_and_require_their_reader() {
+        use crate::guest::check::{compile, compile_bound};
+        let source = r#"{ let xs=kaji.import_list("docs.lookup","checks").await?;
+            for x in xs { let hits=kaji.grep_all(x).await?; }
+            Ok(true) }"#;
+        assert!(compile(source).is_err());
+        let (mut image, field) =
+            compile_bound(source, Default::default(), Some("docs.lookup")).unwrap();
+        assert_eq!(field.as_deref(), Some("checks"));
+        assert_eq!(image.profile, Profile::ImportListV1);
+        assert!(image.verify());
+        assert_eq!(image.cost.children, 1 + IMPORT_LIST_LIMIT);
+        assert_eq!(image.cost.constant_bytes, 128 * IMPORT_LIST_LIMIT);
+        let bound = |s: &str| compile_bound(s, Default::default(), Some("docs.lookup"));
+        assert!(bound(&source.replace("grep_all(x)", "find(x)")).is_err());
+        assert!(
+            bound(
+                r#"{ for x in [1,2] {
+            let xs=kaji.import_list("docs.lookup","checks").await?;
+        } Ok(true) }"#
+            )
+            .is_err()
+        );
+        let (mixed, _) = bound(
+            r#"{
+            let xs=kaji.import_list("docs.lookup","checks").await?;
+            let files=kaji.find("*.rs",9).await?;
+            let h=kaji.grep("x").await?;
+            let p=kaji.read(h,1).await?;
+            Ok(p.end>0)
+        }"#,
+        )
+        .unwrap();
+        assert!(mixed.verify());
+        image.profile = Profile::ImportQueryV1;
+        image.digest = image.checksum().unwrap();
+        assert!(!image.verify());
+    }
+
+    #[test]
     fn imported_queries_are_host_only_and_consume_a_call() {
         use crate::guest::check::{compile, compile_bound};
         let source = r#"{let q=kaji.import_query("docs.lookup").await?; Ok(q.len()>0)}"#;
@@ -950,6 +999,9 @@ mod tests {
         assert_eq!(image.cost.constant_bytes, 128);
         let mut old = image.clone();
         old.profile = Profile::OrderedV1;
+        old.digest = old.checksum().unwrap();
+        assert!(!old.verify());
+        old.profile = Profile::ImportListV1;
         old.digest = old.checksum().unwrap();
         assert!(!old.verify());
         let mut free = image;

@@ -5,8 +5,8 @@ mod stdio;
 use kaji_runtime::program::{
     self, decode_object,
     import::{
-        Catalog, QueryProgram, RunFile, ToolSummary, binding_receipt, descriptor, query_receipt,
-        snapshot, valid_label as label,
+        Catalog, IMPORT_LIST_LIMIT, Projection, QueryProgram, RunFile, ToolSummary,
+        binding_receipt, descriptor, query_receipt, snapshot, valid_label as label,
     },
 };
 use serde_json::{Value, json};
@@ -109,7 +109,7 @@ struct Call {
     alias: String,
     digest: String,
     text: Option<String>,
-    field: Option<String>,
+    projection: Projection,
 }
 
 fn command(args: &[&str]) -> Result<Value> {
@@ -149,7 +149,7 @@ impl Call {
             alias: alias.into(),
             digest: digest.into(),
             text: text.map(str::to_owned),
-            field: None,
+            projection: Projection::Text,
         })
     }
 }
@@ -195,10 +195,10 @@ fn catalog(listing: &Value) -> Result<Catalog> {
             input: field(&tool["inputSchema"])?.map(str::to_owned),
             output: tool
                 .get("outputSchema")
-                .map(field)
+                .map(output)
                 .transpose()?
                 .flatten()
-                .map(str::to_owned),
+                .map(|(key, _)| key.to_owned()),
         });
     }
     Catalog::new(
@@ -289,8 +289,8 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
         let receipt = binding(&image, &revisions)?;
         (image, Some(receipt), report)
     } else {
-        let (program, field) =
-            QueryProgram::compile_lookup(&source, &call.alias).map_err(|_| "invalid_program")?;
+        let (program, projection) = QueryProgram::compile_projection(&source, &call.alias)
+            .map_err(|_| "invalid_program")?;
         // Reject an unapproved alias even when the guest skips the lookup.
         let (profile, _) = registered(path)?;
         if profile.registration != pin {
@@ -314,7 +314,7 @@ fn run_program(path: &str, pin: &str, call: Call, args: &[&str]) -> Result<Value
                 path,
                 pin,
                 Call {
-                    field,
+                    projection,
                     ..call.clone()
                 },
             )
@@ -448,11 +448,15 @@ impl Profile {
             .iter()
             .find(|tool| tool["alias"] == call.alias && tool["digest"] == call.digest)
             .ok_or("stale_descriptor")?;
-        if let Some(selected) = &call.field
-            && field(tool.get("outputSchema").ok_or("stale_descriptor")?)?
-                != Some(selected.as_str())
-        {
-            return Err("stale_descriptor");
+        if call.projection != Projection::Text {
+            let shape = output(tool.get("outputSchema").ok_or("stale_descriptor")?)?;
+            if !matches!((&call.projection, shape),
+                (Projection::Field(name), Some((key, Shape::String)))
+                | (Projection::List(name), Some((key, Shape::List(_))))
+                    if name == key)
+            {
+                return Err("stale_descriptor");
+            }
         }
         let arguments = match (field(&tool["inputSchema"])?, call.text) {
             (None, None) => json!({}),
@@ -464,15 +468,15 @@ impl Profile {
             "tools/call",
             json!({"name":tool["name"],"arguments":arguments}),
         )?;
-        let (failed, mut text) = content(&result, tool.get("outputSchema"))?;
+        let (failed, text) = content(&result, tool.get("outputSchema"))?;
         // Project only after checking the schema and the entire text mirror.
-        if !failed && let Some(key) = &call.field {
-            text = vec![
-                result["structuredContent"][key]
-                    .as_str()
-                    .ok_or("unsupported_content")?,
-            ];
-        }
+        let text = match &call.projection {
+            Projection::Field(key) if !failed => json!([result["structuredContent"][key]]),
+            Projection::List(key) if !failed => {
+                json!([result["structuredContent"][key].to_string()])
+            }
+            _ => json!(text),
+        };
         Ok(json!({"alias":call.alias,"digest":call.digest,"isError":failed,"untrusted_text":text}))
     }
 
@@ -528,9 +532,13 @@ impl Profile {
                     "guest":{"query":format!("kaji.import_query({alias:?}).await?")},
                     "inputSchema":tool["inputSchema"],"untrusted_description":tool["description"]});
                 if let Some(schema) = output_schema {
-                    if let Some(key) = field(schema)? {
-                        listed["guest"]["field"] =
-                            json!(format!("kaji.import_field({alias:?}, {key:?}).await?"));
+                    if let Some((key, shape)) = output(schema)? {
+                        let method = match shape {
+                            Shape::String => "field",
+                            Shape::List(_) => "list",
+                        };
+                        listed["guest"][method] =
+                            json!(format!("kaji.import_{method}({alias:?}, {key:?}).await?"));
                     }
                     listed["outputSchema"] = schema.clone();
                 }
@@ -552,9 +560,22 @@ impl Profile {
     }
 }
 
-// Exact equality rejects unknown constraints, including references. Only a
-// closed empty object or a single required plain string is supported.
+// Arguments never take lists. Results may declare one bounded list.
 fn field(schema: &Value) -> Result<Option<&str>> {
+    match output(schema)? {
+        None => Ok(None),
+        Some((key, Shape::String)) => Ok(Some(key)),
+        Some((_, Shape::List(_))) => Err("unsupported_schema"),
+    }
+}
+
+enum Shape {
+    String,
+    List(usize),
+}
+
+// Exact equality rejects unknown constraints, including references.
+fn output(schema: &Value) -> Result<Option<(&str, Shape)>> {
     let bad = "unsupported_schema";
     if schema["type"] != "object"
         || schema["additionalProperties"] != false
@@ -570,14 +591,22 @@ fn field(schema: &Value) -> Result<Option<&str>> {
         return Ok(None);
     }
     let (key, spec) = props.iter().next().ok_or(bad)?;
-    if props.len() != 1
-        || !label(key)
-        || schema["required"] != json!([key])
-        || *spec != json!({"type":"string"})
-    {
+    if props.len() != 1 || !label(key) || schema["required"] != json!([key]) {
         return Err(bad);
     }
-    Ok(Some(key))
+    let shape = if *spec == json!({"type":"string"}) {
+        Shape::String
+    } else {
+        let max = spec["maxItems"]
+            .as_u64()
+            .filter(|n| (1..=IMPORT_LIST_LIMIT as u64).contains(n))
+            .ok_or(bad)?;
+        if *spec != json!({"type":"array","items":{"type":"string"},"maxItems":max}) {
+            return Err(bad);
+        }
+        Shape::List(max as usize)
+    };
+    Ok(Some((key, shape)))
 }
 
 fn content<'a>(result: &'a Value, output_schema: Option<&Value>) -> Result<(bool, Vec<&'a str>)> {
@@ -616,9 +645,20 @@ fn content<'a>(result: &'a Value, output_schema: Option<&Value>) -> Result<(bool
         let object = result["structuredContent"]
             .as_object()
             .ok_or("unsupported_content")?;
-        let matches = match field(schema)? {
+        let matches = match output(schema)? {
             None => object.is_empty(),
-            Some(key) => object.len() == 1 && object.get(key).is_some_and(Value::is_string),
+            Some((key, Shape::String)) => {
+                object.len() == 1 && object.get(key).is_some_and(Value::is_string)
+            }
+            Some((key, Shape::List(max))) => {
+                object.len() == 1
+                    && object
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| {
+                            items.len() <= max && items.iter().all(Value::is_string)
+                        })
+            }
         };
         if !matches {
             return Err("unsupported_content");

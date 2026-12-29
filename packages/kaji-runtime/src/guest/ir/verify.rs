@@ -69,6 +69,7 @@ impl Slots<'_> {
             Text(d, _)
             | Payload(d, _)
             | ImportQuery(d)
+            | ImportList(d)
             | Int(d, _)
             | Bool(d, _)
             | Unit(d)

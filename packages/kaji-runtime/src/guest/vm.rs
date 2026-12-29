@@ -35,6 +35,25 @@ pub(crate) fn validate_import_query(query: &str) -> Check<()> {
     Ok(())
 }
 
+/// One compact JSON array. Eight 128-byte strings still fit in 8 KiB
+/// even if every byte needs a six-byte escape.
+pub(crate) fn import_list(query: &str) -> Check<Vec<String>> {
+    let invalid = "invalid_import_list";
+    if query.len() > 8192 {
+        return Err(invalid);
+    }
+    let items: Vec<String> = serde_json::from_str(query).map_err(|_| invalid)?;
+    if items.len() > super::ir::IMPORT_LIST_LIMIT
+        || serde_json::to_string(&items).map_err(|_| invalid)? != query
+    {
+        return Err(invalid);
+    }
+    for item in &items {
+        validate_import_query(item)?;
+    }
+    Ok(items)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Intent {
@@ -403,11 +422,21 @@ impl Vm {
     }
 
     pub(super) fn accept_query(&mut self, image: &Image, query: String) -> Check<()> {
-        let Some(Op::ImportQuery(dst)) = image.code.get(self.pc) else {
-            return Err("unexpected_import");
+        let (dst, value) = match image.code.get(self.pc) {
+            Some(Op::ImportQuery(dst)) => {
+                validate_import_query(&query)?;
+                (*dst, Value::Text(query))
+            }
+            Some(Op::ImportList(dst)) => {
+                let items = import_list(&query)?;
+                (
+                    *dst,
+                    Value::List(items.into_iter().map(Value::Text).collect()),
+                )
+            }
+            _ => return Err("unexpected_import"),
         };
-        validate_import_query(&query)?;
-        self.put(*dst, Value::wrap(Tag::Ok, Value::Text(query)))?;
+        self.put(dst, Value::wrap(Tag::Ok, value))?;
         self.pc += 1;
         Ok(())
     }
@@ -466,7 +495,7 @@ impl Vm {
             let mut next = self.pc + 1;
             let (dst, value) = match *op {
                 Text(dst, ref text) => (dst, Value::Text(text.clone())),
-                ImportQuery(_) => return Ok(Step::ImportQuery),
+                ImportQuery(_) | ImportList(_) => return Ok(Step::ImportQuery),
                 Payload(dst, ref name) => {
                     let value = image.payloads.get(name).ok_or("missing_payload")?;
                     (dst, Value::Text(value.clone()))
