@@ -1239,6 +1239,125 @@ mod team_budget {
     }
 
     #[test]
+    fn supervise_boards_resumes_each_private_list_after_interruption() {
+        let left = Repo::new();
+        let right = Repo::new();
+        for repo in [&left, &right] {
+            fs::set_permissions(repo.home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let left_dir = left.home.path().join("board");
+        let right_dir = right.home.path().join("board");
+        board(&left_dir);
+        board(&right_dir);
+        let (left_auth, pending_left, left_plan) = propose(&left, &left_dir, "left", "ada", false);
+        let (right_auth, pending_right, right_plan) =
+            propose(&right, &right_dir, "right", "bob", true);
+        let left_board = team::show(&left_dir).unwrap().board;
+        let right_board = team::show(&right_dir).unwrap().board;
+        assert_ne!(left_board, right_board);
+        let left_view = serde_json::to_value(team::show(&left_dir).unwrap()).unwrap();
+        let left_usage = left.ok("usage", &[]);
+
+        let left_list = tempfile::NamedTempFile::new_in(left.home.path()).unwrap();
+        let right_list = tempfile::NamedTempFile::new_in(right.home.path()).unwrap();
+        for (list, repo, dir, auth) in [
+            (&left_list, &left, &left_dir, &left_auth),
+            (&right_list, &right, &right_dir, &right_auth),
+        ] {
+            assert!(list.path().is_absolute());
+            fs::write(
+                list.path(),
+                json!({"board":dir,"proposals":[{
+                    "dir":repo.home.path().join("state"),"authorization":auth
+                }]})
+                .to_string(),
+            )
+            .unwrap();
+            fs::set_permissions(list.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let left_list_before = fs::read(left_list.path()).unwrap();
+        let start = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kaji"));
+            command
+                .env_clear()
+                .current_dir(left.home.path())
+                .args(["work", "supervise-boards"])
+                .arg(left_list.path())
+                .arg(right_list.path());
+            Supervisor::spawn(command)
+        };
+        let assert_board_result = |line: &[u8], board: &str, digest: &str| {
+            assert!(line.ends_with(b"\n"));
+            assert_eq!(
+                serde_json::from_slice::<Value>(line).unwrap(),
+                json!({"board":board,"index":0,"status":"reviewed","digest":digest})
+            );
+        };
+
+        let banner = "watching 2 recorded boards\n";
+        let mut watcher = start();
+        watcher.waiting(banner);
+        assert_eq!(right.ok("show", &[]), pending_right);
+        send(
+            &right_dir,
+            "lee",
+            json!({"type":"approve","task":"right","epoch":1,"plan":right_plan}),
+        );
+        let second_line = watcher.first_line();
+        let reviewed_right = right.ok("show", &[]);
+        assert_board_result(
+            &second_line,
+            &right_board,
+            reviewed_right["digest"].as_str().unwrap(),
+        );
+        let right_usage = right.ok("usage", &[]);
+        assert_eq!(left.ok("show", &[]), pending_left);
+        assert_eq!(left.ok("usage", &[]), left_usage);
+        assert_eq!(
+            serde_json::to_value(team::show(&left_dir).unwrap()).unwrap(),
+            left_view
+        );
+        assert_eq!(fs::read(left_list.path()).unwrap(), left_list_before);
+
+        watcher.signal("-TERM");
+        let stopped = watcher.finish(Duration::from_secs(10));
+        assert_eq!(stopped.status.code(), Some(143), "{stopped:?}");
+        assert_eq!(stopped.stderr, banner.as_bytes());
+        assert_eq!(stopped.stdout, second_line);
+
+        let mut resumed = start();
+        resumed.announced(banner);
+        let replayed = resumed.first_line();
+        assert_eq!(replayed, second_line);
+        assert_eq!(right.ok("show", &[]), reviewed_right);
+        assert_eq!(right.ok("usage", &[]), right_usage);
+        assert_eq!(left.ok("show", &[]), pending_left);
+        assert_eq!(left.ok("usage", &[]), left_usage);
+
+        send(
+            &left_dir,
+            "lee",
+            json!({"type":"approve","task":"left","epoch":1,"plan":left_plan}),
+        );
+        let done = resumed.finish(Duration::from_secs(45));
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(done.stderr, banner.as_bytes());
+        let reviewed_left = left.ok("show", &[]);
+        let lines: Vec<_> = done.stdout.split_inclusive(|&b| b == b'\n').collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], replayed.as_slice());
+        assert_board_result(
+            lines[1],
+            &left_board,
+            reviewed_left["digest"].as_str().unwrap(),
+        );
+        assert_eq!(right.ok("show", &[]), reviewed_right);
+        assert_eq!(right.ok("usage", &[]), right_usage);
+        assert_reviewed(&left, &pending_left, &reviewed_left, 7);
+        assert_reviewed(&right, &pending_right, &reviewed_right, 5);
+    }
+
+    #[test]
     fn wake_board_exits_when_waiting_and_resumes_ready_proposals_once() {
         let left = Repo::new();
         let right = Repo::new();

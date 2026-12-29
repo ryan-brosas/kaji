@@ -3,7 +3,11 @@
 use super::*;
 use crate::fix::team;
 use rustix::fs::{Mode, OFlags, open};
-use std::{collections::BTreeSet, fs::File, io::Read};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    fs::File,
+    io::Read,
+};
 
 /// One operator-selected set of recorded work authorizations. A timer reads
 /// a fresh copy on every invocation. The board never supplies these paths.
@@ -62,13 +66,17 @@ impl WakeList {
 
     /// Revalidate the whole list and take the same lock as a foreground watcher.
     pub fn open(&self) -> Result<BoardSupervisor<'_>> {
+        self.open_with(&[&self.path])
+    }
+
+    fn open_with(&self, lists: &[&Path]) -> Result<BoardSupervisor<'_>> {
         let proposals: Vec<_> = self
             .registration
             .proposals
             .iter()
             .map(|p| (p.dir.as_path(), p.authorization.as_str()))
             .collect();
-        BoardSupervisor::open_group(&self.registration.board, &proposals, Some(&self.path))
+        BoardSupervisor::open_group(&self.registration.board, &proposals, lists)
     }
 }
 
@@ -76,6 +84,7 @@ impl WakeList {
 /// Drop between polls to stop. Reopen with the original inputs to resume.
 pub struct BoardSupervisor<'a> {
     _lock: BoardLock,
+    board: String,
     pending: Vec<(usize, &'a Path, &'a str)>,
 }
 
@@ -92,13 +101,13 @@ impl<'a> BoardSupervisor<'a> {
     /// Check every directory and authorization before admitting any work.
     /// Each task can appear once. The input order defines the result indices.
     pub fn open(board: &Path, proposals: &[(&'a Path, &'a str)]) -> Result<Self> {
-        Self::open_group(board, proposals, None)
+        Self::open_group(board, proposals, &[])
     }
 
     fn open_group(
         board: &Path,
         proposals: &[(&'a Path, &'a str)],
-        list: Option<&Path>,
+        lists: &[&Path],
     ) -> Result<Self> {
         let board = board.canonicalize()?;
         let view = team::show(&board)?;
@@ -110,12 +119,14 @@ impl<'a> BoardSupervisor<'a> {
         let mut pending = Vec::with_capacity(proposals.len());
         for (index, &(dir, authorization)) in proposals.iter().enumerate() {
             let work = show(dir)?;
-            if let Some(path) = list {
-                require(
-                    !path.starts_with(&work.plan.source),
-                    "wake list inside checkout",
-                )?;
-            }
+            require(
+                lists.iter().all(|path| {
+                    !path.starts_with(&board)
+                        && !path.starts_with(dir)
+                        && !path.starts_with(&work.plan.source)
+                }),
+                "wake list inside selected workspace",
+            )?;
             let task = recorded_claim(&work, authorization)?.task_on(&board, &view.board)?;
             require(proposal(&work.events).is_some(), "missing proposal")?;
             require(tasks.insert(task.to_owned()), "duplicate team task")?;
@@ -142,6 +153,7 @@ impl<'a> BoardSupervisor<'a> {
             .map_err(|_| Error::other("board supervisor unavailable"))?;
         Ok(Self {
             _lock: BoardLock(lock),
+            board: view.board,
             pending,
         })
     }
@@ -175,6 +187,67 @@ impl<'a> BoardSupervisor<'a> {
     }
 }
 
+/// One operator-selected set of local boards. The journal on each board
+/// owns its decisions and deadlines. Restart with the same registrations.
+pub struct BoardSchedule<'a> {
+    boards: VecDeque<BoardSupervisor<'a>>,
+}
+
+impl<'a> From<BoardSupervisor<'a>> for BoardSchedule<'a> {
+    fn from(board: BoardSupervisor<'a>) -> Self {
+        Self {
+            boards: VecDeque::from([board]),
+        }
+    }
+}
+
+impl<'a> BoardSchedule<'a> {
+    pub const MAX_BOARDS: usize = 16;
+
+    /// Acquire all supervisor locks before running work. A failed admission
+    /// drops any locks taken for earlier lists.
+    pub fn open(lists: &'a [WakeList]) -> Result<Self> {
+        require(
+            (1..=Self::MAX_BOARDS).contains(&lists.len()),
+            "invalid board count",
+        )?;
+        let paths: Vec<_> = lists.iter().map(|list| list.path.as_path()).collect();
+        let mut boards = VecDeque::new();
+        let mut ids = BTreeSet::new();
+        for list in lists {
+            let supervisor = list.open_with(&paths)?;
+            require(ids.insert(supervisor.board.clone()), "duplicate board")?;
+            boards.push_back(supervisor);
+        }
+        Ok(Self { boards })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.boards.is_empty()
+    }
+
+    /// Visit each board at most once. Return the stable board identity, the
+    /// original zero-based proposal index in its list and the run outcome.
+    pub async fn advance(&mut self) -> Option<(String, usize, Result<String>)> {
+        for _ in 0..self.boards.len() {
+            let board = self.boards.front_mut()?;
+            let result = board
+                .advance()
+                .await
+                .map(|(index, outcome)| (board.board.clone(), index, outcome));
+            if board.is_empty() {
+                self.boards.pop_front();
+            } else {
+                self.boards.rotate_left(1);
+            }
+            if result.is_some() {
+                return result;
+            }
+        }
+        None
+    }
+}
+
 #[test]
 fn dropping_the_supervisor_releases_the_lock_even_with_an_inherited_descriptor() {
     let path = tempfile::NamedTempFile::new().unwrap();
@@ -183,6 +256,7 @@ fn dropping_the_supervisor_releases_the_lock_even_with_an_inherited_descriptor()
     let inherited = lock.try_clone().unwrap();
     let owner = BoardSupervisor {
         _lock: BoardLock(lock),
+        board: String::new(),
         pending: Vec::new(),
     };
     assert!(matches!(

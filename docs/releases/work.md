@@ -356,6 +356,34 @@ The original 15-minute deadline still applies. A timer cannot approve a
 proposal, accept a fix, complete a task or call a live model. Remove
 finished entries to stop receiving their receipts on subsequent runs.
 
+### Watch several boards together
+
+To wait for approvals across projects, prepare one [private wake list](#resume-approved-work-on-a-timer)
+per board. Keep every list outside **all** selected checkouts, board
+directories and work directories. Stop any overlapping timers first.
+
+```sh
+kaji work supervise-boards "$HOME/kaji/private/parser.json" \
+  "$HOME/kaji/private/docs.json"
+```
+
+The foreground process reads 1 to 16 lists once at startup. Each must
+name a distinct board. It checks the registrations and acquires every
+board's supervisor lock before running any proposal. If a check fails
+or a lock is busy, the command releases the locks it took and exits.
+
+Kaji skips waiting proposals and runs one verification and review at a
+time. After a result it checks the next board first. A finished board's
+lock is released even if others are still waiting. The original deadlines
+keep running throughout. A long verification can delay another board.
+
+Each [result line](#watch-several-proposals-on-one-board) also has a
+`board` field with the board ID. Use the pair of `board` and `index`
+to find the original proposal. Indices start at zero in each list.
+Use Ctrl-C while waiting and restart to change the lists. To recover
+after interruption, pass the same lists again and check each journal.
+An existing review can return the same digest again.
+
 ## Run and recover
 
 ```sh

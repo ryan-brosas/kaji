@@ -279,6 +279,14 @@ repeated invocation preserves the review and reservations. The
 [runtime test](../../packages/kaji-runtime/src/fix/work/tests.rs) checks
 file permissions and exclusion against a foreground watcher.
 
+The [multi-board supervisor](../releases/work.md#watch-several-boards-together)
+accepts up to 16 private lists. It acquires every board lock before
+dispatch and rotates between boards after each result. The
+[process test](../../apps/cli/tests/work.rs) approves the second board
+first, sends SIGTERM, restarts and checks that replay preserves the
+review and usage. [Admission tests](../../packages/kaji-runtime/src/fix/work/tests.rs)
+cover failed startup, overlapping supervisors and misplaced lists.
+
 Gate 2 remains partial. The host supplies the timer and keeps it running.
 Automatic project discovery, Kaji-owned scheduling across host restarts
 and live provider ownership remain open. The
