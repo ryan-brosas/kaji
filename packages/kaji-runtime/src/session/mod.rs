@@ -70,6 +70,22 @@ pub use crate::model::messages::MessagesStream;
 pub use crate::model::recorded::Response;
 pub use crate::model::responses::ResponsesStream;
 
+/// An offline rendering of the authorized input, without model or routing settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestFormat {
+    Responses,
+    Messages,
+}
+
+impl RequestFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::Messages => "messages",
+        }
+    }
+}
+
 /// Select a fresh directory or require an exact, existing incarnation.
 #[derive(Clone, Copy)]
 pub enum Target {

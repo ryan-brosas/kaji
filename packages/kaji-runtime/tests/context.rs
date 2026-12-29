@@ -638,7 +638,7 @@ async fn selecting_the_answer_before_a_promotion_uses_only_its_original_evidence
     let source = dir.join("repo/report");
     fs::write(
         &source,
-        format!("LOG {}\nsecond\nfinal\n", "x".repeat(4160)),
+        format!("LOG {}\nsecond\nfinal HISTORY_EVIDENCE\n", "x".repeat(4160)),
     )
     .unwrap();
     let owner = Session::open(options(dir, Target::New)).await.unwrap();
@@ -742,6 +742,23 @@ async fn selecting_the_answer_before_a_promotion_uses_only_its_original_evidence
             .unwrap()
             .contains("LATER_SENTINEL")
     );
+    for format in [RequestFormat::Responses, RequestFormat::Messages] {
+        let past = Session::preview_request(existing(), Some(answer.cursor.clone()), format, 32768)
+            .await
+            .unwrap();
+        let past = String::from_utf8(past).unwrap();
+        assert!(past.contains("first question") && past.contains("HISTORY_EVIDENCE"));
+        assert!(!past.contains("LATER_SENTINEL"));
+        let next = Session::preview_request(existing(), Some(later.cursor.clone()), format, 32768)
+            .await
+            .unwrap();
+        assert!(String::from_utf8(next).unwrap().contains("LATER_SENTINEL"));
+        assert_eq!(
+            Session::preview_request(existing(), Some(promoted.cursor.clone()), format, 32768)
+                .await,
+            Err(Error::Conflict)
+        );
+    }
     assert!(
         Session::context_at(existing(), later.cursor, 32768, Some(fold))
             .await
@@ -872,6 +889,22 @@ async fn a_new_branch_excludes_sibling_questions_and_rebuilds_current_sources() 
     ] {
         assert!(!body.contains(private));
     }
+    for format in [RequestFormat::Responses, RequestFormat::Messages] {
+        let bytes =
+            Session::preview_request(existing(), Some(answer.cursor.clone()), format, 32768)
+                .await
+                .unwrap();
+        let request: Value = serde_json::from_slice(&bytes).unwrap();
+        let history = match format {
+            RequestFormat::Responses => &request["input"],
+            RequestFormat::Messages => &request["messages"],
+        };
+        assert_eq!(history[0]["content"], "original\nnew child");
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert!(body.contains("FRESH_PAGE"));
+        assert!(!body.contains("SIBLING_") && !body.contains("STALE_ROOT"));
+    }
+    assert_eq!(Session::inspect(dir.join("state"), id).await.unwrap(), head);
     let Change::Answer { cites, .. } = &answer.change else {
         unreachable!()
     };
@@ -908,6 +941,7 @@ async fn comparing_review_seeds_keeps_the_threshold_citation_and_costs_each_requ
     fs::create_dir(dir.join("repo")).unwrap();
     fs::write(dir.join("repo/report"), CODE).unwrap();
     let excerpt = format!("report:2 at {} {LINE}", blake3::hash(CODE.as_bytes()));
+    let mut previous: Option<Cursor> = None;
     for seed in ["task", "evidence", "branch"] {
         let open = |target| {
             let mut o = options(dir, target);
@@ -975,6 +1009,16 @@ async fn comparing_review_seeds_keeps_the_threshold_citation_and_costs_each_requ
         };
         let receipt = client.submit(CommandId(3), command).await.unwrap();
         let answer = until(&mut feed, |c| matches!(c, Change::Answer { .. })).await;
+        for format in [RequestFormat::Responses, RequestFormat::Messages] {
+            if let Some(foreign) = &previous {
+                assert_eq!(
+                    Session::preview_request(existing(), Some(foreign.clone()), format, 32768)
+                        .await,
+                    Err(Error::ExpiredCursor)
+                );
+            }
+        }
+        previous = Some(answer.cursor.clone());
         let view = Session::context_at(existing(), answer.cursor, 6912, None)
             .await
             .unwrap();

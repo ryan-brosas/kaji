@@ -1,7 +1,7 @@
 //! The public CLI projection is versioned independently of the journal.
 use kaji_runtime::session::{
-    Change, CommandId, Committed, Cursor, HistoryPage, Preview, Receipt, Revision, SessionId,
-    Snapshot, Status, TurnId,
+    Change, CommandId, Committed, Cursor, HistoryPage, Preview, Receipt, RequestFormat, Revision,
+    SessionId, Snapshot, Status, TurnId,
 };
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -389,6 +389,22 @@ impl<W: Write> Renderer<W> {
             Some(turn),
             None,
             json!({"exchange":index, "bytes":bytes.len(), "messages":messages}),
+            "",
+        )?;
+        self.flush()
+    }
+
+    pub(crate) fn request_preview(
+        &mut self,
+        format: RequestFormat,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        let input: Value = serde_json::from_slice(bytes)?;
+        self.write_record(
+            "request_preview",
+            None,
+            None,
+            json!({"format":format.as_str(),"bytes":bytes.len(),"input":input}),
             "",
         )?;
         self.flush()

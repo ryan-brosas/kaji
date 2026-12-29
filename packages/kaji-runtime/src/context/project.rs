@@ -1,10 +1,12 @@
 //! Scripted, non-thinking profile. The allowance is in rendered JSON bytes
 //! after output and framing reserves. Live profiles need a qualified counter.
+mod preview;
 use crate::{
     actions::{self, Page},
     journal::Turn,
     session::{ContextFold, ContextProjection, SessionId, TurnId},
 };
+pub(crate) use preview::preview;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::HashMap, io, sync::LazyLock};
@@ -133,6 +135,15 @@ fn valid_page(name: &str, raw: &str) -> bool {
     }
 }
 
+// Each renderer consumes the same validated order, including failed calls.
+struct Pair<'a> {
+    id: &'a str,
+    name: &'a str,
+    arguments: &'a str,
+    result: &'a str,
+    failed: bool,
+}
+
 impl Exchange {
     /// Return the same call group the projection uses, including JSON escapes,
     /// without exposing private journal pages or sending a model request.
@@ -146,10 +157,11 @@ impl Exchange {
         Ok(out.bytes)
     }
 
-    fn messages(
-        &self,
+    fn visit_pairs<'a>(
+        &'a self,
         authorized: &impl Fn(&str) -> bool,
-    ) -> Result<(Vec<Message<'_>>, bool), &'static str> {
+        mut visit: impl FnMut(Pair<'a>) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         if !(1..=4).contains(&self.calls.len()) || self.calls.len() != self.results.len() {
             return Err("invalid_exchange");
         }
@@ -158,25 +170,43 @@ impl Exchange {
             .iter()
             .map(|(id, page)| (id, page.as_str()))
             .collect::<HashMap<_, _>>();
-        let mut calls = Vec::new();
-        let mut results = Vec::new();
-        let mut failed = false;
         for (id, name, raw, wire) in &self.calls {
             if id.trim().is_empty() || id.len() > 256 || !actions::valid(name, raw) {
                 return Err("invalid_exchange");
             }
             // Removing once rejects duplicate IDs as well as missing results.
             let page = pages.remove(id).ok_or("invalid_exchange")?;
-            failed |= result_failed(name, raw, page)?;
+            let failed = result_failed(name, raw, page)?;
             if !authorized(page) {
                 return Err("evidence_revoked");
             }
-            calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":wire.as_ref().unwrap_or(raw)}}));
-            results.push(Message::Tool {
-                tool_call_id: id,
-                content: page,
-            });
+            visit(Pair {
+                id,
+                name,
+                arguments: wire.as_ref().unwrap_or(raw),
+                result: page,
+                failed,
+            })?;
         }
+        Ok(())
+    }
+
+    fn messages(
+        &self,
+        authorized: &impl Fn(&str) -> bool,
+    ) -> Result<(Vec<Message<'_>>, bool), &'static str> {
+        let mut calls = Vec::new();
+        let mut results = Vec::new();
+        let mut failed = false;
+        self.visit_pairs(authorized, |pair| {
+            failed |= pair.failed;
+            calls.push(json!({"id":pair.id,"type":"function","function":{"name":pair.name,"arguments":pair.arguments}}));
+            results.push(Message::Tool {
+                tool_call_id: pair.id,
+                content: pair.result,
+            });
+            Ok(())
+        })?;
         results.insert(0, Message::Assistant { tool_calls: calls });
         Ok((results, failed))
     }
@@ -347,8 +377,30 @@ pub(crate) fn for_turn(
     {
         return Err("invalid_fold");
     }
-    let catalog = session_catalog(guest, grant)?;
+    let (system, catalog) = guidance(turn, guest, grant)?;
     let groups = turn.exchanges().map_err(|_| "invalid_exchange")?;
+    render(
+        &system,
+        prompt,
+        &groups,
+        limit,
+        |_| true,
+        &catalog,
+        |count| {
+            if expand.is_some() {
+                return Err("context_limit");
+            }
+            turn.fold(owner, prompt, count).map(Some)
+        },
+    )
+}
+
+fn guidance(
+    turn: &Turn,
+    guest: bool,
+    grant: Option<&crate::inspector::InspectorGrant>,
+) -> Result<(String, Cow<'static, [Value]>), &'static str> {
+    let mut catalog = session_catalog(guest, grant)?;
     let mut system = instructions(guest);
     #[cfg(feature = "guest")]
     if let Some(note) = turn.repeats()?.warning() {
@@ -361,28 +413,13 @@ pub(crate) fn for_turn(
             " You already read {reads} excerpts. Finish now if you can answer. Do not reread the same ranges or try to finish every file. Follow the requested output format."
         ));
     }
-    let catalog = if turn.answer_only() {
+    if turn.answer_only() {
         system = format!(
             "{SYSTEM} The investigation budget is exhausted. Give your final answer now using only available evidence. Follow the requested format. State any uncertainty."
         );
-        &[]
-    } else {
-        catalog.as_ref()
-    };
-    render(
-        &system,
-        prompt,
-        &groups,
-        limit,
-        |_| true,
-        catalog,
-        |count| {
-            if expand.is_some() {
-                return Err("context_limit");
-            }
-            turn.fold(owner, prompt, count).map(Some)
-        },
-    )
+        catalog = Cow::Borrowed(&[]);
+    }
+    Ok((system, catalog))
 }
 
 fn render(

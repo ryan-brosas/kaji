@@ -3,6 +3,7 @@
 use kaji_runtime::session::*;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -163,24 +164,28 @@ fn messages(tool: Option<&str>, content: &str) -> Response {
 
 async fn run(responses: Vec<Response>) {
     let expected: Vec<_> = responses.iter().map(|r| r.usage.unwrap()).collect();
+    let calls: Vec<_> = responses
+        .iter()
+        .flat_map(|r| r.calls.iter().cloned())
+        .collect();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("log"), "first\n界\n").unwrap();
-    let owner = Session::open(OpenOptions {
-        root,
+    let options = |target| OpenOptions {
+        root: root.clone(),
         state_dir: tmp.path().join("state"),
         allowed: vec!["log".into()],
         allow_directories: false,
         profile: ModelProfile::Fixture {
-            responses,
+            responses: responses.clone(),
             excerpts: vec![("log".into(), 2, "界\n".into())],
         },
         pause_after_tool: false,
-        target: Target::New,
-    })
-    .await
-    .unwrap();
+        target,
+    };
+    let owner = Session::open(options(Target::New)).await.unwrap();
+    let id = owner.id();
     let client = owner.handle();
     let mut events = client.subscribe(None);
     let text = "Where is 界?".into();
@@ -190,9 +195,10 @@ async fn run(responses: Vec<Response>) {
         .unwrap();
     let mut usage = Vec::new();
     let mut settled = Vec::new();
-    loop {
+    let cursor = loop {
         let next = tokio::time::timeout(Duration::from_secs(10), events.next());
-        match next.await.unwrap().unwrap().unwrap().change {
+        let event = next.await.unwrap().unwrap().unwrap();
+        match event.change {
             Change::Usage { input, output, .. } => usage.push((input, output)),
             Change::ToolSettled { evidence } => settled.push(evidence),
             Change::Answer { text, cites } => {
@@ -200,16 +206,122 @@ async fn run(responses: Vec<Response>) {
                 assert_eq!(settled.len(), 2);
                 assert_ne!(settled[0], settled[1]);
                 assert_eq!(cites, [settled[1]]);
-                break;
+                break event.cursor;
             }
             change @ (Change::Failed { .. } | Change::ReconciliationRequired) => {
                 panic!("{change:?}")
             }
             _ => {}
         }
-    }
+    };
     assert_eq!(usage, expected);
     owner.shutdown().await.unwrap();
+    assert_previews(|| options(Target::Existing(id)), cursor, &calls).await;
+}
+
+async fn assert_previews(
+    open: impl Fn() -> OpenOptions,
+    cursor: Cursor,
+    calls: &[(String, String, String)],
+) {
+    const LIMIT: usize = 64 * 1024;
+    let mut previews = Vec::new();
+    for format in [RequestFormat::Responses, RequestFormat::Messages] {
+        let bytes = Session::preview_request(open(), Some(cursor.clone()), format, LIMIT)
+            .await
+            .unwrap();
+        assert!(bytes.len() <= LIMIT);
+        assert_eq!(
+            bytes,
+            Session::preview_request(open(), None, format, LIMIT)
+                .await
+                .unwrap()
+        );
+        assert!(
+            Session::preview_request(open(), Some(cursor.clone()), format, 0)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            bytes,
+            Session::preview_request(open(), Some(cursor.clone()), format, LIMIT)
+                .await
+                .unwrap()
+        );
+        previews.push(serde_json::from_slice::<Value>(&bytes).unwrap());
+    }
+    let responses = &previews[0];
+    let messages = &previews[1];
+    assert!(!responses["instructions"].as_str().unwrap().is_empty());
+    assert!(!messages["system"].as_str().unwrap().is_empty());
+    let guest = calls[0].1 == "fabric_exec";
+    let expected_tools = if guest {
+        vec!["fabric_exec"]
+    } else {
+        vec!["find", "grep", "read"]
+    };
+    for request in &previews {
+        let names: Vec<_> = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, expected_tools);
+    }
+    let input = responses["input"].as_array().unwrap();
+    let transcript = messages["messages"].as_array().unwrap();
+    assert_eq!(input.len(), 1 + 2 * calls.len());
+    assert_eq!(transcript.len(), 1 + 2 * calls.len());
+    for user in [&input[0], &transcript[0]] {
+        assert_eq!(user["role"], "user");
+        assert!(user["content"].to_string().contains("Where is 界?"));
+    }
+    let mut ids = BTreeSet::new();
+    for (i, (_, name, args)) in calls.iter().enumerate() {
+        let call = &input[1 + 2 * i];
+        let result = &input[2 + 2 * i];
+        let assistant = &transcript[1 + 2 * i];
+        let user = &transcript[2 + 2 * i];
+        assert_eq!(call["type"], "function_call");
+        assert_eq!(result["type"], "function_call_output");
+        assert_eq!(assistant["role"], "assistant");
+        assert_eq!(user["role"], "user");
+        let uses = assistant["content"].as_array().unwrap();
+        let results = user["content"].as_array().unwrap();
+        assert_eq!(uses.len(), 1);
+        assert_eq!(results.len(), 1);
+        let tool_use = &uses[0];
+        let tool_result = &results[0];
+        assert_eq!(tool_use["type"], "tool_use");
+        assert_eq!(tool_result["type"], "tool_result");
+        let id = call["call_id"].as_str().unwrap();
+        assert!(!id.is_empty() && ids.insert(id));
+        assert!(!calls.iter().any(|(original, _, _)| original == id));
+        assert_eq!(result["call_id"], id);
+        assert_eq!(tool_use["id"], id);
+        assert_eq!(tool_result["tool_use_id"], id);
+        assert_eq!(call["name"], *name);
+        assert_eq!(tool_use["name"], *name);
+        let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert!(arguments.is_object());
+        assert_eq!(tool_use["input"], arguments);
+        let expected: Value = serde_json::from_str(args).unwrap();
+        if name == "read" {
+            assert_eq!(arguments["count"], expected["count"]);
+            assert!(!arguments["handle"].as_str().unwrap().is_empty());
+        } else {
+            assert_eq!(arguments, expected);
+        }
+        let output = result["output"].as_str().unwrap();
+        assert_eq!(tool_result["content"], output);
+        let output: Value = serde_json::from_str(output).unwrap();
+        if name == "read" {
+            assert_eq!(output["text"], "界\n");
+        } else if name == "fabric_exec" {
+            assert_eq!(output["Ok"]["text"], "界\n");
+        }
+    }
 }
 
 #[tokio::test]

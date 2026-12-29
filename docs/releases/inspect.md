@@ -841,6 +841,41 @@ from a different turn fails. The command leaves the current head, charges
 and pending operations alone. In Rust use
 `Session::context_at(options(), answer.cursor, 6912, None)`.
 
+### Preview a provider request format
+
+Use `--for responses` or `--for messages` with `--json` to render the
+selected turn in that format. The original checkout, profile, mode and
+grants must still match. Use `--at "$answer_cursor"` to select an earlier
+completed answer.
+
+```bash
+"$bin" session context "$id" --state-dir "$state" --profile scripted \
+	--mode direct --for responses --max-bytes 65536 --json > "$private/request.json"
+```
+
+The `request_preview` record has `payload.format`, `payload.bytes` and
+`payload.input`. The `responses` input has `instructions`, `tools` and an
+`input` array. The array starts with the user message and includes
+`function_call` and `function_call_output` items. The `messages` input has
+`system`, `tools` and a `messages` array. It represents calls as assistant
+`tool_use` blocks and replies as user `tool_result` blocks. Kaji replaces
+recorded call IDs with position-based IDs that pair each call and result.
+
+The preview includes the selected question, applied corrections and every
+complete tool exchange. It does not fold exchanges. If the full input
+exceeds the limit, Kaji returns no record. `--expand` and `--exchange` cannot
+be combined with `--for`. The default limit is 6,912 bytes. `--max-bytes`
+accepts 1 through 262,144 bytes. `payload.bytes` counts the compact JSON
+input, including JSON escapes, before the record envelope and terminal-safe
+escaping. This limit does not change the live request limit.
+
+Pending calls or steering in the selected turn, changed grants or evidence,
+invalid exchanges, duplicate JSON argument keys, and separately stored wire
+arguments block the preview. The preview contains no model, routing,
+authentication, headers or generation settings. Kaji does not read the
+provider API key, send a request, or check whether a provider will accept
+the preview. Keep the output private and treat tool results as untrusted.
+
 ## Recall a file read from the active turn
 
 Use `session recall` when a whole fold will not fit or you only need one
@@ -999,6 +1034,22 @@ for the entire turn. Full expansion returns the projection only if the same
 inputs still apply and everything fits the new byte budget (1–262,144).
 Pending calls or steering block inspection. A later turn replaces the
 current one. Changed or unavailable evidence requires a fresh inspection.
+
+To render a complete provider-format input, pass the same host-owned options
+to `Session::preview_request`. The result is compact JSON as UTF-8 bytes,
+without the CLI record envelope. The limit is required and accepts 1 through
+262,144 bytes. The call fails if the whole input exceeds the limit.
+
+```rust
+use kaji_runtime::session::{RequestFormat, Session};
+
+let input = Session::preview_request(options(), None, RequestFormat::Responses, 65_536).await?;
+```
+
+Use `RequestFormat::Messages` for the messages format and
+`Some(answer_cursor)` for an earlier completed answer. The
+[CLI preview](#preview-a-provider-request-format) describes the returned
+fields and the cases that block a preview.
 
 These reads make no provider calls, append no journal entries and leave
 the live request limit unchanged. Keep the link and `input` private.
