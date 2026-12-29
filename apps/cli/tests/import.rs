@@ -245,16 +245,17 @@ impl Fixture {
     fn run(&self, op: &str, args: &[&str]) -> Output {
         self.run_in(Path::new("."), op, args)
     }
-    fn run_in(&self, root: &Path, op: &str, args: &[&str]) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
-            .current_dir(root)
+    fn command(&self, root: &Path, op: &str) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        cmd.current_dir(root)
             .args(["import", op])
             .arg(self.0.path().join("profile.json"))
-            .args(args)
             .env_clear()
-            .env("KAJI_SENTINEL", "PRIVATE")
-            .output()
-            .unwrap();
+            .env("KAJI_SENTINEL", "PRIVATE");
+        cmd
+    }
+    fn run_in(&self, root: &Path, op: &str, args: &[&str]) -> Output {
+        let output = self.command(root, op).args(args).output().unwrap();
         assert!(self.0.path().read_dir().unwrap().all(|e| {
             !e.unwrap()
                 .file_name()
@@ -1060,6 +1061,73 @@ fn listed_guest_list_preserves_order_and_replays_the_compact_receipt() {
 }
 
 #[test]
+fn recorded_list_report_replays_exact_evidence_and_charges() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    f.mode("output-list");
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let contents = "first\nsecond\n";
+    fs::write(root.join("cli.rs"), contents).unwrap();
+    fs::write(
+        root.join("ci.kaji"),
+        r#"{
+        let checks = kaji.import_list("docs.lookup", "checks").await?;
+        let mut pages = kaji.collector(8)?;
+        for check in checks {
+            let hit = kaji.grep(check).await?;
+            pages.push(kaji.read(hit, 1).await?)?;
+        }
+        Ok(pages)
+    }"#,
+    )
+    .unwrap();
+    let state = f.0.path().join("list-report");
+    let run = |flag| {
+        f.run_guest_with(
+            root,
+            &pin,
+            digest,
+            "valid",
+            &[flag, state.to_str().unwrap(), "--file", "cli.rs"],
+        )
+    };
+    let recorded = guest_ok(run("--record-report"));
+    assert_eq!(recorded["import"]["calls"], 1);
+    assert_eq!(recorded["import"]["replayed"], false);
+    assert_eq!(recorded["calls"], 4);
+    // Each suspension also rechecks earlier pages. Compare the full charge
+    // against a fresh run, including those reads.
+    let control = guest_ok(f.run_guest(root, &pin, digest, "valid"));
+    assert_eq!(recorded["bytes_read"], control["bytes_read"]);
+    assert!(recorded["bytes_read"].as_u64().unwrap() > contents.len() as u64 * 4);
+    assert_eq!(recorded["evidence"].as_array().unwrap().len(), 4);
+    for (index, line, text) in [(0, 2, "second\n"), (1, 1, "first\n")] {
+        let search = &recorded["evidence"][index * 2];
+        let read = &recorded["evidence"][index * 2 + 1];
+        assert_eq!(search["items"][0]["line"], line);
+        assert!(
+            search["items"][0]["handle"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert_eq!(read["text"], text);
+        assert_eq!(recorded["result"]["Ok"][index], *read);
+    }
+    let mut expected = recorded;
+    expected["import"]["calls"] = json!(0);
+    expected["import"]["replayed"] = json!(true);
+    for _ in 0..2 {
+        assert_eq!(guest_ok(run("--resume")), expected);
+    }
+}
+
+#[test]
 fn guest_list_refuses_invalid_schemas_and_projection_types_before_calling() {
     let f = Fixture::new();
     if !f.ready() {
@@ -1327,6 +1395,73 @@ fn durable_guest_import_replays_and_refuses_changes() {
         query,
         &["--resume", fresh, "--file", "cli.rs"],
     ));
+}
+
+#[test]
+fn completed_report_survives_failed_stdout_and_skipped_lookup() {
+    let f = Fixture::new();
+    if !f.ready() {
+        return;
+    }
+    let pin = f.register();
+    let list = f.ok("list", &[&pin]);
+    let digest = list["tools"][1]["digest"].as_str().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    fs::write(root.join("ci.kaji"), CONDITIONAL_GUEST).unwrap();
+    for (name, contents, called) in [
+        ("called", "LOCAL_ONLY_GATE\nneedle\n", true),
+        ("skipped", "no gate\n", false),
+        ("miss", "LOCAL_ONLY_GATE\n", true),
+    ] {
+        fs::write(root.join("cli.rs"), contents).unwrap();
+        let path = f.0.path().join(name);
+        let cmd = |flag: &str| {
+            let mut cmd = f.command(root, "run");
+            cmd.args([
+                pin.as_str(),
+                "docs.lookup",
+                digest,
+                "--text",
+                "needle",
+                "--guest",
+                "ci.kaji",
+                flag,
+            ])
+            .arg(&path)
+            .args(["--file", "cli.rs"]);
+            cmd
+        };
+        // No byte of the original report can reach the caller.
+        let sink = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let lost = cmd("--record-report").stdout(sink).output().unwrap();
+        assert_eq!(lost.status.code(), Some(1));
+        assert!(lost.stderr.is_empty());
+        let before = fs::read(&path).unwrap();
+        let replay = || {
+            let out = cmd("--resume").output().unwrap();
+            assert_eq!(out.status.code(), Some(i32::from(name == "miss")));
+            assert!(out.stderr.is_empty());
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        };
+        let report = replay();
+        assert_eq!(report["import"]["replayed"], true);
+        assert_eq!(report["import"]["calls"], 0);
+        assert_eq!(report["import"]["receipt"].is_string(), called);
+        if name == "miss" {
+            assert_eq!(report["isError"], true);
+            assert!(report["result"]["Err"].is_string());
+        } else if called {
+            assert_eq!(report["result"]["Ok"]["text"], "needle\n");
+        } else {
+            assert_eq!(report["result"], json!({"Ok":null}));
+        }
+        assert_eq!(report, replay());
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
 }
 
 #[test]

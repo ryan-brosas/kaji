@@ -22,25 +22,26 @@ use std::{
 pub enum RunFile<'a> {
     /// Reserve a new file before executing the program.
     Record(&'a Path),
-    /// Use an existing saved decision. Never connect to the server.
+    /// Use a saved decision or a completed report. Never connect to the server.
     Resume(&'a Path),
 }
 
 const INVALID: &str = "invalid_import_run";
 const UNCERTAIN: &str = "import_uncertain";
+// The VM permits 1 MiB of retained receipts and 256 KiB of output.
+// Leave room for the projected query, framing and JSON escapes.
+const RUN_LIMIT: usize = 2 * 1024 * 1024;
+// A validated term or compact list can never contain a literal newline.
+const REPORT: &str = "report-v1\n";
 
 impl QueryProgram {
-    /// Bind one conditional lookup to the operator's [super::binding_receipt].
-    /// Re-evaluate local reads on resume. Never restore a guest-supplied frame.
-    /// The optional return value is the original query receipt, absent on skip.
-    pub fn run_saved(
-        self,
+    fn open_record<'a>(
+        &self,
         root: &Path,
         expected: &[(String, String)],
         binding: &str,
-        run: RunFile<'_>,
-        lookup: impl FnOnce() -> Result<String, &'static str>,
-    ) -> Result<(Report, Option<String>), Error> {
+        run: RunFile<'a>,
+    ) -> Result<Record<'a>, Error> {
         if binding.len() != 64
             || !binding
                 .bytes()
@@ -50,9 +51,50 @@ impl QueryProgram {
         }
         let files = expected.iter().map(|(path, _)| path.clone()).collect();
         let (_, scope) = open_files(root, files)?;
-        let mut record = run
-            .open(root, &scope, &self.0.image.id(), expected, binding)
+        run.open(root, &scope, &self.0.image.id(), expected, binding)
+            .map_err(Error::Runtime)
+    }
+
+    /// Save the entire result, including local excerpts, in an exclusive
+    /// private file. A run interrupted before completion stays uncertain.
+    /// Recover with [Self::run_saved] and [RunFile::Resume].
+    pub fn record_report(
+        self,
+        root: &Path,
+        expected: &[(String, String)],
+        binding: &str,
+        path: &Path,
+        lookup: impl FnOnce() -> Result<String, &'static str>,
+    ) -> Result<(Report, Option<String>), Error> {
+        let mut record = self.open_record(root, expected, binding, RunFile::Record(path))?;
+        let mut query = None;
+        let report = self.run_pinned(root, expected, || {
+            let value = lookup()?;
+            query = Some(value.clone());
+            Ok(value)
+        })?;
+        let data =
+            serde_json::to_string(&(&query, &report)).map_err(|_| Error::Runtime(INVALID))?;
+        record
+            .finish(&format!("{REPORT}{data}"))
             .map_err(Error::Runtime)?;
+        Ok((report, query.map(|q| query_receipt(binding, &q))))
+    }
+
+    /// Bind one conditional lookup to the operator's [super::binding_receipt].
+    /// Decision-only records re-evaluate local reads. A completed report
+    /// rechecks the grants and returns historical evidence without restoring
+    /// the guest or installing any handles in a new inspector.
+    /// The optional return value is the original query receipt, absent on skip.
+    pub fn run_saved(
+        self,
+        root: &Path,
+        expected: &[(String, String)],
+        binding: &str,
+        run: RunFile<'_>,
+        lookup: impl FnOnce() -> Result<String, &'static str>,
+    ) -> Result<(Report, Option<String>), Error> {
+        let mut record = self.open_record(root, expected, binding, run)?;
         let mut receipt = None;
         let list = self.0.image.profile() == crate::program::ImageProfile::ImportListV1;
         let report = match run {
@@ -76,9 +118,29 @@ impl QueryProgram {
                 report
             }
             RunFile::Resume(_) => {
-                let query = record
-                    .read(if list { 8192 } else { 512 })
-                    .map_err(Error::Runtime)?;
+                let query = record.read().map_err(Error::Runtime)?;
+                if let Some(data) = query.strip_prefix(REPORT) {
+                    let (value, report): (Option<String>, Report) =
+                        serde_json::from_str(data).map_err(|_| Error::Runtime(INVALID))?;
+                    if let Some(q) = &value {
+                        if list {
+                            import_list(q).map_err(Error::Runtime)?;
+                        } else {
+                            validate_import_query(q).map_err(Error::Runtime)?;
+                        }
+                        receipt = Some(query_receipt(binding, q));
+                    }
+                    if report.evidence.len() > report.calls
+                        || report.calls.saturating_add(usize::from(value.is_some()))
+                            > self.0.image.cost.children
+                        || report.bytes_read > crate::actions::READ_BUDGET
+                    {
+                        return Err(Error::Runtime(INVALID));
+                    }
+                    let files = expected.iter().map(|(path, _)| path.clone()).collect();
+                    report.check_files(root, files, expected)?;
+                    return Ok((report, receipt));
+                }
                 let skipped = query.is_empty();
                 let report = self.run_pinned(root, expected, || {
                     // The VM validates the saved response at the same typed
@@ -176,7 +238,7 @@ impl<'a> RunFile<'a> {
 }
 
 impl Record<'_> {
-    fn finish(&mut self, query: &str) -> Result<(), &'static str> {
+    fn finish(&mut self, payload: &str) -> Result<(), &'static str> {
         // The server may have taken time to reply. Do not write its result
         // to an unlinked, replaced or newly shared file.
         let held = self.file.metadata().map_err(|_| UNCERTAIN)?;
@@ -189,20 +251,23 @@ impl Record<'_> {
         {
             return Err(UNCERTAIN);
         }
-        let digest = query_receipt(&self.id, query);
-        write!(self.file, "{digest}\n{query}")
+        let digest = query_receipt(&self.id, payload);
+        if self.id.len() + digest.len() + 2 + payload.len() > RUN_LIMIT {
+            return Err(INVALID);
+        }
+        write!(self.file, "{digest}\n{payload}")
             .and_then(|_| self.file.sync_all())
             .map_err(|_| UNCERTAIN)
     }
 
-    fn read(self, limit: usize) -> Result<String, &'static str> {
+    fn read(self) -> Result<String, &'static str> {
         let mut bytes = String::new();
         (&self.file)
-            .take(limit as u64 + 1)
+            .take(RUN_LIMIT as u64 + 1)
             .read_to_string(&mut bytes)
             .map_err(|_| INVALID)?;
         let (id, rest) = bytes.split_once('\n').ok_or(UNCERTAIN)?;
-        if id != self.id || bytes.len() > limit {
+        if id != self.id || bytes.len() > RUN_LIMIT {
             return Err(INVALID);
         }
         let (digest, query) = rest.split_once('\n').ok_or(UNCERTAIN)?;
@@ -233,6 +298,6 @@ fn completed_record_releases_the_lock_even_if_a_child_inherited_the_file() {
     assert!(matches!(open(), Err(UNCERTAIN)));
     drop(writer);
     let reader = open().unwrap();
-    assert_eq!(reader.read(512).unwrap(), "needle");
+    assert_eq!(reader.read().unwrap(), "needle");
     drop(inherited);
 }

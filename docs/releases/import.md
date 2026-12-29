@@ -208,8 +208,8 @@ the approved schema before calling the tool. It verifies the full response
 and its JSON text mirror before extracting the string. The usual search
 term limits apply to the extracted value.
 
-Changing the field changes the program image. A recorded run saves only
-the validated term and cannot resume under a different field selection.
+Changing the field changes the program image. `--record` saves only
+the validated term. Neither recording mode can resume under a different field selection.
 This lookup cannot enumerate tools, change the alias or supply arguments.
 Use [catalog search](#search-an-approved-catalog) separately for discovery.
 
@@ -254,10 +254,18 @@ smaller limit.
 
 ## Recover a conditional lookup
 
-Use `--record` with `--guest` when you need to recover after a lost reply.
+Choose what to save with `--guest` before starting the program.
+
+| Option | Private run file | What happens on resume |
+| --- | --- | --- |
+| `--record RUN` | The validated term, compact list or skip decision | Run the local program again with fresh handles |
+| `--record-report RUN` | The decision, result, local evidence and execution costs | Return the completed report after checking the grants |
+
+Both files contain plaintext. **A report can include local file excerpts
+and paths even when the guest returns only a count or skips the lookup.**
 Choose a new absolute filename in a private directory like the one you
-[prepared for registration](#prepare-a-private-registration). The file
-contains the returned text in plaintext. Keep it private and in place.
+[prepared for registration](#prepare-a-private-registration). Keep it
+private and in place.
 
 ```sh
 run=/trusted/ci/check-27.run
@@ -266,12 +274,15 @@ kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
 ```
 
 Kaji creates the file exclusively and saves the request fingerprint
-before starting the server. It saves the validated term or compact JSON
-array before the guest uses it. A branch that skips the lookup saves that decision.
-The report includes `import.replayed: false`.
+before starting the server. With `--record` it saves the validated term
+or compact JSON array before the guest uses it, or a skip decision at
+completion. For exact recovery replace `--record` with `--record-report`.
+Kaji then saves the decision and complete report together before writing
+stdout. An interruption before that save leaves the run uncertain, even
+if the server replied. The original report includes `import.replayed: false`.
 
-If you lose the output, replace `--record` with `--resume` and keep the
-other inputs unchanged.
+If you lose the output, replace either recording option with `--resume`
+and keep the other inputs unchanged.
 
 ```sh
 kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
@@ -279,11 +290,18 @@ kaji import run "$profile" REGISTRATION ci.lookup DIGEST --text REVISION \
 ```
 
 Kaji checks the registration, alias, descriptor digest, argument, program,
-workspace and granted file revisions. It repeats local reads with fresh
-handles and uses the saved decision. It never starts a server on resume.
+workspace and granted file revisions. It never starts a server on resume.
 The report shows `import.replayed: true`, `import.calls: 0` and the
 original receipt, or a null receipt for a skipped lookup. The saved value
 describes the earlier response. It cannot confirm current server data.
+
+For a completed report, `calls` and `bytes_read` describe the original
+guest execution. Checking file revisions still reads the granted files,
+as it does for a fresh invocation. These grant checks are separate from
+the guest counters. Resume executes no guest instructions, installs no
+handles and runs no guest searches. The saved handle strings identify
+historical evidence only. The file checksum detects damage. Anyone who
+can rewrite the file can also replace the checksum.
 
 If Kaji reports `import_uncertain`, the original process may still be
 running or the server may have received a request with no saved result.

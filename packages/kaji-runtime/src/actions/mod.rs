@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 pub use workspace::Fault;
 
 pub const VERSION: u8 = 1;
+pub(crate) const READ_BUDGET: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_READ_LINES: usize = 64;
 pub const CATALOG: [&str; 3] = ["find", "grep", "read"];
 

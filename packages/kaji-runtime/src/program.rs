@@ -75,7 +75,8 @@ pub struct Requirements {
 }
 
 /// Completed guest result and the successful tool receipts in request order.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Report {
     pub result: Result<serde_json::Value, String>,
     pub evidence: Vec<Page>,
@@ -318,21 +319,32 @@ impl Invocation {
         query: execute::Query<'_>,
     ) -> Result<Report, Error> {
         let files: Vec<_> = expected.iter().map(|(p, _)| p.clone()).collect();
-        let changed = || Error::Workspace(Fault::Stale);
         if revisions(root, files.clone())? != expected {
-            return Err(changed());
+            return Err(Error::Workspace(Fault::Stale));
         }
         let report = run_image(root, files.clone(), self, query)?;
+        report.check_files(root, files, expected)?;
+        Ok(report)
+    }
+}
+
+impl Report {
+    fn check_files(
+        &self,
+        root: &Path,
+        files: Vec<String>,
+        expected: &[(String, String)],
+    ) -> Result<(), Error> {
         if revisions(root, files)? != expected
-            || report.evidence.iter().flat_map(|p| &p.items).any(|s| {
+            || self.evidence.iter().flat_map(|p| &p.items).any(|s| {
                 !expected
                     .iter()
                     .any(|(path, rev)| path == &s.path && rev == &s.revision)
             })
         {
-            return Err(changed());
+            return Err(Error::Workspace(Fault::Stale));
         }
-        Ok(report)
+        Ok(())
     }
 }
 
