@@ -46,7 +46,7 @@ impl Store {
         let stage = dir.join(STAGED);
         // Keep the source transaction open only through the copy. Later
         // commits may proceed while the snapshot is being verified.
-        let (_guard, copy) = Self::snapshot(source, None, Some(id), |tx, _| {
+        let (_guard, copy) = Self::snapshot(source, None, Some(id), |tx, _, _| {
             fs::DirBuilder::new()
                 .mode(0o700)
                 .create(dir)

@@ -286,14 +286,29 @@ impl Store {
         profile: Option<&str>,
         expected: Option<SessionId>,
     ) -> Result<(u128, Vec<Vec<u8>>), Error> {
-        Self::snapshot(dir, profile, expected, |tx, id| Ok((id, read_rows(tx, 2)?)))
+        Self::snapshot(dir, profile, expected, |tx, id, _| {
+            Ok((id, read_rows(tx, 2)?))
+        })
+    }
+
+    /// Keep the directory that matched the database binding. Read files only
+    /// after releasing the transaction, without resolving the path again.
+    #[cfg(all(feature = "fix", target_os = "linux"))]
+    pub(crate) fn inspect_pinned(
+        dir: &Path,
+        binding: &str,
+    ) -> Result<(u128, Vec<Vec<u8>>, File), Error> {
+        Self::snapshot(dir, Some(binding), None, |tx, id, root| {
+            let pin = root.try_clone().map_err(|_| Error::Denied)?;
+            Ok((id, read_rows(tx, 2)?, pin))
+        })
     }
 
     fn snapshot<T>(
         dir: &Path,
         profile: Option<&str>,
         expected: Option<SessionId>,
-        read: impl FnOnce(&Connection, u128) -> Result<T, Error>,
+        read: impl FnOnce(&Connection, u128, &File) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let guard = directory::open(dir, false)?;
         if dir.join("state.sqlite3-wal").exists() && !dir.join("state.sqlite3-shm").exists() {
@@ -313,7 +328,7 @@ impl Store {
         if profile.is_some_and(|p| p != suffix) || expected.is_some_and(|e| e.0 != id) {
             return Err(Error::Denied);
         }
-        read(&tx, id)
+        read(&tx, id, &guard.dir)
     }
 
     pub(crate) fn append(&mut self, expected: u64, bytes: &[u8]) -> Result<(), Error> {

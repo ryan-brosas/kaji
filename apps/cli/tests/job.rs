@@ -425,12 +425,16 @@ fn supervisor_can_read_lease_holds_without_restarting_a_worker() {
     let controller = fix::lease::Controller::create(dir.path(), "fixture", 100).unwrap();
     let id = controller.ledger().id.clone();
     drop(controller);
-    let out = Command::new(env!("CARGO_BIN_EXE_kaji"))
-        .env_clear()
-        .args(["job", "leases"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let path = dir.path().to_str().unwrap();
+    let job = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .arg("job")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = job(&["leases", path]);
     assert!(out.status.success(), "{out:?}");
     let result: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(result["ledger"]["id"], id);
@@ -442,5 +446,26 @@ fn supervisor_can_read_lease_holds_without_restarting_a_worker() {
         serde_json::json!({
             "unconfirmed_resources": [], "awaiting_invoice": [], "incomplete_exports": []
         })
+    );
+
+    let out = job(&["leases", path, "--availability"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout.as_slice(), b"{}\n");
+    for args in [
+        &["leases"][..],
+        &["leases", path, "--unknown"],
+        &["leases", "--availability", path],
+        &["leases", path, "--availability", "--availability"],
+        &["leases", path, "--availability", "extra"],
+    ] {
+        let out = job(args);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    }
+    let help = job(&["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("kaji job leases DIR [--availability]")
     );
 }

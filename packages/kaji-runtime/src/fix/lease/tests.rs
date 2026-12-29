@@ -835,3 +835,181 @@ fn only_identical_local_bytes_can_finish_an_unacknowledged_export() {
     assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Settled);
     assert_eq!(cloud.reopen(c).local_artifact(key).unwrap(), bytes);
 }
+
+#[test]
+fn legacy_exports_stay_unknown_even_with_matching_local_bytes() {
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let allocation = cloud.ready(&mut c);
+    let key = &allocation.operation;
+    assert!(c.claim(&mut cloud, &allocation, "ada").unwrap());
+    // Write a pre-destination receipt exactly as the original controller did.
+    let mut old = c.get(key).unwrap();
+    old.phase = Phase::Releasing;
+    old.exported = Some(blake3::hash(PAYLOAD).to_hex().to_string());
+    c.store
+        .append(c.revision.unwrap(), &serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    let c = cloud.reopen(c);
+    assert_eq!(c.ledger().leases[key], old);
+    let dir = cloud.root.path();
+    assert_eq!(availability(dir).unwrap()[key], ExportStatus::Unknown);
+    let path = dir.join(artifact::name(key));
+    std::fs::write(&path, PAYLOAD).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(c.local_artifact(key).unwrap(), PAYLOAD);
+    assert_eq!(availability(dir).unwrap()[key], ExportStatus::Unknown);
+
+    // A later row cannot silently reclassify that receipt or change its digest.
+    let (id, mut rows) = Store::inspect(dir, PROFILE).unwrap();
+    let mut forged = serde_json::to_value(&old).unwrap();
+    forged["destination"] = "local".into();
+    rows.push(serde_json::to_vec(&forged).unwrap());
+    assert!(replay(id, &rows).is_err());
+    let digest = old.exported.as_mut().unwrap();
+    let digit = if digest.starts_with('0') { "1" } else { "0" };
+    digest.replace_range(..1, digit);
+    *rows.last_mut().unwrap() = serde_json::to_vec(&old).unwrap();
+    assert!(replay(id, &rows).is_err());
+    old.exported = None;
+    *rows.last_mut().unwrap() = serde_json::to_vec(&old).unwrap();
+    assert!(replay(id, &rows).is_err());
+}
+
+#[test]
+fn pinned_reader_uses_original_directory_and_rechecks_its_privacy() {
+    use std::fs;
+
+    let mut cloud = Cloud::new();
+    let mut c = cloud.start();
+    let allocation = cloud.ready(&mut c);
+    let key = &allocation.operation;
+    assert!(c.claim(&mut cloud, &allocation, "ada").unwrap());
+    let digest = blake3::hash(PAYLOAD).to_hex();
+    c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+        .unwrap();
+    drop(c);
+
+    let (id, rows, root) = Store::inspect_pinned(cloud.root.path(), PROFILE).unwrap();
+    let snapshot = replay(id, &rows).unwrap();
+    let receipt = snapshot.ledger.leases[key].exported.as_deref().unwrap();
+    assert_eq!(receipt, digest.as_str());
+    let slot = artifact::name(key);
+    let parent = tempfile::tempdir().unwrap();
+    let moved = parent.path().join("original");
+    fs::rename(cloud.root.path(), &moved).unwrap();
+    fs::create_dir(cloud.root.path()).unwrap();
+    fs::set_permissions(cloud.root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let replacement = cloud.root.path().join(&slot);
+    fs::write(&replacement, b"replacement contents").unwrap();
+    fs::set_permissions(replacement, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let pin = crate::confined::resolve(&root, &slot, rustix::fs::OFlags::PATH).unwrap();
+    assert_eq!(
+        artifact::read(&root, &slot, receipt, &pin).unwrap(),
+        PAYLOAD
+    );
+    fs::set_permissions(&moved, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(artifact::read(&root, &slot, receipt, &pin).is_err());
+}
+
+#[test]
+fn availability_reports_only_acknowledged_exports_without_changing_recovery() {
+    use std::{collections::BTreeMap, fs};
+
+    fn claim(cloud: &mut Cloud, c: &mut Controller, task: &str) -> Allocation {
+        let key = c
+            .reserve(
+                cloud,
+                Plan {
+                    task: task.into(),
+                    quote_microusd: 20,
+                    ..plan()
+                },
+            )
+            .unwrap();
+        assert_eq!(c.reconcile(cloud, &key).unwrap(), Phase::Ready);
+        let allocation = c.ledger().leases[&key].allocation.clone().unwrap();
+        assert!(c.claim(cloud, &allocation, "ada").unwrap());
+        allocation
+    }
+
+    fn view(c: &Controller, dir: &Path) -> BTreeMap<String, ExportStatus> {
+        let rows = Store::inspect(dir, PROFILE).unwrap().1;
+        let ledger = serde_json::to_value(c.ledger()).unwrap();
+        let recovery = serde_json::to_value(c.ledger().recovery()).unwrap();
+        let result = availability(dir).unwrap();
+        assert_eq!(Store::inspect(dir, PROFILE).unwrap().1, rows);
+        assert_eq!(serde_json::to_value(c.ledger()).unwrap(), ledger);
+        assert_eq!(
+            serde_json::to_value(c.ledger().recovery()).unwrap(),
+            recovery
+        );
+        assert!(!format!("{result:?}").contains("verified job report"));
+        result
+    }
+
+    let mut cloud = Cloud::new();
+    cloud.quote = 20;
+    let mut c = cloud.start();
+    let local = claim(&mut cloud, &mut c, "local");
+    let digest = blake3::hash(PAYLOAD).to_hex();
+    assert!(view(&c, cloud.root.path()).is_empty());
+    c.export_local(&mut cloud, &local.operation, "ada", &digest, PAYLOAD)
+        .unwrap();
+    let rows = Store::inspect(cloud.root.path(), PROFILE).unwrap().1;
+    let old: Lease = serde_json::from_slice(rows.last().unwrap()).unwrap();
+    assert_eq!(old, c.ledger().leases[&local.operation]);
+    let external = claim(&mut cloud, &mut c, "external");
+    c.export(&mut cloud, &external.operation, "ada", &digest, PAYLOAD)
+        .unwrap();
+
+    let pending = claim(&mut cloud, &mut c, "pending");
+    cloud.unreachable = Some(pending.operation.clone());
+    assert!(
+        c.export_local(&mut cloud, &pending.operation, "ada", &digest, PAYLOAD)
+            .is_err()
+    );
+    cloud.unreachable = None;
+    assert!(
+        cloud
+            .root
+            .path()
+            .join(artifact::name(&pending.operation))
+            .exists()
+    );
+    assert!(c.ledger().leases[&pending.operation].exported.is_none());
+
+    let mut expected = BTreeMap::from([
+        (local.operation.clone(), ExportStatus::VerifiedLocal),
+        (external.operation.clone(), ExportStatus::External),
+    ]);
+    assert_eq!(view(&c, cloud.root.path()), expected);
+    let mut c = cloud.reopen(c);
+    assert_eq!(view(&c, cloud.root.path()), expected);
+    for key in [&local.operation, &external.operation] {
+        cloud.confirm(key, Some(10));
+        assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Settled);
+        assert_eq!(
+            c.ledger().leases[key].exported.as_deref(),
+            Some(digest.as_str())
+        );
+    }
+    assert_eq!(view(&c, cloud.root.path()), expected);
+
+    let path = cloud.root.path().join(artifact::name(&local.operation));
+    fs::remove_file(&path).unwrap();
+    expected.insert(local.operation.clone(), ExportStatus::UnavailableLocal);
+    assert_eq!(view(&c, cloud.root.path()), expected);
+    let c = cloud.reopen(c);
+    assert_eq!(view(&c, cloud.root.path()), expected);
+    fs::write(&path, b"corrupt").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(view(&c, cloud.root.path()), expected);
+    fs::write(&path, PAYLOAD).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(view(&c, cloud.root.path()), expected);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    expected.insert(local.operation, ExportStatus::VerifiedLocal);
+    assert_eq!(view(&c, cloud.root.path()), expected);
+}

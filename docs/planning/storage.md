@@ -237,8 +237,14 @@ It rechecks the file identity and digest after provider inventory. The
 the process on both sides of the receipt commit, then verify visibility
 and retry. A simulated provider also removes, replaces or rewrites the
 file during inventory. Each case leaves the receipt absent. The ledger
-directory still requires exclusive ownership. Content sharing, transfer
-pins, collection and purge across replicas still need separate evidence.
+directory still requires exclusive ownership.
+
+[Availability inspection](../releases/leases.md#check-local-availability)
+reads one snapshot and checks committed local files against their digests.
+The tests cover lost or damaged files after settlement, a missing receipt
+and older records without a storage location. This observation does not
+repair files or verify external storage. Content sharing, transfer pins,
+collection and purge across replicas still need separate evidence.
 
 1. **Local store.** Run conformance tests for branches, compaction, inboxes and atomic receipts. Inject commit errors, abrupt exits and disk limits. Compare recovered state with [offline replay](observability.md).
 2. **Artifact store.** Interrupt every publication and deletion stage. Race a pin against cleanup. Prove two projects cannot read each other's objects and purged material disappears from indexes and subsequent authorized snapshots.
