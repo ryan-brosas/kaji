@@ -65,9 +65,13 @@ connecting a client.
 Kaji supports MCP `2025-11-25` and `2025-06-18`. It proposes `2025-11-25`
 for other versions. Complete the initialization exchange before listing
 or calling tools. `ping` is available throughout. Saved program calls accept
-an omitted or empty `arguments` object. Optional `_meta` accepts only
-`progressToken`. Each request ID must be an integer or a string up to
-128 UTF-8 bytes.
+an omitted or empty `arguments` object. Request IDs and optional
+`_meta.progressToken` values must be integers or strings up to 128 UTF-8 bytes.
+
+On `tools/call` only, `_meta.threadId` may contain 1 to 128 ASCII letters,
+digits or characters from `._:-`. Codex supplies this label for correlation.
+Kaji validates and discards it. It grants no access and does not appear in
+the reply. The server rejects other metadata keys.
 
 The server processes one newline-delimited JSON-RPC message at a time.
 A connection accepts 256 frames and 16 tool attempts. A frame can use

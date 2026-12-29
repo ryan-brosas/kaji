@@ -185,9 +185,10 @@ can replace the entire tool map. Preview and diff retain wildcard order
 from the project, base and each consumer when comparing Pi declarations.
 Exact-key order does not affect this comparison.
 OpenCode uses its [V2 guide](https://github.com/anomalyco/opencode/blob/781a52dfe1eb556a08b02a989c8b2ef2ac5abb1c/services/site/src/docs/content/mcp-servers.mdx).
-The Claude Code and Codex formats are local fixtures. No installed
-client has been qualified. Version detection, complete scope resolution,
-trust and approval checks, native skill discovery, agents and hooks remain open.
+The Claude Code format is a local fixture. An isolated offline run also
+exercised the Codex format. No installed client has been fully qualified.
+Version detection, complete scope resolution, trust and approval checks,
+skill discovery across builds, agents and hooks remain open.
 The [read-only preview](../releases/profiles.md#preview-a-project-change)
 implements the three-way decision for a supplied project `kaji` entry.
 `profile diff` uses the same decision and reports local and requested
@@ -225,8 +226,10 @@ local edits, skill-only changes and rollback of both files. An offline
 exercise read each generated skill through Kaji's catalog and checked
 that a user-only skill stayed out of its prompt. A separate check used the generated
 arguments to start Kaji in a synthetic workspace and read one approved
-file through MCP. No installed client loaded these projects. Activation,
-native skill discovery, role limits and hook behavior still need qualification.
+file through MCP. The [Codex project pilot](../releases/profiles.md#codex-project-pilot)
+also launched one installed build in fresh processes for a staged change and
+rollback. Automatic activation, live reload, existing-install recovery, skill
+discovery across clients, role limits and hook behavior still need qualification.
 
 1. **Read-only inventory.** Test versioned fixtures for all four clients with multiple scopes, conflicting names, disabled servers, malformed input and seeded private values. Require zero changes and no private content in previews, logs or reports.
 2. **Managed sandbox.** Generate isolated profiles and launch each qualified build. Verify exact tool availability, one discoverable skill, correct role constraints and optional hook behavior. Repeat apply and require zero file writes.

@@ -160,6 +160,16 @@ fn valid_id(id: &Value) -> bool {
     id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 128)
 }
 
+// Codex supplies this correlation label on tool calls. It never selects a
+// session, changes the grant or enters the response.
+fn valid_thread_id(id: &Value) -> bool {
+    id.as_str().is_some_and(|s| {
+        (1..=128).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    })
+}
+
 impl Server {
     fn reply(&mut self, line: &[u8]) -> Option<Value> {
         let Some(request) = program::decode_object(line) else {
@@ -181,7 +191,11 @@ impl Server {
         let empty = json!({});
         let params = request.get("params").unwrap_or(&empty);
         let meta_ok = params.get("_meta").is_none_or(|meta| {
-            only(meta, &["progressToken"]) && meta.get("progressToken").is_none_or(valid_id)
+            only(meta, &["progressToken", "threadId"])
+                && meta.get("progressToken").is_none_or(valid_id)
+                && meta
+                    .get("threadId")
+                    .is_none_or(|id| method == "tools/call" && valid_thread_id(id))
         });
         let Some(id) = request.get("id") else {
             // A notification never invokes a tool or receives a response.
