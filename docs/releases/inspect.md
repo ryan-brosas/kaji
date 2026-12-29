@@ -904,6 +904,20 @@ can submit steering and follow-ups to an active turn. Use
 including while the owner is running. It returns the session revision,
 cursor and two ID lists without exposing any queued text.
 
+Rust clients can submit `Command::FollowUpAt { turn, expected, text }`
+against a running snapshot. Use its revision for `expected`. A retry with
+the same command ID and fields returns the original turnless receipt,
+even after promotion or withdrawal. Upgrade all journal readers first.
+Older binaries cannot replay a session once it records this command.
+
+Review both queues before resuming. A successful answer promotes the
+oldest follow-up in the same revision. The foreground CLI stays attached,
+prints `promoted` with the new turn and command IDs in JSON, and continues
+until the queue drains or a turn stops, fails or needs reconciliation.
+Each turn uses the same model, mode and file grants. A live follow-up can
+incur another charge. With a scripted profile, use the original fixture
+question for each turn because the same recording starts over.
+
 ```sh
 "$bin" session queue "$id" --state-dir "$state" --json
 ```

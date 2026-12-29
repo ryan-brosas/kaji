@@ -873,18 +873,13 @@ async fn drive(
     };
     let mut events = handle.subscribe(Some(view.cursor.clone()));
     let mut previews = handle.previews();
-    tokio::pin!(interrupt);
+    let mut interrupt: std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + '_>> =
+        Box::pin(interrupt);
     // Install the signal listener before emitting the session id.
     tokio::select! {biased; signal=&mut interrupt=>{signal?;return Ok(130)}, _=std::future::ready(())=>{}}
     // A lost opening or rejected command leaves the revision unchanged.
     // Use a fresh pair even then, and skip any IDs already used by the host.
-    let (id, stop) = loop {
-        let id = command_id();
-        let stop = CommandId(id.0 ^ 1);
-        if handle.receipt(id).await?.is_none() && handle.receipt(stop).await?.is_none() {
-            break (id, stop);
-        }
-    };
+    let (id, mut stop) = command_pair(&handle).await?;
     output.opened(id)?;
     if question.is_none() {
         for event in &view.recent {
@@ -894,8 +889,9 @@ async fn drive(
         }
     }
     let mut stopping = false;
+    let mut stop_pending = false;
     let mut drafts = true;
-    let turn = {
+    {
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         let guide = start
             .guide
@@ -906,38 +902,53 @@ async fn drive(
             .await?
             .turn
             .ok_or(Error::Unconfirmed)?;
+        #[cfg(not(all(feature = "terminal", target_os = "linux")))]
+        let _ = turn;
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         if let Some((guide, screen)) = guide {
-            // After leaving the screen replay only committed events, never a
-            // delayed preview of an attempt that might already have finished.
+            // Replay committed output once the terminal is restored.
             drafts = false;
-            stopping = tokio::select! {
+            stop_pending = tokio::select! {
                 signal = &mut interrupt => { signal?; true },
                 stop = guide.run(screen, session, turn, view.cursor, stop) => stop?,
             };
         }
-        turn
-    };
-    let request_stop = || async {
-        match handle.submit(stop, Command::Stop { turn }).await {
-            Ok(_) | Err(Error::Conflict) => Ok(()),
-            Err(error) => Err(error),
-        }
-    };
-    if stopping {
-        request_stop().await?;
     }
-    let (code, cursor) = loop {
+    loop {
+        if std::mem::take(&mut stop_pending) {
+            stopping = true;
+            // The guide and transcript can lag behind the current turn.
+            if let Status::Running(turn) = handle.snapshot().await?.status {
+                match handle.submit(stop, Command::Stop { turn }).await {
+                    Ok(_) => {}
+                    Err(Error::Conflict) => {
+                        // Never redirect an already addressed stop.
+                        stop = command_pair(&handle).await?.1;
+                        interrupt = Box::pin(tokio::signal::ctrl_c());
+                        stopping = false;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
         tokio::select! {
+            biased;
             signal=&mut interrupt, if !stopping=>{
                 signal?;
-                stopping=true;
-                request_stop().await?;
+                stop_pending=true;
             }
             event=events.next()=>{
                 let first = event?.ok_or(Error::Unconfirmed)?;
-                if let Some(terminal) = render_ready(&mut output, first, &mut events).await? {
-                    break terminal;
+                if let Some((code, terminal)) = render_ready(&mut output, first, &mut events).await? {
+                    let status = handle.snapshot().await?;
+                    if code != 0 || status.cursor == terminal.cursor {
+                        render_status(&mut output, terminal.cursor, &mut events, status).await?;
+                        return Ok(code);
+                    }
+                    // The owner can already be several turns ahead. Advance only
+                    // through the promotion committed with this exact answer.
+                    let (_,next) = promotion(&terminal, &mut events).await?;
+                    output.event(&next)?;
                 }
             }
             item=previews.next(),if drafts=>match item?{
@@ -945,9 +956,28 @@ async fn drive(
                 None=>drafts=false
             }
         }
-    };
-    render_status(&mut output, cursor, &mut events, handle.snapshot().await?).await?;
-    Ok(code)
+    }
+}
+
+async fn promotion(
+    answer: &Committed,
+    events: &mut impl Feed<Committed>,
+) -> Result<(TurnId, Committed)> {
+    let next = events.next().await?.ok_or(Error::Unconfirmed)?;
+    if next.revision != answer.revision || !matches!(next.change, Change::Promoted(_)) {
+        return Err(Error::Unconfirmed.into());
+    }
+    Ok((next.turn.ok_or(Error::Unconfirmed)?, next))
+}
+
+async fn command_pair(handle: &impl SessionHandle) -> Result<(CommandId, CommandId)> {
+    loop {
+        let id = command_id();
+        let stop = CommandId(id.0 ^ 1);
+        if handle.receipt(id).await?.is_none() && handle.receipt(stop).await?.is_none() {
+            return Ok((id, stop));
+        }
+    }
 }
 
 // The only change allowed between read-only lookup and acquiring the
@@ -1004,7 +1034,7 @@ async fn render_ready(
     output: &mut Renderer<impl std::io::Write>,
     mut event: Committed,
     events: &mut impl Feed<Committed>,
-) -> Result<Option<(u8, Cursor)>> {
+) -> Result<Option<(u8, Committed)>> {
     // Acceptance is the caller's start time for first useful output.
     if matches!(event.change, Change::Accepted(_)) {
         output.event(&event)?;
@@ -1021,7 +1051,7 @@ async fn render_ready(
         };
         if code.is_some() || count == 4 {
             output.flush()?;
-            return Ok(code.map(|code| (code, event.cursor)));
+            return Ok(code.map(|code| (code, event)));
         }
         tokio::select! {
             biased;
@@ -1098,6 +1128,104 @@ mod tests {
                 None => std::future::pending().await,
             }
         }
+    }
+
+    #[test]
+    fn interrupt_targets_the_promoted_turn_before_its_answer_is_rendered() {
+        use std::time::Duration;
+        // The only blocking worker prepares both turns. Place a gate before
+        // each preparation so the recorded model cannot win either race.
+        fn gate() -> std::sync::mpsc::Sender<()> {
+            let (release, wait) = std::sync::mpsc::channel();
+            tokio::task::spawn_blocking(move || {
+                let _ = wait.recv_timeout(Duration::from_secs(12));
+            });
+            release
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let temp = tempfile::tempdir().unwrap();
+                let repo = temp.path().join("repo");
+                std::fs::create_dir(&repo).unwrap();
+                std::fs::write(repo.join("main.rs"), "exit(2);\n").unwrap();
+                let answer = Response {
+                    text: "done".into(),
+                    calls: vec![],
+                    usage: Some((10, 2)),
+                    interrupted: false,
+                };
+                let session = Session::recorded(
+                    repo,
+                    vec!["main.rs".into()],
+                    vec![answer],
+                    Some(temp.path().join("state")),
+                )
+                .await
+                .unwrap();
+                let handle = session.handle();
+                let mut events = handle.subscribe(None);
+                let first = gate();
+                let signal = async {
+                    while !matches!(
+                        events.next().await.unwrap().unwrap().change,
+                        Change::Accepted(_)
+                    ) {}
+                    handle
+                        .submit(
+                            CommandId(75),
+                            Command::FollowUp {
+                                text: "next".into(),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    let second = gate();
+                    drop(first);
+                    while !matches!(
+                        events.next().await.unwrap().unwrap().change,
+                        Change::Promoted(CommandId(75))
+                    ) {}
+                    // Only Stop can add another admission in this fixture.
+                    tokio::spawn(async move {
+                        while !matches!(
+                            events.next().await.unwrap().unwrap().change,
+                            Change::Accepted(_)
+                        ) {}
+                        drop(second);
+                    });
+                    Ok(())
+                };
+                let output = Renderer::new(Vec::new(), true, session.id());
+                let code = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    drive(
+                        &session,
+                        output,
+                        Start {
+                            question: Some("first"),
+                            ..Start::default()
+                        },
+                        signal,
+                    ),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let after = handle.snapshot().await.unwrap();
+                session.shutdown().await.unwrap();
+                assert_eq!(code, 130);
+                let promoted = after
+                    .recent
+                    .iter()
+                    .find(|e| e.change == Change::Promoted(CommandId(75)))
+                    .unwrap();
+                assert_eq!(after.status, Status::Held(promoted.turn.unwrap()));
+                assert_eq!(after.recent.last().unwrap().change, Change::Stopped);
+            });
     }
 
     #[tokio::test]
@@ -1237,7 +1365,7 @@ mod tests {
                 result = render_ready(&mut renderer, first, &mut feed) => result.unwrap(),
                 _ = std::future::ready(()) => panic!("waited for another event"),
             };
-            assert_eq!(result, expected.map(|code| (code, event(6).cursor)));
+            assert_eq!(result, expected.map(|code| (code, event(6))));
         }
         assert_eq!(sink.flushes, 3);
         let cursors: Vec<_> = String::from_utf8(sink.bytes)
