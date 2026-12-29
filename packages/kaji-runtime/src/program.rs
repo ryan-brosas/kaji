@@ -20,6 +20,11 @@ use std::{collections::BTreeMap, fmt, path::Path};
 #[cfg(all(feature = "deepseek", target_os = "linux"))]
 pub mod import;
 
+#[cfg(target_os = "linux")]
+mod isolated;
+#[cfg(target_os = "linux")]
+pub use isolated::isolated_worker;
+
 /// Open a regular program with no symlink traversal at the final component.
 /// Bind the source bytes and identity for later revocation checks.
 #[cfg(target_os = "linux")]

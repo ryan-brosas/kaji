@@ -137,6 +137,130 @@ fn every_run_uses_only_the_current_source_files_and_grants() {
 }
 
 #[test]
+fn isolated_run_matches_host_evidence_and_rejects_invalid_flags() {
+    fn without_handles(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(without_handles),
+            Value::Object(fields) => {
+                fields.remove("handle");
+                fields.values_mut().for_each(without_handles);
+            }
+            _ => {}
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a"), "alpha first\n").unwrap();
+    fs::write(root.join("b"), "beta second\n").unwrap();
+    fs::write(root.join("hidden"), "alpha beta UNGRANTED\n").unwrap();
+    let source = r#"{
+        let a = kaji.grep("alpha").await?;
+        let b = kaji.grep("beta").await?;
+        let mut pages = kaji.collector(2)?;
+        for lane in kaji.join2(kaji.read(a, 1), kaji.read(b, 1)).await? {
+            pages.push(lane?)?;
+        }
+        Ok(pages)
+    }"#;
+    fs::write(root.join("review.kaji"), source).unwrap();
+    let checked = report(root, &["check", "review.kaji"], 0);
+    let image = checked["image"].as_str().unwrap();
+    let mut wrong = image.to_owned();
+    wrong.replace_range(..1, if image.starts_with('0') { "1" } else { "0" });
+    assert!(
+        invoke(root, &["check", "review.kaji", "--isolated"], 2)
+            .stdout
+            .is_empty()
+    );
+    for suffix in [
+        vec!["--isolated", "--isolated", "--file", "a"],
+        vec!["--file", "a", "--isolated"],
+        vec!["--isolated", "--file", "a", "--expect-image", image],
+        vec![
+            "--isolated",
+            "--expect-image",
+            "not-an-image",
+            "--file",
+            "a",
+        ],
+    ] {
+        let mut args = vec!["run", "review.kaji"];
+        args.extend(suffix);
+        assert!(invoke(root, &args, 2).stdout.is_empty());
+    }
+    let mut stale_args = vec!["run", "review.kaji", "--isolated"];
+    stale_args.extend(["--expect-image", wrong.as_str(), "--file", "a"]);
+    let stale = invoke(root, &stale_args, 1);
+    assert!(stale.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("image_mismatch"));
+
+    let files = ["--file", "a", "--file", "b"];
+    let mut plain_args = vec!["run", "review.kaji"];
+    let mut isolated_args = vec!["run", "review.kaji", "--isolated"];
+    let mut pinned_args = vec!["run", "review.kaji", "--isolated", "--expect-image", image];
+    for args in [&mut plain_args, &mut isolated_args, &mut pinned_args] {
+        args.extend(files);
+    }
+    let normal = report(root, &plain_args, 0);
+    assert_eq!(normal["calls"], 4);
+    assert!(normal["bytes_read"].as_u64().is_some_and(|n| n > 0));
+    assert_eq!(normal["evidence"].as_array().unwrap().len(), 4);
+    for (i, (path, text)) in [("a", "alpha first\n"), ("b", "beta second\n")]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(normal["evidence"][i]["items"][0]["path"], path);
+        assert_eq!(normal["result"]["Ok"][i]["text"], text);
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .current_dir(root)
+        .env_clear()
+        .arg("program")
+        .args(&pinned_args)
+        .output()
+        .unwrap();
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("UNGRANTED"));
+    }
+    if output.status.code() == Some(1)
+        && std::env::var_os("KAJI_REQUIRE_SANDBOX").is_none()
+        && String::from_utf8_lossy(&output.stderr).contains("guest_sandbox_unavailable")
+    {
+        assert!(output.stdout.is_empty());
+        return;
+    }
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let mut reports = [
+        normal,
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        report(root, &isolated_args, 0),
+    ];
+    for actual in &mut reports {
+        for i in 0..2 {
+            assert_eq!(actual["result"]["Ok"][i], actual["evidence"][i + 2]);
+        }
+        without_handles(actual);
+    }
+    assert_eq!(reports[1], reports[0]);
+    assert_eq!(reports[2], reports[0]);
+
+    let mut missing = report(root, &["run", "review.kaji", "--file", "a"], 1);
+    let mut isolated_missing = report(
+        root,
+        &["run", "review.kaji", "--isolated", "--file", "a"],
+        1,
+    );
+    assert_eq!(missing["result"]["Err"], "missing_hit");
+    assert_eq!(missing["calls"], 2);
+    without_handles(&mut missing);
+    without_handles(&mut isolated_missing);
+    assert_eq!(isolated_missing, missing);
+}
+
+#[test]
 fn exact_read_ignores_comments_and_never_widens_the_grant() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

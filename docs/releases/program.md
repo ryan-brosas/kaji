@@ -59,6 +59,41 @@ files are read in their current state. In Rust use
 `program::requirements(source)` and
 `program::run_checked(root, files, source, &reviewed.image)`.
 
+## Run the VM in a Linux worker
+
+For a saved program that reads local files, add `--isolated` after
+`--payloads-stdin` if present and before the image ID or file grants.
+
+```sh
+kaji program run review.kaji --isolated --expect-image "$reviewed_id" --file lib.rs
+```
+
+Kaji runs the verified image in a fresh Bubblewrap process. The worker
+gets no workspace mount, host network or inherited environment. It can
+request reads over a private socket. The host checks the requests against
+the image and file grants, charges the reads and rechecks their evidence
+after the worker exits. Treat guest output as data. Only the host supplies
+the evidence list.
+
+Use an unprivileged account. The worker has 256 MiB of address space,
+an 8 MiB stack limit and eight CPU seconds. Kaji sets `RLIMIT_NPROC` to
+one. Linux exempts the real host root user from that limit.
+The ten-second deadline starts at worker
+launch, after reading inputs and compiling. It includes file access and
+the final checks. Cleanup can take longer. A blocked host read may retain
+a cancelled thread until the kernel returns. It cannot publish a late result.
+
+This path requires Linux user namespaces, `/usr/bin/bwrap` and
+`/usr/bin/prlimit`. Setup failure (`guest_sandbox_unavailable`), a missed
+deadline (`guest_deadline`), a bad worker reply (`guest_worker_protocol`)
+or stale evidence (`guest_evidence_revoked`) withholds the report. Kaji
+never retries the program in process. If shutdown is unconfirmed
+(`guest_shutdown_unconfirmed`), check the worker before another run.
+
+An embedded Linux host can call `Invocation::run_isolated` only when its
+own executable implements the Kaji worker entry point. Ordinary runs,
+model sessions and catalog imports keep their existing execution paths.
+
 ## Count matches
 
 Save this as `count.kaji` and run `kaji program run count.kaji --file lib.rs`

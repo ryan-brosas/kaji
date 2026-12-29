@@ -228,8 +228,14 @@ covers cancellation during both reads and during a second attempt.
 Each retry keeps the original call charge and spends the bytes it reads.
 [Frame recovery](../../packages/kaji-runtime/src/guest/vm/tests.rs) also
 polls cancellation during pure replay. These are cooperative checks in
-the host process. OS isolation, wall deadlines and teardown still need
-separate evidence.
+the host process.
+
+For [saved file programs](../releases/program.md#run-the-vm-in-a-linux-worker),
+the [Linux supervisor tests](../../packages/kaji-runtime/src/program/isolated/tests.rs)
+check worker limits, deadline enforcement, blocked host reads and evidence
+changes during shutdown. [CLI tests](../../apps/cli/tests/program.rs)
+compare a joined read with the in-process runner. Model-owned turns and
+imported calls still need separate isolation and recovery qualification.
 
 1. Compare a real read-only program with direct calls on identical inputs. Verify the same scoped results and that intermediate log sentinels never enter the next model request.
 2. Require a semantic type error to cause zero host calls. Run worker cancellation, heap, stack, wall-time and teardown tests on each supported OS. Demonstrate that a failed isolation setup disables untrusted execution.
