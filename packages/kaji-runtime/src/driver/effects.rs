@@ -165,6 +165,20 @@ impl Session {
         .await
     }
 
+    /// Read up to 32 structural events immediately after a cursor from one
+    /// verified snapshot. Returns `None` at the head. Continue from `through`.
+    /// The `older` cursor is the input cursor unless it is the origin.
+    /// JSON is limited to 64 KiB and omits payloads and identifiers.
+    /// Keep the cursors private to the host. An invalid cursor returns
+    /// [`Error::ExpiredCursor`]. An event too large to fit returns [`Error::Denied`].
+    pub async fn trace_updates(
+        dir: PathBuf,
+        id: SessionId,
+        after: Cursor,
+    ) -> Result<Option<crate::session::TracePage>, Error> {
+        Writer::verified(dir, id, move |_, journal| journal.trace_updates(&after)).await
+    }
+
     /// Export the newest bounded structural trace through an inclusive cursor,
     /// or through the current head when omitted. One complete snapshot is
     /// verified before paging. Keep the returned cursors private to the host.

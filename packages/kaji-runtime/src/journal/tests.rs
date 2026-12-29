@@ -376,6 +376,147 @@ fn response_trace_preserves_event_bytes_and_reservation_link() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn verified_trace_updates_page_forward_from_the_requested_cursor() {
+    use super::writer::{Mutation, Writer};
+    use crate::session::Session;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("state");
+    let (writer, mut journal) = Writer::open(dir.clone(), "trace-updates".into())
+        .await
+        .unwrap();
+    let id = journal.id();
+    let origin = journal.cursor(0);
+    assert_eq!(
+        Session::trace_updates(dir.clone(), id, origin.clone()).await,
+        Ok(None)
+    );
+
+    for index in 0..70_u64 {
+        let mutation = match index % 3 {
+            0 => Mutation::Submit(
+                CommandId(index.into()),
+                Command::Ask {
+                    text: "private".into(),
+                },
+            ),
+            1 => Mutation::Reserve(journal.running().unwrap().0, index / 3 + 1),
+            _ => Mutation::Settle(journal.running().unwrap().0, Ok("private".into())),
+        };
+        writer.append(&mut journal, mutation).await.unwrap();
+    }
+
+    let mut after = origin;
+    let mut start = 0;
+    for (end, count) in [(32, 32), (64, 32), (70, 6)] {
+        let page = Session::trace_updates(dir.clone(), id, after.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.through, journal.cursor(end));
+        assert_eq!(page.older, (start > 0).then(|| after.clone()));
+        assert!(page.json.len() <= 64 * 1024);
+        assert_eq!(
+            page.json,
+            journal
+                .trace_json(Some(&after), Some(&page.through))
+                .unwrap()
+        );
+        let trace: serde_json::Value = serde_json::from_slice(&page.json).unwrap();
+        assert_eq!(trace["events"].as_array().unwrap().len(), count);
+        assert_eq!(trace["from_origin"], start == 0);
+        assert_eq!(trace["through_head"], end == 70);
+        let text = std::str::from_utf8(&page.json).unwrap();
+        assert!(!text.contains("private") && !text.contains(page.through.as_str()));
+        after = page.through;
+        start = end;
+    }
+    assert_eq!(
+        Session::trace_updates(dir.clone(), id, after.clone()).await,
+        Ok(None)
+    );
+
+    let turn = journal.running().unwrap().0;
+    writer
+        .append(&mut journal, Mutation::Reserve(turn, 24))
+        .await
+        .unwrap();
+    let next = Session::trace_updates(dir.clone(), id, after.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.through, journal.cursor(71));
+    assert_eq!(next.older, Some(after.clone()));
+    assert_eq!(
+        next.json,
+        journal
+            .trace_json(Some(&after), Some(&next.through))
+            .unwrap()
+    );
+    for invalid in [
+        Journal::persistent(SessionId(id.0 ^ 1)).cursor(0),
+        Cursor("1.invalid".into()),
+        journal.cursor(72),
+    ] {
+        assert_eq!(
+            Session::trace_updates(dir.clone(), id, invalid).await,
+            Err(Error::ExpiredCursor)
+        );
+    }
+    writer.close().await.unwrap();
+}
+
+#[test]
+fn trace_updates_fit_the_byte_limit_without_skipping_events() {
+    let mut journal = Journal::new(SessionId(1));
+    for revision in 1..=2 {
+        journal.append(
+            Revision(revision),
+            None,
+            Change::Answer {
+                text: "private".into(),
+                cites: vec![crate::session::EvidenceId(1); 8_000],
+            },
+        );
+    }
+    let origin = journal.cursor(0);
+    assert_eq!(journal.trace_json(None, None), Err(Error::Denied));
+    let first = journal.trace_updates(&origin).unwrap().unwrap();
+    assert_eq!(first.through, journal.cursor(1));
+    assert_eq!(first.older, None);
+    assert!(first.json.len() <= 64 * 1024);
+    assert_eq!(
+        first.json,
+        journal
+            .trace_json(Some(&origin), Some(&first.through))
+            .unwrap()
+    );
+
+    let next = journal.trace_updates(&first.through).unwrap().unwrap();
+    assert_eq!(next.through, journal.cursor(2));
+    assert_eq!(next.older, Some(first.through.clone()));
+    assert!(next.json.len() <= 64 * 1024);
+    assert_eq!(
+        next.json,
+        journal
+            .trace_json(Some(&first.through), Some(&next.through))
+            .unwrap()
+    );
+    assert_eq!(journal.trace_updates(&next.through), Ok(None));
+
+    journal.append(
+        Revision(3),
+        None,
+        Change::Answer {
+            text: String::new(),
+            cites: vec![crate::session::EvidenceId(1); 14_000],
+        },
+    );
+    assert_eq!(journal.trace_updates(&next.through), Err(Error::Denied));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn verified_trace_pages_remain_contiguous_when_the_journal_advances() {
     use super::writer::{Mutation, Writer};
     use crate::session::Session;

@@ -119,8 +119,17 @@ windows with CLI exports across a concurrent append. A local browser
 check covered three pages in both modes, a reconnect on the middle
 page, and a return to the latest page after a Hub restart.
 
-Physical phone and production gateway qualification remain open.
-The viewer still polls. Cursor streaming and gates 2 through 5 remain open.
+Programmatic clients can [resume a structural stream](../releases/hub.md#resume-a-structural-event-stream)
+with an opaque event ID. The server emits short server-sent event streams
+over the same private socket. It reads the journal without opening a new
+owner. The socket tests cover a live append, multiple batches on reconnect,
+a repeated position, a Hub restart and a full stream pool. A local HTTP/1.1
+check used chunked responses with scripted direct and guest sessions.
+Both resumed with one answer and an idle read at the new head.
+
+The browser still polls complete snapshots for pinned history and the
+Inspector. Browser streaming, physical phone and production gateway
+qualification, and gates 2 through 5 remain open.
 
 1. **Read-only hub.** Show one live CLI session on a phone and desktop. Disconnect during a tool call and recover the same history without duplicate outcomes.
 2. **Control.** Add steering, approval and scope-limited stop. Race two devices on one decision, expire a session and verify a revoked viewer loses event access.

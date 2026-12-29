@@ -4,6 +4,7 @@ use crate::session::{DeliveryReport, TracePage};
 use serde::Serialize;
 
 const TRACE_EVENTS_MAX: usize = 256;
+const TRACE_UPDATE_EVENTS_MAX: usize = 32;
 const TRACE_BYTES_MAX: usize = 64 * 1024;
 
 #[derive(Serialize)]
@@ -59,6 +60,30 @@ fn event_kind(change: &Change) -> &'static str {
 }
 
 impl Journal {
+    pub(crate) fn trace_updates(&self, after: &Cursor) -> Result<Option<TracePage>, Error> {
+        let start = self.position(Some(after))?;
+        if start == self.events.len() {
+            return Ok(None);
+        }
+
+        let mut end = start
+            .saturating_add(TRACE_UPDATE_EVENTS_MAX)
+            .min(self.events.len());
+        loop {
+            match self.trace_window(start, end, TRACE_BYTES_MAX) {
+                Ok(json) => {
+                    return Ok(Some(TracePage {
+                        json,
+                        through: self.cursor(end),
+                        older: (start > 0).then(|| self.cursor(start)),
+                    }));
+                }
+                Err(Error::Denied) if start + 1 < end => end = start + (end - start) / 2,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub(crate) fn trace_page(&self, through: Option<&Cursor>) -> Result<TracePage, Error> {
         let end = match through {
             Some(cursor) => self.position(Some(cursor))?,

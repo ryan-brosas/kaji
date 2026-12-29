@@ -760,6 +760,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "crossterm",
+ "futures-util",
  "kaji-runtime",
  "rustix",
  "serde_json",

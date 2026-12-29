@@ -23,7 +23,8 @@ Configure the gateway before starting Kaji.
    and authorization headers before forwarding the request.
 3. Forward only GET requests on this origin to `hub.sock`. Preserve
    `Host`, `Origin`, `Sec-Fetch-Site`, `X-Kaji-View`, `X-Kaji-Page`,
-   and `X-Kaji-Trace`.
+   `X-Kaji-Trace` and `Last-Event-ID`. For streaming clients, disable
+   response buffering on `/api/events` and bound connection lifetimes.
    Keep request and connection limits at the gateway. Disable caching,
    response logging, and logging of private headers.
 4. Allow the viewer to see activity across **all branches** of the
@@ -66,6 +67,34 @@ part of the session you have open.
 After a disconnect, the browser requests the same page again. The Hub
 keeps the 64 most recent page references in memory. If the reference
 expires or the Hub restarts, the browser returns to the latest activity.
+
+## Resume a structural event stream
+
+Programmatic clients can send `GET /api/events` through the same authenticated
+gateway with `X-Kaji-View: 1`. Use a client that can set this header and
+parse server-sent events. The browser UI still polls the session endpoint
+for pinned pages and Inspector updates.
+
+1. Start without `Last-Event-ID`. The first event is a `snapshot` of the
+   latest bounded trace. Its `id` is an opaque, private resume position.
+2. Read `updates` events in order. Each carries up to 32 events after the
+   last position. The data in either frame is one [structural trace](inspect.md#export-a-structural-trace).
+   Numbers and links are local to that frame. Ignore comment lines.
+3. Save each complete frame and its ID together. Discard a partial frame.
+   After disconnect or normal closure, send the last applied ID as
+   `Last-Event-ID`. A resumed response omits the snapshot. It can contain
+   only comments if the session has not changed.
+
+The Hub checks for commits every half second while the client reads. It
+stops producing frames after two seconds. The gateway must authenticate
+each reconnect. Two concurrent streams have separate capacity from the
+four ordinary reads. On HTTP 503, back off before retrying. On HTTP 410,
+discard the old position and start with a fresh snapshot. The last 64
+distinct stream positions expire on eviction or Hub restart. They cannot
+serve as page references. Omit `X-Kaji-Page` and `X-Kaji-Trace`.
+
+The stream carries committed structural activity only. It cannot deliver
+Inspector details, acknowledge work or control the session.
 
 ## Inspect repeated deliveries
 
