@@ -80,6 +80,17 @@ pub struct Review {
     steps: Vec<Step>,
 }
 
+/// An independent local branch at the committed base with the accepted
+/// tree in its index. No new commit or remote publication is implied.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Checkout {
+    pub digest: String,
+    pub branch: String,
+    pub base: String,
+    pub tree: String,
+}
+
 fn denied(message: &'static str) -> Error {
     Error::new(ErrorKind::PermissionDenied, message)
 }
@@ -119,6 +130,19 @@ fn decode(id: u128, rows: Vec<Vec<u8>>) -> Result<Review> {
 }
 
 impl Review {
+    fn checkout_receipt(&self, expected: &str) -> Result<Checkout> {
+        if self.digest != expected {
+            return Err(denied("stale fix decision"));
+        }
+        self.accepted_patch()?;
+        Ok(Checkout {
+            digest: self.digest.clone(),
+            branch: format!("kaji-review-{}", self.digest),
+            base: self.proposal().base.head.clone(),
+            tree: self.candidate()?.0.to_owned(),
+        })
+    }
+
     pub fn show(dir: &Path) -> Result<Self> {
         let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
         decode(id, rows)
@@ -628,6 +652,108 @@ pub(super) async fn with_candidate<T>(
     let result = inspect.await?;
     review.check_candidate(dir)?;
     Ok(result)
+}
+
+// Only called on our newly generated checkout after the bounded tree
+// and administration walks have rejected links and special files.
+fn sync_checkout(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            sync_checkout(&entry.path())?;
+        } else {
+            fs::File::open(entry.path())?.sync_all()?;
+        }
+    }
+    fs::File::open(root)?.sync_all()
+}
+
+fn inside_repository(parent: &Path) -> bool {
+    parent.ancestors().any(|dir| {
+        let present = |name: &str| {
+            !dir.join(name)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        };
+        // Bare repositories and separate Git directories have no .git child.
+        dir.ends_with(".git")
+            || present(".git")
+            || (present("HEAD")
+                && (present("commondir") || (present("objects") && present("refs"))))
+    })
+}
+
+/// Publish a new review checkout under a private, canonical parent.
+/// The original repository is read only. On an uncertain reply inspect
+/// the destination with `verify_checkout` before deciding what to keep.
+pub fn checkout(dir: &Path, expected: &str, destination: &Path) -> Result<Checkout> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use std::os::unix::fs::PermissionsExt;
+
+    let review = Review::show(dir)?;
+    let receipt = review.checkout_receipt(expected)?;
+    let proposal = review.proposal();
+    let parent = destination
+        .parent()
+        .ok_or_else(|| denied("missing checkout parent"))?;
+    let name = destination
+        .file_name()
+        .ok_or_else(|| denied("missing checkout name"))?;
+    let pin = super::team::peer::private(parent, true)?;
+    if name.eq_ignore_ascii_case(".git")
+        || parent.starts_with(&proposal.source)
+        || parent.starts_with(dir.canonicalize()?)
+        || parent.join(name).as_os_str() != destination.as_os_str()
+        || inside_repository(parent)
+    {
+        return Err(denied(
+            "use a new checkout outside repositories and fix state",
+        ));
+    }
+    review.verify_workspace(dir)?;
+    proposal.verify_source()?;
+    git::verify_candidate(dir, &receipt.base, &receipt.tree)?;
+    let stage = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    git::stage_checkout(
+        &proposal.source,
+        stage.path(),
+        proposal.patch.as_bytes(),
+        &receipt,
+    )?;
+    let tree = stage.path().join("tree");
+    sync_checkout(&tree)?;
+    proposal.verify_source()?;
+    let current = super::team::peer::private(parent, true)?.metadata()?;
+    let original = pin.metadata()?;
+    if (current.dev(), current.ino()) != (original.dev(), original.ino())
+        || inside_repository(parent)
+    {
+        return Err(denied("checkout parent changed"));
+    }
+    renameat_with(CWD, &tree, &pin, name, RenameFlags::NOREPLACE)?;
+    fs::File::from(rustix::fs::openat(
+        &pin,
+        ".",
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY,
+        rustix::fs::Mode::empty(),
+    )?)
+    .sync_all()?;
+    verify_checkout(dir, expected, destination)
+}
+
+/// Check the exact branch, staged tree and raw files after a lost reply.
+/// Never repair, adopt, discard or overwrite an existing destination.
+pub fn verify_checkout(dir: &Path, expected: &str, destination: &Path) -> Result<Checkout> {
+    let receipt = Review::show(dir)?.checkout_receipt(expected)?;
+    let root = super::team::peer::private(destination, true)?.metadata()?;
+    git::verify_checkout(destination, &receipt)?;
+    let current = super::team::peer::private(destination, true)?.metadata()?;
+    if (current.dev(), current.ino()) != (root.dev(), root.ino()) {
+        return Err(denied("checkout replaced"));
+    }
+    Ok(receipt)
 }
 
 pub fn decide(dir: &Path, expected: &str, decision: Decision) -> Result<Review> {

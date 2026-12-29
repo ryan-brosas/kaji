@@ -172,6 +172,65 @@ fn preview_is_private_and_apply_adopts_only_the_exact_result() {
 }
 
 #[test]
+fn checkout_verification_rejects_a_missing_base_with_a_complete_staged_tree() {
+    let src = tempdir().unwrap();
+    let repo = Repo::at(src.path()).unwrap();
+    repo.run(&["init", "-q", "--template=", "--object-format=sha1"], &[])
+        .unwrap();
+    fs::create_dir(repo.root.join("src")).unwrap();
+    fs::write(repo.root.join("src/file"), "bug\n").unwrap();
+    commit(&repo);
+    let base = repo.source_head().unwrap();
+    let preview_dir = tempdir().unwrap();
+    create(src.path(), &base, preview_dir.path()).unwrap();
+    let tree = preview(preview_dir.path(), &base, PATCH).unwrap();
+    let digest = "a".repeat(64);
+    let receipt = crate::fix::Checkout {
+        branch: format!("kaji-review-{digest}"),
+        digest,
+        base,
+        tree,
+    };
+    let staged = tempdir().unwrap();
+    stage_checkout(src.path(), staged.path(), PATCH, &receipt).unwrap();
+    let root = staged.path().join("tree");
+    verify_checkout(&root, &receipt).unwrap();
+    let checkout = Repo::at(&root).unwrap();
+    let packs: Vec<_> = fs::read_dir(checkout.admin.join("objects/pack"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(
+        packs
+            .iter()
+            .any(|path| path.extension().is_some_and(|ext| ext == "pack"))
+    );
+    for pack in packs {
+        fs::remove_file(pack).unwrap();
+    }
+    assert!(
+        checkout
+            .run(&["cat-file", "-e", &receipt.base], &[])
+            .is_err()
+    );
+    checkout
+        .run(&["cat-file", "-e", &receipt.tree], &[])
+        .unwrap();
+    checkout
+        .run(
+            &["diff-index", "--quiet", "--cached", &receipt.tree, "--"],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        checkout.run(&["cat-file", "-p", ":src/file"], &[]).unwrap(),
+        b"fix\n"
+    );
+    assert_eq!(fs::read(root.join("src/file")).unwrap(), b"fix\n");
+    assert!(verify_checkout(&root, &receipt).is_err());
+}
+
+#[test]
 fn rejects_ignored_files_links_and_modified_administration_before_dispatch() {
     let (dir, base) = fixture();
     let tree = dir.path().join("tree");

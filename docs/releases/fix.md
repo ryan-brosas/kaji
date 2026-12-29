@@ -68,6 +68,34 @@ and source copies remain in private storage. Treat all output as untrusted.
    Changed trees and unconfirmed test copies require manual inspection.
    After an error, use `show` for the current revision and digest.
 
+## Stage an accepted fix for review
+
+To review the files and staged diff in your editor, copy the digest from
+the **accepted** decision. Choose an unused absolute path under a private
+directory you own, outside repositories and the fix state. Use canonical
+paths without symlinks.
+
+```sh
+view="$parent/accepted"
+kaji fix checkout "$state" "$accepted_digest" "$view"
+git -C "$view" diff --cached
+kaji fix verify-checkout "$state" "$accepted_digest" "$view"
+```
+
+The JSON receipt names the digest, branch, base commit and staged tree.
+Kaji rechecks the source and approved candidate, builds an independent
+shallow repository and publishes the directory without replacing an
+existing entry. Its local `kaji-review-<digest>` branch points at the
+committed base. The accepted files are staged. No original refs or files
+change. Kaji creates no commit, remote or pull request.
+
+If the reply is lost, use `verify-checkout` before retrying. It reads
+the decision and checks the branch, objects, index and raw files, including
+unexpected files. Keep the checkout idle during this check. Any failure
+requires inspection. Preserve operator edits and incomplete directories.
+The receipt describes the checked state only. It cannot prove who created
+the directory or authorize publication.
+
 ## Scope and recovery
 
 Only the committed base enters the detached checkout. Staged and unstaged
