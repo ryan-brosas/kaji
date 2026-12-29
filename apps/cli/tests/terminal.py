@@ -10,7 +10,7 @@ import termios
 import time
 
 
-def drive_terminal(command, interact, stdin=None, signal_after_interaction=None):
+def drive_terminal(command, interact, stdin=None, signal_after_interaction=None, *, stall=False):
     master, slave = pty.openpty()
     output = bytearray()
     proc = None
@@ -63,6 +63,12 @@ def drive_terminal(command, interact, stdin=None, signal_after_interaction=None)
         interact(expect, send, resize)
         if signal_after_interaction is not None:
             proc.send_signal(signal_after_interaction)
+        if stall:
+            # Wait without draining. The child must release the session and
+            # restore the line discipline even when escape sequences can't drain.
+            proc.wait(timeout=6)
+            assert termios.tcgetattr(slave) == original, "terminal attributes were not restored"
+            return proc.returncode, bytes(output)
         deadline = time.monotonic() + 10
         while proc.poll() is None and time.monotonic() < deadline:
             read_available(0.1)

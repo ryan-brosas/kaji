@@ -52,6 +52,12 @@ impl<W: Write> Renderer<W> {
         }
     }
 
+    // An active session must retain its bounded output wait in raw mode.
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    pub(crate) fn screen(&mut self) -> io::Result<crate::screen::Screen<&mut W>> {
+        crate::screen::Screen::with_output(&mut self.writer)
+    }
+
     pub(crate) fn opened(&mut self, command: CommandId) -> io::Result<()> {
         self.write_record(
             "opened",

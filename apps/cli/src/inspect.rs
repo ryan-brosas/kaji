@@ -120,6 +120,8 @@ struct Args<'a> {
     guest: bool,
     json: bool,
     pause: bool,
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    guide: Option<terminal::Guide<'a>>,
 }
 
 fn parse(args: &[OsString]) -> Option<Args<'_>> {
@@ -196,6 +198,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
     let (mut state, mut profile, mut case, mut mode, mut question) = (None, None, None, None, None);
     let mut files = Vec::new();
     let (mut json, mut pause) = (false, false);
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    let mut guide = false;
     while let Some(word) = words.next() {
         match word? {
             "--explain" if command == "doctor" && explain.is_none() => {
@@ -278,6 +282,8 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--mode" if mode.is_none() && profiled => mode = Some(words.next()??),
             "--pause-after-tool" if !pause && command == "ask" => pause = true,
             #[cfg(all(feature = "terminal", target_os = "linux"))]
+            "--guide" if !guide && command == "ask" => guide = true,
+            #[cfg(all(feature = "terminal", target_os = "linux"))]
             "--compose" if command == "ask" && question.is_none() => {
                 question = Some(Question::Compose)
             }
@@ -329,7 +335,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         return None;
     }
     #[cfg(all(feature = "terminal", target_os = "linux"))]
-    if json && matches!(question, Some(Question::Compose)) {
+    if json && (guide || matches!(question, Some(Question::Compose))) {
         return None;
     }
     if history
@@ -409,6 +415,15 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         guest,
         json,
         pause,
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        guide: if guide {
+            Some(terminal::Guide {
+                profile: profile?,
+                guest,
+            })
+        } else {
+            None
+        },
     })
 }
 
@@ -423,7 +438,7 @@ pub fn run(words: &[OsString]) -> ExitCode {
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         if words[0] == "ask" {
             println!(
-                "\nUse --compose in place of QUESTION to edit in a terminal. Requires human output."
+                "\nUse --compose in place of QUESTION to edit in a terminal.\nUse --guide to steer the running question. Both options require human output."
             );
         }
         #[cfg(all(feature = "terminal", target_os = "linux"))]
@@ -438,6 +453,8 @@ pub fn run(words: &[OsString]) -> ExitCode {
         eprintln!("{usage}");
         return 2.into();
     };
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    let guiding = args.guide.is_some();
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -446,6 +463,16 @@ pub fn run(words: &[OsString]) -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
+            // A stalled terminal may also own stderr. Writing a diagnostic
+            // back to it would turn the bounded screen timeout into a hang.
+            #[cfg(all(feature = "terminal", target_os = "linux"))]
+            if guiding
+                && e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+                && std::io::IsTerminal::is_terminal(&std::io::stderr())
+            {
+                return ExitCode::FAILURE;
+            }
             eprintln!("kaji: {e}");
             if matches!(e.downcast_ref::<Error>(), Some(Error::Unconfirmed)) {
                 3.into()
@@ -526,6 +553,10 @@ fn select_profile(profile: Option<&str>, guest: bool, case: &str) -> Result<Mode
 }
 
 async fn execute(args: Args<'_>) -> Result<u8> {
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    if args.guide.is_some() && !terminal::interactive() {
+        return Err("guide needs an interactive terminal".into());
+    }
     let state = match args.destination {
         Destination::State(dir) => dir,
         Destination::Explain {
@@ -763,10 +794,14 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     let result = drive(
         &session,
         output,
-        question,
-        args.branch,
-        previous,
-        args.replace_uncertain,
+        Start {
+            question,
+            branch: args.branch,
+            previous,
+            replacement: args.replace_uncertain,
+            #[cfg(all(feature = "terminal", target_os = "linux"))]
+            guide: args.guide,
+        },
         interrupt,
     )
     .await;
@@ -774,15 +809,36 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     result
 }
 
-async fn drive(
-    session: &Session,
-    mut output: Renderer<impl std::io::Write>,
-    question: Option<&str>,
+fn command_id() -> CommandId {
+    use std::hash::{BuildHasher, RandomState};
+    let seed = RandomState::new();
+    let high = u128::from(seed.hash_one(0u8)) << 64;
+    CommandId(high | u128::from(seed.hash_one(1u8)))
+}
+
+#[derive(Default)]
+struct Start<'a> {
+    question: Option<&'a str>,
     branch: Option<(Cursor, Revision)>,
     previous: Option<(Snapshot, Receipt)>,
     replacement: Option<(u64, Revision)>,
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    guide: Option<terminal::Guide<'a>>,
+}
+
+async fn drive(
+    session: &Session,
+    mut output: Renderer<impl std::io::Write>,
+    start: Start<'_>,
     interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<u8> {
+    let Start {
+        question,
+        branch,
+        previous,
+        replacement,
+        ..
+    } = start;
     let handle = session.handle();
     let view = handle.snapshot().await?;
     if let Some((before, receipt)) = previous
@@ -823,11 +879,8 @@ async fn drive(
     // A lost opening or rejected command leaves the revision unchanged.
     // Use a fresh pair even then, and skip any IDs already used by the host.
     let (id, stop) = loop {
-        use std::hash::{BuildHasher, RandomState};
-        let seed = RandomState::new();
-        let high = u128::from(seed.hash_one(0u8)) << 64;
-        let id = high | u128::from(seed.hash_one(1u8));
-        let (id, stop) = (CommandId(id), CommandId(id ^ 1));
+        let id = command_id();
+        let stop = CommandId(id.0 ^ 1);
         if handle.receipt(id).await?.is_none() && handle.receipt(stop).await?.is_none() {
             break (id, stop);
         }
@@ -840,22 +893,46 @@ async fn drive(
             }
         }
     }
-    let turn = handle
-        .submit(id, command)
-        .await?
-        .turn
-        .ok_or(Error::Unconfirmed)?;
     let mut stopping = false;
     let mut drafts = true;
+    let turn = {
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        let guide = start
+            .guide
+            .map(|guide| output.screen().map(|s| (guide, s)))
+            .transpose()?;
+        let turn = handle
+            .submit(id, command)
+            .await?
+            .turn
+            .ok_or(Error::Unconfirmed)?;
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        if let Some((guide, screen)) = guide {
+            // After leaving the screen replay only committed events, never a
+            // delayed preview of an attempt that might already have finished.
+            drafts = false;
+            stopping = tokio::select! {
+                signal = &mut interrupt => { signal?; true },
+                stop = guide.run(screen, session, turn, view.cursor, stop) => stop?,
+            };
+        }
+        turn
+    };
+    let request_stop = || async {
+        match handle.submit(stop, Command::Stop { turn }).await {
+            Ok(_) | Err(Error::Conflict) => Ok(()),
+            Err(error) => Err(error),
+        }
+    };
+    if stopping {
+        request_stop().await?;
+    }
     let (code, cursor) = loop {
         tokio::select! {
             signal=&mut interrupt, if !stopping=>{
                 signal?;
                 stopping=true;
-                match handle.submit(stop,Command::Stop{turn}).await{
-                    Ok(_)|Err(Error::Conflict)=>{},
-                    Err(e)=>return Err(e.into())
-                }
+                request_stop().await?;
             }
             event=events.next()=>{
                 let first = event?.ok_or(Error::Unconfirmed)?;
@@ -1040,10 +1117,10 @@ mod tests {
             let error = drive(
                 &session,
                 output,
-                Some("question"),
-                None,
-                None,
-                None,
+                Start {
+                    question: Some("question"),
+                    ..Start::default()
+                },
                 tokio::signal::ctrl_c(),
             )
             .await

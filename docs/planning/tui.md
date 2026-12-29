@@ -15,6 +15,14 @@ It checks resize, paste, undo, discard, external interruption, terminal
 restoration and one accepted command. Live providers, IME composition and
 retaining multiple drafts across focus changes still need qualification.
 
+The [foreground guide](../releases/inspect.md#steer-a-question-in-the-terminal)
+binds Enter to the active turn and displayed revision. Ctrl-U withdraws
+the newest pending steer at that revision. [Terminal tests](../../apps/cli/tests/inspect/guide.py)
+cover interruption, withdrawal, an unsent draft, a stalled display and
+terminal restoration. The [resume check](../../apps/cli/tests/inspect/terminal.rs)
+compares the original command ID with the single applied instruction in
+direct and guest sessions.
+
 ## Inspect a saved delivery list
 
 The Linux [Inspector panel](../releases/inspect.md#inspect-repeated-events-in-the-terminal)
@@ -34,7 +42,7 @@ The [keyboard test](../../apps/cli/tests/fix/team_terminal.py) uses
 offers it to a peer. The [journal comparison](../../apps/cli/tests/fix/team.rs)
 checks that the only change was the external offer.
 
-Ongoing conversation editing, streaming thread switches, reassignment during
+Follow-up editing, streaming thread switches, reassignment during
 conversation, unread counts and remote decisions remain open. The preview
 below simulates those interactions independently of the operator view.
 

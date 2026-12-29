@@ -1,7 +1,7 @@
 //! The host owns the terminal and the grant. The panel sees only public fields.
 mod compose;
 mod panel;
-pub(super) use compose::compose;
+pub(super) use compose::{compose, guide::Guide, interactive};
 
 use super::Result;
 use crate::screen::Screen;
@@ -17,7 +17,7 @@ pub(super) async fn show(grant: &InspectorGrant) -> Result<()> {
     if !io::stdout().is_terminal() || std::env::var_os("TERM").is_some_and(|s| s == "dumb") {
         return Ok(());
     }
-    let Ok(screen) = Screen::open() else {
+    let Ok(mut screen) = Screen::open() else {
         return Ok(());
     };
     let mut selected = 0;
