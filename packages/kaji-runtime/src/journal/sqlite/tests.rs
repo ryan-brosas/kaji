@@ -3,6 +3,25 @@
 use super::*;
 use std::fs;
 
+impl Store {
+    // Keep the SQLite row internally consistent to exercise replay checks.
+    pub(in crate::journal) fn replace_backup_row(dir: &Path, seq: i64, bytes: &[u8]) {
+        let db = Connection::open(dir.join("diagnostic.sqlite3")).unwrap();
+        let epoch = db
+            .query_row("SELECT epoch FROM commits WHERE seq=?", [seq], |r| r.get(0))
+            .unwrap();
+        let checksum = digest(seq, Epoch(epoch), bytes);
+        assert_eq!(
+            db.execute(
+                "UPDATE commits SET payload=?, digest=? WHERE seq=?",
+                params![bytes, checksum, seq],
+            )
+            .unwrap(),
+            1
+        );
+    }
+}
+
 #[test]
 fn lock_binding_head_and_epoch_are_independent_guards() {
     let root = tempfile::tempdir().unwrap();

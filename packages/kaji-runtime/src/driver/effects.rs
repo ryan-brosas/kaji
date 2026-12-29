@@ -213,6 +213,25 @@ impl Session {
         }
     }
 
+    /// Read one page from a fully verified Linux diagnostic backup.
+    ///
+    /// Pass the backup directory, the original session ID and an optional
+    /// exclusive cursor. This never activates an owner or follows the live
+    /// journal. The page can contain private prompts and source excerpts.
+    pub async fn backup_history(
+        dir: PathBuf,
+        id: SessionId,
+        after: Option<Cursor>,
+    ) -> Result<crate::session::HistoryPage, Error> {
+        #[cfg(target_os = "linux")]
+        return Writer::backup_history(dir, id, after).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (dir, id, after);
+            Err(Error::Denied)
+        }
+    }
+
     /// Inspect the outstanding model reservation in one fully verified
     /// snapshot. Does not activate an owner, contact a provider or authorize
     /// another send. The returned position can become stale immediately.

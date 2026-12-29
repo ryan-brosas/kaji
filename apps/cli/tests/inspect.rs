@@ -297,8 +297,87 @@ fn diagnostic_backup_verifies_offline_without_becoming_a_live_session() {
     let flags = ["--profile", "scripted", "--state-dir", state, "--json"];
     let ask = rows(&run(&root, &[&["ask", QUESTION][..], &flags].concat()));
     let id = ask[0]["session"].as_str().unwrap();
+    let first_cursor = history(&ask)[0]["cursor"].as_str().unwrap().to_owned();
+    let parent = ask.iter().find(|row| row["kind"] == "answer").unwrap()["cursor"]
+        .as_str()
+        .unwrap();
+    let mut revision = ask.last().unwrap()["revision"].to_string();
+    for _ in 0..3 {
+        let child = rows(&run(
+            &root,
+            &[
+                &[
+                    "session",
+                    "branch",
+                    id,
+                    "--from",
+                    parent,
+                    "--expected",
+                    &revision,
+                    QUESTION,
+                ][..],
+                &flags,
+            ]
+            .concat(),
+        ));
+        revision = child.last().unwrap()["revision"].to_string();
+    }
     let verify = ["session", "verify", id, "--state-dir", state, "--json"];
     let original = rows(&run(home, &verify));
+    let history = ["session", "history", id, "--state-dir", state];
+    let mut cursors: Vec<Option<String>> = vec![None];
+    loop {
+        let mut args = history.to_vec();
+        args.push("--json");
+        if let Some(after) = cursors.last().unwrap() {
+            args.extend(["--after", after.as_str()]);
+        }
+        let page = rows(&run(home, &args));
+        let end = page.last().unwrap();
+        assert_eq!(end["kind"], "page");
+        assert_eq!(end["payload"]["next"], page[page.len() - 2]["cursor"]);
+        let more = end["payload"]["more"].as_bool().unwrap();
+        if cursors.len() == 1 {
+            assert!(more, "fixture must span multiple pages");
+        }
+        if !more {
+            assert_eq!(end["payload"]["next"], original[0]["cursor"]);
+        }
+        cursors.push(Some(end["payload"]["next"].as_str().unwrap().to_owned()));
+        if !more {
+            break;
+        }
+        assert!(cursors.len() < 16, "history did not reach its last page");
+    }
+    let final_cursor = cursors.last().unwrap().as_deref().unwrap();
+    let empty = rows(&run(
+        home,
+        &[&history[..], &["--json", "--after", final_cursor]].concat(),
+    ));
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0]["kind"], "page");
+    assert_eq!(empty[0]["payload"]["more"], false);
+    assert_eq!(empty[0]["payload"]["next"], original[0]["cursor"]);
+    cursors.insert(1, Some(first_cursor));
+    let formats: &[&[&str]] = &[
+        &[],
+        &["--compact"],
+        &["--json"],
+        &["--json", "--compact"],
+        &["--json", "--response-digests"],
+        &["--json", "--compact", "--response-digests"],
+    ];
+    let mut expected = Vec::new();
+    for after in &cursors {
+        for &format in formats {
+            let mut args = history.to_vec();
+            args.extend_from_slice(format);
+            if let Some(after) = after {
+                args.extend(["--after", after.as_str()]);
+            }
+            expected.push((after.clone(), format, run(home, &args)));
+        }
+    }
     let base = ["session", "backup", id, "--state-dir", state];
     let backup = [&base[..], &["--to", to, "--json"]].concat();
     let report = run(home, &backup);
@@ -339,6 +418,32 @@ fn diagnostic_backup_verifies_offline_without_becoming_a_live_session() {
     denied(&backup);
     assert!(fs::read(&db).unwrap() == bytes);
     denied(&[&base[..], &["--json"]].concat());
+    denied(&[
+        "session",
+        "backup-history",
+        id,
+        "--state-dir",
+        state,
+        "--json",
+    ]);
+    let resume = Command::new(env!("CARGO_BIN_EXE_kaji"))
+        .env_clear()
+        .current_dir(&root)
+        .args([
+            "resume",
+            id,
+            "--state-dir",
+            to,
+            "--profile",
+            "scripted",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !resume.status.success() && resume.stdout.is_empty(),
+        "{resume:?}"
+    );
     assert_eq!(rows(&run(home, &verify)), original);
 
     fs::remove_dir_all(root).unwrap();
@@ -349,8 +454,41 @@ fn diagnostic_backup_verifies_offline_without_becoming_a_live_session() {
     denied(&["session", "verify", id, "--state-dir", to, "--json"]);
     denied(&verify_backup(if id == "1" { "2" } else { "1" }));
     denied(&[&check[..], &["--to", state]].concat());
-    fs::write(db, "corrupted backup").unwrap();
+    let backup_history = ["session", "backup-history", id, "--state-dir", to];
+    for (after, format, output) in &expected {
+        let mut args = backup_history.to_vec();
+        args.extend_from_slice(format);
+        if let Some(after) = after {
+            args.extend(["--after", after.as_str()]);
+        }
+        assert_eq!(run(home, &args), *output, "{args:?}");
+    }
+    for invalid in [if id == "1" { "2" } else { "1" }, "not-an-id"] {
+        denied(&[
+            "session",
+            "backup-history",
+            invalid,
+            "--state-dir",
+            to,
+            "--json",
+        ]);
+    }
+    for flags in [
+        &["--json", "--after", "bad"][..],
+        &["--response-digests"],
+        &["--json", "--profile", "scripted"],
+        &["--json", "--compact", "--compact"],
+    ] {
+        denied(&[&backup_history[..], flags].concat());
+    }
+    assert!(!Path::new(state).exists());
+    assert_eq!(fs::read(&db).unwrap(), bytes);
+    assert_eq!(fs::read_dir(&copy).unwrap().count(), 1);
+    fs::write(&db, "corrupted backup").unwrap();
     denied(&check);
+    denied(&[&backup_history[..], &["--json"]].concat());
+    assert_eq!(fs::read(&db).unwrap(), b"corrupted backup");
+    assert_eq!(fs::read_dir(&copy).unwrap().count(), 1);
 }
 
 #[test]
