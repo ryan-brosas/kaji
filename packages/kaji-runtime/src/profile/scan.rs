@@ -1,8 +1,9 @@
-use super::{MAX_INPUT, dialect, envelope, snapshots};
+use super::{LAYERS, MAX_INPUT, dialect, envelope, layer_inputs, resolve_layers, snapshots};
 use crate::confined::{identity, proc_fds, reopen, resolve, staged_path};
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs::{File, Metadata},
     io::Read,
     os::unix::fs::MetadataExt,
@@ -49,25 +50,31 @@ impl<'a> Source<'a> {
 }
 
 /// Inventory and resolve explicitly named staged snapshots beneath the current
-/// directory. Only accept requests from an operator who may read both files.
+/// directory. Only accept requests from an operator who may read all files.
 pub fn scan(bytes: &[u8]) -> Option<Value> {
     let request = envelope(bytes)?;
     let client = dialect(&request)?;
     let mut paths = Vec::new();
-    for (key, value) in request.as_object()? {
-        let scope = match key.as_str() {
-            "dialect" => continue,
-            "user_path" => "user",
-            "project_path" => "project",
-            _ => return None,
-        };
-        let path = value.as_str()?;
-        if !staged_path(path) {
-            return None;
+    let layered = request.get("layer_paths").is_some();
+    if layered {
+        let groups = layer_inputs(&request, "layer_paths")?;
+        for group in LAYERS {
+            for path in groups[group].as_array()? {
+                paths.push((group, path.as_str()?));
+            }
         }
-        paths.push((scope, path));
+    } else {
+        for (key, value) in request.as_object()? {
+            let scope = match key.as_str() {
+                "dialect" => continue,
+                "user_path" => "user",
+                "project_path" => "project",
+                _ => return None,
+            };
+            paths.push((scope, value.as_str()?));
+        }
     }
-    if paths.is_empty() {
+    if paths.is_empty() || paths.iter().any(|(_, path)| !staged_path(path)) {
         return None;
     }
 
@@ -83,27 +90,40 @@ pub fn scan(bytes: &[u8]) -> Option<Value> {
     let fds = proc_fds(&root)?;
     let mut remaining = MAX_INPUT;
     let mut sources = Vec::new();
+    let mut seen = BTreeSet::new();
     for (scope, path) in paths {
         let source = Source::pin(&root, &fds, path, &mut remaining)?;
+        if !seen.insert((source.meta.dev(), source.meta.ino())) {
+            return None;
+        }
         sources.push((scope, source));
     }
-    if let [(_, a), (_, b)] = &sources[..]
-        && (a.meta.dev(), a.meta.ino()) == (b.meta.dev(), b.meta.ino())
-    {
-        return None;
-    }
-    let mut input = json!({"dialect":client});
-    for (scope, source) in &sources {
-        input[*scope] = Value::String(source.read()?);
-    }
-    let parsed = snapshots(&input)?;
+    let report = if layered {
+        let mut layers = json!({});
+        for group in LAYERS {
+            layers[group] = json!([]);
+        }
+        for (group, source) in &sources {
+            layers[*group]
+                .as_array_mut()?
+                .push(Value::String(source.read()?));
+        }
+        resolve_layers(&layers)?
+    } else {
+        let mut input = json!({"dialect":client});
+        for (scope, source) in &sources {
+            input[*scope] = Value::String(source.read()?);
+        }
+        let parsed = snapshots(&input)?;
+        let (source, declaration) = parsed.source();
+        let mut report = parsed.inventory();
+        report["source"] = json!(source);
+        report["declaration"] = json!(declaration);
+        report
+    };
     for (_, source) in sources {
         source.recheck(&root)?;
     }
-    let (source, declaration) = parsed.source();
-    let mut report = parsed.inventory();
-    report["source"] = json!(source);
-    report["declaration"] = json!(declaration);
     Some(report)
 }
 

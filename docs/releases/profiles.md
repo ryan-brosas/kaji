@@ -39,7 +39,7 @@ the entry named `kaji`.
 | `source` | What the snapshots show |
 | --- | --- |
 | `user` or `project` | Only this scope declares the server. |
-| `project_replaces_user` | A full Pi project entry replaces the user entry, including its enablement flag. |
+| `project_replaces_user` | A full Pi or OpenCode V2 project entry replaces the user entry, including its enablement flag. |
 | `user_with_override` | A partial Pi project entry inherits the user flag unless it sets `enabled`. |
 | `missing_base` | A Pi override has no matching entry in the supplied user snapshot. |
 | `ambiguous` | Both scopes declare the server and Kaji lacks a verified precedence rule for this client. |
@@ -49,6 +49,43 @@ the entry named `kaji`.
 The first three rows return `declared` or `disabled` in `declaration`.
 The rest return null. Pi must trust a project before reading its settings.
 This command cannot tell whether a client trusts or uses either snapshot.
+
+## Resolve OpenCode V2 layers
+
+To find which file last declared `kaji`, give `profile resolve` the four
+arrays below. Supply 1 to 32 JSONC documents in total. Leave a group
+empty if you have no snapshots for it.
+
+```sh
+kaji profile resolve <<'JSON'
+{
+  "dialect": "opencode-v2",
+  "layers": {
+    "user": [],
+    "direct": ["{\"mcp\":{\"servers\":{\"kaji\":{\"type\":\"local\",\"command\":[\"kaji\"]}}}}"],
+    "directories": ["{}", "{\"mcp\":{\"servers\":{\"kaji\":{\"type\":\"local\",\"command\":[\"kaji\"],\"disabled\":true}}}}"],
+    "managed": []
+  }
+}
+JSON
+```
+
+Kaji reads user settings, then direct project files, then files under
+`.opencode`, then managed settings. Within each project group, list
+ancestors first and the current directory last. At the same location,
+list JSON before JSONC. The last exact `kaji` entry replaces the whole
+earlier entry. A different server leaves it unchanged.
+
+Here `source` is `directories`, `index` is 1 (the second file in that
+group) and `declaration` is `disabled`. The repeated name sets
+`name_conflict` to true. The `layers` arrays give per-file counts and
+declaration states in input order. If no file declares `kaji`, `source`
+is `absent` and both `index` and `declaration` are null.
+
+Kaji trusts the order you supply. It does not discover files, apply
+environment or integration overrides, or evaluate managed policy. Supply
+a `servers` map whenever a document contains `mcp`. A partial entry with
+only a disable flag fails the read.
 
 ## Inspect Pi tool exposure
 
@@ -116,7 +153,12 @@ The report combines the `inventory` and `resolve` fields. An omitted
 scope gives `incomplete`. An unreadable or invalid file fails the whole
 scan. Kaji rechecks each file and its path after parsing. Keep the copies
 unchanged during the scan because these checks cannot guarantee an
-atomic snapshot of both files.
+atomic snapshot of the files.
+
+For [OpenCode V2 layers](#resolve-opencode-v2-layers), replace `layers`
+with `layer_paths` and give a path for each document. The same limits
+and file checks apply across all four groups. The report matches
+`resolve` for the same documents.
 
 ## Preview a skill shared by Codex and Pi
 
@@ -176,7 +218,7 @@ and cannot confirm what an installed client will load.
 ## Input
 
 For `inventory` and `resolve`, supply one UTF-8 JSON object of up to
-256 KiB including framing. Include
+256 KiB including framing. For the two-scope form, include
 `dialect` and at least one of `user` and `project`. Each supplied scope is
 a string containing one configuration document. The dialects name Kaji's
 supported snapshot formats. They do not certify an installed version.

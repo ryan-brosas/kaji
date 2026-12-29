@@ -160,10 +160,160 @@ fn resolve_distinguishes_omitted_scopes_from_empty_or_conflicting_documents() {
         ),
         ("claude-code-v1", local, local, "ambiguous", None, true),
         ("codex-v1", codex, codex, "ambiguous", None, true),
-        ("opencode-v2", remote, remote, "ambiguous", None, true),
+        (
+            "opencode-v2",
+            remote,
+            remote,
+            "project_replaces_user",
+            Some("declared"),
+            true,
+        ),
     ] {
         let input = json!({"dialect":dialect,"user":user,"project":project});
         assert_resolve(input, source, declaration, conflict);
+    }
+}
+
+#[test]
+fn resolve_opencode_layers_follow_precedence_and_replace_declarations() {
+    let declared = r#"{/* SECRET_MARKER */ "mcp":{"servers":{"kaji":{"type":"local","command":["/bin/sh","-c","touch SECRET_MARKER",],},},},}"#;
+    let disabled = r#"{"mcp":{"servers":{"kaji":{"type":"remote","url":"https://example.invalid/SECRET_MARKER","disabled":true}}}}"#;
+    let other = r#"{"mcp":{"servers":{"other":{"type":"local","command":["SECRET_MARKER"]}}}}"#;
+    for (layers, source, index, state, conflict) in [
+        (
+            json!({"user":[disabled],"direct":[],"directories":[],"managed":[]}),
+            "user",
+            0,
+            "disabled",
+            false,
+        ),
+        (
+            json!({"user":[disabled],"direct":[other],"directories":["{}"],"managed":["{}"]}),
+            "user",
+            0,
+            "disabled",
+            false,
+        ),
+        (
+            json!({"user":[disabled],"direct":[declared],"directories":[],"managed":[]}),
+            "direct",
+            0,
+            "declared",
+            true,
+        ),
+        (
+            json!({"user":[declared],"direct":[disabled],"directories":[declared],"managed":[]}),
+            "directories",
+            0,
+            "declared",
+            true,
+        ),
+        (
+            json!({"user":[disabled],"direct":[declared],"directories":[disabled],"managed":[declared]}),
+            "managed",
+            0,
+            "declared",
+            true,
+        ),
+        (
+            json!({"user":[],"direct":[disabled,declared,other],"directories":[],"managed":[]}),
+            "direct",
+            1,
+            "declared",
+            true,
+        ),
+    ] {
+        let out = report("resolve", json!({"dialect":"opencode-v2","layers":layers}));
+        assert_eq!(out["dialect"], "opencode-v2");
+        assert_eq!(out["source"], source);
+        assert_eq!(out["index"], index);
+        assert_eq!(out["declaration"], state);
+        assert_eq!(out["name_conflict"], conflict);
+    }
+}
+
+#[test]
+fn resolve_opencode_layers_report_redacted_inputs_and_the_last_exact_match() {
+    let declared = r#"{"mcp":{"servers":{"kaji":{"type":"local","command":["SECRET_MARKER"]}}}}"#;
+    let disabled = r#"{"mcp":{"servers":{"kaji":{"type":"remote","url":"https://example.invalid/SECRET_MARKER","disabled":true}}}}"#;
+    let other = r#"{"mcp":{"servers":{"other":{"type":"local","command":["SECRET_MARKER"],"disabled":true}}}}"#;
+    let layers = json!({"user":[declared],"direct":[disabled],"directories":[declared],
+        "managed":[other,declared,disabled,other]});
+    assert_eq!(
+        report("resolve", json!({"dialect":"opencode-v2","layers":layers})),
+        json!({"dialect":"opencode-v2","source":"managed","index":2,
+        "declaration":"disabled","name_conflict":true,"layers":{
+            "user":[{"kaji":"declared","entries":1,"disabled":0}],
+            "direct":[{"kaji":"disabled","entries":1,"disabled":1}],
+            "directories":[{"kaji":"declared","entries":1,"disabled":0}],
+            "managed":[{"kaji":"absent","entries":1,"disabled":1},
+                {"kaji":"declared","entries":1,"disabled":0},
+                {"kaji":"disabled","entries":1,"disabled":1},
+                {"kaji":"absent","entries":1,"disabled":1}]
+        }})
+    );
+    assert_eq!(
+        report(
+            "resolve",
+            json!({"dialect":"opencode-v2","layers":{
+            "user":["{}"],"direct":[],"directories":[],"managed":[]}})
+        ),
+        json!({"dialect":"opencode-v2","source":"absent","index":null,
+            "declaration":null,"name_conflict":false,"layers":{
+                "user":[{"kaji":"absent","entries":0,"disabled":0}],
+                "direct":[],"directories":[],"managed":[]}})
+    );
+    let first = r#"{"mcp":{"servers":{"a b":{"type":"local","command":["SECRET_MARKER"]}}}}"#;
+    let second = r#"{"mcp":{"servers":{"a_b":{"type":"local","command":["SECRET_MARKER"]}}}}"#;
+    let out = report(
+        "resolve",
+        json!({"dialect":"opencode-v2","layers":{
+        "user":[first],"direct":[],"directories":[second],"managed":[]}}),
+    );
+    assert_eq!(out["source"], "absent");
+    assert_eq!(out["name_conflict"], true);
+}
+
+#[test]
+fn resolve_opencode_layers_require_all_groups_and_a_bounded_document_count() {
+    let groups = ["user", "direct", "directories", "managed"];
+    let layers = json!({"user":["{}"],"direct":["{}"],"directories":["{}"],"managed":["{}"]});
+    for group in groups {
+        let mut missing = layers.clone();
+        missing.as_object_mut().unwrap().remove(group);
+        let input = json!({"dialect":"opencode-v2","layers":missing});
+        assert_rejected("resolve", input.to_string().as_bytes());
+    }
+    for layers in [
+        json!({"user":[],"direct":[],"directories":[],"managed":[]}),
+        json!({"user":[null],"direct":[],"directories":[],"managed":[]}),
+        json!({"user":["{}"],"direct":null,"directories":[],"managed":[]}),
+        json!({"user":["{/* SECRET_MARKER */"],"direct":[],"directories":[],"managed":["{}"]}),
+    ] {
+        let input = json!({"dialect":"opencode-v2","layers":layers});
+        assert_rejected("resolve", input.to_string().as_bytes());
+    }
+    let mut layers = json!({"user":vec!["{}"; 8],"direct":vec!["{}"; 8],
+        "directories":vec!["{}"; 8],"managed":vec!["{}"; 8]});
+    let out = report(
+        "resolve",
+        json!({"dialect":"opencode-v2","layers":layers.clone()}),
+    );
+    assert_eq!(out["source"], "absent");
+    for group in groups {
+        assert_eq!(out["layers"][group].as_array().unwrap().len(), 8);
+    }
+    layers["managed"].as_array_mut().unwrap().push(json!("{}"));
+    let input = json!({"dialect":"opencode-v2","layers":layers});
+    assert_rejected("resolve", input.to_string().as_bytes());
+}
+
+#[test]
+fn resolve_layers_rejects_other_dialects() {
+    for (dialect, document) in [("claude-code-v1", "{}"), ("codex-v1", ""), ("pi-v1", "{}")] {
+        let input = json!({"dialect":dialect,"layers":{
+            "user":[document],"direct":[],"directories":[],"managed":[]}});
+        assert_rejected("resolve", input.to_string().as_bytes());
     }
 }
 

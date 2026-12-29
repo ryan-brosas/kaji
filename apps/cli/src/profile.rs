@@ -20,7 +20,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         [cmd] if cmd == "skill-preview" => kaji_runtime::profile::skill_preview,
         [arg] if arg == "-h" || arg == "--help" => {
             println!(
-                "kaji profile inventory < snapshots.json\nCount declarations in user or project snapshots.\n\nkaji profile resolve < snapshots.json\nIdentify the source of the kaji declaration across both snapshots.\n\nkaji profile exposure < snapshots.json\nReport the configured Pi exposure of one raw kaji tool name.\n\nkaji profile preview < change.json\nCompare both snapshots with a base entry and desired entries for the project kaji server.\n\nkaji profile diff < change.json\nInclude redacted categories of local and requested changes in the preview. These commands never write settings."
+                "kaji profile inventory < snapshots.json\nCount declarations in user or project snapshots.\n\nkaji profile resolve < snapshots.json\nIdentify the source of the kaji declaration across user and project snapshots or ordered OpenCode V2 layers.\n\nkaji profile exposure < snapshots.json\nReport the configured Pi exposure of one raw kaji tool name.\n\nkaji profile preview < change.json\nCompare both snapshots with a base entry and desired entries for the project kaji server.\n\nkaji profile diff < change.json\nInclude redacted categories of local and requested changes in the preview. These commands never write settings."
             );
             #[cfg(target_os = "linux")]
             println!(
