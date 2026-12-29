@@ -67,13 +67,13 @@ Only the process that runs the task needs access to the provider key.
 }
 ```
 
-Every file must be committed and unchanged. Grant up to 32 exact files.
-Only the editable subset is available for the lead to select. Use a small
-UTF-8 file that fits the [edit request](author.md). Keep test code outside
-the editable set. The absolute test executable and all arguments come from
-the operator. Tests run in fresh isolated copies of the committed project,
-including committed dependencies outside the files granted to the model.
-Review the command and the repository inputs.
+Every file in `files` must be committed and unchanged. For replacement
+plans, grant up to 32 exact files and list the selectable subset in
+`editable`. Use a small UTF-8 edit target that fits the [edit request](author.md).
+Keep test code outside the editable set. The absolute test executable and
+all arguments come from the operator. Tests run in fresh isolated copies of
+the committed project, including committed dependencies outside the files
+granted to the model. Review the command and the repository inputs.
 
 ```sh
 kaji work plan "$state" "$task"
@@ -141,9 +141,41 @@ available budget, the review cannot authorize export. The final decision
 applies to the whole patch. Keep a current reader for these sessions.
 Existing `plan` and `plan-batch` approvals stay limited to one file.
 
+## Plan one new file
+
+To create a file, put exactly one new path in `editable`. List 1 to 31
+distinct, unchanged tracked source files in `files` for the lead to inspect.
+The new path must not appear in `files`. Choose a path at the repository root
+or under an existing committed directory. It must be absent from HEAD, the
+index and the checkout, including ignored files.
+
+```sh
+kaji work plan-create "$state" "$task"
+kaji work show "$state"
+```
+
+Check that `plan.edit_mode` is `create`, and review the destination, inputs,
+goal and test command before authorizing the run. The authorization permits
+the lead's inspection and an editor request. It also permits isolated tests
+and a separate review after any required board approval. The lead must return
+a sourced excerpt from the granted inputs and name the exact new path. The
+editor's reply must contain only a nonempty `content` string, subject to the
+[create-draft limits](author.md#propose-a-new-file).
+
+The neutral reviewer can inspect the granted inputs and the new candidate
+file. The reviewer must return evidence covering every added line. The test
+must fail on the base and pass on the candidate. Acceptance authorizes patch
+export only. The operator's checkout remains unchanged.
+
+Kaji checks for destination collisions during the run and before acceptance,
+including entries Git ignores. It cannot exclude other writers. Check the
+destination again before applying the exported patch. For team-bound work,
+append `--team BOARD TASK` and, if required, `--await-approval`. Follow the
+[team claim and approval rules](#use-an-existing-team-claim) before acceptance.
+
 ## Use an existing team claim
 
-Append `--team BOARD TASK` to any of the three planning commands to bind
+Append `--team BOARD TASK` to any planning command to bind
 the work to the current peer and claim epoch. See the [shared model
 budget](team.md#share-a-model-budget) for setup, charges and recovery.
 The board must have a limit before any claims. Keep the board available
@@ -413,8 +445,10 @@ the process between child and parent commits.
 Rust callers can use `kaji_runtime::fix::work` with `fix,guest,deepseek`.
 Use `plan` for one edit or `plan_with_mode` with `author::EditMode::Batch`
 for several edits in one file. Use `plan_files` for all editable files.
+Use `plan_create` for one new file.
 Use `plan_for_team` for model funding or `plan_for_team_approval` for
-funding and the board approval pause. Both take an `EditScope`.
+funding and the board approval pause. Both take an `EditScope`. Use
+`EditScope::Create` for a team-bound create plan.
 Use `approval_status` to observe an existing recorded proposal.
 `Ready` tells the caller to try `run`. It grants no permission by itself.
 All plans use `run`, `show`, `accept`, `discard` and

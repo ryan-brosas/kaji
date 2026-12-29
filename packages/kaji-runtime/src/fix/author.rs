@@ -35,10 +35,10 @@ pub enum EditMode {
     Batch,
 }
 
-// Work may only request replacements. Only a standalone draft can name a new file.
+// The public replacement interface never authorizes file creation.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum DraftMode {
+pub(super) enum DraftMode {
     #[default]
     Single,
     Batch,
@@ -409,7 +409,7 @@ fn targets<'a>(
     Ok(targets)
 }
 
-fn prepare_draft(
+pub(super) fn prepare_draft(
     source: &Path,
     dir: &Path,
     files: &[&str],
@@ -469,6 +469,9 @@ impl Draft {
             .into_iter()
             .enumerate()
             .map(|(i, (_, target))| {
+                if let Edit::Create { content } = edit {
+                    return Self::changed_range("", content);
+                }
                 let candidate = git::edited_text(&target.text, edit.group(i)?)?;
                 Self::changed_range(&target.text, &candidate)
             })
@@ -527,7 +530,7 @@ pub(super) fn recover_plan(
     instruction: &str,
     argv: &[String],
     provider: Provider,
-    mode: EditMode,
+    mode: DraftMode,
 ) -> Result<Draft> {
     let draft = show(dir)?;
     let plan = &draft.plan;
@@ -536,7 +539,7 @@ pub(super) fn recover_plan(
         || !plan.files().eq(files.iter().copied())
         || plan.instruction != instruction
         || plan.argv != argv
-        || plan.mode != mode.into()
+        || plan.mode != mode
         || plan.request != provider.render(&plan.targets()?, instruction, plan.mode)?.0
     {
         return Err(Error::other("unexpected draft in work session"));
@@ -788,7 +791,7 @@ mod tests {
                     "fix",
                     &argv,
                     Provider::Recorded,
-                    requested,
+                    requested.into(),
                 );
                 if requested == mode {
                     assert_eq!(original.digest, reopened.unwrap().digest);
@@ -844,7 +847,7 @@ mod tests {
                 "fix",
                 &argv,
                 Provider::Recorded,
-                EditMode::Batch,
+                DraftMode::Batch,
             );
             if files == ["file", "extra"] {
                 assert_eq!(recovered.unwrap().digest, plan.digest);

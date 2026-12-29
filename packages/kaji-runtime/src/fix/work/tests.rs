@@ -349,6 +349,36 @@ async fn approval_status_refuses_non_gated_and_non_recorded_plans() {
 }
 
 #[test]
+fn creation_requires_one_absent_reviewable_path_and_existing_inputs() {
+    let (tmp, repo) = workflow::tests::fixture();
+    let dir = tmp.path().join("work");
+    for targets in [
+        &["file"][..],
+        &["one", "two"],
+        &[".hidden"],
+        &["missing/child"],
+    ] {
+        let mut task = recorded();
+        task.editable = targets.iter().map(|s| s.to_string()).collect();
+        assert!(plan_create(&repo, &dir, task).is_err());
+        assert!(!dir.exists());
+    }
+    let new_task = || Task {
+        editable: vec!["label".into()],
+        ..recorded()
+    };
+    let mut task = new_task();
+    task.files.clear();
+    assert!(plan_create(&repo, &dir, task).is_err());
+    assert!(plan(&repo, &dir, new_task()).is_err());
+    assert!(!dir.exists());
+    let work = plan_create(&repo, &dir, new_task()).unwrap();
+    assert_eq!(work.plan.edit_mode, EditScope::Create);
+    assert_eq!(work.plan.revisions.len(), 1);
+    assert_eq!(work.plan.revisions[0].0, "file");
+}
+
+#[test]
 fn live_plan_must_fund_both_investigations_and_the_edit() {
     for (guest, minimum) in [(true, 5), (false, 7)] {
         for slots in 1..=8 {
@@ -489,6 +519,7 @@ async fn restart_at_each_child_boundary_keeps_one_edit_and_one_test_pair() {
         restart_work(mode, false).await;
     }
     restart_work(EditScope::Files, true).await;
+    restart_work(EditScope::Create, true).await;
 }
 
 async fn restart_work(mode: EditScope, gated: bool) {
@@ -517,6 +548,14 @@ async fn restart_work(mode: EditScope, gated: bool) {
             json!({"files":task.files,"change":"Correct both labels","review":"Check both."})
                 .to_string();
         *edit = json!({"files":[[{"before":"wrong","after":"right"}],[{"before":"old","after":"new"}]]}).to_string();
+    } else if mode == EditScope::Create {
+        task.editable = vec!["label".into()];
+        task.argv[3] = "label".into();
+        lead[1].text = json!({"file":"label","change":"Add the label","review":"Check the label."})
+            .to_string();
+        *edit = json!({"content":"right\n"}).to_string();
+        let code = r#"{ let f = kaji.file("label").await?; Ok(kaji.read_at(f,1,1).await?) }"#;
+        reviewer[0].calls[0].2 = json!({"source":code}).to_string();
     } else if mode == EditScope::Batch {
         *edit = json!({"edits":[
             {"before":"wr","after":"ri"},
@@ -525,7 +564,8 @@ async fn restart_work(mode: EditScope, gated: bool) {
         .to_string();
     }
     let board = tmp.path().join("board");
-    let work = if mode == EditScope::Files {
+    let team_bound = matches!(mode, EditScope::Files | EditScope::Create);
+    let work = if team_bound {
         team::create(
             &board,
             serde_json::from_value(json!({
@@ -542,7 +582,7 @@ async fn restart_work(mode: EditScope, gated: bool) {
             plan_for_team(&repo, &dir, task, mode, &board, "a")
         }
     } else {
-        plan_with_mode(&repo, &dir, task, mode.mode())
+        prepare_plan(&repo, &dir, task, mode, None)
     }
     .unwrap();
     let revoked = CancellationToken::new();
@@ -553,7 +593,7 @@ async fn restart_work(mode: EditScope, gated: bool) {
             .is_err()
     );
     assert!(!dir.join("lead").exists());
-    if mode == EditScope::Files {
+    if team_bound {
         assert_eq!(team::show(&board).unwrap().revision, 3);
     }
     let cut = |stage: &str, accept: Option<&str>| {
@@ -609,7 +649,7 @@ async fn restart_work(mode: EditScope, gated: bool) {
             "{stage}"
         );
         assert_eq!(observed.total.outstanding, 0);
-        if mode == EditScope::Files {
+        if team_bound {
             let current = team::show(&board).unwrap();
             assert_eq!(current.revision, if pinned { 6 } else { 4 });
             assert_eq!(current.remaining_models.unwrap().requests, 0);
@@ -642,7 +682,12 @@ async fn restart_work(mode: EditScope, gated: bool) {
     }
     let accepted = accept(&dir, digest).unwrap();
     let patch = accepted.accepted_patch().unwrap();
-    assert!(patch.contains("-wrong\n+right\n"));
+    if mode == EditScope::Create {
+        assert!(patch.contains("+++ b/label\n@@ -0,0 +1,1 @@\n+right\n"));
+        assert!(!repo.join("label").exists());
+    } else {
+        assert!(patch.contains("-wrong\n+right\n"));
+    }
     assert_eq!(patch.contains("-old\n+new\n"), mode == EditScope::Files);
     assert_eq!(accept(&dir, digest).unwrap().digest, accepted.digest);
     assert_eq!(accepted.events.len(), 9 + usize::from(gated));

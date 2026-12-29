@@ -14,6 +14,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
   kaji work plan DIR TASK.json
   kaji work plan-batch DIR TASK.json
   kaji work plan-files DIR TASK.json
+  kaji work plan-create DIR TASK.json
   kaji work run DIR AUTHORIZATION
   kaji work supervise DIR AUTHORIZATION
   kaji work supervise-board BOARD DIR AUTHORIZATION [DIR AUTHORIZATION ...]
@@ -27,6 +28,7 @@ const HELP: &str = "Investigate, edit, test and delegate a review in one session
 
 Use plan for one edit or plan-batch for up to 16 edits in one file.
 Use plan-files for up to 16 edits across all 2–4 editable files.
+Use plan-create for one absent path in editable and existing sources in files.
 Append --team BOARD TASK to any plan command to use the current claim
 and reserve its model allowance from the board when the plan runs.
 Add --await-approval after TASK to pause until the lead approves the proposed fix.
@@ -191,7 +193,7 @@ async fn drive_board(
 fn command(args: &[&str]) -> io::Result<()> {
     let result = match args {
         [
-            op @ ("plan" | "plan-batch" | "plan-files"),
+            op @ ("plan" | "plan-batch" | "plan-files" | "plan-create"),
             dir,
             name,
             rest @ ..,
@@ -210,6 +212,7 @@ fn command(args: &[&str]) -> io::Result<()> {
                     if matches!(flags, [] | ["--await-approval"]) =>
                 {
                     let scope = match *op {
+                        "plan-create" => work::EditScope::Create,
                         "plan-files" => work::EditScope::Files,
                         "plan-batch" => work::EditScope::Batch,
                         _ => work::EditScope::Single,
@@ -221,6 +224,7 @@ fn command(args: &[&str]) -> io::Result<()> {
                     };
                     plan(&root, dir, task, scope, Path::new(board), name)?
                 }
+                [] if *op == "plan-create" => work::plan_create(&root, dir, task)?,
                 [] if *op == "plan-files" => work::plan_files(&root, dir, task)?,
                 [] if *op == "plan-batch" => {
                     work::plan_with_mode(&root, dir, task, EditMode::Batch)?
