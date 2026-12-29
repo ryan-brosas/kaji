@@ -144,6 +144,207 @@ async fn uninterrupted_recording_has_seven_revisions() {
 }
 
 #[tokio::test]
+async fn stop_keeps_the_completed_preparation_read() {
+    preparation_read(false, false).await;
+}
+
+#[tokio::test]
+async fn shutdown_keeps_the_completed_preparation_read() {
+    preparation_read(true, false).await;
+}
+
+#[tokio::test]
+async fn stop_keeps_discarded_and_rebuilt_preparation_reads() {
+    preparation_read(false, true).await;
+}
+
+async fn preparation_read(shutdown: bool, invalidate: bool) {
+    use crate::{
+        actions::{Inspector, Repository},
+        model::{Model, Running, recorded::Recorded},
+    };
+    use std::sync::atomic::AtomicBool;
+
+    struct Gated {
+        recording: Recorded,
+        armed: AtomicBool,
+        waiting: mpsc::UnboundedSender<std::sync::mpsc::Sender<()>>,
+    }
+    impl Model for Gated {
+        fn run(&self, request: Request) -> Running<'_> {
+            self.armed.store(request.exchange == 0, Ordering::Release);
+            self.recording.run(request)
+        }
+        fn guest(&self) -> bool {
+            // Projection selects the tool schema after rechecking evidence.
+            if self.armed.swap(false, Ordering::AcqRel) {
+                let (release, wait) = std::sync::mpsc::channel();
+                self.waiting.send(release).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            self.recording.guest()
+        }
+    }
+
+    for guest in [false, true]
+        .into_iter()
+        .filter(|g| !g || cfg!(feature = "guest"))
+    {
+        let root = fixture();
+        let dir = root.path().join("state");
+        let path = PATHS[0];
+        let bytes = fs::metadata(root.path().join("repo").join(path))
+            .unwrap()
+            .len();
+        let (waiting, mut ready) = mpsc::unbounded_channel();
+        let (name, args) = if guest {
+            (
+                "fabric_exec",
+                r#"{"source":"{ Ok(kaji.grep(\"ExitCode\").await?) }"}"#,
+            )
+        } else {
+            ("grep", r#"{"query":"ExitCode"}"#)
+        };
+        let model = Arc::new(Gated {
+            armed: AtomicBool::new(false),
+            waiting,
+            recording: Recorded(
+                vec![
+                    Response {
+                        text: String::new(),
+                        calls: vec![("one".into(), name.into(), args.into())],
+                        usage: None,
+                        interrupted: false,
+                    },
+                    Response {
+                        text: ANSWER.into(),
+                        calls: vec![],
+                        usage: None,
+                        interrupted: false,
+                    },
+                ],
+                vec![],
+            ),
+        });
+        let launch = || async {
+            let (writer, journal) = Writer::open(dir.clone(), "recheck".into()).await.unwrap();
+            let mut inspector =
+                Inspector::open(&root.path().join("repo"), vec![path.into()]).unwrap();
+            inspector.restore(journal.turn.ledger.clone()).unwrap();
+            let profile = Profile::new(Arc::new(Repository(Mutex::new(inspector))), model.clone())
+                .resolve()
+                .unwrap();
+            Session::launch(profile, journal.clone(), Some((writer, journal)))
+                .await
+                .unwrap()
+        };
+
+        let session = launch().await;
+        let id = session.id();
+        let client = session.client.clone();
+        let turn = client.submit(ID, ask()).await.unwrap().turn.unwrap();
+        let mut release = tokio::time::timeout(Duration::from_secs(8), ready.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let ledger =
+            |client: &Client| serde_json::to_value(&client.view.borrow().turn.ledger).unwrap();
+        let mut expected = ledger(&client);
+        assert_eq!(expected["calls"], 1);
+        let left = expected["remaining"].as_u64().unwrap();
+        expected["remaining"] = (left - bytes).into();
+        if invalidate {
+            client
+                .submit(
+                    CommandId(18),
+                    Command::Steer {
+                        turn,
+                        text: "check the tests".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            model.armed.store(true, Ordering::Release);
+            release.send(()).unwrap();
+            release = tokio::time::timeout(Duration::from_secs(8), ready.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ledger(&client), expected, "discarded scan guest={guest}");
+            assert_eq!(session.queued().steering, [CommandId(18)]);
+            assert_eq!(client.view.borrow().attempt, 1);
+            assert_eq!(
+                client
+                    .snapshot()
+                    .await
+                    .unwrap()
+                    .recent
+                    .iter()
+                    .filter(|event| matches!(event.change, Change::PreparationDiscarded))
+                    .count(),
+                1
+            );
+            expected["remaining"] = (left - 2 * bytes).into();
+        }
+        if shutdown {
+            let closing = tokio::spawn(session.shutdown());
+            client.commands.closed().await;
+            release.send(()).unwrap();
+            closing.await.unwrap().unwrap();
+        } else {
+            let stop = client
+                .submit(CommandId(19), Command::Stop { turn })
+                .await
+                .unwrap();
+            release.send(()).unwrap();
+            let mut feed = client.subscribe(Some(stop.cursor));
+            assert_eq!(feed.next().await.unwrap().unwrap().change, Change::Stopped);
+            session.shutdown().await.unwrap();
+        }
+
+        Session::verify(dir.clone(), id).await.unwrap();
+        let reopened = launch().await;
+        let client = &reopened.client;
+        let snapshot = client.snapshot().await.unwrap();
+        assert_eq!(snapshot.status, Status::Held(turn));
+        assert_eq!(client.view.borrow().attempt, 1);
+        assert_eq!(ledger(client), expected, "guest={guest}");
+        if invalidate {
+            assert_eq!(reopened.queued().steering, [CommandId(18)]);
+        }
+        client
+            .submit(
+                CommandId(20),
+                Command::Resume {
+                    turn,
+                    expected: snapshot.revision,
+                },
+            )
+            .await
+            .unwrap();
+        finish(client).await;
+        assert_eq!(client.view.borrow().attempt, 2);
+        expected["remaining"] = (left - (if invalidate { 3 } else { 2 }) * bytes).into();
+        assert_eq!(ledger(client), expected);
+        if invalidate {
+            assert!(reopened.queued().steering.is_empty());
+            assert_eq!(
+                client
+                    .snapshot()
+                    .await
+                    .unwrap()
+                    .recent
+                    .iter()
+                    .filter(|event| event.change == Change::Steered(CommandId(18)))
+                    .count(),
+                1
+            );
+        }
+        reopened.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn cancel_before_dispatch_after_durable_preparation() {
     cancel_before_dispatch(true).await;
 }

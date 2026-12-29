@@ -1219,6 +1219,9 @@ impl Owner {
                     return Ok(Some((prompt, input)));
                 }
             }
+            Some(Completion::Prepared(_, ledger)) => {
+                Mutation::hold_check(&self.journal.borrow(), &ledger).unwrap_or(Mutation::Recover)
+            }
             _ => self.interrupted(),
         };
         self.commit(mutation).await?;

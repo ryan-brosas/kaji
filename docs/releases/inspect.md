@@ -227,9 +227,16 @@ read still count. It adds no evidence or handles. Reopening a held turn
 starts no work. On explicit resume, retrying the unfinished direct read
 costs another operation. Guest retries keep their prepaid calls.
 
+Before the next model request, both modes recheck source evidence.
+If Stop or an orderly shutdown interrupts that preparation, the owner
+keeps the bytes the worker reports for those checks. A denial before
+any read adds no charge. A failure after reading can still cost bytes.
+Rechecking uses no new tool call or model attempt. Resume charges
+the next check separately.
+
 A process killed before the commit can lose in-memory charges. Keep a
 compatible reader available when rolling back. Older builds cannot
-open journals containing a `HoldRead` or `HoldGuest` record they do
+open journals containing a `HoldRead`, `HoldGuest` or `HoldCheck` record they do
 not recognize.
 
 Older builds could save `Cancelled` as a completed guest result.
