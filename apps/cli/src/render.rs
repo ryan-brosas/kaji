@@ -139,6 +139,29 @@ impl<W: Write> Renderer<W> {
         self.flush()
     }
 
+    pub(crate) fn backup_comparison(
+        &mut self,
+        report: &kaji_runtime::session::BackupComparison,
+    ) -> io::Result<()> {
+        let saved = &report.backup;
+        self.write_record(
+            "backup_comparison",
+            None,
+            Some((report.live.revision, &report.live.cursor)),
+            json!({
+                "backup_revision": saved.verified.revision,
+                "backup_cursor": saved.verified.cursor.as_str(),
+                "started_unix_sec": saved.started_unix_sec,
+                "digest": saved.digest,
+                "later_revisions": report.later_revisions,
+                "backup_attempt": report.outstanding.as_ref().map(|a| a.attempt),
+                "live_attempt": report.live.outstanding.as_ref().map(|a| a.attempt),
+            }),
+            "",
+        )?;
+        self.flush()
+    }
+
     pub(crate) fn verified(
         &mut self,
         summary: &kaji_runtime::session::Verification,

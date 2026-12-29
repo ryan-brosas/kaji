@@ -79,6 +79,20 @@ pub struct Backup {
     pub digest: String,
 }
 
+/// A verified backup and one later or equal snapshot of the same journal.
+/// Outstanding attempts describe each cut independently. Neither observation
+/// authorizes a retry or proves the absence of later external effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BackupComparison {
+    pub backup: Backup,
+    /// The open reservation at the backup cursor, even if since settled.
+    pub outstanding: Option<OutstandingAttempt>,
+    pub live: AttemptView,
+    /// Commits present in the live snapshot beyond the saved prefix.
+    pub later_revisions: usize,
+}
+
 /// A verified journal position and its one outstanding reservation, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

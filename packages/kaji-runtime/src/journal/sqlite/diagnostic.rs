@@ -3,7 +3,7 @@
 use super::*;
 use crate::session::{Backup, Verification};
 use rusqlite::backup::StepResult;
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
 use std::{
     fs, io,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -116,6 +116,26 @@ fn check(
     {
         return Err(Error::Denied);
     }
+    // Keep the same file open across SQLite replay and hashing. A rotation
+    // during the callback must not attach a new digest to the old report.
+    let stamp = crate::confined::identity(&meta);
+    let file = File::options()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+        .map_err(|_| Error::Denied)?;
+    let check_pin = || {
+        let pinned = file.metadata().map_err(|_| Error::Denied)?;
+        let named = path.symlink_metadata().map_err(|_| Error::Denied)?;
+        if [pinned, named]
+            .iter()
+            .any(|m| crate::confined::identity(m) != stamp)
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    };
+    check_pin()?;
     let db = immutable(path)?;
     let pages: u64 = db.query_row("PRAGMA page_count", [], |r| r.get(0))?;
     let size: u64 = db.query_row("PRAGMA page_size", [], |r| r.get(0))?;
@@ -135,8 +155,11 @@ fn check(
     }
     let verified = verify(&read_rows(&db, 2)?)?;
     let mut hasher = blake3::Hasher::new();
-    let mut file = File::open(path).map_err(|_| Error::Denied)?;
-    io::copy(&mut file, &mut hasher).map_err(|_| Error::Denied)?;
+    let mut reader = io::Read::take(&file, meta.len());
+    if io::copy(&mut reader, &mut hasher).map_err(|_| Error::Denied)? != meta.len() {
+        return Err(Error::Conflict);
+    }
+    check_pin()?;
     Ok(Backup {
         verified,
         started_unix_sec,

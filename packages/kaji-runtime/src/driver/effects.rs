@@ -286,6 +286,23 @@ impl Session {
         }
     }
 
+    /// Compare a Linux diagnostic backup with a snapshot of the live journal.
+    /// Every saved commit must match the live prefix byte for byte. The live
+    /// head may advance immediately. This never acquires writer authority.
+    pub async fn compare_backup(
+        backup: PathBuf,
+        id: SessionId,
+        live: PathBuf,
+    ) -> Result<crate::session::BackupComparison, Error> {
+        #[cfg(target_os = "linux")]
+        return Writer::compare_backup(backup, id, live).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (backup, id, live);
+            Err(Error::Denied)
+        }
+    }
+
     /// Read one page from a fully verified Linux diagnostic backup.
     ///
     /// Pass the backup directory, the original session ID and an optional

@@ -154,6 +154,12 @@ Set per-project limits for disk, individual results, temporary upload bytes and 
 
 ## Recovery, backup and evolution
 
+The Linux harness can [compare a diagnostic backup with live history](../releases/inspect.md#compare-a-backup-with-live-history).
+It verifies a common prefix and reports later commits and open model
+reservations at each cursor. This covers one journal while the original
+is available. Cross-host fencing, external artifacts and the decision to
+activate a replacement remain open.
+
 | Failure | Safe response |
 |---|---|
 | Process exits before commit | Roll back the whole metadata transition. Reclaim unreferenced staged bytes after the grace period |
