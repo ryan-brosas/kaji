@@ -44,6 +44,10 @@ print('{"type":"agent_settled","aborted":true}', file=sys.stderr)
 if mode == "lost":
     release()
 disposition = mode if mode in ("handled", "queued") else "started"
+# Pi 1.12.0 with pi-fabric 0.154.3 can clear its status before the response.
+if mode == "compaction":
+    emit("extension_ui_request", id="2db08b66-167d-4a76-bfac-255c9ad098f8",
+         method="setStatus", statusKey="fabric-permissions")
 emit("response", command="prompt", id=req, success=True, data=dict(disposition=disposition))
 if mode == "queued":
     emit("message_update", text="café\u2028next")
@@ -53,6 +57,8 @@ if mode == "queued":
     emit("auto_retry_end")
     emit("agent_end")
 elif mode == "compaction":
+    emit("extension_ui_request", id="9026bfd7-b0f0-4229-8f3b-3d3514ddc699",
+         method="setStatus", statusKey="fabric-permissions", statusText="private permission status")
     emit("agent_end", messages=[], willRetry=False)
     emit("compaction_start", reason="threshold")
     emit("summarization_retry_scheduled", attempt=1, maxAttempts=3, delayMs=2000, errorMessage="terminated")
@@ -71,7 +77,7 @@ if mode != "handled":
     emit("agent_settled", aborted=mode == "abort")
 if mode == "lost":
     (root / "sent").touch()
-# EOF proves there were no duplicate prompts, aborts or partial writes.
+# EOF proves there were no duplicate prompts, aborts, UI replies or partial writes.
 assert sys.stdin.buffer.read() == b""
 "#;
 
@@ -179,7 +185,7 @@ fn queued_waits_through_agent_end_and_delayed_retry_for_settlement() {
 }
 
 #[test]
-fn started_waits_through_compaction_and_summarization_retry_for_settlement() {
+fn started_waits_through_status_and_compaction_for_settlement() {
     waits_for_settlement("compaction", Disposition::Started);
 }
 

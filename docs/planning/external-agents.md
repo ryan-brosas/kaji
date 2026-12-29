@@ -208,9 +208,26 @@ RPC pipes and drained stderr separately.
 The server simulated model output and usage. The ordinary offline suite
 replays this event order with the [scripted peer](../../packages/kaji-runtime/tests/pi.rs).
 
+### Pi with Fabric
+
+Loading [pi-fabric 0.154.3](https://www.npmjs.com/package/pi-fabric/v/0.154.3)
+through its extension bootstrap added `/fabric` and sent two `setStatus` clears
+before the first reply. Kaji at `c2bfd3a` rejected the first clear. With the
+[reader fix](../../packages/kaji-runtime/src/pi/wire.rs), the same nine command
+and rejection cases passed with Fabric loaded. Streaming, cancellation,
+compaction and summary retry also passed.
+
+For a separate tool check, the host replaced `--no-tools` with
+`--no-builtin-tools`. The loopback server saw no tools on plain Pi and only
+`fabric_exec` with Fabric. It sent one fixed call per run, then a final reply.
+The first program returned `42` from `return 6 * 7;`. The second threw a
+runtime error. The server checked each result independently. Both runs
+settled, and reopening each journal sent no second prompt. A verifier still
+needs to check the work even when Pi reports settlement.
+
 ## Qualification order
 
-1. **Pi first.** The [scripted RPC peer](../../packages/kaji-runtime/tests/pi.rs) checks handled prompts, intermediate `agent_end`, late retries, abort, and exit before settlement. It reads through EOF to detect any duplicate send on reconnect. [Interruption tests](../../packages/kaji-runtime/src/pi/tests.rs) check the journal before and after each prompt and cancellation commit. The installed pilot covers local RPC only. Fabric, permission mediation, live model behavior and independent result verification remain open.
+1. **Pi first.** The [scripted RPC peer](../../packages/kaji-runtime/tests/pi.rs) checks handled prompts, intermediate `agent_end`, late retries, abort, and exit before settlement. It reads through EOF to detect any duplicate send on reconnect. [Interruption tests](../../packages/kaji-runtime/src/pi/tests.rs) check the journal before and after each prompt and cancellation commit. The installed pilots cover local RPC with and without Fabric. Permission mediation, live models and independent result verification remain open for both profiles.
 2. **Codex and Claude Code.** Generate the installed Codex schema and replay recorded redacted notifications. Capture a bounded Claude stream with a reviewed configuration. Require a denied operation, successful result, cancellation and explicit resume case for each.
 3. **OpenCode.** Validate server version, event ordering, same-ID retry and permission isolation across two sessions. A queued message without a completed reply must leave the task open.
 4. **Core and phone.** Run one harmless interactive program and one managed bridge under Core. Detach during a turn, reconnect from the phone, rotate control and simulate program replacement. Require no stale keystrokes or task duplication.

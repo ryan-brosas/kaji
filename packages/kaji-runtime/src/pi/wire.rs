@@ -147,6 +147,8 @@ fn decode(id: SessionId, frame: &[u8]) -> io::Result<Option<Change>> {
     let record: Value = serde_json::from_str(line).map_err(|_| invalid())?;
     match record["type"].as_str().ok_or_else(invalid)? {
         "response" => reply(id, &record).map(Some),
+        // Extensions can set or clear a footer before Pi replies. Never answer UI requests.
+        "extension_ui_request" if is_status_update(&record) => Ok(None),
         "agent_settled" => {
             let aborted = record["aborted"].as_bool().ok_or_else(invalid)?;
             Ok(Some(Change::Settle(if aborted {
@@ -181,6 +183,22 @@ fn decode(id: SessionId, frame: &[u8]) -> io::Result<Option<Change>> {
         | "thinking_level_changed" => Ok(None),
         _ => Err(invalid()),
     }
+}
+
+fn is_status_update(record: &Value) -> bool {
+    record["method"] == "setStatus"
+        && ["id", "statusKey"]
+            .iter()
+            .all(|field| record[field].as_str().is_some_and(|s| !s.is_empty()))
+        && record.get("statusText").is_none_or(Value::is_string)
+        && record.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "type" | "method" | "id" | "statusKey" | "statusText"
+                )
+            })
+        })
 }
 
 fn reply(id: SessionId, record: &Value) -> io::Result<Change> {

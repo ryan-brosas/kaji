@@ -228,6 +228,14 @@ fn invalid_frames_cannot_grant_a_receipt_or_skip_to_a_later_record() {
         b"{\"type\":\"agent_settled\",\"aborted\":false}\n".as_slice(),
         b"{\"type\":\"summarization_retry_unknown\"}\n",
         b"{\"type\":\"extension_ui_request\"}\n",
+        b"{\"type\":\"extension_ui_request\",\"method\":\"confirm\",\"id\":\"r\",\"title\":\"Approve?\"}\n",
+        b"{\"type\":\"extension_ui_request\",\"method\":\"select\",\"id\":\"r\",\"title\":\"Run?\",\"options\":[\"yes\"]}\n",
+        b"{\"type\":\"extension_ui_request\",\"method\":\"input\",\"id\":\"r\",\"title\":\"Key\"}\n",
+        b"{\"type\":\"extension_ui_request\",\"method\":\"setStatus\",\"statusKey\":\"k\"}\n",
+        b"{\"type\":\"extension_ui_request\",\"method\":\"setStatus\",\"id\":\"r\",\"statusKey\":42}\n",
+        b"{\"type\":\"extension_ui_request\",\"method\":\"setStatus\",\"id\":\"r\",\"statusKey\":\"k\",\"statusText\":null}\n",
+        b"{\"type\":\"extension_ui_request\",\"method\":\"setStatus\",\"id\":\"r\",\"statusKey\":\"k\",\"success\":true}\n",
+        b"{\"type\":\"extension_ui_request\",\"method\":\"other\",\"id\":\"r\",\"statusKey\":\"k\"}\n",
         b"{\"type\":\"response\",\"command\":\"prompt\",\"success\":true,\"id\":\"wrong\",\"data\":{\"disposition\":\"handled\"}}\n",
         b"{\"type\":\"agent_end\",\"t\\u0079pe\":\"agent_start\"}\n",
         b"{\"type\":\"agent_end\"}",
@@ -326,6 +334,11 @@ fn rejection_is_terminal_and_only_the_disposition_is_stored() {
     let mut run = Delivery::open(&dir, Target::New, &PROMPT, &mut peer).unwrap();
     let id = run.id();
     run.submit(deadline()).unwrap();
+    writeln!(
+        replies,
+        r#"{{"type":"extension_ui_request","method":"setStatus","id":"ui","statusKey":"task","statusText":"private status"}}"#
+    )
+    .unwrap();
     writeln!(replies, r#"{{"type":"response","command":"prompt","id":"prompt-{id}","success":false,"error":"private refusal"}}"#).unwrap();
     let rejected = run.observe(deadline()).unwrap();
     assert_eq!(rejected.prompt, Disposition::Rejected);
