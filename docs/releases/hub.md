@@ -93,6 +93,10 @@ discard the old position and start with a fresh snapshot. The last 64
 distinct stream positions expire on eviction or Hub restart. They cannot
 serve as page references. Omit `X-Kaji-Page` and `X-Kaji-Trace`.
 
+The two-second window limits frame production. A gateway can still
+have buffered data to deliver after that window. Apply a downstream
+write timeout and resume from the last event the viewer fully applied.
+
 The stream carries committed structural activity only. It cannot deliver
 Inspector details, acknowledge work or control the session.
 

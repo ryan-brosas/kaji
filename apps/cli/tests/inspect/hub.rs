@@ -95,6 +95,10 @@ impl<'a> Hub<'a> {
     }
 
     fn events(&self, headers: &[(&str, &str)]) -> EventStream {
+        self.try_events(headers).expect("event stream rejected")
+    }
+
+    fn try_events(&self, headers: &[(&str, &str)]) -> Result<EventStream, u16> {
         let mut stream = UnixStream::connect(&self.socket).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         stream.set_write_timeout(Some(WAIT)).unwrap();
@@ -105,25 +109,26 @@ impl<'a> Hub<'a> {
         request.push_str("\r\n");
         stream.write_all(request.as_bytes()).unwrap();
 
-        let mut reader = BufReader::new(stream);
-        let mut head = String::new();
-        loop {
-            let mut line = String::new();
-            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-            head.push_str(&line);
-            if line == "\r\n" {
-                break;
-            }
+        // Do not read ahead into the event body when a test leaves it unread.
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            assert_eq!(stream.read(&mut byte).unwrap(), 1);
+            head.push(byte[0]);
         }
-        self.no_cursors(&head);
-        assert_eq!(head.split_whitespace().nth(1), Some("200"), "{head}");
+        let head = std::str::from_utf8(&head).unwrap();
+        self.no_cursors(head);
+        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        if status != 200 {
+            return Err(status);
+        }
         let head = head.to_ascii_lowercase();
         assert!(head.contains("\r\ncontent-type: text/event-stream"));
         assert!(head.contains("\r\ncache-control: no-store"));
-        EventStream {
-            reader,
+        Ok(EventStream {
+            reader: BufReader::new(stream),
             wire: Vec::new(),
-        }
+        })
     }
 
     fn no_cursors(&self, text: &str) {
@@ -458,12 +463,62 @@ fn event_stream_authenticates_before_validating_resume_headers() {
 #[test]
 fn full_stream_capacity_does_not_block_the_session_timeline() {
     let session = Recording::new("guest");
+    let root = session.dir.path();
+    let id = session.id.as_str();
+    let flags = ["--state-dir", "state", "--json"];
+    let log = rows(&run(root, &[&["session", "show", id][..], &flags].concat()));
+    let after = history(&log).last().unwrap()["cursor"].as_str().unwrap();
+    let trace = |range: &[&str]| {
+        run(
+            root,
+            &[&["session", "trace", id][..], &flags, range].concat(),
+        )
+    };
+    let expected_snapshot = trace(&[]);
     let hub = Hub::start(&session, None);
-    let first = hub.events(&AUTH);
-    let second = hub.events(&AUTH);
+    let mut initial = hub.events(&AUTH);
+    let snapshot = initial.next().unwrap();
+    assert_eq!(snapshot.event, "snapshot");
+    assert_event_id(&snapshot.id);
+    assert_eq!(snapshot.data, expected_snapshot.trim());
+    assert!(initial.next().is_none());
+
+    let appended = branches(&session, "guest", &log)();
+    let events = history(&appended);
+    assert!(!events.is_empty());
+    let through = events[events.len().min(32) - 1]["cursor"].as_str().unwrap();
+    let expected_updates = trace(&["--after", after, "--through", through]);
+    let mut headers = AUTH.to_vec();
+    headers.push(("Last-Event-ID", &snapshot.id));
+    let first = hub.events(&headers);
+    let second = hub.events(&headers);
+    let deadline = Instant::now() + Duration::from_secs(2) + WAIT;
     assert_eq!(hub.request("GET", "/api/events", &AUTH).status, 503);
     assert_eq!(hub.request("GET", "/api/session", &AUTH).status, 200);
-    drop((first, second));
+
+    // Keep both clients connected without reading their event bodies. Two new
+    // streams must fit at once after the documented two-second lifetime.
+    let (mut resumed, other) = loop {
+        assert!(Instant::now() < deadline, "stream capacity did not return");
+        let start = Instant::now();
+        let pair = hub
+            .try_events(&headers)
+            .and_then(|a| hub.try_events(&headers).map(|b| (a, b)));
+        match pair {
+            // A retry that waits through one replacement's entire life
+            // could reuse the same slot twice and miss a leaked permit.
+            Ok(streams) if start.elapsed() < Duration::from_secs(2) => break streams,
+            Ok(_) | Err(503) => thread::sleep(Duration::from_millis(100)),
+            Err(status) => panic!("unexpected event stream status: {status}"),
+        }
+    };
+    assert_eq!(hub.request("GET", "/api/events", &AUTH).status, 503);
+    let updates = resumed.next().unwrap();
+    assert_eq!(updates.event, "updates");
+    assert_event_id(&updates.id);
+    assert_ne!(updates.id, snapshot.id);
+    assert_eq!(updates.data, expected_updates.trim());
+    drop((first, second, resumed, other));
     hub.stop();
 }
 

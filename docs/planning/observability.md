@@ -211,6 +211,27 @@ This covers local attribution and structural export. Tenant isolation,
 live stream filtering, cross-epoch history, audit of downloaded copies,
 expiration and replayable bundles remain open.
 
+### Slow Hub viewers
+
+The [Unix socket test](../../apps/cli/tests/inspect/hub.rs) leaves two
+event bodies unread. A third stream gets HTTP 503 while an ordinary
+timeline read succeeds. Without closing the first two clients, it opens
+two replacements and compares the resumed update with the CLI trace from
+the last fully applied snapshot. This covers [Hub stream capacity](../releases/hub.md).
+
+In a separate Linux experiment at `d8a093e8`, an instrumented listener
+limited the send buffer on each accepted socket to 4,608 bytes. Each
+unread body had 4,097 bytes queued both before and after replacement.
+The direct and guest CLI traces were 10,902 and 10,635 bytes including
+the trailing newline. Across five
+trials per mode, both replacements connected and the first replay
+matched in 2.11–2.36 seconds from opening the first unread stream.
+All 50 timeline reads during the stalls succeeded. The committed test
+uses normal socket settings. Gateway write timeouts and telemetry
+exporter performance still need separate qualification.
+
+### Remaining qualification
+
 1. Replay the same journal from zero and from every checkpoint. Compare projections at each cursor. Test forked branches, expired evidence, schema upgrades, missing history and duplicate notifications.
 2. Feed the [provider fixture](examples/providers/src/lib.rs) through scripted attempts and the [code-mode fixture](examples/code-mode/src/lib.rs) through recorded results. Inject a mismatched call and prove the driver stops before any live adapter can run.
 3. Disconnect after reservation, after target acceptance and before client acknowledgement. Move the actor to a new epoch. Simulate clock skew, duplicate reports, mixed patch inputs and a lost disposable worker. Confirm the inspector distinguishes an unknown effect from a duplicate render.
