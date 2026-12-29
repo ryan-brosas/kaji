@@ -383,6 +383,11 @@ impl Owner {
                 .await
                 .and_then(|receipt| receipt.ok_or(Error::Unconfirmed))
         };
+        // A yield can settle a stop before the main dispatch loop sees it.
+        // Disarm the one-shot pause as soon as the stop is admitted.
+        if self.journal.borrow().is_stopping() {
+            self.services.pause_after_tool = false;
+        }
         let fatal = matches!(result, Err(Error::Closed | Error::Unconfirmed));
         let _ = request.reply.send(Some(result));
         if let Ok(mut pending) = self.pending.lock() {

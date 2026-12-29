@@ -134,6 +134,22 @@ remote adapters, a stalled filesystem or fairness among queued invocations.
 
 ## Cooperative scheduling
 
+The local [session owner](../../packages/kaji-runtime/src/driver/effects.rs)
+now takes back the live VM at a pure yield. After at most 64 instructions
+the [interpreter](../../packages/kaji-runtime/src/guest/vm.rs) yields unless
+it has already reached another boundary. The worker releases its inspector
+lock and blocking thread. The owner checks for a queued stop before an
+ordinary admission and can submit the same VM for another slice. Its turn,
+instruction pointer, fuel and receipts stay intact. A pure yield adds no
+journal record. Saved programs drive the same slices inline.
+
+The [single-worker regression](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+queues unrelated work at the first yield. It must run before the second.
+The test stops the guest both before resubmission and while the next slice
+is queued, then checks the saved search charge and revalidation bytes
+after reopening. This covers a local session. The queue across actors and
+cost-based scheduling below remain proposals.
+
 Tokio schedules host tasks. Kaji schedules **runnable invocations**. A tight bytecode loop could spend an entire poll in ordinary Rust without touching a Tokio resource. [Tokio's cooperative budget](https://docs.rs/tokio/latest/tokio/task/coop/index.html) alone cannot bound that loop.
 
 Give the supervisor a FIFO queue with at most one entry per ready invocation. Across actors, rotate nonempty actor queues before revisiting the same actor. Park work waiting for a receipt, approval, capacity or storage acknowledgment. Its wakeup is a hint to re-read the durable state. Maintain the queue and the in-flight set in one owner to avoid concurrent polls of a frame.
