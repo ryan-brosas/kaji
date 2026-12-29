@@ -37,7 +37,7 @@ pub(crate) struct Resolved {
 pub(crate) struct Services {
     pub(crate) pause_after_tool: bool,
     scope: Scope,
-    pub(crate) grant: Option<crate::inspector::InspectorGrant>,
+    pub(crate) grants: crate::inspector::Grants,
     pub(crate) model: Arc<dyn Model>,
     pub(crate) workspace: Arc<dyn Workspace>,
 }
@@ -49,7 +49,7 @@ impl Services {
             ("memory", "none")
         } else if self.model.guest() {
             ("repository", "fabric_exec")
-        } else if self.grant.is_some() {
+        } else if self.grants.inspector.is_some() {
             ("repository", "find,grep,read,duplicates")
         } else {
             ("repository", "find,grep,read")
@@ -118,17 +118,17 @@ impl Resolved {
         scope.check_active()?;
         let model = scope.acquire((self.model)(workspace.as_ref())).await?;
         scope.check_active()?;
-        let grant = if let Some(inspector) = workspace.inspector() {
+        let grants = if let Some(inspector) = workspace.inspector() {
             inspector
                 .try_lock()
                 .map_err(|_| ActivationError::Failed("workspace busy"))?
-                .grant
+                .grants
                 .clone()
         } else {
-            None
+            Default::default()
         };
         Ok(Services {
-            grant,
+            grants,
             pause_after_tool: self.pause_after_tool,
             scope,
             model,

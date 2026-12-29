@@ -31,9 +31,40 @@ pub struct ToolSummary {
 }
 
 /// A snapshot for discovery only. It has no dispatch callback.
+#[derive(Clone)]
 pub struct Catalog {
-    tools: Vec<ToolSummary>,
+    pub(crate) tools: std::sync::Arc<[ToolSummary]>,
     digest: String,
+}
+
+impl crate::session::OpenOptions {
+    /// Let the guest model discover the approved aliases, field names and
+    /// descriptor digests. This can send that information to the provider.
+    /// The catalog is immutable and gives no permission to invoke a server.
+    /// Supply it again on resume and when projecting the saved context.
+    pub fn with_catalog(
+        self,
+        catalog: &Catalog,
+        expected: &str,
+    ) -> Result<crate::session::SessionOptions, crate::session::Error> {
+        crate::session::SessionOptions::from(self).with_catalog(catalog, expected)
+    }
+}
+
+impl crate::session::SessionOptions {
+    /// Add [catalog disclosure](crate::session::OpenOptions::with_catalog)
+    /// to an existing Inspector grant. A second pin is rejected.
+    pub fn with_catalog(
+        mut self,
+        catalog: &Catalog,
+        expected: &str,
+    ) -> Result<Self, crate::session::Error> {
+        if catalog.digest() != expected || self.grants.catalog.is_some() {
+            return Err(crate::session::Error::Denied);
+        }
+        self.grants.catalog = Some(catalog.clone());
+        Ok(self)
+    }
 }
 
 impl Catalog {
@@ -73,7 +104,7 @@ impl Catalog {
         let mut hash = blake3::Hasher::new_derive_key("kaji MCP discovery catalog v1");
         serde_json::to_writer(&mut hash, &(registration, server, handshake, &tools)).ok()?;
         Some(Self {
-            tools,
+            tools: tools.into(),
             digest: hash.finalize().to_hex().to_string(),
         })
     }

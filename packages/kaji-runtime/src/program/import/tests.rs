@@ -40,6 +40,31 @@ mod discovery {
     }
 
     #[test]
+    fn session_catalog_keeps_local_programs_and_cannot_invoke_imports() {
+        use crate::guest::{validate, validate_for};
+        let catalog = catalog(pair()).unwrap();
+        let ordinary = r#"{ Ok(kaji.grep(kaji.payload("q")).await?) }"#;
+        let raw = serde_json::json!({"source":ordinary, "payloads":{"q":"needle"}}).to_string();
+        let local = validate(&raw).unwrap();
+        let grants = crate::inspector::Grants {
+            inspector: None,
+            catalog: Some(catalog),
+        };
+        let compile = |wire: &str| validate_for(wire, &grants);
+        assert_eq!(compile(&raw).unwrap().id(), local.id());
+        let raw = |source| serde_json::json!({"source":source}).to_string();
+        assert!(validate(&raw(SEARCH_SOURCE)).is_err());
+        assert!(compile(&raw(SEARCH_SOURCE)).is_ok());
+        for source in [
+            r#"{ Ok(kaji.import_query("docs.a").await?) }"#,
+            r#"{ Ok(kaji.import_list("docs.a", "checks").await?) }"#,
+            r#"{ Ok(kaji.tool_digest("docs.not_approved")) }"#,
+        ] {
+            assert!(compile(&raw(source)).is_err());
+        }
+    }
+
+    #[test]
     fn catalog_digest_and_search_are_independent_of_page_order() {
         let a = catalog(vec![entry("docs.z"), entry("docs.a")]).unwrap();
         let b = catalog(pair()).unwrap();

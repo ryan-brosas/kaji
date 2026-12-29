@@ -4,8 +4,10 @@ The Linux [inspect build](inspect.md) includes a one-shot MCP stdio client.
 An operator can list and call explicitly approved read-only tools.
 You can [bind a result before execution](#use-a-lookup-as-program-input)
 or let a saved program [request a search term](#request-a-search-term-during-execution).
-Imported tools stay outside model prompts and the
-[outward-facing MCP server](mcp.md). There is no HTTP transport,
+Models cannot invoke imported tools. An embedded Rust host can
+[share approved metadata](#share-catalog-metadata-with-a-guest-model) with a guest model.
+Imported tools stay outside the [outward-facing MCP server](mcp.md).
+There is no HTTP transport,
 credential forwarding, automatic reconnection or install step.
 
 ## Prepare a private registration
@@ -90,6 +92,32 @@ The image alone covers only what the program compiled.
 
 This command cannot call an imported tool. For a lookup, review the
 specific tool digest and use `import run` in a separate invocation.
+
+## Share catalog metadata with a guest model
+
+On Linux with the `guest` and `deepseek` features, a Rust host can attach
+one reviewed [catalog](../../packages/kaji-runtime/src/program/import.rs)
+when opening a guest session. Only use this option if the selected
+provider may receive the approved aliases, field names and descriptor
+digests. The catalog digest is part of the model instructions.
+
+```rust
+let options = options.with_catalog(&catalog, approved_digest)?;
+let session = Session::open(options).await?;
+```
+
+Construct `Catalog` from the filtered tool summaries and handshake.
+Pass the digest retained at review time. The host checks the pin before
+opening the journal. Use the same snapshot on resume, when projecting
+context and when reviewing a replacement request. A new handshake or
+changed descriptor needs fresh review and a new session even if the
+model never searched for that tool.
+
+The model can use the four discovery methods above in `fabric_exec`.
+It can also run ordinary local programs. The session holds no server
+channel or callback. Search adds no file reads or evidence, and the
+results are untrusted metadata. A saved transcript or request preview
+can contain the disclosed values. Keep both private.
 
 ## Use a lookup as program input
 

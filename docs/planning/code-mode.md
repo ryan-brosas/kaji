@@ -67,17 +67,20 @@ lowers literal queries to bounded constants. It receives no dispatch
 callback. The [catalog tests](../../packages/kaji-runtime/src/program/import/tests.rs)
 cover descriptor changes, membership, ordering and registration drift.
 
-This covers part of gate 3 for one operator-run stdio server. Model-session
-discovery, active cancellation, recovery of the full outer result within
-a model turn and multi-server dispatch remain open.
+An [embedded guest session](../releases/import.md#share-catalog-metadata-with-a-guest-model)
+can search the same metadata with explicit host approval. The
+[session binding](../../packages/kaji-runtime/src/driver/effects.rs)
+includes the entire catalog digest. The accepted image retains the
+constants it used. This covers part of gate 3 for one server. Imported
+calls inside a model turn, active cancellation, recovery of a model's
+full outer result and multi-server dispatch remain open.
 
 For [built-in reads](../releases/program.md#discover-built-in-reads),
 model-authored guest blocks and saved programs can search twelve local
 method descriptions without invoking a tool. The [checker](../../packages/kaji-runtime/src/guest/check/sdk.rs)
 uses the same constant list representation as catalog search. A match
 does not grant a handle or authorize a call. Synchronizing descriptors
-with generated validators and exposing approved imports to model
-sessions remain open.
+with generated validators remains open.
 
 ### How a turn executes
 

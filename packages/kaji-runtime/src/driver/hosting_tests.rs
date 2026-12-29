@@ -464,7 +464,7 @@ fn shutdown_keeps_a_finished_direct_receipt_and_consumes_steering_once() {
                 ),
             ] {
                 let mut inspector = Inspector::open(root.path(), vec!["allowed".into()]).unwrap();
-                inspector.grant = Some(grant.clone());
+                inspector.grants.inspector = Some(grant.clone());
                 let repo = Arc::new(Repository(Mutex::new(inspector)));
                 let profile = Profile::new(repo.clone(), Arc::new(Scripted("unused".into())));
                 let mut journal = Journal::new(SessionId(11));

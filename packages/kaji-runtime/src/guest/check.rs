@@ -399,7 +399,8 @@ struct Builder<'a> {
     collector: Option<(usize, Ty)>,
 }
 
-// Discovery never carries an invocation callback or an Inspector handle.
+// A session can pair metadata with a separately authorized Inspector.
+// Neither catalog path carries an imported invocation callback.
 enum Context<'a> {
     Plain,
     #[cfg(any(test, all(feature = "deepseek", target_os = "linux")))]
@@ -407,6 +408,8 @@ enum Context<'a> {
     Inspector(&'a str),
     #[cfg(all(feature = "deepseek", target_os = "linux"))]
     Catalog(&'a [crate::program::import::ToolSummary]),
+    #[cfg(all(feature = "deepseek", target_os = "linux"))]
+    SessionCatalog(&'a [crate::program::import::ToolSummary], Option<&'a str>),
 }
 
 #[cfg(test)]
@@ -446,6 +449,21 @@ pub(crate) fn compile_catalog(
 ) -> Result<Image> {
     compile_context(source, super::Payloads::new(), Context::Catalog(tools))
         .map(|(image, _, _)| image)
+}
+
+#[cfg(all(feature = "deepseek", target_os = "linux"))]
+pub(crate) fn compile_session_catalog(
+    source: &str,
+    payloads: super::Payloads,
+    trace: Option<&str>,
+    catalog: &crate::program::import::Catalog,
+) -> Result<Image> {
+    compile_context(
+        source,
+        payloads,
+        Context::SessionCatalog(&catalog.tools, trace),
+    )
+    .map(|(image, _, _)| image)
 }
 
 pub(crate) fn compile_inspector(
@@ -514,12 +532,17 @@ fn compile_context(
         Context::Query(alias) => b.query_alias = Some(alias),
         #[cfg(all(feature = "deepseek", target_os = "linux"))]
         Context::Catalog(tools) => b.catalog = Some(tools),
+        #[cfg(all(feature = "deepseek", target_os = "linux"))]
+        Context::SessionCatalog(tools, trace) => {
+            b.catalog = Some(tools);
+            b.inspector_trace = trace;
+        }
     }
     let query_alias = b.query_alias;
     let shared = b.check_helpers()?;
     let result = b.block(&block)?;
     #[cfg(all(feature = "deepseek", target_os = "linux"))]
-    if b.catalog.is_some() && !b.used_catalog {
+    if matches!(context, Context::Catalog(_)) && !b.used_catalog {
         return Err(b.err("S001"));
     }
     let page_info = b.code.iter().any(Op::reads_page_info);

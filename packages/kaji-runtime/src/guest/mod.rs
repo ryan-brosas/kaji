@@ -67,19 +67,33 @@ pub(crate) fn fingerprint(raw: &str) -> Result<String, &'static str> {
 
 #[cfg(test)]
 pub(crate) fn validate(raw: &str) -> Result<ir::Image, Option<crate::session::Diagnostic>> {
-    validate_for(raw, None)
+    validate_for(raw, &Default::default())
 }
 
 /// Compile before accepting any sibling. Only bounded compiler-owned
 /// diagnostics can leave this boundary, never the submitted source.
 pub(crate) fn validate_for(
     raw: &str,
-    trace: Option<&str>,
+    grants: &crate::inspector::Grants,
 ) -> Result<ir::Image, Option<crate::session::Diagnostic>> {
     let program = Program::parse(raw).ok_or(None)?;
-    match trace {
-        Some(trace) => check::compile_inspector(&program.source, program.payloads, trace),
-        None => check::compile_with_payloads(&program.source, program.payloads),
+    let trace = grants
+        .inspector
+        .as_ref()
+        .map(|grant| grant.trace())
+        .transpose()
+        .map_err(|_| None)?;
+    match (trace, grants) {
+        #[cfg(all(feature = "deepseek", target_os = "linux"))]
+        (
+            trace,
+            crate::inspector::Grants {
+                catalog: Some(catalog),
+                ..
+            },
+        ) => check::compile_session_catalog(&program.source, program.payloads, trace, catalog),
+        (Some(trace), _) => check::compile_inspector(&program.source, program.payloads, trace),
+        (None, _) => check::compile_with_payloads(&program.source, program.payloads),
     }
     .map_err(|e| {
         Some(crate::session::Diagnostic {

@@ -1,18 +1,18 @@
 //! Offline input only. Routing, authentication and response state stay with
 //! the original profile. Render the whole selected turn or fail.
 use super::{Exchange, Render, Turn, guidance};
-use crate::session::{InspectorGrant, RequestFormat};
+use crate::session::RequestFormat;
 use serde_json::{Value, json};
 
 pub(crate) fn preview(
     turn: &Turn,
     prompt: &str,
     guest: bool,
-    grant: Option<&InspectorGrant>,
+    grants: &crate::inspector::Grants,
     format: RequestFormat,
     limit: usize,
 ) -> Result<Vec<u8>, &'static str> {
-    let (system, tools) = guidance(turn, guest, grant)?;
+    let (system, tools) = guidance(turn, guest, grants)?;
     let exchanges = turn.exchanges().map_err(|_| "invalid_exchange")?;
     render(format, &system, prompt, &tools, &exchanges, limit)
 }

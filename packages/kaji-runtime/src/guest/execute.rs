@@ -119,7 +119,8 @@ pub(crate) fn start(
     let image = image.ok_or("missing_guest_image")?;
     if image.profile().inspector() {
         let trace = inspector
-            .grant
+            .grants
+            .inspector
             .as_ref()
             .and_then(|grant| grant.trace().ok());
         if trace.is_none() || trace != image.code.iter().find_map(super::ir::Op::inspector_handle) {

@@ -432,7 +432,7 @@ async fn loopback_owner(model: DeepSeek) -> crate::session::Session {
         }
     }
     let mut workspace = Inspector::simulated();
-    workspace.grant = model.grant.clone();
+    workspace.grants.inspector = model.grant.clone();
     Session::start(Profile::new(
         Arc::new(Repository(Mutex::new(workspace))),
         Arc::new(Loopback(model)),
@@ -1110,7 +1110,7 @@ fn answer_after_seven_tool_free_steers_uses_the_last_request() {
         false,
         6912,
         None,
-        None,
+        &Default::default(),
     )
     .unwrap()
     .input;

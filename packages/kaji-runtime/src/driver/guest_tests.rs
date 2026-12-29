@@ -400,6 +400,175 @@ async fn sdk_discovery_does_not_charge_or_cite_before_a_guest_read() {
     control.shutdown().await.unwrap();
 }
 
+#[cfg(feature = "deepseek")]
+#[tokio::test]
+async fn catalog_discovery_is_visible_without_reads_and_pinned_on_reopen() {
+    use crate::program::import::{Catalog, ToolSummary};
+    use serde_json::Value;
+
+    const HANDSHAKE: &str = "PRIVATE_HANDSHAKE_PROSE";
+    let catalog = |digest: &str| {
+        Catalog::new(
+            &"a".repeat(64),
+            "docs",
+            &json!({"instructions": HANDSHAKE}),
+            vec![
+                ToolSummary {
+                    alias: "docs.view_z".into(),
+                    digest: "c".repeat(64),
+                    input: None,
+                    output: None,
+                },
+                ToolSummary {
+                    alias: "docs.view_a".into(),
+                    digest: "b".repeat(64),
+                    input: Some("query".into()),
+                    output: None,
+                },
+                ToolSummary {
+                    alias: "docs.hidden".into(),
+                    digest: digest.repeat(64),
+                    input: None,
+                    output: None,
+                },
+            ],
+        )
+        .unwrap()
+    };
+    let approved = catalog("b");
+    let changed = catalog("d");
+    let script = vec![
+        batch(vec![(
+            "search".into(),
+            "fabric_exec".into(),
+            json!({"source":r#"{ Ok(kaji.tool_search("view")) }"#}).to_string(),
+        )]),
+        batch(vec![(
+            "input".into(),
+            "fabric_exec".into(),
+            json!({"source":r#"{ Ok(kaji.tool_input("docs.view_a")) }"#}).to_string(),
+        )]),
+        Response {
+            text: "Catalog inspected.".into(),
+            ..batch(vec![])
+        },
+    ];
+    let dir = fixture();
+    let options = |target| OpenOptions {
+        root: dir.path().join("repo"),
+        allowed: vec!["tests/cli.rs".into()],
+        allow_directories: false,
+        state_dir: dir.path().join("catalog"),
+        target,
+        profile: ModelProfile::Recorded(script.clone()),
+        pause_after_tool: false,
+    };
+    assert!(
+        options(Target::New)
+            .with_catalog(&approved, changed.digest())
+            .is_err()
+    );
+    let mut direct = options(Target::New);
+    direct.profile = ModelProfile::Recorded(vec![Response {
+        text: "direct".into(),
+        ..batch(vec![])
+    }]);
+    assert!(
+        Session::open(direct.with_catalog(&approved, approved.digest()).unwrap())
+            .await
+            .is_err()
+    );
+    assert!(!dir.path().join("catalog").exists());
+
+    let session = Session::open(
+        options(Target::New)
+            .with_catalog(&approved, approved.digest())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let id = session.id();
+    let client = &session.client;
+    streaming_tests::SENT.set(Some(vec![]));
+    client.submit(CommandId(1), ask(false)).await.unwrap();
+    let Change::Answer { cites, .. } = terminal(client).await else {
+        panic!("expected answer")
+    };
+    assert!(cites.is_empty());
+    assert_eq!(client.view.borrow().turn.ledger.costs(), (0, 0));
+    assert!(evidence(client).is_empty());
+    let snapshot = client.snapshot().await.unwrap();
+    assert_eq!(history(&snapshot), (vec![], vec![]));
+    assert!(!snapshot.recent.iter().any(|event| matches!(
+        event.change,
+        Change::ToolSettled { .. } | Change::Source { .. }
+    )));
+
+    let sent = streaming_tests::SENT.take().unwrap();
+    assert_eq!(sent.len(), 3);
+    for input in &sent {
+        assert!(!String::from_utf8_lossy(input).contains(HANDSHAKE));
+        let request: Value = serde_json::from_slice(input).unwrap();
+        let tools = request["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["function"]["name"], "fabric_exec");
+        let system = request["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("tool_search") && system.contains(approved.digest()));
+    }
+    let result = |index: usize, id: &str| {
+        let request: Value = serde_json::from_slice(&sent[index]).unwrap();
+        let message = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
+            .unwrap();
+        serde_json::from_str::<Value>(message["content"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        result(1, "search"),
+        json!({"Ok":["docs.view_a", "docs.view_z"]})
+    );
+    assert_eq!(result(2, "input"), json!({"Ok":"query"}));
+    session.shutdown().await.unwrap();
+
+    let preview = |catalog: &Catalog| {
+        let options = options(Target::Existing(id))
+            .with_catalog(catalog, catalog.digest())
+            .unwrap();
+        Session::preview_request(
+            options,
+            Some(snapshot.cursor.clone()),
+            crate::session::RequestFormat::Messages,
+            32768,
+        )
+    };
+    let request = String::from_utf8(preview(&approved).await.unwrap()).unwrap();
+    assert!(request.contains(approved.digest()) && request.contains("docs.view_z"));
+    assert!(!request.contains(HANDSHAKE) && !request.contains("docs.hidden"));
+    assert!(preview(&changed).await.is_err());
+
+    let reopened = Session::open(
+        options(Target::Existing(id))
+            .with_catalog(&approved, approved.digest())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reopened.client.snapshot().await.unwrap(), snapshot);
+    reopened.shutdown().await.unwrap();
+    assert!(
+        Session::open(
+            options(Target::Existing(id))
+                .with_catalog(&changed, changed.digest())
+                .unwrap()
+        )
+        .await
+        .is_err()
+    );
+    assert!(Session::open(options(Target::Existing(id))).await.is_err());
+}
+
 #[tokio::test]
 async fn explicit_find_bound_returns_complete_granted_files_in_direct_order() {
     for count in [9, 32] {
@@ -1186,7 +1355,7 @@ async fn repeats_across_exchanges_warn_then_reject_the_whole_sixth_batch() {
             true,
             limit,
             None,
-            None,
+            &Default::default(),
         )
         .unwrap()
     };

@@ -138,7 +138,7 @@ impl Session {
             ModelProfile::Recorded(responses),
             state.clone(),
             true,
-            None,
+            Default::default(),
         )
         .await?;
         Self::workspace(bound, state, None, false).await
@@ -146,7 +146,7 @@ impl Session {
 
     /// Open a new session or recover the specified incarnation without sending.
     pub async fn open(options: impl Into<SessionOptions>) -> Result<Self, Error> {
-        let SessionOptions { options, grant } = options.into();
+        let SessionOptions { options, grants } = options.into();
         if options.pause_after_tool {
             let supported = match &options.profile {
                 ModelProfile::Recorded(_) | ModelProfile::Fixture { .. } => true,
@@ -165,7 +165,7 @@ impl Session {
             options.profile,
             Some(options.state_dir.clone()),
             options.allow_directories,
-            grant,
+            grants,
         )
         .await?;
         Self::workspace(
@@ -190,7 +190,7 @@ impl Session {
             options.profile,
             Some(options.state_dir.clone()),
             options.allow_directories,
-            None,
+            Default::default(),
         )
         .await?;
         Writer::view(options.state_dir, id, Some(binding), None, |_| Ok(())).await
@@ -386,7 +386,7 @@ impl Session {
     pub async fn review_replacement(
         options: impl Into<SessionOptions>,
     ) -> Result<crate::session::ReplacementReview, Error> {
-        let SessionOptions { options, grant } = options.into();
+        let SessionOptions { options, grants } = options.into();
         let Target::Existing(id) = options.target else {
             return Err(Error::Denied);
         };
@@ -396,7 +396,7 @@ impl Session {
             options.profile,
             Some(options.state_dir.clone()),
             options.allow_directories,
-            grant,
+            grants,
         )
         .await?;
         Writer::view(options.state_dir, id, Some(binding), None, move |journal| {
@@ -438,7 +438,7 @@ impl Session {
         id: CommandId,
         report: crate::session::ReviewedUsage,
     ) -> Result<Receipt, Error> {
-        let SessionOptions { options, grant } = options.into();
+        let SessionOptions { options, grants } = options.into();
         if !matches!(options.target, Target::Existing(_)) || options.pause_after_tool {
             return Err(Error::Denied);
         }
@@ -448,7 +448,7 @@ impl Session {
             options.profile,
             Some(options.state_dir.clone()),
             options.allow_directories,
-            grant,
+            grants,
         )
         .await?;
         let (writer, mut journal) =
@@ -698,12 +698,12 @@ impl Session {
             (SessionId, TurnId),
             &str,
             bool,
-            Option<&InspectorGrant>,
+            &crate::inspector::Grants,
         ) -> Result<T, Error>
         + Send
         + 'static,
     ) -> Result<T, Error> {
-        let SessionOptions { options, grant } = options.into();
+        let SessionOptions { options, grants } = options.into();
         let Target::Existing(id) = options.target else {
             return Err(Error::Denied);
         };
@@ -713,7 +713,7 @@ impl Session {
             options.profile,
             Some(options.state_dir.clone()),
             options.allow_directories,
-            grant,
+            grants,
         )
         .await?;
         let guest = model.guest();
@@ -730,11 +730,10 @@ impl Session {
                 inspector
                     .revalidate(journal.turn.pages())
                     .map_err(|_| Error::Denied)?;
-                let grant = inspector.grant.as_ref();
-                if let Some(grant) = grant {
+                if let Some(grant) = &inspector.grants.inspector {
                     grant.trace()?;
                 }
-                read(journal, (id, turn), prompt, guest, grant)
+                read(journal, (id, turn), prompt, guest, &inspector.grants)
             },
         )
         .await
@@ -753,7 +752,8 @@ impl Session {
             .chain(["fabric_exec"])
             .find(|&known| known == name)
             .ok_or(Error::Denied)?;
-        let (_, _, model) = Self::bind(root, allowed, profile, None, false, None).await?;
+        let (_, _, model) =
+            Self::bind(root, allowed, profile, None, false, Default::default()).await?;
         let guest = model.guest();
         let entry = if guest { "fabric_exec" } else { tool };
         let catalog = crate::context::initial_catalog(guest).map_err(|_| Error::Denied)?;
@@ -772,7 +772,7 @@ impl Session {
         profile: ModelProfile,
         state: Option<PathBuf>,
         allow_directories: bool,
-        grant: Option<InspectorGrant>,
+        grants: crate::inspector::Grants,
     ) -> Result<(Inspector, String, Arc<dyn crate::model::Model>), Error> {
         let (script, model): (Vec<u8>, Arc<dyn crate::model::Model>) = match profile {
             ModelProfile::Fixture {
@@ -792,10 +792,16 @@ impl Session {
                 Arc::new(Recorded(responses, Vec::new())),
             ),
             #[cfg(feature = "deepseek")]
-            ModelProfile::DeepSeek(options) => Route::Native.bind(options, grant.as_ref())?,
+            ModelProfile::DeepSeek(options) => {
+                Route::Native.bind(options, grants.inspector.as_ref())?
+            }
             #[cfg(feature = "deepseek")]
-            ModelProfile::Zro(options) => Route::Zro.bind(options, grant.as_ref())?,
+            ModelProfile::Zro(options) => Route::Zro.bind(options, grants.inspector.as_ref())?,
         };
+        #[cfg(all(feature = "guest", feature = "deepseek", target_os = "linux"))]
+        if grants.catalog.is_some() && !model.guest() {
+            return Err(Error::Denied);
+        }
         if model.guest() && !cfg!(feature = "guest") {
             return Err(Error::Denied);
         }
@@ -811,11 +817,16 @@ impl Session {
                 )
                 .map_err(|_| Error::Denied)?;
                 digest.update(&script);
-                if let Some(grant) = grant {
+                if let Some(grant) = &grants.inspector {
                     digest.update(b"\0inspector-v1:");
                     digest.update(grant.trace()?.as_bytes());
-                    inspector.grant = Some(grant);
                 }
+                #[cfg(all(feature = "guest", feature = "deepseek", target_os = "linux"))]
+                if let Some(catalog) = &grants.catalog {
+                    digest.update(b"\0discovery-v1:");
+                    digest.update(catalog.digest().as_bytes());
+                }
+                inspector.grants = grants;
                 Ok::<_, Error>((
                     inspector.for_model(),
                     digest.finalize().to_hex().to_string(),
@@ -883,7 +894,12 @@ fn prepare(
     owner: (SessionId, TurnId),
     first: Option<oneshot::Sender<Completion>>,
 ) -> Completion {
-    if inspector.grant.as_ref().is_some_and(|g| g.trace().is_err()) {
+    if inspector
+        .grants
+        .inspector
+        .as_ref()
+        .is_some_and(|g| g.trace().is_err())
+    {
         return Completion::Failure("evidence_revoked".into(), inspector.ledger());
     }
     if let Some(send) = first
@@ -959,7 +975,7 @@ fn prepare(
         model.guest(),
         limit,
         None,
-        inspector.grant.as_ref(),
+        &inspector.grants,
     );
     #[cfg(feature = "deepseek")]
     let input = input.and_then(|mut view| {
@@ -1016,7 +1032,8 @@ impl Owner {
         let journal = self.journal.borrow();
         let Ok(trace) = self
             .services
-            .grant
+            .grants
+            .inspector
             .as_ref()
             .map(InspectorGrant::trace)
             .transpose()
@@ -1080,7 +1097,7 @@ impl Owner {
                         }),
                     );
                 }
-                match crate::guest::validate_for(&call.arguments, trace) {
+                match crate::guest::validate_for(&call.arguments, &self.services.grants) {
                     Ok(image) => call.image = Some(Box::new(image)),
                     Err(Some(diagnostic))
                         if !matches!(
@@ -1188,7 +1205,8 @@ impl Owner {
             Some(Completion::Prepared(view, ledger)) if !self.journal.borrow().is_stopping() => {
                 if self
                     .services
-                    .grant
+                    .grants
+                    .inspector
                     .as_ref()
                     .is_some_and(|g| g.trace().is_err())
                 {
