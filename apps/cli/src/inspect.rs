@@ -908,9 +908,10 @@ async fn drive(
         if let Some((guide, screen)) = guide {
             // Replay committed output once the terminal is restored.
             drafts = false;
+            let question = question.ok_or(Error::Denied)?;
             stop_pending = tokio::select! {
                 signal = &mut interrupt => { signal?; true },
-                stop = guide.run(screen, session, turn, view.cursor, stop) => stop?,
+                stop = guide.run(screen, session, turn, view.cursor, stop, question) => stop?,
             };
         }
     }

@@ -23,6 +23,12 @@ terminal restoration. The [resume check](../../apps/cli/tests/inspect/terminal.r
 compares the original command ID with the single applied instruction in
 direct and guest sessions.
 
+Use [Alt-Enter](../releases/inspect.md#queue-another-question-in-the-guide)
+to queue a follow-up in the same session. The guide clears the input
+when the next question starts. Ctrl-Z can restore one unsent draft.
+The terminal tests withdraw one entry from each queue, interrupt the
+first turn, reopen it and verify both answers.
+
 ## Inspect a saved delivery list
 
 The Linux [Inspector panel](../releases/inspect.md#inspect-repeated-events-in-the-terminal)
@@ -42,15 +48,21 @@ The [keyboard test](../../apps/cli/tests/fix/team_terminal.py) uses
 offers it to a peer. The [journal comparison](../../apps/cli/tests/fix/team.rs)
 checks that the only change was the external offer.
 
-Follow-up editing, streaming thread switches, reassignment during
-conversation, unread counts and remote decisions remain open. The preview
+Editing an already queued follow-up, switching between streaming
+threads, reassigning work during a conversation, unread counts and
+remote decisions remain open. The preview
 below simulates those interactions independently of the operator view.
 
 ## Try the terminal preview
 
-Run from the repository root on stable Rust. Cargo needs the dependencies on first build. After that the exercise runs offline in memory. Use a terminal at least 48 columns by 14 rows with function keys enabled.
+Use the repository’s [Forge toolchain](../../README.md#run-locally).
+The first build needs the locked dependencies. The exercise then runs
+offline in memory. Use a terminal at least 48 columns by 14 rows with
+function keys enabled.
 
 ```sh
+export FORGE_NO_LLVM_FALLBACK=1
+forge doctor
 forge run --no-llvm-fallback --locked --manifest-path docs/planning/examples/tui/Cargo.toml --target-dir target/tui
 ```
 
@@ -108,7 +120,7 @@ Return    Lead · draft saved in this client
 | F2 / `/actors`, F3 / `/team`, F4 / `/run` | Open the roster, board or workflow for this session. Arrow keys move selection. Enter follows the labeled action. Esc pops one view |
 | `/inbox`, `/context`, `/model` | Inspect decisions, projected context or routes for the selected actor. A switch shows the next eligible turn and any change of data destination |
 | Enter in composer | Send when idle. Steer a busy actor at the next safe boundary. Show mode beside recipient. Reject a changed mode at submission and retain the draft |
-| Alt-Enter or palette “Queue follow-up” | Wait until this actor would go idle. Show pending entries with IDs and withdrawal while unconsumed |
+| Alt-Enter or palette “Queue follow-up” | The local guide accepts Alt-Enter for a separate turn and Ctrl-X to withdraw the newest follow-up. Ctrl-U still applies to steering. The palette and multi-actor selector remain open |
 | Ctrl-J where distinct, or palette “Insert newline” | Insert a line break. If the terminal aliases keys, use the palette. Treat bracketed paste as literal content, including slash commands |
 | PgUp / End | Freeze at an event and offset / return to live tail. In a multiline editor End goes to line end, with “Follow latest” available in the palette |
 | Esc / Ctrl-C / `/detach` | Close the current overlay / open scoped interrupt choices / leave the client. Explain which jobs require a resident supervisor before detaching |

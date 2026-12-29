@@ -118,13 +118,23 @@ struct Editor {
 
 enum Input {
     Enter,
+    FollowUp,
     Escape,
     Stop,
     Withdraw,
+    WithdrawFollowUp,
     Updated(&'static str),
 }
 
 impl Editor {
+    // A pending Enter must not steer the promoted turn with the old text.
+    // Keep that text in the existing one-step undo slot until the next edit.
+    fn switch_turn(&mut self) {
+        if !self.draft.text.is_empty() {
+            self.undo = Some(std::mem::take(&mut self.draft));
+        }
+    }
+
     fn input(&mut self, event: Event, small: bool) -> Input {
         let previous = self.draft.clone();
         match event {
@@ -141,6 +151,8 @@ impl Editor {
                     KeyCode::Char('c') if control => return Input::Stop,
                     _ if small => {}
                     KeyCode::Char('u') if control => return Input::Withdraw,
+                    KeyCode::Char('x') if control => return Input::WithdrawFollowUp,
+                    KeyCode::Enter if key.modifiers == KeyModifiers::ALT => return Input::FollowUp,
                     KeyCode::Char('z') if control => {
                         if let Some(draft) = self.undo.take() {
                             self.draft = draft;
@@ -250,7 +262,7 @@ pub(in crate::inspect) async fn compose(profile: &str, guest: bool) -> Result<Op
                 }
             }
             Input::Updated(message) => notice = message,
-            Input::Withdraw => {}
+            Input::Withdraw | Input::WithdrawFollowUp | Input::FollowUp => {}
         }
         discard = false;
     }
@@ -259,6 +271,32 @@ pub(in crate::inspect) async fn compose(profile: &str, guest: bool) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_turns_requires_explicit_undo_to_reuse_unsent_guidance() {
+        let mut editor = Editor::default();
+        let undo = || {
+            Event::Key(event::KeyEvent::new(
+                KeyCode::Char('z'),
+                KeyModifiers::CONTROL,
+            ))
+        };
+        editor.input(Event::Paste("old 界".into()), false);
+        editor.draft.edit(KeyCode::Left);
+        editor.switch_turn();
+        assert!(editor.draft.text.is_empty());
+        editor.switch_turn();
+        assert!(editor.draft.text.is_empty());
+        editor.input(undo(), false);
+        assert_eq!(editor.draft.line(12), "old |界");
+
+        editor.switch_turn();
+        editor.input(Event::Paste("new".into()), false);
+        editor.input(undo(), false);
+        assert!(editor.draft.text.is_empty());
+        editor.input(undo(), false);
+        assert!(editor.draft.text.is_empty());
+    }
 
     #[test]
     fn paste_is_atomic_at_the_utf8_limit_and_never_splits_a_character() {

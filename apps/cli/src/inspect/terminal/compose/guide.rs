@@ -15,9 +15,10 @@ impl Guide<'_> {
         self,
         mut screen: Screen<impl std::io::Write>,
         session: &Session,
-        turn: TurnId,
+        mut turn: TurnId,
         after: Cursor,
         stop: CommandId,
+        question: &str,
     ) -> Result<bool> {
         let handle = session.handle();
         let mut events = handle.subscribe(Some(after));
@@ -28,6 +29,7 @@ impl Guide<'_> {
         loop {
             let queue = session.queued();
             let newest = queue.steering.last().copied();
+            let follow = queue.follow_ups.last().copied();
             let (cols, lines) = terminal::size()?;
             let small = cols < 56 || lines < 12;
             let width = usize::from(cols.saturating_sub(1));
@@ -45,18 +47,18 @@ impl Guide<'_> {
                         "Further model requests may incur charges."
                     }
                     .into(),
-                    String::new(),
                     format!(
                         "Steering {}  revision {}",
                         queue.steering.len(),
                         queue.revision
                     ),
                     newest.map_or_else(String::new, |id| format!("Newest {id}")),
-                    String::new(),
+                    format!("Follow-ups {}  turn {turn}", queue.follow_ups.len()),
+                    follow.map_or_else(String::new, |id| format!("Newest {id}")),
                     editor.draft.line(width),
                     notice.clone(),
-                    String::new(),
                     "Enter steer   Ctrl-U withdraw newest   Ctrl-C stop".into(),
+                    "Alt-Enter queue follow-up   Ctrl-X withdraw newest".into(),
                     "Esc clear draft   Ctrl-Z undo".into(),
                 ])?;
             }
@@ -64,7 +66,20 @@ impl Guide<'_> {
                 entry = events.next() => {
                     let entry = entry?.ok_or(Error::Unconfirmed)?;
                     match entry.change {
-                        Change::Answer { .. } | Change::ReconciliationRequired |
+                        Change::Answer { .. } => {
+                            if handle.snapshot().await?.cursor == entry.cursor {
+                                return Ok(false);
+                            }
+                            (turn, _) = crate::inspect::promotion(&entry, &mut events).await?;
+                            editor.switch_turn();
+                            notice = if editor.undo.is_some() {
+                                "Started queued follow-up. Ctrl-Z restores draft."
+                            } else {
+                                "Started queued follow-up"
+                            }.into();
+                            phase = "Running";
+                        }
+                        Change::ReconciliationRequired |
                         Change::Failed { .. } | Change::Stopped => return Ok(false),
                         Change::ToolSettled { .. } | Change::GuestSettled { .. } => phase = "Tool settled",
                         Change::Prepared { .. } => phase = "Prepared",
@@ -88,12 +103,33 @@ impl Guide<'_> {
                     notice = message.into();
                     continue;
                 }
-                Input::Withdraw => {
-                    let Some(command) = newest else {
-                        notice = "No pending steering".into();
+                Input::Withdraw | Input::WithdrawFollowUp => {
+                    let steering = matches!(input, Input::Withdraw);
+                    let Some(command) = (if steering { newest } else { follow }) else {
+                        notice = if steering {
+                            "No pending steering"
+                        } else {
+                            "No pending follow-up"
+                        }
+                        .into();
                         continue;
                     };
                     Command::Withdraw { command, expected }
+                }
+                Input::FollowUp => {
+                    if editor.draft.text.trim().is_empty() {
+                        notice = "Enter a follow-up".into();
+                        continue;
+                    }
+                    if self.profile == "scripted" && editor.draft.text != question {
+                        notice = "Use the recorded question".into();
+                        continue;
+                    }
+                    Command::FollowUpAt {
+                        turn,
+                        expected,
+                        text: editor.draft.text.clone(),
+                    }
                 }
                 Input::Enter => {
                     if editor.draft.text.trim().is_empty() {
@@ -113,13 +149,18 @@ impl Guide<'_> {
                     break id;
                 }
             };
+            let success = match &command {
+                Command::Withdraw { command, .. } => format!("Withdrawn {command}"),
+                Command::FollowUpAt { .. } if width < 56 => format!("Queued next {id}"),
+                Command::FollowUpAt { .. } => format!("Queued follow-up {id}"),
+                _ => format!("Queued steer {id}"),
+            };
             notice = match handle.submit(id, command).await {
-                Ok(_) if matches!(input, Input::Withdraw) => {
-                    format!("Withdrawn {}", newest.unwrap())
-                }
                 Ok(_) => {
-                    editor = Editor::default();
-                    format!("Queued steer {id}")
+                    if matches!(input, Input::Enter | Input::FollowUp) {
+                        editor = Editor::default();
+                    }
+                    success
                 }
                 Err(Error::Busy) => "Queue full. Draft kept.".into(),
                 Err(Error::Conflict) => "Turn changed. Review the queue before retrying.".into(),
