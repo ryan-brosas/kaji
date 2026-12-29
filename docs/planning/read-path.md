@@ -50,6 +50,15 @@ Keep these limits in trusted profile data and persist remaining credits. These a
 
 Counters are monotonic across retries and restarts. A direct action consumes one outer and one operation credit. A guest request consumes one outer credit plus one operation credit per dynamic child. Reserve both children of a pair before either can start. Never hold a completion permit while waiting for a sibling permit. Release unused reservations explicitly and preserve actual charges.
 
+The [direct hold test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+shuts down the session after a file load and before its receipt. The
+owner retains the physical debit and holds the unfinished slot. Only
+explicit resume spends another operation. The [completed worker test](../../packages/kaji-runtime/src/driver/hosting_tests.rs)
+covers a finished search and Inspector report waiting for the owner at
+shutdown. Each settles once, including queued steering. These checks
+cover an orderly shutdown. An abrupt process exit before the debit
+commits can still lose physical work.
+
 ## A5 · Project only complete exchanges
 
 Assign selection and omission records to `context/project.rs`, the normalized assembler to `model/stream.rs` and terminal decisions to `driver/reduce.rs`. The adapter supplies protocol framing and a qualified input-size bound. Untrusted file text is quoted data, including any apparent instruction or control escape. The renderer escapes terminal control characters separately.

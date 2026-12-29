@@ -1741,6 +1741,103 @@ fn busy_join_does_not_block_another_owner_with_one_blocking_thread() {
 }
 
 #[tokio::test]
+async fn shutdown_preserves_a_direct_read_debit_before_its_receipt() {
+    if env::var_os("KAJI_DIRECT_READ_CHILD").is_none() {
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "driver::guest_tests::shutdown_preserves_a_direct_read_debit_before_its_receipt",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("KAJI_DIRECT_READ_CHILD", "1")
+            .env("KAJI_ACTIVE_PAIR", "loaded")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let (sender, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    ACTIVE_READS.set(sender).unwrap();
+    let dir = fixture();
+    let root = dir.path();
+    let session = open(root, false, None).await;
+    let id = session.id();
+    let client = session.client.clone();
+    let turn = client
+        .submit(CommandId(1), ask(false))
+        .await
+        .unwrap()
+        .turn
+        .unwrap();
+    let active = paused_reads(&mut reads, &["tests/cli.rs"]).await;
+    let before = client.snapshot().await.unwrap();
+    assert_eq!(before.status, Status::Running(turn));
+    assert_eq!(evidence(&client).len(), 1);
+    let costs = client.view.borrow().turn.ledger.costs();
+    assert_eq!(costs.0, 1);
+    assert!(costs.1 > 0);
+    let file_bytes =
+        usize::try_from(fs::metadata(root.join("repo/tests/cli.rs")).unwrap().len()).unwrap();
+
+    let done = tokio::spawn(session.shutdown());
+    tokio::time::timeout(Duration::from_secs(5), client.commands.closed())
+        .await
+        .unwrap();
+    assert!(matches!(
+        try_open(root, false, None).await,
+        Err(Error::Busy)
+    ));
+    release_reads(active);
+    tokio::time::timeout(Duration::from_secs(5), done)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let held = client.snapshot().await.unwrap();
+    assert_eq!(held.status, Status::Held(turn));
+    assert_eq!(evidence(&client).len(), 1);
+    assert_eq!(held.recent.last().unwrap().change, Change::Stopped);
+    let expected = (costs.0 + 1, costs.1 + file_bytes);
+    assert_eq!(client.view.borrow().turn.ledger.costs(), expected);
+    let verified = Session::verify(root.join("direct"), id).await.unwrap();
+    assert_eq!(
+        (verified.revision, verified.cursor),
+        (held.revision, held.cursor.clone())
+    );
+
+    let reopened = open(root, false, None).await;
+    assert_eq!(reopened.id(), id);
+    assert_eq!(reopened.client.snapshot().await.unwrap(), held);
+    assert_eq!(reopened.client.view.borrow().turn.ledger.costs(), expected);
+    assert!(reads.try_recv().is_err());
+    let client = &reopened.client;
+    let resume = Command::Resume {
+        turn,
+        expected: held.revision,
+    };
+    let receipt = client.submit(CommandId(2), resume.clone()).await.unwrap();
+    let retry = paused_reads(&mut reads, &["tests/cli.rs"]).await;
+    assert_eq!(client.submit(CommandId(2), resume).await.unwrap(), receipt);
+    release_reads(retry);
+    assert!(matches!(terminal(client).await, Change::Answer { cites, .. } if cites.len() == 1));
+    let final_ledger = client.view.borrow().turn.ledger.clone();
+    assert_eq!(final_ledger.costs().0, expected.0 + 1);
+    assert!(final_ledger.costs().1 >= expected.1 + file_bytes);
+    assert_eq!(evidence(client).len(), 2);
+    assert!(reads.try_recv().is_err());
+    reopened.shutdown().await.unwrap();
+    let reopened = open(root, false, None).await;
+    assert_eq!(reopened.client.view.borrow().turn.ledger, final_ledger);
+    assert_eq!(
+        reopened.client.snapshot().await.unwrap().status,
+        Status::Finished(turn)
+    );
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn owner_stop_retries_only_interrupted_reads_on_explicit_resume() {
     let Ok(stage) = env::var("KAJI_ACTIVE_PAIR") else {
         let test =

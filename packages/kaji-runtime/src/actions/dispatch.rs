@@ -784,8 +784,8 @@ impl Inspector {
     }
 }
 
-#[cfg(feature = "guest")]
 impl Ledger {
+    #[cfg(feature = "guest")]
     pub(crate) fn has_reservation(&self) -> bool {
         self.reserved_lane.is_some()
     }
@@ -794,8 +794,29 @@ impl Ledger {
         (self.calls, BYTES - self.remaining)
     }
 
+    // A direct worker handles one call. If it returned no receipt, its
+    // handles are unusable and a future retry pays for another dispatch.
+    pub(crate) fn hold_read(&mut self, calls: usize, bytes: usize) -> Result<(), Fault> {
+        #[cfg(feature = "guest")]
+        if self.has_reservation() {
+            return Err(Fault::Denied);
+        }
+        let remaining = BYTES.checked_sub(bytes).ok_or(Fault::Limit)?;
+        if calls > CALLS
+            || self.calls.checked_add(1) != Some(calls)
+            || self.remaining > BYTES
+            || remaining > self.remaining
+        {
+            return Err(Fault::Denied);
+        }
+        self.calls = calls;
+        self.remaining = remaining;
+        Ok(())
+    }
+
     // Apply only costs. Uncommitted handles and proofs belong to the
     // drained worker's later VM state and cannot accompany this frame.
+    #[cfg(feature = "guest")]
     pub(crate) fn hold_guest(
         &mut self,
         waiting: &[(&str, &str)],

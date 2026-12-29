@@ -54,6 +54,11 @@ impl Turn {
         let batch = self.batches.last()?;
         batch.calls.get(batch.results.len())
     }
+    pub(crate) fn pending_read(&self) -> bool {
+        self.pending().is_some_and(|call| {
+            call.name == "duplicates" || crate::actions::CATALOG.contains(&call.name.as_str())
+        })
+    }
     pub fn exchanges(&self) -> Result<Vec<Exchange>, Error> {
         (0..self.batches.len()).map(|i| self.exchange(i)).collect()
     }
