@@ -24,6 +24,13 @@ impl Progress {
     pub(crate) fn waiting_for_pair(&self) -> bool {
         self.waiting.len() == 2
     }
+
+    pub(crate) fn pending_calls(&self) -> Vec<(&str, &str)> {
+        self.waiting
+            .iter()
+            .map(|i| (i.name.as_str(), i.arguments.as_str()))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137,15 +144,8 @@ pub(crate) fn start(
             if vm.dispatch_state(saved.settled, reserved)? != inspector.remaining_calls() {
                 return Err("guest_ledger_mismatch");
             }
-            if reserved {
-                let calls: Vec<_> = saved
-                    .waiting
-                    .iter()
-                    .map(|i| (i.name.as_str(), i.arguments.as_str()))
-                    .collect();
-                if !inspector.matches_reservation(&calls) {
-                    return Err("guest_ledger_mismatch");
-                }
+            if reserved && !inspector.matches_reservation(&saved.pending_calls()) {
+                return Err("guest_ledger_mismatch");
             }
             vm
         }
@@ -218,7 +218,7 @@ pub(crate) fn run_slice(
         && one.name == "duplicates"
     {
         let report = inspector
-            .duplicates(&one.arguments)
+            .guest_duplicates(&one.arguments)
             .map_err(|_| "guest_inspector_denied")?;
         vm.settle_duplicates(one.ordinal, report)?;
         let frame = Progress {

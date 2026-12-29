@@ -201,6 +201,13 @@ An unrelated session can still use the host's blocking pool for a single
 read. Shutdown waits for started reads to finish before another owner can
 open the journal. A slow filesystem can delay that handoff.
 
+When a Rust host calls `Session::shutdown`, the owner also saves completed
+guest receipts and the cost of interrupted reads before it releases the
+journal. Reopening a held turn does not start a read. Resume keeps the
+prepaid calls and rechecks evidence. A process killed before the commit
+can lose in-memory charges. Older builds cannot open a journal containing
+the new `HoldGuest` record.
+
 Older builds could save `Cancelled` as a completed guest result.
 This build preserves those results. Keep this reader available for
 sessions stopped with prepaid requests before rolling back.

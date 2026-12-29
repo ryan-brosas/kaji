@@ -462,6 +462,10 @@ impl Inspector {
 
     pub(crate) fn duplicates(&mut self, raw: &str) -> Result<crate::inspector::Duplicates, Fault> {
         self.charge_call()?;
+        self.read_duplicates(raw)
+    }
+
+    fn read_duplicates(&self, raw: &str) -> Result<crate::inspector::Duplicates, Fault> {
         if self.cancel.is_cancelled() {
             return Err(Fault::Cancelled);
         }
@@ -785,6 +789,39 @@ impl Ledger {
     pub(crate) fn has_reservation(&self) -> bool {
         self.reserved_lane.is_some()
     }
+
+    pub(crate) fn costs(&self) -> (usize, usize) {
+        (self.calls, BYTES - self.remaining)
+    }
+
+    // Apply only costs. Uncommitted handles and proofs belong to the
+    // drained worker's later VM state and cannot accompany this frame.
+    pub(crate) fn hold_guest(
+        &mut self,
+        waiting: &[(&str, &str)],
+        calls: usize,
+        bytes: usize,
+    ) -> Result<(), Fault> {
+        let remaining = BYTES.checked_sub(bytes).ok_or(Fault::Limit)?;
+        if calls > CALLS
+            || self.remaining > BYTES
+            || remaining > self.remaining
+            || self.costs() == (calls, bytes)
+        {
+            return Err(Fault::Denied);
+        }
+        if calls != self.calls {
+            // A dispatch prepays the whole waiting set exactly once. If
+            // only revalidation ran, leave the prior reservation untouched.
+            if self.has_reservation() || self.calls.checked_add(waiting.len()) != Some(calls) {
+                return Err(Fault::Denied);
+            }
+            self.reserved_lane = Some(reservation_key(waiting).ok_or(Fault::Denied)?);
+        }
+        self.calls = calls;
+        self.remaining = remaining;
+        Ok(())
+    }
 }
 
 #[cfg(feature = "guest")]
@@ -809,6 +846,15 @@ fn pair_key(calls: [(&str, &str); 2]) -> [u8; 32] {
 }
 
 #[cfg(feature = "guest")]
+fn reservation_key(calls: &[(&str, &str)]) -> Option<[u8; 32]> {
+    match calls {
+        [one] => Some(lane_key(*one)),
+        [left, right] => Some(pair_key([*left, *right])),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "guest")]
 impl Inspector {
     pub(crate) fn has_reservation(&self) -> bool {
         self.ledger.has_reservation()
@@ -819,16 +865,35 @@ impl Inspector {
     }
 
     pub(crate) fn matches_reservation(&self, calls: &[(&str, &str)]) -> bool {
-        let key = match calls {
-            [one] => lane_key(*one),
-            [left, right] => pair_key([*left, *right]),
-            _ => return false,
+        let Some(key) = reservation_key(calls) else {
+            return false;
         };
         self.ledger.reserved_lane == Some(key)
             && self.ledger.calls >= self.ledger.pages.len() + calls.len()
-            && calls
-                .iter()
-                .all(|(name, raw)| self.ledger.validate(name, raw).is_ok())
+            && match calls {
+                [("duplicates", raw)] => crate::inspector::argument(raw).is_some(),
+                _ => calls
+                    .iter()
+                    .all(|(name, raw)| self.ledger.validate(name, raw).is_ok()),
+            }
+    }
+
+    pub(crate) fn guest_duplicates(
+        &mut self,
+        raw: &str,
+    ) -> Result<crate::inspector::Duplicates, Fault> {
+        let call = ("duplicates", raw);
+        if self.has_reservation() {
+            if !self.matches_reservation(&[call]) {
+                return Err(Fault::Denied);
+            }
+        } else {
+            self.charge_call()?;
+        }
+        let result = self.read_duplicates(raw);
+        // Cancellation leaves the same intent waiting in the saved frame.
+        self.ledger.reserved_lane = matches!(result, Err(Fault::Cancelled)).then(|| lane_key(call));
+        result
     }
 
     pub(crate) fn guest_call(&mut self, name: &str, raw: &str) -> Result<Page, Fault> {

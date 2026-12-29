@@ -218,3 +218,60 @@ async fn revocation_blocks_dispatch_and_continuation_from_a_settled_receipt() {
     );
     assert_eq!(fresh.calls(), 0);
 }
+
+#[cfg(feature = "guest")]
+#[tokio::test]
+async fn prepaid_guest_duplicates_consumes_one_charge_and_honors_revocation() {
+    let (package, ..) = fixture().await;
+    let grant = package.grant().unwrap();
+    let trace = grant.trace().unwrap();
+    let raw = json!({"trace":trace}).to_string();
+    let mut inspector = Inspector::simulated();
+    inspector.grant = Some(grant.clone());
+    let mut held = inspector.ledger();
+    held.hold_guest(&[("duplicates", &raw)], 1, 0).unwrap();
+    assert_eq!(held.costs(), (1, 0));
+    assert!(held.has_reservation());
+    // A stop may arrive after the VM checks cancellation and before a
+    // duplicates read starts. Reopen with the debit and retry it once.
+    for prepaid in [true, false] {
+        let mut interrupted = Inspector::simulated();
+        interrupted.grant = Some(grant.clone());
+        if prepaid {
+            interrupted.restore(held.clone()).unwrap();
+        }
+        interrupted.cancellation()();
+        assert_eq!(interrupted.guest_duplicates(&raw), Err(Fault::Cancelled));
+        assert_eq!(interrupted.ledger().costs(), (1, 0));
+        assert!(
+            interrupted.matches_reservation(&[("duplicates", &raw)]),
+            "prepaid={prepaid}"
+        );
+        let mut resumed = Inspector::simulated();
+        resumed.grant = Some(grant.clone());
+        resumed.restore(interrupted.ledger()).unwrap();
+        assert_eq!(resumed.guest_duplicates(&raw).unwrap().total, 1);
+        assert_eq!(resumed.ledger().costs(), (1, 0));
+        assert!(!resumed.has_reservation());
+    }
+    inspector.restore(held.clone()).unwrap();
+    assert_eq!(
+        inspector.guest_duplicates(&raw),
+        Ok(Duplicates {
+            trace: trace.to_owned(),
+            repeated: vec![1],
+            total: 1,
+            truncated: false,
+        })
+    );
+    assert_eq!(inspector.ledger().costs(), (1, 0));
+    assert!(!inspector.has_reservation());
+
+    grant.revoke();
+    let mut revoked = Inspector::simulated();
+    revoked.grant = Some(grant);
+    revoked.restore(held).unwrap();
+    assert_eq!(revoked.guest_duplicates(&raw), Err(Fault::Denied));
+    assert_eq!(revoked.ledger().costs(), (1, 0));
+    assert!(!revoked.has_reservation());
+}

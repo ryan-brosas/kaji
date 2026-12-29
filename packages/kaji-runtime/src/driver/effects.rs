@@ -44,12 +44,11 @@ impl Work {
         self.tasks.join_next().await?.ok()
     }
 
-    pub(super) async fn shutdown(&mut self) {
-        #[cfg(feature = "guest")]
-        if let Some(pair) = self.pair.take() {
-            pair.await;
-        }
+    pub(super) async fn shutdown(&mut self) -> Option<Completion> {
+        self.tasks.abort_all();
+        let result = self.next().await;
         self.tasks.shutdown().await;
+        result
     }
 }
 
