@@ -261,6 +261,7 @@ pub(crate) fn project(
 
 #[cfg(feature = "guest")]
 const GUEST_HELP: &str = r#"Write one complete read-only Rust block in source, including braces. Use only this kaji-rust/1 SDK. End with Ok(value). Use .await? for file operations. Return read pages for citations. Seek further evidence if needed.
+Use kaji.sdk_search("read") without await for built-in reads matching a literal bare name fragment. Empty "" lists all. Returns Some(list) or None. Arrows describe values after .await? Use literals or payloads for checked text.
 Optional payloads hold up to 16 strings (8192 UTF-8 bytes total). Use kaji.payload("name") as a String without await. Supply the literal key in payloads.
 kaji.ls(".") or kaji.ls("src") lists immediate granted names, with / for directories. Names are not handles. kaji.find("**/*") lists up to 8 granted files. kaji.find("**/*", 32) sets a literal limit (1..=32). Narrow the glob if exceeded. For large sets return files.len() or a small selection to fit context. Variables and handles expire after each program.
 kaji.file("path") resolves a granted relative file. kaji.read_at(file, line, count) uses 1-based lines. kaji.grep("literal") needs one hit. kaji.grep_all("literal") lists 0..=8 hits. lookup returns Option. For one file use grep_in, grep_all_in or lookup_in with file first. kaji.read(hit, count) reads 1..=64 lines. kaji.read_next(page, count) continues a partial read. A final page gives Err("no_continuation"). Consume each handle once.
@@ -543,6 +544,7 @@ mod tests {
         assert_eq!(payloads["maxProperties"], 16);
         assert_eq!(payloads["additionalProperties"]["type"], "string");
         let help = function["description"].as_str().unwrap();
+        assert!(help.contains(r#"kaji.sdk_search("read")"#));
         assert!(help.contains(r#"kaji.payload("name")"#));
         let examples: Vec<_> = help.split("\n\n").skip(1).collect();
         assert_eq!(examples.len(), 2);

@@ -8,6 +8,14 @@
 
 The `guest` feature uses one checked register image for the dependent, collection and paired cases. Source is capped at 8 KiB, 1,024 tokens and depth 32. Integer literals are 1–65,535. An [element position](#indexedv1) or a direct operand of [an ordering comparison](#orderedv1) can also use zero. Arrays and collectors are bounded to 32 entries. Guest Find defaults to eight files, leaving room for a lookup and a read per file under the 32-child turn ceiling. An explicit [file limit](../releases/program.md#find-granted-files) can cover a complete 32-file page. Both forms reject incomplete lists. Paired operations split remaining physical bytes at admission. Unused bytes return after both workers complete. A resumed missing lane uses the original operation reservation and still pays for any new physical reads.
 
+The [read catalog](../releases/program.md#discover-built-in-reads)
+is available to saved programs and model-authored guest blocks.
+`sdk_search` lowers to existing constant, array and option operations.
+The [session test](../../packages/kaji-runtime/src/driver/guest_tests.rs)
+compares a later cited read with and without a preceding search. The
+[VM test](../../packages/kaji-runtime/src/guest/vm/tests.rs) restores
+the descriptions across a suspended file operation.
+
 ### Saved program evidence
 
 [Program checks](../releases/program.md#require-a-reviewed-program) report

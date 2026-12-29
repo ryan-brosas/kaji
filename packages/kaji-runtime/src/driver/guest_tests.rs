@@ -311,6 +311,87 @@ async fn uninterrupted_guest_matches_direct_pages() {
 }
 
 #[tokio::test]
+async fn sdk_discovery_does_not_charge_or_cite_before_a_guest_read() {
+    let dir = fixture();
+    let mut script = recorded_turn(false, Some(DEPENDENT));
+    script.insert(
+        0,
+        batch(vec![(
+            "discovery".into(),
+            "fabric_exec".into(),
+            json!({"source":r#"{ Ok(kaji.sdk_search("read")) }"#}).to_string(),
+        )]),
+    );
+    let session = Session::recorded(
+        dir.path().join("repo"),
+        vec!["tests/cli.rs".into()],
+        script,
+        Some(dir.path().join("discovery")),
+    )
+    .await
+    .unwrap();
+    let client = &session.client;
+    client.submit(CommandId(1), ask(false)).await.unwrap();
+    let Change::Answer { cites, .. } = terminal(client).await else {
+        panic!("expected answer")
+    };
+    let snapshot = client.snapshot().await.unwrap();
+    let first = snapshot
+        .recent
+        .iter()
+        .position(|event| matches!(event.change, Change::GuestComplete))
+        .unwrap();
+    assert!(!snapshot.recent[..first].iter().any(|event| matches!(
+        event.change,
+        Change::GuestWaiting { .. }
+            | Change::GuestSettled { .. }
+            | Change::ToolSettled { .. }
+            | Change::Source { .. }
+    )));
+    assert_eq!(history(&snapshot), (vec![1, 2], vec![0, 1]));
+    let sources: Vec<_> = snapshot
+        .recent
+        .iter()
+        .filter_map(|event| match &event.change {
+            Change::Source { evidence, path, .. } => Some((*evidence, path.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cites.len(), 1);
+    assert_eq!(sources, [(cites[0], "tests/cli.rs")]);
+
+    let exchanges = client.view.borrow().turn.exchanges().unwrap();
+    assert_eq!(exchanges.len(), 2);
+    let raw = &exchanges[0].results[0].1;
+    let output: serde_json::Value = serde_json::from_str(raw).unwrap();
+    let entries = output["Ok"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    for (entry, prefix) in entries
+        .iter()
+        .zip(["kaji.read(", "kaji.read_at(", "kaji.read_next("])
+    {
+        assert!(entry.as_str().unwrap().starts_with(prefix));
+    }
+    let costs = client.view.borrow().turn.ledger.costs();
+    let pages = evidence(client);
+    assert_eq!(costs.0, 2);
+    session.shutdown().await.unwrap();
+    let control = open(dir.path(), false, Some(DEPENDENT)).await;
+    control
+        .client
+        .submit(CommandId(1), ask(false))
+        .await
+        .unwrap();
+    assert!(matches!(
+        terminal(&control.client).await,
+        Change::Answer { .. }
+    ));
+    assert_eq!(control.client.view.borrow().turn.ledger.costs(), costs);
+    assert_eq!(evidence(&control.client), pages);
+    control.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn explicit_find_bound_returns_complete_granted_files_in_direct_order() {
     for count in [9, 32] {
         let source = if count == 9 {

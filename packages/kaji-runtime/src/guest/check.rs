@@ -1023,6 +1023,7 @@ impl Builder<'_> {
             Expr::Await(_) if !self.loans.is_empty() => Err(self.err("T005")),
             Expr::Await(a) => self.awaited(&a.base),
             Expr::Try(t) => self.propagate(&t.expr),
+            Expr::MethodCall(c) if c.method == "sdk_search" => self.sdk_search(c),
             #[cfg(all(feature = "deepseek", target_os = "linux"))]
             Expr::MethodCall(c)
                 if c.method == "tool_search"
