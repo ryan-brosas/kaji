@@ -429,6 +429,109 @@ async fn cancelling_reserved_work_never_authorizes_resend() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn shutdown_keeps_a_finished_direct_receipt_and_consumes_steering_once() {
+    use crate::{
+        actions::{Inspector, Repository},
+        inspector::InspectorPackage,
+        model::stream::{Call, Terminal},
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("allowed"), "word\n").unwrap();
+            let dir = root.path().join("source");
+            let source = Session::scripted_at(dir.clone(), "answer".into())
+                .await
+                .unwrap();
+            let mut package = InspectorPackage::default();
+            package
+                .install(dir, source.id(), vec![], |_| Ok(()))
+                .await
+                .unwrap();
+            let grant = package.grant().unwrap();
+            source.shutdown().await.unwrap();
+
+            for (name, arguments) in [
+                ("grep", r#"{"query":"word"}"#.into()),
+                (
+                    "duplicates",
+                    serde_json::json!({"trace":grant.trace().unwrap()}).to_string(),
+                ),
+            ] {
+                let mut inspector = Inspector::open(root.path(), vec!["allowed".into()]).unwrap();
+                inspector.grant = Some(grant.clone());
+                let repo = Arc::new(Repository(Mutex::new(inspector)));
+                let profile = Profile::new(repo.clone(), Arc::new(Scripted("unused".into())));
+                let mut journal = Journal::new(SessionId(11));
+                let turn = journal.submit(CommandId(1), ask()).unwrap().turn.unwrap();
+                journal.reserve(turn, 1).unwrap();
+                let call = Call {
+                    #[cfg(feature = "guest")]
+                    image: None,
+                    name: name.into(),
+                    arguments,
+                    wire_id: "one".into(),
+                    wire_arguments: None,
+                };
+                Mutation::Terminal(
+                    turn,
+                    Terminal {
+                        text: String::new(),
+                        calls: vec![call],
+                        usage: None,
+                    },
+                )
+                .apply(&mut journal)
+                .unwrap();
+                let session = Session::launch(profile.resolve().unwrap(), journal, None)
+                    .await
+                    .unwrap();
+                let client = session.client.clone();
+
+                // Queue the read behind a gate on the only blocking thread.
+                // Keep the owner off the current thread while that read finishes.
+                let (release, gate) = std::sync::mpsc::channel();
+                let barrier = tokio::task::spawn_blocking(move || {
+                    gate.recv_timeout(Duration::from_secs(5)).unwrap()
+                });
+                let steer = Command::Steer {
+                    turn,
+                    text: "extra".into(),
+                };
+                client.submit(CommandId(2), steer).await.unwrap();
+                let (done, finished) = std::sync::mpsc::channel();
+                let sentinel = tokio::task::spawn_blocking(move || done.send(()).unwrap());
+                release.send(()).unwrap();
+                finished.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(repo.0.lock().unwrap().calls(), 1);
+                assert!(client.view.borrow().turn.pending().is_some());
+                session.shutdown().await.unwrap();
+                barrier.await.unwrap();
+                sentinel.await.unwrap();
+
+                let held = client.snapshot().await.unwrap();
+                assert_eq!(held.status, Status::Held(turn));
+                let tail = &held.recent[held.recent.len() - 3..];
+                assert!(matches!(tail[0].change, Change::ToolSettled { .. }));
+                assert_eq!(tail[1].change, Change::Steered(CommandId(2)));
+                assert_eq!(tail[0].revision, tail[1].revision);
+                assert_eq!(tail[2].change, Change::Stopped);
+                let state = client.view.borrow();
+                assert_eq!(state.attempt, 1);
+                assert!(!state.steering_pending());
+                assert_eq!(state.turn.ledger, repo.0.lock().unwrap().ledger());
+                assert!(state.turn.pending().is_none());
+                assert_eq!(state.turn.exchanges().unwrap()[0].results.len(), 1);
+            }
+        });
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn steering_replaces_unsent_request_then_stop_bypasses_full_previews() {
     use crate::actions::{Inspector, Repository};

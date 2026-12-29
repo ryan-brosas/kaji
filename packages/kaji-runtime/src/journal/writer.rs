@@ -45,6 +45,10 @@ pub(crate) enum Mutation {
     Duplicates(TurnId, crate::inspector::Duplicates, Ledger),
     Steer(TurnId, Ledger),
     Failed(TurnId, String, Ledger),
+    HoldRead {
+        calls: usize,
+        bytes: usize,
+    },
     #[cfg(feature = "guest")]
     Guest(TurnId, crate::guest::execute::Advance, Ledger),
     #[cfg(feature = "guest")]
@@ -145,6 +149,17 @@ impl Mutation {
             Self::Failed(turn, code, ledger) => {
                 j.turn_mut().ledger = ledger.clone();
                 j.settle(*turn, Err(code.clone()));
+            }
+            Self::HoldRead { calls, bytes } => {
+                if j.commit_version != 2 || !j.needs_hold() || j.reserved || !j.turn.pending_read()
+                {
+                    return Err(Error::Conflict);
+                }
+                j.turn_mut()
+                    .ledger
+                    .hold_read(*calls, *bytes)
+                    .map_err(|_| Error::Conflict)?;
+                j.hold();
             }
             #[cfg(feature = "guest")]
             Self::Guest(turn, change, ledger) => j.guest(*turn, change.clone(), ledger.clone())?,

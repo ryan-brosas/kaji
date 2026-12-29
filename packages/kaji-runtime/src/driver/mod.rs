@@ -409,10 +409,14 @@ impl Owner {
     }
 
     fn after_drain(&mut self) -> Result<Mutation, Error> {
+        let direct = self.journal.borrow().turn.pending_read();
         #[cfg(feature = "guest")]
-        if self.journal.borrow().turn.guest.is_some() {
-            // After joining all workers only the inspector knows the full
-            // physical debit. Keep the last committed guest frame intact.
+        let pending = direct || self.journal.borrow().turn.guest.is_some();
+        #[cfg(not(feature = "guest"))]
+        let pending = direct;
+        if pending {
+            // Only the joined inspector knows how much the interrupted
+            // dispatch spent. Keep the last committed handles intact.
             let inspector = self
                 .services
                 .workspace
@@ -422,7 +426,11 @@ impl Owner {
             let calls = inspector.calls();
             let bytes = inspector.bytes_read();
             if self.journal.borrow().turn.ledger.costs() != (calls, bytes) {
-                return Ok(Mutation::HoldGuest { calls, bytes });
+                #[cfg(feature = "guest")]
+                if !direct {
+                    return Ok(Mutation::HoldGuest { calls, bytes });
+                }
+                return Ok(Mutation::HoldRead { calls, bytes });
             }
         }
         Ok(self.interrupted())
@@ -440,23 +448,33 @@ impl Owner {
         let drained = tasks.shutdown().await;
         result?;
         self.drain_response().await?;
-        #[cfg(feature = "guest")]
-        if let Some(effects::Completion::Guest(changes)) = drained {
-            // A lane can finish before its sibling sees cancellation. Keep
-            // those receipts, but do not start a new wait or publish an answer.
+        if let Some(completion) = drained {
+            // Keep finished reads, but never start another wait or publish
+            // a late model answer while releasing the owner.
             let crate::session::Status::Running(turn) = self.journal.borrow().snapshot().status
             else {
                 return Err(Error::Conflict);
             };
-            for (change, ledger) in changes {
-                if matches!(&change, crate::guest::execute::Advance::Suspend(p) if p.settled.is_some())
-                {
-                    self.commit(Mutation::Guest(turn, change, ledger)).await?;
+            match completion {
+                effects::Completion::Tool(page, ledger) => {
+                    self.commit(Mutation::Tool(turn, page, ledger)).await?;
                 }
+                effects::Completion::Duplicates(report, ledger) => {
+                    self.commit(Mutation::Duplicates(turn, report, ledger))
+                        .await?;
+                }
+                #[cfg(feature = "guest")]
+                effects::Completion::Guest(changes) => {
+                    for (change, ledger) in changes {
+                        if matches!(&change, crate::guest::execute::Advance::Suspend(p) if p.settled.is_some())
+                        {
+                            self.commit(Mutation::Guest(turn, change, ledger)).await?;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
-        #[cfg(not(feature = "guest"))]
-        drop(drained);
         if self.journal.borrow().needs_hold() {
             let recovery = self.after_drain()?;
             self.commit(recovery).await?;

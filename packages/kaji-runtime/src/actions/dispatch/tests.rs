@@ -136,6 +136,73 @@ fn invalid_or_exhausted_checkpoint_never_grants_additional_reads() {
     assert_eq!(target.revalidate([&hits]), Err(Fault::Limit));
 }
 
+#[test]
+fn direct_hold_records_one_debit_without_prepaying_the_retry() {
+    let mut source = inspector(DATA, "v1");
+    let hits = source.execute("grep", GREP).unwrap();
+    let original = source.ledger();
+    let (calls, bytes) = original.costs();
+    for (next_calls, next_bytes, error) in [
+        (calls - 1, bytes, Fault::Denied),
+        (calls, bytes + 1, Fault::Denied),
+        (calls + 2, bytes, Fault::Denied),
+        (calls + 1, bytes - 1, Fault::Denied),
+        (CALLS + 1, bytes, Fault::Denied),
+        (calls + 1, BYTES + 1, Fault::Limit),
+    ] {
+        let mut ledger = original.clone();
+        assert_eq!(ledger.hold_read(next_calls, next_bytes), Err(error));
+        assert_eq!(ledger, original);
+    }
+
+    let mut no_bytes = original.clone();
+    no_bytes.hold_read(calls + 1, bytes).unwrap();
+    assert_eq!(no_bytes.costs(), (calls + 1, bytes));
+    let mut held = original.clone();
+    held.hold_read(calls + 1, bytes + DATA.len()).unwrap();
+    assert_eq!(held.refs, original.refs);
+    assert_eq!(held.pages, original.pages);
+    let raw = json!({"handle":hits.items[0].handle,"count":1}).to_string();
+    let mut resumed = inspector(DATA, "v1");
+    resumed.restore(held).unwrap();
+    assert_eq!(
+        resumed.execute("read", &raw).unwrap().text.as_deref(),
+        Some("hello\n")
+    );
+    assert_eq!(
+        resumed.ledger().costs(),
+        (calls + 2, bytes + 2 * DATA.len())
+    );
+
+    let mut exhausted = original.clone();
+    exhausted.hold_read(calls + 1, BYTES).unwrap();
+    let mut resumed = inspector(DATA, "v1");
+    resumed.restore(exhausted).unwrap();
+    assert_eq!(resumed.execute("read", &raw), Err(Fault::Limit));
+    assert_eq!(resumed.ledger().costs(), (calls + 2, BYTES));
+    let mut last_call = original.clone();
+    last_call.calls = CALLS - 1;
+    last_call.hold_read(CALLS, bytes).unwrap();
+    assert_eq!(last_call.costs(), (CALLS, bytes));
+    assert_eq!(last_call.hold_read(CALLS + 1, bytes), Err(Fault::Denied));
+    let mut resumed = inspector(DATA, "v1");
+    resumed.restore(last_call.clone()).unwrap();
+    assert_eq!(resumed.execute("read", &raw), Err(Fault::Limit));
+    assert_eq!(resumed.ledger(), last_call);
+
+    #[cfg(feature = "guest")]
+    {
+        let mut reserved = original.clone();
+        reserved
+            .hold_guest(&[("grep", GREP)], calls + 1, bytes)
+            .unwrap();
+        assert!(reserved.has_reservation());
+        let saved = reserved.clone();
+        assert_eq!(reserved.hold_read(calls + 2, bytes + 1), Err(Fault::Denied));
+        assert_eq!(reserved, saved);
+    }
+}
+
 #[cfg(feature = "guest")]
 #[test]
 fn guest_hold_rejects_impossible_charges_without_changing_the_ledger() {
