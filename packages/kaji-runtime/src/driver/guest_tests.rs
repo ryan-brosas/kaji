@@ -172,6 +172,7 @@ async fn terminal(client: &Client) -> Change {
 }
 
 async fn terminal_after(client: &Client, after: Option<Cursor>) -> Change {
+    let include_stopped = after.is_some();
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut feed = client.subscribe(after);
         loop {
@@ -179,13 +180,20 @@ async fn terminal_after(client: &Client, after: Option<Cursor>) -> Change {
             if matches!(
                 event.change,
                 Change::Failed { .. } | Change::Answer { .. } | Change::ReconciliationRequired
-            ) {
+            ) || (include_stopped && matches!(event.change, Change::Stopped))
+            {
                 return event.change;
             }
         }
     })
     .await
-    .expect("guest turn remained in flight")
+    .unwrap_or_else(|_| {
+        let snapshot = client.view.borrow().snapshot();
+        panic!(
+            "guest turn remained in flight: status={:?} revision={:?}",
+            snapshot.status, snapshot.revision
+        )
+    })
 }
 
 fn operations(client: &Client) -> usize {
@@ -640,7 +648,7 @@ async fn resume(session: Session, mixed: bool, cut: u64, first: u32) {
     }
     assert_eq!(before.status, Status::Held(turn));
     let accepted = client.submit(CommandId(2), resume.clone()).await.unwrap();
-    let change = terminal(client).await;
+    let change = terminal_after(client, Some(accepted.cursor.clone())).await;
     assert!(matches!(change, Change::Answer { .. }), "{change:?}");
     assert_eq!(client.submit(CommandId(2), resume).await.unwrap(), accepted);
     let after = client.snapshot().await.unwrap();
@@ -673,6 +681,98 @@ fn child(root: &Path, mixed: bool, first: u32) -> std::process::Command {
         ])
         .stdout(std::process::Stdio::null());
     cmd
+}
+
+#[tokio::test]
+async fn unavailable_pair_holds_both_reads_until_explicit_resume() {
+    let check_costs = |client: &Client, root: &Path, guest: bool| {
+        let scan: usize = ["src/main.rs", "tests/cli.rs"]
+            .iter()
+            .map(|name| fs::read(root.join("repo").join(name)).unwrap().len())
+            .sum();
+        // Two searches and one check before the next direct request.
+        // Guest execution rechecks before each subsequent plan and dispatch.
+        let scans = if guest { 5 } else { 3 };
+        assert_eq!(client.view.borrow().turn.ledger.costs(), (2, scans * scan));
+    };
+    if let Some(root) = env::var_os("KAJI_TEST_DENY_PAIR") {
+        for guest in [Some(MIXED), None] {
+            let session = open(Path::new(&root), true, guest).await;
+            let client = &session.client;
+            let admission = client.submit(CommandId(1), ask(true)).await.unwrap();
+            let outcome = terminal_after(client, Some(admission.cursor)).await;
+            assert_eq!(
+                outcome,
+                Change::Failed {
+                    code: "workspace_unavailable".into()
+                }
+            );
+            let held = client.snapshot().await.unwrap();
+            assert_eq!(held.status, Status::Held(admission.turn.unwrap()));
+            check_costs(client, Path::new(&root), guest.is_some());
+            session.shutdown().await.unwrap();
+        }
+        return;
+    }
+    let dir = fixture();
+    let status = std::process::Command::new(env::current_exe().unwrap())
+        .env_clear()
+        .env("KAJI_TEST_DENY_PAIR", dir.path())
+        .args([
+            "--exact",
+            "driver::guest_tests::unavailable_pair_holds_both_reads_until_explicit_resume",
+            "--nocapture",
+        ])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    for guest in [Some(MIXED), None] {
+        let session = open(dir.path(), true, guest).await;
+        let client = &session.client;
+        let held = client.snapshot().await.unwrap();
+        let Status::Held(turn) = held.status else {
+            panic!("lost pending pair")
+        };
+        check_costs(client, dir.path(), guest.is_some());
+        if guest.is_some() {
+            assert_eq!(history(&held), (vec![1, 2, 4], vec![0, 1]));
+        } else {
+            let view = client.view.borrow();
+            let pair = view.turn.read_pair().unwrap();
+            assert_eq!(
+                pair.each_ref().map(|call| call.wire_id.as_str()),
+                ["read-0", "read-1"]
+            );
+        }
+        let attempt = client.view.borrow().attempt;
+        let resume = Command::Resume {
+            turn,
+            expected: held.revision,
+        };
+        let resumed = client.submit(CommandId(2), resume.clone()).await.unwrap();
+        let answer = terminal_after(client, Some(resumed.cursor.clone())).await;
+        assert!(matches!(answer, Change::Answer { .. }), "{answer:?}");
+        assert_eq!(client.submit(CommandId(2), resume).await.unwrap(), resumed);
+        assert_eq!(operations(client), 4);
+        assert_eq!(client.view.borrow().attempt, attempt + 1);
+        if guest.is_some() {
+            let (charges, mut ordinals) = history(&client.snapshot().await.unwrap());
+            assert_eq!(charges, [1, 2, 4]);
+            ordinals.sort_unstable();
+            assert_eq!(ordinals, [0, 1, 2, 3]);
+        } else {
+            let exchanges = client.view.borrow().turn.exchanges().unwrap();
+            let ids: Vec<_> = exchanges[1]
+                .results
+                .iter()
+                .map(|(wire, _)| wire.as_str())
+                .collect();
+            assert_eq!(ids, ["read-0", "read-1"]);
+        }
+        session.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
