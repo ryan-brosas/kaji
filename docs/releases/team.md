@@ -37,7 +37,7 @@ kaji team show "$board"
 ```
 
 Copy the returned `board` string exactly. A new board starts at revision
-1. The graph and membership are fixed. Each dependency names a task on
+1. The graph is fixed. Each dependency names a task on
 this board. Completion pins one accepted fix per task. Dependencies
 enforce ordering. The operator chooses whether to combine completed changes.
 
@@ -131,6 +131,7 @@ current epoch after a release or reassignment.
 
 | Action and fields | Who can send it | Effect |
 | --- | --- | --- |
+| `transfer_lead` with `successor` | Current lead | Retires that identity and hands shared decisions to an unused name |
 | `assign` with `task`, `peer` | Lead | Offers a blocked or ready task to one eligible peer. Replaces any pending offer |
 | `unassign` with `task` | Lead | Withdraws a pending offer, reopening eligibility |
 | `claim` with `task` | An eligible peer with no active claim | Takes one ready task, consumes its offer, increments its epoch and spends one team attempt |
@@ -158,6 +159,36 @@ baseline and a passing candidate from that same proposal. The completion
 receipt records the accepted digest. Releasing a claim does not stop
 an external process or refund its attempt. Confirm any outstanding work
 has stopped before reassigning it.
+
+## Transfer a local board
+
+If the lead stops, check `team show` for the current lead, board ID,
+revision, claims and pending decisions. Upgrade all readers first. As the
+trusted local operator, send a [request](#submit-requests) with the current
+lead as `actor` and this action.
+
+```json
+{"type":"transfer_lead","successor":"sam"}
+```
+
+Choose a fresh name. The board rejects current members, former leads and
+revoked peers. A peer cannot promote itself or approve its own submission.
+An unchanged retry returns the original receipt. After a conflict, read
+the board again before deciding whether to transfer.
+
+Start the successor's [inbox](#read-an-inbox-after-restarting) at zero
+to recover shared plan and completion receipts from current peers.
+Check the full log for earlier decisions, including work by revoked peers.
+Task owners, claim epochs, offers, approvals, review assignments, budgets
+and active verification slots stay in place. Peers keep their current
+offers and plan decisions. No worker starts, stops or changes hands.
+Reconcile outstanding jobs before releasing or reassigning their work.
+
+The prior lead loses membership. Its direct mail disappears from current
+inbox views. The private board log still contains the original messages.
+The successor inherits no private session or peer grant. This local
+operation records the operator's decision. Anyone with unrestricted
+board access can still act for any current member.
 
 ## Assign future work
 
@@ -346,9 +377,10 @@ current inbox before acting.
   settlement, release and completion retain their own space. Retrying the
   same request returns its original receipt.
 - Each board permits 64 assignments including replacements. Withdrawing
-  an offer remains possible at that limit. The log holds up to 1,461 actions
+  an offer remains possible at that limit. The log holds up to 1,481 actions
   including one model limit, one reservation per claim, one local reviewer
-  admission per message and room to replace a revoked reviewer on every task.
+  admission per message, 20 lead transfers and room to replace a revoked
+  reviewer on every task.
   Existing boards reopen with their original revisions. Upgrade all readers
   before using new actions or exceeding previous peer or history limits.
 - IDs and member names use 1–64 ASCII letters, digits, underscores, dots
@@ -360,7 +392,7 @@ Rust hosts can use `kaji_runtime::fix::team::{create, send, show}` with
 typed `Create` and `Request` inputs. These functions perform synchronous
 local I/O. Use a blocking worker from an async host. Update exhaustive
 `Action` matches for `Assign`, `Unassign`, `LimitModels`, `ReserveModels`,
-`AdmitReview`, `WithdrawMessage`, `Revoke` and `ReplaceReviewer`.
+`AdmitReview`, `WithdrawMessage`, `Revoke`, `ReplaceReviewer` and `TransferLead`.
 Update `Work` literals for `assignment` and `Board` literals for
 `remaining_models`. Both fields are omitted from JSON when unset.
 

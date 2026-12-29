@@ -73,6 +73,8 @@ The actor supervisor owns an actor ID, session ID, parent or root relationship, 
 
 The lead is a participant. It can plan, negotiate and summarize. Runtime correctness must survive its absence. If the lead stops, already approved deterministic checks may finish. Further discretionary changes wait for an authorized replacement. Transfer the lead role using a team revision check, preserve the audit history and rebuild its view from shared facts. A new lead gets no automatic access to the old lead's private session.
 
+The [local board](../releases/team.md#transfer-a-local-board) now records a lead transfer in one revision. The operator names a fresh successor. [Replay tests](../../packages/kaji-runtime/src/fix/team/tests.rs) preserve an active verification and route the completion after handoff. [CLI tests](../../apps/cli/tests/fix/team.rs) cover retry, stale revisions, pending offers and direct mail. The operator still reconciles external jobs. Authenticated remote succession and automatic graph recovery remain open.
+
 See [delegation and memory](context.md#what-crosses-a-delegation-boundary) for child seeds, selective sharing and the result returned to the parent.
 
 ## Teams and authority
