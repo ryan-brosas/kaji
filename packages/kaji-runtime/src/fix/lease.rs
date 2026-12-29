@@ -546,7 +546,7 @@ impl Controller {
         let Some(lease) = self.export_candidate(provider, key, worker, digest, artifact)? else {
             return Ok(());
         };
-        self.acknowledge(provider, lease, digest)
+        self.acknowledge(provider, lease, digest, None)
     }
 
     fn export_candidate(
@@ -580,10 +580,24 @@ impl Controller {
         provider: &mut impl Provider,
         mut lease: Lease,
         digest: &str,
+        local: Option<&std::fs::File>,
     ) -> Result<()> {
         require(
-            self.reconcile(provider, &lease.operation)? == Phase::Claimed
-                && (self.clock)()? < lease.plan.export_before,
+            self.reconcile(provider, &lease.operation)? == Phase::Claimed,
+            "export window closed",
+        )?;
+        // Inventory may block. Recheck the original file and its directory
+        // entry before the final deadline check and receipt commit.
+        if let Some(pin) = local {
+            artifact::read(
+                self.store.directory(),
+                &artifact::name(&lease.operation),
+                digest,
+                pin,
+            )?;
+        }
+        require(
+            (self.clock)()? < lease.plan.export_before,
             "export window closed",
         )?;
         lease.exported = Some(digest.into());

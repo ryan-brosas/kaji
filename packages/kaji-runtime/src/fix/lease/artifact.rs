@@ -42,11 +42,10 @@ fn open(dir: &File, pin: &File) -> Result<File> {
     Ok(reopen(&descriptors(dir)?, pin)?)
 }
 
-fn read(dir: &File, slot: &str, digest: &str) -> Result<Vec<u8>> {
-    let pin = resolve(dir, slot, OFlags::PATH)?;
+pub(super) fn read(dir: &File, slot: &str, digest: &str, pin: &File) -> Result<Vec<u8>> {
     let meta = pin.metadata()?;
     let mut bytes = Vec::new();
-    open(dir, &pin)?
+    open(dir, pin)?
         .take(MAX_PATCH as u64 + 1)
         .read_to_end(&mut bytes)?;
     let current = resolve(dir, slot, OFlags::PATH)?.metadata()?;
@@ -59,11 +58,12 @@ fn read(dir: &File, slot: &str, digest: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn publish(dir: &File, slot: &str, bytes: &[u8]) -> Result<()> {
+fn publish(dir: &File, slot: &str, bytes: &[u8]) -> Result<File> {
     match resolve(dir, slot, OFlags::PATH) {
         Ok(pin) => {
             open(dir, &pin)?.sync_all()?;
-            return dir.sync_all();
+            dir.sync_all()?;
+            return Ok(pin);
         }
         Err(Errno::NOENT) => {}
         Err(e) => return Err(e.into()),
@@ -86,7 +86,8 @@ fn publish(dir: &File, slot: &str, bytes: &[u8]) -> Result<()> {
         slot,
         AtFlags::SYMLINK_FOLLOW,
     )?;
-    dir.sync_all()
+    dir.sync_all()?;
+    Ok(stage)
 }
 
 impl Controller {
@@ -114,9 +115,9 @@ impl Controller {
         )?;
         let dir = self.store.directory();
         let slot = name(key);
-        publish(dir, &slot, artifact)?;
-        read(dir, &slot, digest)?;
-        self.acknowledge(provider, lease, digest)
+        let pin = publish(dir, &slot, artifact)?;
+        read(dir, &slot, digest, &pin)?;
+        self.acknowledge(provider, lease, digest, Some(&pin))
     }
 
     /// Read the verified local bytes for this ledger's committed operation.
@@ -127,6 +128,9 @@ impl Controller {
         let digest = lease
             .exported
             .ok_or_else(|| Error::other("missing export receipt"))?;
-        read(self.store.directory(), &name(key), &digest)
+        let dir = self.store.directory();
+        let slot = name(key);
+        let pin = resolve(dir, &slot, OFlags::PATH)?;
+        read(dir, &slot, &digest, &pin)
     }
 }

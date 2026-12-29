@@ -231,11 +231,14 @@ remain open.
 For gate 2, [local worker exports](../releases/leases.md#keep-one-local-artifact)
 store one bounded file per operation in the private ledger directory.
 The [publisher](../../packages/kaji-runtime/src/fix/lease/artifact.rs)
-links a synced temporary file before committing the digest. The
+links a synced temporary file and holds it open through receipt commit.
+It rechecks the file identity and digest after provider inventory. The
 [lease tests](../../packages/kaji-runtime/src/fix/lease/tests.rs) interrupt
 the process on both sides of the receipt commit, then verify visibility
-and retry. The provider is simulated. Content sharing, transfer pins,
-collection and purge across replicas still need separate evidence.
+and retry. A simulated provider also removes, replaces or rewrites the
+file during inventory. Each case leaves the receipt absent. The ledger
+directory still requires exclusive ownership. Content sharing, transfer
+pins, collection and purge across replicas still need separate evidence.
 
 1. **Local store.** Run conformance tests for branches, compaction, inboxes and atomic receipts. Inject commit errors, abrupt exits and disk limits. Compare recovered state with [offline replay](observability.md).
 2. **Artifact store.** Interrupt every publication and deletion stage. Race a pin against cleanup. Prove two projects cannot read each other's objects and purged material disappears from indexes and subsequent authorized snapshots.
