@@ -1,10 +1,7 @@
 //! A trusted launcher grants one local board message. The grant binds
 //! the destination, expected revision and request key before MCP starts.
 use super::*;
-use std::{
-    io::{Error, ErrorKind},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::io::{Error, ErrorKind};
 
 pub struct MessageGrant {
     reader: Observer,
@@ -38,15 +35,9 @@ impl MessageGrant {
 
     fn authorize(&self, binding: &Binding, board: &Board) -> Result<()> {
         binding.authorize(board)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(Error::other)?
-            .as_secs();
+        active(self.until)?;
         require(
-            (1..=3600).contains(&self.until.saturating_sub(now))
-                && self.expected <= board.revision
-                && binding.member != self.to
-                && board.member(&self.to),
+            self.expected <= board.revision && binding.member != self.to && board.member(&self.to),
             "invalid or expired message grant",
         )
     }

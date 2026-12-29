@@ -11,6 +11,10 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[cfg(feature = "inspect")]
+#[path = "mcp/client.rs"]
+mod client;
+
 struct Team {
     home: TempDir,
     dir: PathBuf,
@@ -538,6 +542,119 @@ fn only_the_assigned_peer_can_review_a_tested_fix_and_unblock_the_join() {
     let requested = t.ok("ada", ask.clone());
     t.deny("ada", command("done", 8, done.clone()));
 
+    #[cfg(feature = "inspect")]
+    let until = client::deadline();
+    #[cfg(feature = "inspect")]
+    let workflow = |member: &str, revision: u64, deadline: u64| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kaji"));
+        cmd.env_clear()
+            .args(["mcp", "team"])
+            .arg(t.path(member))
+            .args([
+                "--workflow",
+                &revision.to_string(),
+                "--until",
+                &deadline.to_string(),
+            ]);
+        cmd
+    };
+    #[cfg(feature = "inspect")]
+    let denied = |member, revision, deadline| {
+        let out = workflow(member, revision, deadline).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    };
+    #[cfg(feature = "inspect")]
+    let status = |state: &str, review: &str| {
+        let mut c = client::Client::start(&mut workflow("ada", 8, until));
+        c.ready();
+        let listing = c.request("tools/list", json!({}));
+        let tools = listing["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "workflow_get");
+        assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+        let data = client::call(&mut c, "workflow_get", json!({}));
+        let id = data["id"].as_str().unwrap();
+        assert!(id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(
+            data,
+            json!({"id":id,"state":state,"baseline":"failed",
+            "candidate":"passed","review":review})
+        );
+        let reply = c.request("tools/call", json!({"name":"workflow_get"}));
+        assert_eq!(reply["result"]["structuredContent"], data);
+        assert_eq!(reply["result"]["isError"], false);
+        for secret in [
+            t.home.path().to_str().unwrap(),
+            t.board.as_str(),
+            proposal.session.as_str(),
+            proposal.digest.as_str(),
+            accepted.digest.as_str(),
+            "private plan",
+        ] {
+            assert!(!listing.to_string().contains(secret));
+            assert!(!reply.to_string().contains(secret));
+        }
+        for (name, args) in [
+            ("workflow_get", json!({"id":"guess"})),
+            ("assignment_get", json!({})),
+        ] {
+            let refused = c.request("tools/call", json!({"name":name,"arguments":args}));
+            assert_eq!(refused["error"]["code"], -32602);
+        }
+        c.close();
+        id.to_owned()
+    };
+    #[cfg(feature = "inspect")]
+    let workflow_id = {
+        assert_eq!(requested["revision"], 8);
+        for (member, revision, deadline) in [
+            ("bob", 8, until),
+            ("eve", 8, until),
+            ("ada", 0, until),
+            ("ada", 2, until),
+            ("ada", 6, until),
+            ("ada", 7, until),
+            ("ada", 9, until),
+            ("ada", 8, 0),
+        ] {
+            denied(member, revision, deadline);
+        }
+        t.bind("bob", &owner);
+        denied("bob", 8, until);
+        t.bind("bob", &t.home.path().join("bob"));
+        t.bind("ada", &t.home.path().join("eve"));
+        denied("ada", 8, until);
+        t.bind("ada", &owner);
+
+        let mut c = client::Client::start(&mut workflow("ada", 8, until));
+        c.ready();
+        let first = client::call(&mut c, "workflow_get", json!({}));
+        assert_eq!(first["state"], "awaiting_review");
+        let binding = t.path("ada");
+        let original = binding.with_extension("saved");
+        fs::rename(&binding, &original).unwrap();
+        fs::copy(t.path("bob"), &binding).unwrap();
+        for restore in [false, true] {
+            if restore {
+                fs::remove_file(&binding).unwrap();
+                fs::rename(&original, &binding).unwrap();
+            }
+            let revoked = client::call(&mut c, "workflow_get", json!({}));
+            assert_eq!(revoked["error"], "scope_revoked");
+            for field in ["id", "state", "baseline", "candidate", "review"] {
+                assert!(revoked.get(field).is_none());
+            }
+        }
+        assert_eq!(
+            c.request("tools/list", json!({}))["result"]["tools"],
+            json!([])
+        );
+        c.close();
+        let id = status("awaiting_review", "pending");
+        assert_eq!(status("awaiting_review", "pending"), id);
+        id
+    };
+
     let incoming = t.ok("bob", inbox.clone());
     let reviewer = team::peer::Observer::open(&t.path("bob")).unwrap();
     assert_eq!(
@@ -583,6 +700,8 @@ fn only_the_assigned_peer_can_review_a_tested_fix_and_unblock_the_join() {
     // Peer review reads recorded evidence. Completion must open the journal again.
     let archive = owner.join("archive");
     fs::rename(&session, &archive).unwrap();
+    #[cfg(feature = "inspect")]
+    denied("ada", 8, until);
     assert_eq!(requested, t.ok("ada", ask));
     let reviewed = t.ok("bob", decision.clone());
     assert_eq!(
@@ -597,6 +716,8 @@ fn only_the_assigned_peer_can_review_a_tested_fix_and_unblock_the_join() {
     let other = fix::fork(&archive, &accepted.digest, &session, patch).unwrap();
     let passing = fix::decide(&session, &other.digest, Decision::Verify).unwrap();
     let replacement = fix::decide(&session, &passing.digest, Decision::Accept).unwrap();
+    #[cfg(feature = "inspect")]
+    denied("ada", 8, until);
     let mut swapped = finish.clone();
     swapped["action"]["digest"] = json!(replacement.digest);
     t.deny("ada", swapped);
@@ -607,8 +728,14 @@ fn only_the_assigned_peer_can_review_a_tested_fix_and_unblock_the_join() {
         "blocked"
     );
     fs::rename(&archive, &session).unwrap();
+    #[cfg(feature = "inspect")]
+    assert_eq!(status("reviewed", "recorded"), workflow_id);
     let ack = t.ok("ada", finish.clone());
+    #[cfg(feature = "inspect")]
+    assert_eq!(status("completed", "recorded"), workflow_id);
     fs::rename(&session, &archive).unwrap();
+    #[cfg(feature = "inspect")]
+    denied("ada", 8, until);
     assert_eq!(reviewed, t.ok("bob", decision));
     assert_eq!(ack, t.ok("ada", finish));
     assert_eq!(t.ok("bob", view)["tasks"]["next"]["status"], "ready");

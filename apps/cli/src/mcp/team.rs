@@ -1,5 +1,6 @@
 //! The observer never accepts a board, member, path or action from MCP.
 use super::{Fault, Observer, PARAMS, descriptor, only, tool_error, tool_result};
+use kaji_runtime::fix::team::peer::Workflow;
 use serde_json::{Value, json};
 use std::io;
 
@@ -7,9 +8,25 @@ use std::io;
 pub(super) enum View {
     Standard,
     TraceOnly,
+    Workflow(Workflow),
+}
+
+impl View {
+    pub(super) fn available(self, reader: &Observer) -> bool {
+        match self {
+            Self::Workflow(grant) => grant.get(reader).is_ok(),
+            _ => reader.assignments().is_ok(),
+        }
+    }
 }
 
 pub(super) fn tools(view: View) -> Vec<Value> {
+    if let View::Workflow(_) = view {
+        return vec![descriptor(
+            "workflow_get",
+            "Check the test results and assigned peer decision for this verified patch.",
+        )];
+    }
     if let View::TraceOnly = view {
         let mut trace = descriptor(
             "trace_read",
@@ -48,6 +65,7 @@ pub(super) fn call(
     params: &Value,
 ) -> Result<Value, Fault> {
     let fields: &[&str] = match (view, name) {
+        (View::Workflow(_), "workflow_get") => &[],
         (View::Standard, "inbox_read") => &["cursor"],
         (View::Standard, "assignment_get") => &[],
         (View::Standard, "context_read") => &["search"],
@@ -65,6 +83,12 @@ pub(super) fn call(
     };
     if let Some(reader) = binding {
         let result = match name {
+            "workflow_get" => {
+                let View::Workflow(grant) = view else {
+                    return Err(PARAMS);
+                };
+                grant.get(reader)
+            }
             "inbox_read" => reader.inbox(position("cursor")?),
             "trace_read" => reader.trace(position("through")?),
             "context_read" => {
