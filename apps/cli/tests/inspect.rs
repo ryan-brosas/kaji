@@ -6,6 +6,10 @@
 mod daemon;
 #[path = "inspect/deliveries.rs"]
 mod deliveries;
+#[path = "inspect/embedded.rs"]
+mod embedded;
+#[path = "inspect/parity.rs"]
+mod parity;
 #[path = "inspect/protocol.rs"]
 mod protocol;
 
@@ -168,6 +172,7 @@ fn scripted_sessions_replay_the_same_two_sources_without_resending() {
         let ask = rows(&run(&root, &[&["ask", QUESTION][..], &flags].concat()));
         assert_eq!(ask[0]["kind"], "opened");
         let id = ask[0]["session"].as_str().unwrap();
+        parity::check(&root, Path::new(state), id, mode, false);
         let command = ask[0]["payload"]["command"]
             .as_str()
             .expect("opened command");
@@ -1540,6 +1545,7 @@ fn signal_after_grep_preserves_one_turn_across_processes() {
             if mode == "guest" { 2 } else { 3 }
         );
         assert_eq!(finished, rows(&run(&root, &resume)));
+        parity::check(&root, Path::new(state), &id, mode, true);
         unchanged(&root);
     }
 }

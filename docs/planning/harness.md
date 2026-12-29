@@ -4,7 +4,30 @@
 
 A developer asks **“Where does Kaji reject extra arguments and which test covers it?”** The agent finds the exit code, gets interrupted, resumes the missing search and answers with both locations. This is the first integration target. It exercises the same decisions needed for an edit and test cycle without giving the model write access.
 
-Build the loop inside [kaji-runtime](../../packages/kaji-runtime/src/lib.rs). Keep the [CLI](../../apps/cli/src/main.rs) responsible for input, rendering and exit status. Today `kaji run` supplies one program and input to the [in-memory replay loop](../../packages/kaji-runtime/src/agent.rs). The [standalone Rust experiment](examples/harness/src/main.rs) demonstrates the proposed control flow separately.
+The [session owner](../../packages/kaji-runtime/src/driver/mod.rs) in [kaji-runtime](../../packages/kaji-runtime/src/lib.rs) drives the opt-in [inspect CLI](../releases/inspect.md) and embedded clients. The CLI handles input, rendering and exit status. The default `kaji run` executes one program and input through [in-memory replay](../../packages/kaji-runtime/src/agent.rs). The [standalone experiment](examples/harness/src/main.rs) demonstrates the control flow separately.
+
+## Compare terminal and embedded sessions
+
+The [CLI tests](../../apps/cli/tests/inspect.rs) ask the opening question
+through JSON output and a [controlling terminal](../../apps/cli/tests/inspect/compose.py).
+The [Rust client](../../apps/cli/tests/inspect/embedded.rs) uses the same
+recording and file grants in a separate session. Each client finishes
+once uninterrupted and once after stopping at the first settled operation,
+closing the owner and explicitly resuming. Both direct and guest modes run.
+
+The [comparison](../../apps/cli/tests/inspect/parity.rs) verifies each
+journal and all its cursors. Within each mode it compares ordered commits,
+turns, usage, evidence IDs, source revisions and ranges, citations and the
+answer. Command IDs are compared by admission order. Either sibling of
+the guest's final joined read may settle first. Both must settle together.
+
+The first prepared request matches by digest. Later requests contain
+fresh handles, so the test compares byte counts and rebuilds the full
+unfolded final input. It renames issued handles and their references before
+comparing the bytes. This covers all the fixture's exchanges, without
+establishing the exact wire bytes of every intermediate request. The
+[recovery tests](local-recovery.md#the-seven-restart-decisions) cover
+abrupt owner loss separately.
 
 ## Four responsibilities
 

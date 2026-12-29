@@ -66,7 +66,7 @@ These are the owners of the 56 top-level planning guides present at `9ba3e15`. T
 | Priority and scope | Owning guides | Evidence available | Next proof |
 |---|---|---|---|
 | P0 product | [Design](design.md), [delivery](delivery.md), [packages](rust-architecture.md), [A1–A9](release-a.md) | Replay binary, Cargo probe, type checks | Build the opt-in candidate in a clean checkout |
-| P0 owner | [Harness](harness.md), [complete loop](complete-loop.md), [driver](agent-loop.md), [components](components.md) | Scripted streams, activation and queue fixtures | One public owner survives pressure, cancellation and restart |
+| P0 owner | [Harness](harness.md), [complete loop](complete-loop.md), [driver](agent-loop.md), [components](components.md) | [Terminal and Rust histories](harness.md#compare-terminal-and-embedded-sessions), activation and queue fixtures | One public owner survives pressure, cancellation and restart |
 | P0 model | [Providers](providers.md), [configuration](provider-runtime.md), [DeepSeek](deepseek-provider.md), [routing](provider-routing.md) | Stream assembler and synthetic routing | Confirm real continuation and billing uncertainty. Multi-route selection can wait |
 | P0 visibility | [Context](context.md), [prompt cache](prompt-cache.md), [compaction](cache-compaction.md), [observability](observability.md) | Projection, omission and replay examples | Bound each converted request and prove revoked excerpts disappear |
 | P0 durability | [Local recovery](local-recovery.md), [storage](storage.md), [Turso](turso.md) | SQLite commit and crash tests | Restore the actual driver from disk, then compare a second engine independently |
