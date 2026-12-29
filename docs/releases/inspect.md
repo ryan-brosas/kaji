@@ -114,6 +114,34 @@ A missing record leaves usage unknown. If a stream ends before confirmation,
 the session stays `uncertain` even when you see counts. Check the provider
 before starting another paid request.
 
+### Edit a question in the terminal
+
+On Linux, use `--features terminal` in the [install command](#install-a-private-copy).
+It includes inspect. In the fixture checkout, start an editor with a fresh
+state directory and type or paste the recorded question above.
+
+```bash
+"$bin" ask --compose --profile scripted --mode guest --state-dir "$trial/draft"
+```
+
+Enter submits one ordinary ask. The editor accepts a single line of up to
+2,048 UTF-8 bytes. The `|` marks the insertion point. Use Left, Right, Home,
+End, Backspace or Delete to edit. Ctrl-Z undoes the last change. A bracketed
+paste is one edit. Kaji rejects the whole paste if it contains a control
+character, a bidirectional override or more bytes than fit. Only paste into
+a terminal that supports bracketed paste. Otherwise Enter can submit text.
+
+Esc or Ctrl-C cancels. With a draft, press either key again to confirm.
+Resizing below 48 columns or 14 rows keeps the draft and suspends editing.
+An external SIGINT exits with status 130. Cancellation leaves no session.
+The draft stays in process memory until submission. Submitted text enters
+the session history. Use an interactive terminal for input and output.
+`--compose` replaces the question argument and cannot be combined with `--json`.
+
+The scripted profile requires an exact recorded question. The `deepseek`
+and `zro` profiles use the usual live configuration and can incur charges
+after submission. Only the scripted path has been tested end to end here.
+
 ### Correct a rejected tool call
 
 A confirmed, well-formed batch can fail before dispatch when a reference

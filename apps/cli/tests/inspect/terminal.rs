@@ -1,6 +1,73 @@
-use super::{Recording, run, unchanged};
+use super::{QUESTION, Recording, checkout, run, run_scripted, unchanged};
 use serde_json::{Value, json};
 use std::{fs, process::Command};
+
+#[test]
+fn compose_requires_a_terminal_and_one_human_question_before_opening_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    for (extra, code, message) in [
+        (&[][..], 1, "compose needs an interactive terminal"),
+        (&["--compose"], 2, "Usage:"),
+        (&["--json"], 2, "Usage:"),
+        (&[QUESTION], 2, "Usage:"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kaji"))
+            .env_clear()
+            .args(["ask", "--profile", "zro", "--compose", "--state-dir"])
+            .arg(&state)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+        assert!(output.stdout.is_empty() && !state.exists());
+    }
+}
+
+#[test]
+fn compose_edits_cancels_and_submits_one_scripted_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    for mode in ["direct", "guest"] {
+        let baseline = dir.path().join(format!("{mode}-baseline"));
+        let events = run_scripted(
+            &root,
+            baseline.to_str().unwrap(),
+            mode,
+            &["ask", QUESTION],
+            0,
+        );
+        let answer = events.iter().find(|row| row["kind"] == "answer").unwrap()["payload"]["text"]
+            .as_str()
+            .unwrap();
+        let output = Command::new("python3")
+            .current_dir(&root)
+            .env_clear()
+            .env("TERM", "xterm-256color")
+            .arg("-c")
+            .arg(concat!(
+                include_str!("../terminal.py"),
+                "\n",
+                include_str!("compose.py")
+            ))
+            .arg(env!("CARGO_BIN_EXE_kaji"))
+            .arg(dir.path())
+            .arg(mode)
+            .arg(QUESTION)
+            .arg(answer)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{mode} compose PTY failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        unchanged(&root);
+    }
+}
 
 #[test]
 fn inspector_drives_a_controlling_terminal_and_restores_it_on_exit() {

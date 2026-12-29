@@ -1,5 +1,7 @@
 //! The host owns the terminal and the grant. The panel sees only public fields.
+mod compose;
 mod panel;
+pub(super) use compose::compose;
 
 use super::Result;
 use crate::screen::Screen;

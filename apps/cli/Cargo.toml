@@ -14,6 +14,8 @@ kaji-runtime = { path = "../../packages/kaji-runtime" }
 rustix = { version = "1", features = ["fs", "process"], optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"], optional = true }
+unicode-segmentation = { version = "1", optional = true }
+unicode-width = { version = "0.2", default-features = false, optional = true }
 url = { version = "2", optional = true }
 
 [lints]
@@ -25,7 +27,7 @@ profiles = ["kaji-runtime/profiles"]
 fix = ["kaji-runtime/fix"]
 author = ["fix", "kaji-runtime/deepseek", "dep:tokio"]
 inspect = ["kaji-runtime/guest", "kaji-runtime/deepseek", "dep:tokio", "dep:tempfile"]
-terminal = ["inspect", "dep:crossterm"]
+terminal = ["inspect", "dep:crossterm", "dep:unicode-segmentation", "dep:unicode-width"]
 hub = ["inspect", "dep:axum", "dep:url"]
 remote = ["kaji-runtime/guest"]
 

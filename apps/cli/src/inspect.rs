@@ -90,6 +90,12 @@ enum Destination<'a> {
     Explain { tool: &'a str, default_files: bool },
 }
 
+enum Question<'a> {
+    Text(&'a str),
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    Compose,
+}
+
 struct Args<'a> {
     review_replacement: bool,
     record_usage: Option<CommandId>,
@@ -103,7 +109,7 @@ struct Args<'a> {
     destination: Destination<'a>,
     files: Vec<String>,
     id: Option<SessionId>,
-    question: Option<&'a str>,
+    question: Option<Question<'a>>,
     profile: Option<&'a str>,
     case: Option<&'a str>,
     guest: bool,
@@ -252,6 +258,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
             "--profile" if profile.is_none() && profiled => profile = Some(words.next()??),
             "--mode" if mode.is_none() && profiled => mode = Some(words.next()??),
             "--pause-after-tool" if !pause && command == "ask" => pause = true,
+            #[cfg(all(feature = "terminal", target_os = "linux"))]
+            "--compose" if command == "ask" && question.is_none() => {
+                question = Some(Question::Compose)
+            }
             "--case"
                 if case.is_none()
                     && (command == "resume"
@@ -267,7 +277,7 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
                 && question.is_none()
                 && !q.trim().is_empty() =>
             {
-                question = Some(q)
+                question = Some(Question::Text(q))
             }
             _ => return None,
         }
@@ -297,6 +307,10 @@ fn parse(args: &[OsString]) -> Option<Args<'_>> {
         ctx.recall = Some((query?, action));
     }
     if (command == "ask" || branch) && question.is_none() {
+        return None;
+    }
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    if json && matches!(question, Some(Question::Compose)) {
         return None;
     }
     if history
@@ -388,6 +402,12 @@ pub fn run(words: &[OsString]) -> ExitCode {
     };
     if words.len() == 2 && words[1] == "--help" {
         println!("{usage}");
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        if words[0] == "ask" {
+            println!(
+                "\nUse --compose in place of QUESTION to edit in a terminal. Requires human output."
+            );
+        }
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         if words[0] == "session" {
             println!(
@@ -605,10 +625,33 @@ async fn execute(args: Args<'_>) -> Result<u8> {
             previous = Some((view, receipt));
         }
     }
+    // Keep one listener through composition, opening and the accepted turn.
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    let draft;
+    let question = match args.question {
+        Some(Question::Text(text)) => Some(text),
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        Some(Question::Compose) => {
+            let profile = args.profile.ok_or(Error::Denied)?;
+            let submitted = tokio::select! {
+                biased;
+                signal = &mut interrupt => { signal?; return Ok(130); }
+                text = terminal::compose(profile, args.guest) => text?,
+            };
+            let Some(text) = submitted else {
+                return Ok(0);
+            };
+            draft = text;
+            Some(draft.as_str())
+        }
+        None => None,
+    };
     let profile = select_profile(
         args.profile,
         args.guest,
-        args.question.or(args.case).unwrap_or(OPENING),
+        question.or(args.case).unwrap_or(OPENING),
     )?;
     let options = OpenOptions {
         root: env::current_dir()?,
@@ -690,10 +733,11 @@ async fn execute(args: Args<'_>) -> Result<u8> {
     let result = drive(
         &session,
         output,
-        args.question,
+        question,
         args.branch,
         previous,
         args.replace_uncertain,
+        interrupt,
     )
     .await;
     session.shutdown().await?;
@@ -707,6 +751,7 @@ async fn drive(
     branch: Option<(Cursor, Revision)>,
     previous: Option<(Snapshot, Receipt)>,
     replacement: Option<(u64, Revision)>,
+    interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<u8> {
     let handle = session.handle();
     let view = handle.snapshot().await?;
@@ -742,7 +787,6 @@ async fn drive(
     };
     let mut events = handle.subscribe(Some(view.cursor.clone()));
     let mut previews = handle.previews();
-    let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     // Install the signal listener before emitting the session id.
     tokio::select! {biased; signal=&mut interrupt=>{signal?;return Ok(130)}, _=std::future::ready(())=>{}}
@@ -961,9 +1005,17 @@ mod tests {
                 ..Output::default()
             };
             let output = Renderer::new(&mut sink, true, id);
-            let error = drive(&session, output, Some("question"), None, None, None)
-                .await
-                .unwrap_err();
+            let error = drive(
+                &session,
+                output,
+                Some("question"),
+                None,
+                None,
+                None,
+                tokio::signal::ctrl_c(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(
                 error.downcast_ref::<io::Error>().unwrap().kind(),
                 io::ErrorKind::BrokenPipe
