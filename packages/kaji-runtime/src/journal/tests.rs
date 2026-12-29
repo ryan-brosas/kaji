@@ -210,6 +210,81 @@ fn steering_at_a_revision_rejects_stale_competitors_and_replays_by_id() {
 }
 
 #[test]
+fn checked_follow_up_retries_the_turnless_receipt_after_promotion() {
+    let mut journal = Journal::new(SessionId(1));
+    let turn = ask(&mut journal);
+    let before = journal.snapshot();
+    let pending = journal.pending_inputs();
+    let follow = |turn, expected| Command::FollowUpAt {
+        turn,
+        expected,
+        text: "next".into(),
+    };
+    for (id, command) in [
+        (2, follow(turn, Revision(0))),
+        (3, follow(TurnId(turn.0 + 1), before.revision)),
+    ] {
+        assert_eq!(journal.submit(CommandId(id), command), Err(Error::Conflict));
+        assert_eq!(journal.receipt(CommandId(id)), None);
+        assert_eq!(journal.snapshot(), before);
+        assert_eq!(journal.pending_inputs(), pending);
+    }
+
+    let command = follow(turn, before.revision);
+    let receipt = journal.submit(CommandId(2), command.clone()).unwrap();
+    assert_eq!(receipt.turn, None);
+    journal
+        .submit(
+            CommandId(3),
+            Command::FollowUp {
+                text: "later".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        journal.pending_inputs().follow_ups,
+        [CommandId(2), CommandId(3)]
+    );
+    let advanced = journal.snapshot();
+    assert_eq!(
+        journal.submit(CommandId(2), command.clone()),
+        Ok(receipt.clone())
+    );
+    assert_eq!(journal.snapshot(), advanced);
+
+    journal.settle(turn, Ok("done".into()));
+    let (next, text) = journal.running().unwrap();
+    assert_ne!(next, turn);
+    assert_eq!(text, "next");
+    assert_eq!(journal.pending_inputs().follow_ups, [CommandId(3)]);
+    let promoted = journal.snapshot();
+    let [.., answer, event] = promoted.recent.as_slice() else {
+        panic!("missing answer and promotion");
+    };
+    assert!(matches!(&answer.change, Change::Answer { text, .. } if text == "done"));
+    assert_eq!(answer.turn, Some(turn));
+    assert_eq!(event.change, Change::Promoted(CommandId(2)));
+    assert_eq!(event.turn, Some(next));
+    assert_eq!(answer.revision, event.revision);
+    assert_eq!(journal.execution_receipt(), Some(receipt.clone()));
+    assert_eq!(
+        journal.submit(CommandId(4), follow(turn, promoted.revision)),
+        Err(Error::Conflict)
+    );
+    assert_eq!(journal.receipt(CommandId(4)), None);
+    assert_eq!(journal.submit(CommandId(2), command), Ok(receipt.clone()));
+    assert_eq!(journal.receipt(CommandId(2)), Some(receipt));
+    assert_eq!(journal.snapshot(), promoted);
+    journal.settle(next, Ok("answered".into()));
+    let answer = &journal.events[journal.events.len() - 2];
+    assert_eq!(answer.turn, Some(next));
+    assert_eq!(
+        journal.branch_prompt(&answer.cursor, "branch").unwrap(),
+        "next\nbranch"
+    );
+}
+
+#[test]
 fn execution_lookup_survives_the_recent_event_window() {
     let mut journal = Journal::new(SessionId(1));
     let turn = ask(&mut journal);

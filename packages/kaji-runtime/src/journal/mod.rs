@@ -368,7 +368,7 @@ impl Journal {
         if let Some(result) = self.lookup(id, &cmd) {
             return result;
         }
-        if let Command::SteerAt { expected, .. } = &cmd
+        if let Command::SteerAt { expected, .. } | Command::FollowUpAt { expected, .. } = &cmd
             && self.head() != *expected
         {
             return Err(Error::Conflict);
@@ -405,8 +405,11 @@ impl Journal {
                 self.steering.push_back((id, text.clone()));
                 Some(*turn)
             }
-            Command::FollowUp { text } => {
-                if !matches!(self.status, Status::Running(_)) {
+            Command::FollowUp { text } | Command::FollowUpAt { text, .. } => {
+                let Status::Running(active) = self.status else {
+                    return Err(Error::Conflict);
+                };
+                if matches!(&cmd, Command::FollowUpAt { turn, .. } if *turn != active) {
                     return Err(Error::Conflict);
                 }
                 if self.follow_ups.len() >= QUEUE_LIMIT {
@@ -422,7 +425,7 @@ impl Journal {
                 let (original, receipt) = self.commands.get(command).ok_or(Error::Conflict)?;
                 let queue = match original {
                     Command::Steer { .. } | Command::SteerAt { .. } => &mut self.steering,
-                    Command::FollowUp { .. } => &mut self.follow_ups,
+                    Command::FollowUp { .. } | Command::FollowUpAt { .. } => &mut self.follow_ups,
                     _ => return Err(Error::Conflict),
                 };
                 let index = queue

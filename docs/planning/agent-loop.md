@@ -113,7 +113,10 @@ cover stale revisions, delivery winning the race, original receipts and
 order after removing a middle item. The [CLI](../releases/inspect.md#inspect-and-withdraw-queued-input)
 shows IDs and withdraws held input. Both the Rust handle and the
 [local daemon](../releases/daemon.md#steer-a-running-turn) accept steering
-and follow-ups. Concurrent active branches remain open.
+and follow-ups. Checked follow-ups bind the running turn and revision at
+admission. The CLI follows each promotion from the committed answer cursor,
+even if the owner already finished a later turn. Concurrent active branches
+remain open.
 
 For guidance admitted during preparation, the [owner](../../packages/kaji-runtime/src/driver/effects.rs)
 can rebuild the unsent request once. It reserves the request and consumes

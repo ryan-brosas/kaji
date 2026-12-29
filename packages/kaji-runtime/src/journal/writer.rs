@@ -1751,6 +1751,39 @@ mod tests {
     }
 
     #[test]
+    fn checked_follow_up_keeps_its_guard_and_receipt_across_a_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let mut journal = prepare(&dir, 127);
+        let (id, mut rows) = Store::inspect(&dir, "benchmark").unwrap();
+        let turn = journal.running().unwrap().0;
+        let command = Command::FollowUpAt {
+            turn,
+            expected: journal.head(),
+            text: "next".into(),
+        };
+        let key = CommandId(500);
+        let admission = Mutation::Submit(key, command.clone())
+            .commit(&mut journal)
+            .unwrap();
+        rows.push(serde_json::to_vec(&admission).unwrap());
+        let (summary, mut restored) = verify(id, &rows).unwrap();
+        assert_eq!(summary.checkpoints, 1);
+        assert_eq!(
+            restored.submit(key, command).unwrap(),
+            admission.receipt.unwrap()
+        );
+        let changed = Command::FollowUpAt {
+            turn,
+            expected: restored.head(),
+            text: "next".into(),
+        };
+        assert_eq!(restored.submit(key, changed), Err(Error::Conflict));
+        assert_eq!(restored.pending_inputs(), journal.pending_inputs());
+        assert_eq!(restored.pending_inputs().follow_ups, [key]);
+    }
+
+    #[test]
     fn legacy_http_429_preserves_approved_receipts_across_a_checkpoint() {
         use crate::session::Http429;
         use std::time::{Duration, UNIX_EPOCH};

@@ -119,9 +119,16 @@ on every control request and a new `command` on every new mutation.
 | `ask` | `text` | Start a turn |
 | `steer` | `turn`, `expected`, `text` | Queue guidance for this running turn at the expected revision |
 | `follow_up` | `text` | Queue input while a turn runs. Its receipt has no turn yet |
+| `follow_up_at` | `turn`, `expected`, `text` | Queue input only for the running turn and revision you observed |
 | `stop` | `turn` | Request a stop. Check status again before resuming |
 | `resume` | `turn`, `expected` | Resume a held turn at the expected revision |
 | `withdraw` | `queued`, `expected` | Remove a queued command by ID at the expected revision |
+
+For checked admission, include `"required":["control","follow_up_at"]` in
+`hello`. Take both `turn` and `revision` from one `status` reply and send
+that revision as `expected`. Even a new event on the same turn can cause
+`conflict`. Review the new status before resubmitting. If negotiation fails,
+leave the input unsent. The older `follow_up` can attach to a different turn.
 
 Text must contain a non-whitespace character and fit in 4,096 UTF-8 bytes.
 A dropped reply or `unconfirmed` leaves admission unknown. Reconnect and

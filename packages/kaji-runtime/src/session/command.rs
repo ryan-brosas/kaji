@@ -91,4 +91,11 @@ pub enum Command {
         expected: Revision,
         text: String,
     },
+    /// Queue a new turn only if the observed turn and revision are still active.
+    /// The receipt stays turnless. The promotion event identifies the new turn.
+    FollowUpAt {
+        turn: TurnId,
+        expected: Revision,
+        text: String,
+    },
 }

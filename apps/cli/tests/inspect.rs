@@ -2252,23 +2252,25 @@ fn branching_rechecks_the_head_and_rereads_evidence_after_restart() {
 #[path = "../src/inspect/scripted.rs"]
 mod scripted;
 
-#[tokio::test]
-async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_resuming() {
+async fn hold_with_queue(
+    root: &Path,
+    state: &Path,
+    guest: bool,
+    follow: &str,
+) -> (
+    kaji_runtime::session::SessionId,
+    kaji_runtime::session::TurnId,
+) {
     use kaji_runtime::session::{
-        Change, Command as Input, CommandId, Feed, OpenOptions, Session, SessionHandle, Status,
-        Target,
+        Change, Command as Input, CommandId, Feed, OpenOptions, Session, SessionHandle, Target,
     };
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("repo");
-    checkout(&root);
-    let state = dir.path().join("state");
     let owner = Session::open(OpenOptions {
-        root: root.clone(),
+        root: root.to_owned(),
         allowed: vec!["src/main.rs".into(), "tests/cli.rs".into()],
         allow_directories: false,
-        state_dir: state.clone(),
+        state_dir: state.to_owned(),
         target: Target::New,
-        profile: scripted::recording(QUESTION, false).unwrap(),
+        profile: scripted::recording(QUESTION, guest).unwrap(),
         pause_after_tool: true,
     })
     .await
@@ -2279,7 +2281,7 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
     let original = u128::MAX.to_string();
     // No question reached this session. Even a guarded resume may only show it.
     let idle = Command::new(env!("CARGO_BIN_EXE_kaji"))
-        .current_dir(&root)
+        .current_dir(root)
         .env_clear()
         .args([
             "resume",
@@ -2288,8 +2290,14 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
             &original,
             "--state-dir",
         ])
-        .arg(&state)
-        .args(["--profile", "scripted", "--json"])
+        .arg(state)
+        .args([
+            "--profile",
+            "scripted",
+            "--mode",
+            if guest { "guest" } else { "direct" },
+            "--json",
+        ])
         .output()
         .unwrap();
     assert_eq!(idle.status.code(), Some(3));
@@ -2312,7 +2320,7 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while !matches!(
             feed.next().await.unwrap().unwrap().change,
-            Change::ToolSettled { .. }
+            Change::ToolSettled { .. } | Change::GuestSettled { .. }
         ) {}
     })
     .await
@@ -2330,8 +2338,10 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
     client
         .submit(
             CommandId(3),
-            Input::FollowUp {
-                text: MARKER.into(),
+            Input::FollowUpAt {
+                turn,
+                expected: owner.queued().revision,
+                text: follow.into(),
             },
         )
         .await
@@ -2339,7 +2349,7 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
     let active = owner.queued();
     assert_eq!(
         active,
-        Session::pending_inputs(state.clone(), id).await.unwrap()
+        Session::pending_inputs(state.to_owned(), id).await.unwrap()
     );
     client
         .submit(CommandId(4), Input::Stop { turn })
@@ -2351,6 +2361,77 @@ async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_res
     .await
     .unwrap();
     owner.shutdown().await.unwrap();
+    (id, turn)
+}
+
+#[tokio::test]
+async fn resume_drives_the_promoted_follow_up_to_its_own_answer() {
+    use kaji_runtime::session::{CommandId, Session, Status};
+    for mode in ["direct", "guest"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        checkout(&root);
+        let state = dir.path().join("state");
+        let (id, first) = hold_with_queue(&root, &state, mode == "guest", QUESTION).await;
+        let output = run(
+            &root,
+            &[
+                "resume",
+                &id.to_string(),
+                "--profile",
+                "scripted",
+                "--mode",
+                mode,
+                "--state-dir",
+                state.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        let records = rows(&output);
+        let sequence: Vec<_> = records
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r["kind"].as_str(),
+                    Some("steered" | "answer" | "promoted" | "status")
+                )
+            })
+            .collect();
+        let [steered, answer, promoted, second, status] = sequence.as_slice() else {
+            panic!("{mode} lost a turn: {sequence:?}")
+        };
+        assert_eq!(steered["kind"], "steered");
+        assert_eq!(steered["payload"]["command"], "2");
+        assert_eq!(answer["kind"], "answer");
+        assert_eq!(answer["turn"], first.to_string());
+        assert_eq!(promoted["kind"], "promoted");
+        assert_eq!(promoted["payload"]["command"], "3");
+        assert_eq!(promoted["revision"], answer["revision"]);
+        assert_ne!(promoted["cursor"], answer["cursor"]);
+        assert_ne!(promoted["turn"], answer["turn"]);
+        assert_eq!(second["kind"], "answer");
+        assert_eq!(second["turn"], promoted["turn"]);
+        assert_eq!(status["payload"]["status"], "finished");
+        assert_eq!(status["turn"], second["turn"]);
+        let (head, receipt) = Session::reconnect(state, id).await.unwrap();
+        assert_eq!(head.cursor.as_str(), status["cursor"]);
+        assert!(matches!(head.status,Status::Finished(t) if t.to_string()==second["turn"]));
+        let receipt = receipt.unwrap();
+        assert_eq!(receipt.command, CommandId(3));
+        assert_eq!(receipt.turn, None);
+        unchanged(&root);
+    }
+}
+
+#[tokio::test]
+async fn held_queues_can_be_inspected_and_withdrawn_across_processes_without_resuming() {
+    use kaji_runtime::session::{Change, Session, Status};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    checkout(&root);
+    let state = dir.path().join("state");
+    let (id, turn) = hold_with_queue(&root, &state, false, MARKER).await;
+    let original = u128::MAX.to_string();
     let held = Session::inspect(state.clone(), id).await.unwrap();
     let session = id.to_string();
     let path = state.to_str().unwrap();

@@ -66,7 +66,11 @@ impl Journal {
                 }
             }
             let (question, parent) = match self.commands.get(&id).map(|(cmd, _)| cmd) {
-                Some(Command::Ask { text } | Command::FollowUp { text }) => (text, None),
+                Some(
+                    Command::Ask { text }
+                    | Command::FollowUp { text }
+                    | Command::FollowUpAt { text, .. },
+                ) => (text, None),
                 Some(Command::Branch { from, text, .. }) => (text, Some(from)),
                 _ => return Err(Error::Conflict),
             };

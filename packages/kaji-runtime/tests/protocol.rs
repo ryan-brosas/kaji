@@ -621,9 +621,15 @@ mod control {
             [
                 json!({"op":"queued","session":target}),
                 json!({"op":"steer","session":target,"command":"7","turn":"1","expected":"0","text":"secret"}),
+                json!({"op":"follow_up_at","session":target,"command":"8","turn":"1","expected":"0","text":"secret"}),
             ]
         };
         let before = owner.queued();
+        let unsupported = json!({"op":"hello","major":1,"minor":0,"required":["follow_up_at"]});
+        assert_eq!(
+            request(&c, "g", unsupported).await["error"],
+            "unsupported_feature"
+        );
         request(&c, "h", json!({"op":"hello","major":1,"minor":0})).await;
         for body in requests(&session) {
             assert_eq!(
@@ -642,6 +648,10 @@ mod control {
                 json!({"id":"d","error":"denied"})
             );
         }
+        assert_eq!(
+            request(&c, "g", requests(&session)[2].clone()).await["error"],
+            "feature_required"
+        );
         assert_eq!(
             request(&c, "q", json!({"op":"queued","session":session})).await["ok"],
             json!({"revision":"0","cursor":before.cursor.as_str(),"steering":[],"follow_ups":[]})
@@ -791,7 +801,13 @@ mod control {
         let c = Connection::for_owner(dir, owner.clone(), INSTANCE.into())
             .await
             .unwrap();
-        hello(&c).await;
+        let hello = request(
+            &c,
+            "h",
+            json!({"op":"hello","major":1,"minor":0,"required":["control","follow_up_at"]}),
+        )
+        .await;
+        assert_eq!(hello["ok"]["features"], json!(["control", "follow_up_at"]));
         let session = owner.id().to_string();
         let status = || json!({"op":"status","session":session});
         assert_eq!(
@@ -829,6 +845,27 @@ mod control {
         let removed = request(&c, "w", withdraw.clone()).await;
         assert_eq!(removed["ok"]["admitted"], true);
         assert_eq!(request(&c, "w2", withdraw).await["ok"], removed["ok"]);
+        let checked = |expected: &Value| {
+            json!({
+                "op":"follow_up_at","session":session,"command":"9",
+                "turn":turn,"expected":expected,"text":"next"
+            })
+        };
+        assert_eq!(
+            request(&c, "stale", checked(&revision)).await["error"],
+            "conflict"
+        );
+        let input = checked(&removed["ok"]["revision"]);
+        let added = request(&c, "next", input.clone()).await;
+        assert_eq!(added["ok"]["admitted"], true);
+        assert_eq!(added["ok"]["turn"], Value::Null);
+        let cancel = json!({
+            "op":"withdraw","session":session,"command":"10","queued":"9",
+            "expected":added["ok"]["revision"]
+        });
+        let removed = request(&c, "cancel", cancel).await;
+        assert_eq!(removed["ok"]["admitted"], true);
+        assert_eq!(request(&c, "again", input).await["ok"], added["ok"]);
         let steer = |command: &str| {
             json!({
                 "op":"steer", "session":session, "command":command, "turn":turn,

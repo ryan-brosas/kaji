@@ -185,8 +185,12 @@ impl Connection {
             Request::Read(body) => body,
             Request::Control(body) => {
                 let owner = self.owner.as_ref().ok_or("invalid_record")?;
+                let checked = matches!(body, owner::Body::FollowUpAt { .. });
                 let action = owner.prepare(body)?;
                 enabled("control")?;
+                if checked {
+                    enabled("follow_up_at")?;
+                }
                 return owner.dispatch(action).await;
             }
         };
@@ -206,16 +210,17 @@ impl Connection {
                 if !features.iter().chain(&required).all(|s| identifier(s)) {
                     return Err("invalid_record");
                 }
-                if required.iter().any(|s| {
-                    !FEATURES.contains(&s.as_str()) && !(s == "control" && self.supports_control())
-                }) {
-                    return Err("unsupported_feature");
-                }
+                let requested = |name: &str| features.iter().chain(&required).any(|s| s == name);
+                let control = self.supports_control() && requested("control");
                 let selected = FEATURES
                     .into_iter()
-                    .chain(self.supports_control().then_some("control"))
-                    .filter(|name| features.iter().chain(&required).any(|s| s == name))
-                    .collect();
+                    .chain(control.then_some("control"))
+                    .chain(control.then_some("follow_up_at"))
+                    .filter(|name| requested(name))
+                    .collect::<Vec<_>>();
+                if required.iter().any(|s| !selected.contains(&s.as_str())) {
+                    return Err("unsupported_feature");
+                }
                 self.features.set(selected).map_err(|_| "already_ready")?;
                 let instance = RandomState::new().hash_one(std::process::id());
                 let reply = json!({

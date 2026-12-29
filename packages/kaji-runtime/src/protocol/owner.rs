@@ -25,6 +25,13 @@ pub(super) enum Body {
         command: String,
         text: String,
     },
+    FollowUpAt {
+        session: String,
+        command: String,
+        turn: String,
+        expected: String,
+        text: String,
+    },
     Stop {
         session: String,
         command: String,
@@ -147,6 +154,23 @@ impl Owner {
                 Action::Submit(
                     canonical(&command)?,
                     Command::FollowUp { text: text(value)? },
+                ),
+            ),
+            Body::FollowUpAt {
+                session,
+                command,
+                turn,
+                expected,
+                text: value,
+            } => (
+                session,
+                Action::Submit(
+                    canonical(&command)?,
+                    Command::FollowUpAt {
+                        turn: canonical(&turn)?,
+                        expected: canonical(&expected)?,
+                        text: text(value)?,
+                    },
                 ),
             ),
             Body::Stop {
