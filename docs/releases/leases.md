@@ -114,6 +114,27 @@ Keep the ledger and its files together, including after settlement. At most
 32 attempts can publish one file each, or 8 MiB of payloads per ledger.
 There is no automatic collection, replication or recovery of lost files.
 
+## Check local availability
+
+Run `kaji job leases DIR --availability` before relying on an exported
+result. Rust hosts can call `lease::availability(dir)`. Both return a map
+keyed by operation. Only acknowledged exports appear, including settled
+attempts. A file left by an interrupted publication has no entry.
+
+| Status | Meaning |
+| --- | --- |
+| `verified_local` | Kaji read the private file and verified its digest against the receipt. |
+| `unavailable_local` | The receipt names local storage but the file is missing, unsafe, unreadable or fails verification. Recover it before use. |
+| `external` | The supervisor acknowledged an external store. Check availability there. |
+| `unknown` | The receipt predates storage tracking. Consult the original supervisor records. |
+
+The command reads one ledger snapshot, then checks each local file.
+It never contacts a provider, returns artifact contents or changes a
+receipt. A successful command can report unavailable files. A verified
+file can change after the check. Read it with `local_artifact` when
+you need the bytes. The ordinary `kaji job leases DIR` report still
+describes recorded receipts and cleanup obligations.
+
 ## Cleanup and provider obligations
 
 `cancel(&key)` fences the attempt. Cancellation, verified export or a missed

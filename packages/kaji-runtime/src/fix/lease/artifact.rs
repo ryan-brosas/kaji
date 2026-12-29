@@ -1,6 +1,6 @@
 //! One private file per lease. The receipt controls visibility. A crash before
 //! it commits can leave only a complete file, which an exact retry can adopt.
-use super::{Controller, Error, Provider, Result, require};
+use super::{Controller, Destination, Error, PROFILE, Provider, Result, Store, replay, require};
 use crate::{
     confined::{identity, proc_fds, reopen, resolve},
     fix::MAX_PATCH,
@@ -11,13 +11,55 @@ use rustix::{
     process::geteuid,
 };
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{Read, Write},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::Path,
 };
 
 pub(super) fn name(key: &str) -> String {
     format!(".kaji-export-{}", blake3::hash(key.as_bytes()))
+}
+
+/// Point-in-time observation of a committed export. No remote storage is read.
+#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportStatus {
+    VerifiedLocal,
+    UnavailableLocal,
+    External,
+    /// The receipt predates storage provenance.
+    Unknown,
+}
+
+/// Verify the acknowledged local exports from one read-only ledger snapshot.
+/// Files are checked individually after the database transaction ends.
+pub fn availability(dir: &Path) -> Result<BTreeMap<String, ExportStatus>> {
+    let (id, rows, root) = Store::inspect_pinned(dir, PROFILE).map_err(Error::other)?;
+    let snapshot = replay(id, &rows)?;
+    let mut status = BTreeMap::new();
+    for (key, lease) in snapshot.ledger.leases {
+        let Some(digest) = lease.exported else {
+            continue;
+        };
+        let state = match snapshot.destinations.get(&key) {
+            Some(Destination::Local) => match verified(&root, &key, &digest) {
+                Ok(_) => ExportStatus::VerifiedLocal,
+                Err(_) => ExportStatus::UnavailableLocal,
+            },
+            Some(Destination::External) => ExportStatus::External,
+            None => ExportStatus::Unknown,
+        };
+        status.insert(key, state);
+    }
+    Ok(status)
+}
+
+fn verified(dir: &File, key: &str, digest: &str) -> Result<Vec<u8>> {
+    let slot = name(key);
+    let pin = resolve(dir, &slot, OFlags::PATH)?;
+    read(dir, &slot, digest, &pin)
 }
 
 fn descriptors(dir: &File) -> Result<File> {
@@ -128,9 +170,6 @@ impl Controller {
         let digest = lease
             .exported
             .ok_or_else(|| Error::other("missing export receipt"))?;
-        let dir = self.store.directory();
-        let slot = name(key);
-        let pin = resolve(dir, &slot, OFlags::PATH)?;
-        read(dir, &slot, &digest, &pin)
+        verified(self.store.directory(), key, &digest)
     }
 }

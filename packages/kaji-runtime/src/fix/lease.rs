@@ -14,6 +14,7 @@ use std::{
 };
 
 mod artifact;
+pub use artifact::{ExportStatus, availability};
 #[cfg(test)]
 mod tests;
 
@@ -142,6 +143,13 @@ impl Lease {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Destination {
+    Local,
+    External,
+}
+
 // Keep ordinary rows byte-compatible with the original Lease encoding.
 // Evidence on the transition into quarantine never grants deletion rights.
 #[derive(Serialize, Deserialize)]
@@ -150,6 +158,9 @@ struct Entry<T> {
     lease: T,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     conflict: Option<InventoryConflict>,
+    // Only the receipt row records provenance. Never infer it from files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<Destination>,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,7 +248,13 @@ fn now() -> Result<u64> {
         .as_secs())
 }
 
-fn replay(id: u128, rows: &[Vec<u8>]) -> Result<(Ledger, BTreeMap<String, InventoryConflict>)> {
+struct Snapshot {
+    ledger: Ledger,
+    conflicts: BTreeMap<String, InventoryConflict>,
+    destinations: BTreeMap<String, Destination>,
+}
+
+fn replay(id: u128, rows: &[Vec<u8>]) -> Result<Snapshot> {
     let (first, rest) = rows
         .split_first()
         .ok_or_else(|| Error::other("missing lease budget"))?;
@@ -249,9 +266,31 @@ fn replay(id: u128, rows: &[Vec<u8>]) -> Result<(Ledger, BTreeMap<String, Invent
         leases: BTreeMap::new(),
     };
     let mut conflicts = BTreeMap::new();
+    let mut destinations = BTreeMap::new();
     for bytes in rest {
-        let Entry { lease, conflict }: Entry<Lease> = serde_json::from_slice(bytes)?;
+        let Entry {
+            lease,
+            conflict,
+            destination,
+        }: Entry<Lease> = serde_json::from_slice(bytes)?;
         require(lease.operation == ledger.key(&lease.plan), "foreign lease")?;
+        let previous = ledger
+            .leases
+            .get(&lease.operation)
+            .and_then(|l| l.exported.as_ref());
+        if let Some(digest) = previous {
+            require(
+                lease.exported.as_ref() == Some(digest),
+                "export receipt changed",
+            )?;
+        }
+        if let Some(destination) = destination {
+            require(
+                previous.is_none() && lease.exported.is_some() && lease.phase == Phase::Releasing,
+                "unexpected export destination",
+            )?;
+            destinations.insert(lease.operation.clone(), destination);
+        }
         if let Some(observed) = conflict {
             require(
                 lease.phase == Phase::Quarantined,
@@ -261,7 +300,11 @@ fn replay(id: u128, rows: &[Vec<u8>]) -> Result<(Ledger, BTreeMap<String, Invent
         }
         ledger.leases.insert(lease.operation.clone(), lease);
     }
-    Ok((ledger, conflicts))
+    Ok(Snapshot {
+        ledger,
+        conflicts,
+        destinations,
+    })
 }
 
 /// Recover operation keys and outstanding costs without opening a provider.
@@ -273,7 +316,8 @@ pub fn show(dir: &Path) -> Result<Ledger> {
 /// operation from one snapshot, including issues followed by settlement.
 pub fn inspect(dir: &Path) -> Result<(Ledger, BTreeMap<String, InventoryConflict>)> {
     let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
-    replay(id, &rows)
+    let snapshot = replay(id, &rows)?;
+    Ok((snapshot.ledger, snapshot.conflicts))
 }
 
 /// The directory lock serializes admissions across all tasks in this budget.
@@ -294,7 +338,7 @@ impl Controller {
         let mut store = Store::acquire(dir, PROFILE, Some(Target::New)).map_err(Error::other)?;
         let first = serde_json::to_vec(&(profile, budget_microusd))?;
         store.append(0, &first).map_err(Error::other)?;
-        let (ledger, _) = replay(store.incarnation(), &[first])?;
+        let ledger = replay(store.incarnation(), &[first])?.ledger;
         Ok(Self {
             store,
             ledger,
@@ -308,7 +352,7 @@ impl Controller {
         let target = Target::Existing(id.parse::<SessionId>().map_err(Error::other)?);
         let store = Store::acquire(dir, PROFILE, Some(target)).map_err(Error::other)?;
         let rows = store.load().map_err(Error::other)?;
-        let (ledger, _) = replay(store.incarnation(), &rows)?;
+        let ledger = replay(store.incarnation(), &rows)?.ledger;
         Ok(Self {
             store,
             ledger,
@@ -330,10 +374,15 @@ impl Controller {
     }
 
     fn commit(&mut self, lease: Lease) -> Result<()> {
-        self.record(lease, None)
+        self.record(lease, None, None)
     }
 
-    fn record(&mut self, lease: Lease, conflict: Option<InventoryConflict>) -> Result<()> {
+    fn record(
+        &mut self,
+        lease: Lease,
+        conflict: Option<InventoryConflict>,
+        destination: Option<Destination>,
+    ) -> Result<()> {
         let revision = self
             .revision
             .ok_or_else(|| Error::other("reopen the lease controller"))?;
@@ -341,6 +390,7 @@ impl Controller {
             let bytes = serde_json::to_vec(&Entry {
                 lease: &lease,
                 conflict,
+                destination,
             })?;
             // An uncertain commit must fence even an otherwise identical
             // deletion intent until the durable state has been reopened.
@@ -479,7 +529,7 @@ impl Controller {
                 // fence a replacement claim across supervisor restarts.
                 if let Some(conflict) = lease.conflict(&allocation) {
                     lease.phase = Phase::Quarantined;
-                    self.record(lease, Some(conflict))?;
+                    self.record(lease, Some(conflict), None)?;
                     return Err(Error::other("allocation identity mismatch"));
                 }
                 lease.allocation = Some(allocation.clone());
@@ -602,7 +652,12 @@ impl Controller {
         )?;
         lease.exported = Some(digest.into());
         lease.phase = Phase::Releasing;
-        self.commit(lease)
+        let destination = if local.is_some() {
+            Destination::Local
+        } else {
+            Destination::External
+        };
+        self.record(lease, None, Some(destination))
     }
 
     /// Fence work immediately. Reconcile even when creation never replied.
