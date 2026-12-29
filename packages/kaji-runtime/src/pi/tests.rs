@@ -226,6 +226,8 @@ fn invalid_frames_cannot_grant_a_receipt_or_skip_to_a_later_record() {
         wide.as_bytes(),
         deep.as_bytes(),
         b"{\"type\":\"agent_settled\",\"aborted\":false}\n".as_slice(),
+        b"{\"type\":\"summarization_retry_unknown\"}\n",
+        b"{\"type\":\"extension_ui_request\"}\n",
         b"{\"type\":\"response\",\"command\":\"prompt\",\"success\":true,\"id\":\"wrong\",\"data\":{\"disposition\":\"handled\"}}\n",
         b"{\"type\":\"agent_end\",\"t\\u0079pe\":\"agent_start\"}\n",
         b"{\"type\":\"agent_end\"}",

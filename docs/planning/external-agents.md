@@ -4,7 +4,7 @@
 
 **A team should be able to delegate to an existing coding agent by role, follow its work from a phone and accept its result against the same checks as a native Kaji actor.** The external agent runs its own loop. Herdr Core keeps the interactive process reachable. Kaji owns the task, permissions it can enforce, evidence and next decision.
 
-Linux Rust hosts can opt into [one Pi RPC delivery](../releases/pi.md). The host supplies a dedicated process and verifies its identity. Tests use a scripted peer. The managed bridge and mixed team below remain proposals. The [offline example](#run-the-team-exercise) exercises team rules with synthetic observations. [Kaji's provider layer](providers.md) runs Kaji's own loop.
+Linux Rust hosts can opt into [one Pi RPC delivery](../releases/pi.md). The host supplies a dedicated process and verifies its identity. The automated tests use a scripted peer. A separate [offline pilot](#offline-pi-pilot) used Pi 1.12.0. The managed bridge and mixed team below remain proposals. The [offline example](#run-the-team-exercise) exercises team rules with synthetic observations. [Kaji's provider layer](providers.md) runs Kaji's own loop.
 
 ## A mixed team on one issue
 
@@ -189,9 +189,28 @@ forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/e
 
 The [Rust exercise](examples/external_actors.rs) feeds synthetic normalized reports into a single task graph. The demonstration ignores terminal status for acceptance, waits for an independent test result and rejects a report from a replaced Codex process. Tests cover both join orders, duplicate versus conflicting reports, stale evidence, replacement and self-review. The fixture assumes trusted adapter observations, fixed actors, one project and one task per role. Numeric revisions stand in for immutable artifact identities. It neither parses vendor wire formats nor invokes real CLIs, Core or models.
 
+## Offline Pi pilot
+
+A temporary Linux Rust host used the [delivery API](../releases/pi.md) with the
+[published Pi 1.12.0 bundle](https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.12.0),
+Node 24.22.3 and jiti 2.7.0. Each process had a private home, no tools, no
+account credentials and no route off the machine. The tests used dedicated
+RPC pipes and drained stderr separately.
+
+| Exercise | Observed result |
+| --- | --- |
+| Handled command | An explicit extension counted six invocations across six fresh processes. Three deliveries reopened the journal on the same peer before reading the response. Repeating submission after reopen never ran the command twice. |
+| Missing credentials | Pi rejected three ordinary prompts. None produced a settlement. |
+| Streaming and cancellation | A loopback server sent fixed responses. A normal prompt settled. A separate run acknowledged cancellation and reported an aborted settlement. |
+| Compaction | After one warm-up turn, the server reported 19,008 tokens against a 20,000-token context. Pi emitted `compaction_start` after `agent_end`. The decoder at `506f67f` rejected this record. The corrected reader waited through `compaction_end` for settlement. |
+| Summary retry | A simulated HTTP 503 on the first summary request triggered all three [retry events](https://github.com/earendil-works/pi/blob/8af3093bee633776a233e26de5fb3bfd3311e3e6/packages/coding-agent/docs/json.md#L175-L177). Pi retried the summary. Kaji sent one prompt and recovered the settled receipt on reopen. |
+
+The server simulated model output and usage. The ordinary offline suite
+replays this event order with the [scripted peer](../../packages/kaji-runtime/tests/pi.rs).
+
 ## Qualification order
 
-1. **Pi first.** The [scripted RPC peer](../../packages/kaji-runtime/tests/pi.rs) checks handled prompts, intermediate `agent_end`, late retries, abort, and exit before settlement. It reads through EOF to detect any duplicate send on reconnect. [Interruption tests](../../packages/kaji-runtime/src/pi/tests.rs) check the journal before and after each prompt and cancellation commit. Installed clients, Fabric, permission mediation, and verified results remain open.
+1. **Pi first.** The [scripted RPC peer](../../packages/kaji-runtime/tests/pi.rs) checks handled prompts, intermediate `agent_end`, late retries, abort, and exit before settlement. It reads through EOF to detect any duplicate send on reconnect. [Interruption tests](../../packages/kaji-runtime/src/pi/tests.rs) check the journal before and after each prompt and cancellation commit. The installed pilot covers local RPC only. Fabric, permission mediation, live model behavior and independent result verification remain open.
 2. **Codex and Claude Code.** Generate the installed Codex schema and replay recorded redacted notifications. Capture a bounded Claude stream with a reviewed configuration. Require a denied operation, successful result, cancellation and explicit resume case for each.
 3. **OpenCode.** Validate server version, event ordering, same-ID retry and permission isolation across two sessions. A queued message without a completed reply must leave the task open.
 4. **Core and phone.** Run one harmless interactive program and one managed bridge under Core. Detach during a turn, reconnect from the phone, rotate control and simulate program replacement. Require no stale keystrokes or task duplication.

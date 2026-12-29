@@ -30,7 +30,7 @@ Run `kaji --help` to see the commands in your build.
 | `remote,fix` | [Verify an approved job](docs/releases/remote.md#verify-a-prepared-fix-on-an-existing-host) and [coordinate authenticated peers](docs/releases/team.md#connect-independent-peers-over-ssh) over SSH |
 
 Linux Rust hosts can enable two independent features of `kaji-runtime`.
-`pi` tracks [Pi RPC delivery](docs/releases/pi.md) with a scripted peer.
+`pi` tracks [one Pi RPC prompt](docs/releases/pi.md) through acknowledgment and settlement.
 `herdr` reads [one screen from a local Core session](docs/releases/herdr.md).
 
 See [delivery progress](docs/planning/PROGRESS.md) for current limits and the
