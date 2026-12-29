@@ -889,6 +889,20 @@ To remove a pending command, submit
 restart, `Session::pending_inputs(dir, id)` reads the same private queue
 metadata without activating a model.
 
+When steering arrives while the owner builds an unsent request, the owner
+rebuilds once with the oldest instruction. You can still withdraw that
+instruction until the owner reserves the request. Reservation, delivery
+and the request digest share one journal revision. Later instructions
+and follow-ups keep their places in the queue. If Kaji spent bytes
+rechecking source files for the discarded request, `preparation_discarded`
+records that work without reserving a model attempt.
+
+If withdrawal changes the selection during that rebuild, the owner holds
+the turn with `steering_changed` before sending anything. Check the queue
+and resume at the held revision when ready. A stop also leaves any
+undelivered instructions queued. Keep the current reader for journals
+containing `Guided` or `DiscardPreparation` records.
+
 ## Inspect a folded model context from the CLI
 
 Use `session context` from the original checkout with the original session

@@ -353,7 +353,11 @@ impl Owner {
         self.journal
             .send_modify(|view| result = mutation.apply(view));
         #[cfg(all(test, target_os = "linux"))]
-        if self.disk.is_some() && matches!(mutation, Mutation::Reserve(..) | Mutation::Prepared(..))
+        if self.disk.is_some()
+            && matches!(
+                mutation,
+                Mutation::Reserve(..) | Mutation::Prepared(..) | Mutation::Guided(..)
+            )
         {
             restart_tests::after_reserve(&self.cancel);
         }

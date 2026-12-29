@@ -44,6 +44,7 @@ fn event_kind(change: &Change) -> &'static str {
         Change::ResponseBound { .. } => "response_bound",
         Change::NotSent(_) => "not_sent",
         Change::ReplacementApproved(_) => "replacement_approved",
+        Change::PreparationDiscarded => "preparation_discarded",
         Change::Prepared { .. } => "prepared",
         Change::CallsAccepted { .. } => "calls_accepted",
         Change::Usage { .. } => "usage",

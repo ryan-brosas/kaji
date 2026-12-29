@@ -620,6 +620,11 @@ impl<W: Write> Renderer<W> {
                     format!("Provider response identified for attempt {attempt}"),
                 )
             }
+            Change::PreparationDiscarded => (
+                "preparation_discarded",
+                json!({}),
+                "Rebuilding request after steering changed".into(),
+            ),
             Change::Prepared { bytes, .. } => (
                 "prepared",
                 json!({"bytes":bytes}),
@@ -804,6 +809,7 @@ fn public_failure(code: &str) -> &str {
         | "already_submitted"
         | "invalid_request"
         | "attempt_limit"
+        | "steering_changed"
         | "operation_limit"
         | "invalid_call"
         | "invalid_exchange"

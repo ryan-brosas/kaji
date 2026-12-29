@@ -115,6 +115,14 @@ shows IDs and withdraws held input. Both the Rust handle and the
 [local daemon](../releases/daemon.md#steer-a-running-turn) accept steering
 and follow-ups. Concurrent active branches remain open.
 
+For guidance admitted during preparation, the [owner](../../packages/kaji-runtime/src/driver/effects.rs)
+can rebuild the unsent request once. It reserves the request and consumes
+the oldest instruction together. [Blocked preparation tests](../../packages/kaji-runtime/src/driver/hosting_tests.rs)
+cover a second instruction, a follow-up and withdrawal during the rebuild.
+The [replay test](../../packages/kaji-runtime/src/journal/writer.rs) reopens
+that reservation at a checkpoint. Existing batch, answer and resume
+boundaries can still apply guidance earlier. Queue age reporting remains open.
+
 Use two persistent FIFO queues per session branch. Default to one steering item per request and one follow-up per new turn. Keep IDs visible in the [terminal](tui.md). Support withdrawal until consumption, with a compare-and-append check against concurrent delivery.
 
 | Input arrives during | Steering | Follow-up |

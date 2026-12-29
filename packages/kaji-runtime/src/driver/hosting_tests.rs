@@ -533,7 +533,189 @@ fn shutdown_keeps_a_finished_direct_receipt_and_consumes_steering_once() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn withdrawal_during_the_rebuild_holds_remaining_input_without_a_send() {
+    gated_steering_rebuild(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stopping_during_the_rebuild_resumes_steering_in_order() {
+    gated_steering_rebuild(true).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn gated_steering_rebuild(stop: bool) {
+    use crate::actions::{Inspector, Workspace};
+    use std::{sync::mpsc as sync, thread};
+
+    struct Gated {
+        owner: thread::ThreadId,
+        inspector: Mutex<Inspector>,
+        blocked: mpsc::UnboundedSender<sync::Sender<()>>,
+    }
+    impl Workspace for Gated {
+        fn target(&self) -> &str {
+            "repository"
+        }
+        fn inspector(&self) -> Option<&Mutex<Inspector>> {
+            // Only pause the blocking worker, never the current-thread owner.
+            if thread::current().id() != self.owner {
+                let (release, ready) = sync::channel();
+                self.blocked.send(release).unwrap();
+                ready.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            Some(&self.inspector)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("allowed"), "text").unwrap();
+    let (blocked, mut waits) = mpsc::unbounded_channel();
+    let workspace = Gated {
+        owner: thread::current().id(),
+        inspector: Mutex::new(Inspector::open(root.path(), vec!["allowed".into()]).unwrap()),
+        blocked,
+    };
+    let session = Session::start(Profile::new(
+        Arc::new(workspace),
+        Arc::new(Scripted("ok".into())),
+    ))
+    .await
+    .unwrap();
+    let client = session.handle();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let turn = client
+            .submit(CommandId(1), ask())
+            .await
+            .unwrap()
+            .turn
+            .unwrap();
+        let initial = waits.recv().await.unwrap();
+        for (id, text) in [(2, "withdraw"), (3, "keep")] {
+            client
+                .submit(
+                    CommandId(id),
+                    Command::Steer {
+                        turn,
+                        text: text.into(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        initial.send(()).unwrap();
+        let retry = waits.recv().await.unwrap();
+        assert_eq!(session.queued().steering, [CommandId(2), CommandId(3)]);
+        let command = if stop {
+            Command::Stop { turn }
+        } else {
+            Command::Withdraw {
+                command: CommandId(2),
+                expected: session.queued().revision,
+            }
+        };
+        let cut = client.submit(CommandId(4), command).await.unwrap();
+        retry.send(()).unwrap();
+        let mut feed = client.subscribe(Some(cut.cursor));
+        assert_eq!(
+            feed.next().await.unwrap().unwrap().change,
+            if stop {
+                Change::Stopped
+            } else {
+                Change::Failed {
+                    code: "steering_changed".into(),
+                }
+            }
+        );
+        assert_eq!(session.client.view.borrow().attempt, 0);
+        assert_eq!(
+            session.queued().steering,
+            if stop {
+                vec![CommandId(2), CommandId(3)]
+            } else {
+                vec![CommandId(3)]
+            }
+        );
+        let held = client.snapshot().await.unwrap();
+        assert_eq!(held.status, Status::Held(turn));
+        client
+            .submit(
+                CommandId(5),
+                Command::Resume {
+                    turn,
+                    expected: held.revision,
+                },
+            )
+            .await
+            .unwrap();
+        let first = waits.recv().await.unwrap();
+        if stop {
+            assert_eq!(session.client.view.borrow().attempt, 0);
+            assert_eq!(session.queued().steering, [CommandId(3)]);
+        }
+        first.send(()).unwrap();
+        if stop {
+            let second = waits.recv().await.unwrap();
+            assert_eq!(session.client.view.borrow().attempt, 1);
+            assert!(session.queued().steering.is_empty());
+            second.send(()).unwrap();
+        }
+        loop {
+            if matches!(
+                feed.next().await.unwrap().unwrap().change,
+                Change::Answer { .. }
+            ) {
+                break;
+            }
+        }
+        assert_eq!(
+            session.client.view.borrow().attempt,
+            if stop { 2 } else { 1 }
+        );
+        assert!(session.queued().steering.is_empty());
+        if stop {
+            let snapshot = client.snapshot().await.unwrap();
+            let prepared = snapshot
+                .recent
+                .iter()
+                .filter_map(|event| match &event.change {
+                    Change::Prepared { bytes, digest } => Some((*bytes, digest.clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let expected = ["inspect\nwithdraw", "inspect\nwithdraw\nkeep"].map(|text| {
+                let input = crate::context::project(text, &[], 6912, |_| true).unwrap();
+                (input.len(), blake3::hash(&input).to_hex().to_string())
+            });
+            assert_eq!(prepared, expected);
+            assert_eq!(
+                snapshot
+                    .recent
+                    .iter()
+                    .filter_map(|event| match event.change {
+                        Change::Steered(id) => Some(id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                [CommandId(2), CommandId(3)]
+            );
+        }
+    })
+    .await
+    .unwrap();
+    session.shutdown().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn steering_replaces_unsent_request_then_stop_bypasses_full_previews() {
+    for extra in [false, true] {
+        blocked_preparation_with_steering(extra).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn blocked_preparation_with_steering(extra: bool) {
     use crate::actions::{Inspector, Repository};
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("allowed"), "text").unwrap();
@@ -547,7 +729,7 @@ async fn steering_replaces_unsent_request_then_stop_bypasses_full_previews() {
     .await
     .unwrap();
     let client = session.handle();
-    let _previews = client.previews();
+    let mut previews = client.previews();
     let (locked, ready) = tokio::sync::oneshot::channel();
     let (release, resume) = std::sync::mpsc::channel();
     let barrier = tokio::task::spawn_blocking(move || {
@@ -572,6 +754,33 @@ async fn steering_replaces_unsent_request_then_stop_bypasses_full_previews() {
         )
         .await
         .unwrap();
+    let (steers, follow_ups) = if extra {
+        client
+            .submit(
+                CommandId(3),
+                Command::Steer {
+                    turn,
+                    text: "check examples".into(),
+                },
+            )
+            .await
+            .unwrap();
+        client
+            .submit(
+                CommandId(4),
+                Command::FollowUp {
+                    text: "inspect docs".into(),
+                },
+            )
+            .await
+            .unwrap();
+        (vec![CommandId(2), CommandId(3)], vec![CommandId(4)])
+    } else {
+        (vec![CommandId(2)], vec![])
+    };
+    let queued = session.queued();
+    assert_eq!(queued.steering, steers);
+    assert_eq!(queued.follow_ups, follow_ups);
     assert_eq!(session.client.view.borrow().attempt, 0);
     release.send(()).unwrap();
     barrier.await.unwrap();
@@ -586,8 +795,22 @@ async fn steering_replaces_unsent_request_then_stop_bypasses_full_previews() {
             bytes: prepared.len(),
             digest: blake3::hash(&prepared).to_hex().to_string()
         }));
+    assert_eq!(
+        snapshot
+            .recent
+            .iter()
+            .filter_map(|event| match event.change {
+                Change::Steered(id) => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [CommandId(2)]
+    );
+    let queued = session.queued();
+    assert_eq!(queued.steering.as_slice(), &steers[1..]);
+    assert_eq!(queued.follow_ups, follow_ups);
     let stop = client
-        .submit(CommandId(3), Command::Stop { turn })
+        .submit(CommandId(5), Command::Stop { turn })
         .await
         .unwrap();
     let mut feed = client.subscribe(Some(stop.cursor));
@@ -600,5 +823,12 @@ async fn steering_replaces_unsent_request_then_stop_bypasses_full_previews() {
             .change,
         Change::ReconciliationRequired
     );
+    assert_eq!(session.queued().steering, queued.steering);
+    assert_eq!(session.queued().follow_ups, queued.follow_ups);
     session.shutdown().await.unwrap();
+    let mut retained = 0;
+    while previews.next().await.unwrap().is_some() {
+        retained += 1;
+    }
+    assert_eq!(retained, PREVIEWS);
 }

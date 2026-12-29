@@ -164,7 +164,12 @@ If two clients steer at the same revision, only one new command can
 commit. Refresh status before deciding whether the other request still
 applies. A lost reply is different. Retry with the original command ID,
 turn, expected revision, and text to recover its receipt, even after a
-restart. Keep the newer reader for journals containing `SteerAt`.
+restart. Keep the newer reader for `SteerAt` and `Guided` records.
+
+If a withdrawal changes which instruction would enter a request while
+the owner is already rebuilding it, look for `steering_changed`. Check
+the [remaining queue](inspect.md#inspect-and-withdraw-queued-input)
+before resuming the held turn.
 
 ## Stop the owner
 

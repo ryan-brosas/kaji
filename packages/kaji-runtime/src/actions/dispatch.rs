@@ -488,6 +488,23 @@ impl Inspector {
 }
 
 impl Ledger {
+    /// Rechecking committed pages spends bytes without issuing a tool call
+    /// or returning any new handles.
+    pub(crate) fn recheck_bytes(&self, after: &Self) -> Option<usize> {
+        if self.calls != after.calls || after.remaining >= self.remaining {
+            return None;
+        }
+        Some(self.remaining - after.remaining)
+    }
+
+    pub(crate) fn charge_recheck(&mut self, bytes: usize) -> Result<(), Fault> {
+        if bytes == 0 || self.remaining > BYTES {
+            return Err(Fault::Denied);
+        }
+        self.remaining = self.remaining.checked_sub(bytes).ok_or(Fault::Limit)?;
+        Ok(())
+    }
+
     /// Resolve all direct siblings against one frozen handle set before dispatch.
     pub(crate) fn validate(&self, name: &str, raw: &str) -> Result<(), Fault> {
         self.prepare(name, raw).map(drop)
