@@ -221,6 +221,14 @@ and verification paths. A transport ID expires after its reply. Command
 IDs and revisions belong to the selected session. The reader cannot
 admit work or resolve project-wide commands.
 
+Negotiating [changes](../releases/session-protocol.md#catch-up-after-disconnecting)
+adds bounded structural catch-up on both local transports. The
+[writer tests](../../packages/kaji-runtime/src/journal/writer.rs) exercise
+a smaller byte budget and replay across a checkpoint. The protocol tests
+discard a truncated reply and reject a divergent private history with an
+identical public trace. Each page requires a full verification. Remote
+audiences, filters, server push and revocation remain open.
+
 A local check encoded the same query in Rust and Chromium. Both preserved
 a multibyte request ID and the full 128-bit command ID. With the pipe open,
 a separate CLI owner added a branch. The reader saw the new revision and
@@ -248,6 +256,8 @@ The [process tests](../../apps/cli/tests/inspect/daemon.rs) race two
 launchers and drop a follow-up reply in both direct and guest modes.
 They kill the owner, reopen the same session, retry the command, reject
 a changed payload and count one promotion across the full history.
+An independent reader follows the same journal through a crash and
+resumes at the saved position after a graceful restart.
 They also drain with a partial request, keep the restarted owner alive
 for queued input and check idle exit after withdrawal. The
 [Rust API test](../../packages/kaji-runtime/tests/open.rs) keeps a

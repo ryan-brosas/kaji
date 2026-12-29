@@ -106,7 +106,9 @@ and an ownership and inode check. A timeout leaves the socket alone.
 
 Each connection starts with the [v1 exchange](session-protocol.md#exchange-records).
 Require `control` in `hello` to receive the session ID and control access.
-Request `receipt` or `verify` too if needed. Use decimal strings without
+Request `receipt` or `verify` too if needed. To [catch up on events](session-protocol.md#catch-up-after-disconnecting),
+request `changes` and keep the last applied token across owner restarts.
+Use decimal strings without
 signs or leading zeros for all IDs and revisions below. Include `session`
 on every control request and a new `command` on every new mutation.
 

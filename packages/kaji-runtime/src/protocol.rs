@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
 };
 
-const FEATURES: [&str; 2] = ["receipt", "verify"];
+const FEATURES: [&str; 3] = ["receipt", "verify", "changes"];
 const MAX_PENDING: usize = 32;
 
 #[derive(Deserialize)]
@@ -37,6 +37,9 @@ enum Body {
         command: String,
     },
     Verify {},
+    Changes {
+        after: String,
+    },
 }
 
 enum Request {
@@ -259,6 +262,32 @@ impl Connection {
                     "events": view.events.to_string(),
                     "checkpoints": view.checkpoints.to_string()
                 }))
+            }
+            Body::Changes { after } => {
+                enabled("changes")?;
+                if after != "start"
+                    && (after.len() != 64
+                        || !after
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                {
+                    return Err("invalid_record");
+                }
+                // Structural trace JSON contains only printable ASCII. Escaping
+                // can double it. Reserve the ID, envelope, token and LF too.
+                let limit = (MAX_BYTES - 512) / 2;
+                let (trace, next) = crate::journal::writer::Writer::changes(
+                    self.dir.clone(),
+                    self.session,
+                    after,
+                    limit,
+                )
+                .await
+                .map_err(|e| match e {
+                    Error::ExpiredCursor => "reset_required",
+                    _ => "unavailable",
+                })?;
+                Ok(json!({"trace":trace, "next":next}))
             }
         }
     }

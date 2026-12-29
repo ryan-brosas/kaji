@@ -1,4 +1,4 @@
-use super::{QUESTION, checkout, receipt, rows, run, run_scripted, unchanged};
+use super::{MARKER, QUESTION, checkout, history, receipt, rows, run, run_scripted, unchanged};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -98,6 +98,155 @@ fn stdio_reconnects_to_the_same_read_only_session_in_both_modes() {
                 }})
             );
         }
+        assert_eq!(fs::read(state.join("state.sqlite3")).unwrap(), database);
+        assert_eq!(run(root, &show), before);
+        assert_eq!(run(root, &verify), verification);
+        unchanged(&root.join("repo"));
+    }
+}
+
+#[test]
+fn changes_pages_match_trace_and_replay_after_reconnect() {
+    for mode in ["direct", "guest"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let opened = start(root, mode);
+        let id = opened[0]["session"].as_str().unwrap();
+        let answer = opened.iter().find(|row| row["kind"] == "answer").unwrap();
+        let from = answer["cursor"].as_str().unwrap();
+        let revision = opened.last().unwrap()["revision"].to_string();
+        let state = root.join("state");
+        let child = run_scripted(
+            &root.join("repo"),
+            state.to_str().unwrap(),
+            mode,
+            &[
+                "session",
+                "branch",
+                id,
+                "--from",
+                from,
+                "--expected",
+                &revision,
+                QUESTION,
+            ],
+            0,
+        );
+        let mut events = history(&opened);
+        events.extend(history(&child));
+        assert!(events.len() > 32, "{mode} fixture must span pages");
+        let show = ["session", "show", id, "--state-dir", "state", "--json"];
+        let verify = ["session", "verify", id, "--state-dir", "state", "--json"];
+        let before = run(root, &show);
+        let verification = run(root, &verify);
+        let database = fs::read(state.join("state.sqlite3")).unwrap();
+        let hello =
+            json!({"id":"h","body":{"op":"hello","major":1,"minor":0,"required":["changes"]}});
+        let mut after = "start".to_owned();
+        let mut start = 0;
+        loop {
+            let request = json!({"id":"c","body":{"op":"changes","after":after.as_str()}});
+            let input = format!("{hello}\n{request}\n");
+            let first = stdio(root, id, &input);
+            let retry = stdio(root, id, &input);
+            for output in [&first, &retry] {
+                assert!(
+                    output.status.success() && output.stderr.is_empty(),
+                    "{output:?}"
+                );
+                let wire = std::str::from_utf8(&output.stdout).unwrap();
+                for private in [
+                    id,
+                    opened[0]["payload"]["command"].as_str().unwrap(),
+                    child[0]["payload"]["command"].as_str().unwrap(),
+                    QUESTION,
+                    answer["payload"]["text"].as_str().unwrap(),
+                    MARKER.trim(),
+                    state.to_str().unwrap(),
+                    "src/main.rs",
+                    "tests/cli.rs",
+                ] {
+                    assert!(!wire.contains(private), "{mode}: {wire}");
+                }
+                for event in &events {
+                    assert!(
+                        !wire.contains(event["cursor"].as_str().unwrap()),
+                        "{mode}: {wire}"
+                    );
+                }
+                let records = replies(output);
+                assert_eq!(records.len(), 2);
+                let instance = records[0]["ok"]["instance"]
+                    .as_str()
+                    .expect("changes negotiation");
+                assert_eq!(
+                    records[0],
+                    json!({"id":"h","ok":{"major":1,"minor":0,"features":["changes"],"max_bytes":65536,"instance":instance}})
+                );
+            }
+            let first = replies(&first);
+            let retry = replies(&retry);
+            assert_eq!(first[1], retry[1], "{mode} {after}");
+            let ok = &first[1]["ok"];
+            let next = ok["next"].as_str().unwrap();
+            assert!(
+                next.len() == 64 && next.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            );
+            assert_eq!(
+                first[1],
+                json!({"id":"c","ok":{"trace":ok["trace"].clone(),"next":next}})
+            );
+            if ok["trace"].is_null() {
+                assert_eq!(start, events.len());
+                assert_eq!(next, after);
+                break;
+            }
+            assert_ne!(next, after);
+            assert!(start < events.len());
+            let trace = ok["trace"].as_str().unwrap();
+            let view: Value = serde_json::from_str(trace).unwrap();
+            let trace_events = view["events"].as_array().unwrap();
+            assert!(trace_events.iter().all(|event| {
+                event
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "seq" | "commit" | "turn" | "kind" | "links"))
+            }));
+            let count = trace_events.len();
+            assert_eq!(count, (events.len() - start).min(32));
+            let end = start + count;
+            let through = events[end - 1]["cursor"].as_str().unwrap();
+            let mut args = vec![
+                "session",
+                "trace",
+                id,
+                "--state-dir",
+                "state",
+                "--through",
+                through,
+                "--json",
+            ];
+            if start > 0 {
+                args.extend(["--after", events[start - 1]["cursor"].as_str().unwrap()]);
+            }
+            assert_eq!(trace, run(root, &args).trim_end_matches('\n'));
+            after = next.to_owned();
+            start = end;
+        }
+        let without_changes = stdio(
+            root,
+            id,
+            &format!(
+                "{HELLO}\n{}\n",
+                json!({"id":"c","body":{"op":"changes","after":"start"}})
+            ),
+        );
+        assert!(without_changes.status.success());
+        assert_eq!(
+            replies(&without_changes)[1],
+            json!({"id":"c","error":"feature_required"})
+        );
         assert_eq!(fs::read(state.join("state.sqlite3")).unwrap(), database);
         assert_eq!(run(root, &show), before);
         assert_eq!(run(root, &verify), verification);

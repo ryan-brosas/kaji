@@ -336,13 +336,66 @@ impl Writer {
         expected: SessionId,
         read: impl FnOnce(Verification, &Journal) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
+        Self::verified_rows(dir, expected, move |summary, journal, _| {
+            read(summary, journal)
+        })
+        .await
+    }
+
+    async fn verified_rows<T: Send + 'static>(
+        dir: PathBuf,
+        expected: SessionId,
+        read: impl FnOnce(Verification, &Journal, &[Vec<u8>]) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
         tokio::task::spawn_blocking(move || {
             let (id, rows) = Store::view(&dir, None, Some(expected))?;
             let (summary, journal) = verify(id, &rows)?;
-            read(summary, &journal)
+            read(summary, &journal, &rows)
         })
         .await
         .map_err(|_| Error::Closed)?
+    }
+
+    pub(crate) async fn changes(
+        dir: PathBuf,
+        expected: SessionId,
+        after: String,
+        limit: usize,
+    ) -> Result<(Option<String>, String), Error> {
+        Self::verified_rows(dir, expected, move |_, journal, rows| {
+            // Bind each position to its entire verified prefix, including
+            // private mutations. A page can stop partway through a commit.
+            let mut prefix = blake3::Hasher::new_derive_key("kaji session changes v1");
+            prefix.update(&expected.0.to_le_bytes());
+            let mut commits = rows.iter().enumerate().peekable();
+            let mut tokens = (0..=journal.events.len()).map(|position| {
+                if position > 0 {
+                    let revision = journal.events[position - 1].revision.0;
+                    while let Some((_, row)) = commits.next_if(|(i, _)| (*i as u64) < revision) {
+                        prefix.update(&(row.len() as u64).to_le_bytes());
+                        prefix.update(row);
+                    }
+                }
+                prefix
+                    .clone()
+                    .update(&(position as u64).to_le_bytes())
+                    .finalize()
+                    .to_hex()
+            });
+            let (start, token) = tokens
+                .by_ref()
+                .enumerate()
+                .find(|(_, token)| after == "start" || after == token.as_str())
+                .ok_or(Error::ExpiredCursor)?;
+            let Some(page) = journal.updates_from(start, limit)? else {
+                return Ok((None, token.to_string()));
+            };
+            let end = journal.position(Some(&page.through))?;
+            let next = tokens.nth(end - start - 1).ok_or(Error::Conflict)?;
+            let trace = String::from_utf8(page.json).map_err(|_| Error::Conflict)?;
+            Ok((Some(trace), next.to_string()))
+        })
+        .await
     }
 
     #[cfg(target_os = "linux")]
@@ -1553,6 +1606,39 @@ mod tests {
         assert_eq!(usage.outstanding, None);
         let other = prepare(&root.path().join("other"), 3);
         assert!(Session::usage(dir, other.id()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn changes_shrink_whole_pages_and_resume_through_a_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let journal = prepare(&dir, 150);
+        let page = |after, limit| Writer::changes(dir.clone(), journal.id(), after, limit);
+        let first = journal.trace_json(None, Some(&journal.cursor(16))).unwrap();
+        assert_eq!(page("start".into(), 1).await, Err(Error::Denied));
+        let (small, mut token) = page("start".into(), first.len()).await.unwrap();
+        assert_eq!(small.unwrap().as_bytes(), first);
+        // The first 16 events shift a 32-event page across commit 128.
+        for (start, end) in [(16, 48), (48, 80), (80, 112), (112, 144), (144, 150)] {
+            let expected = journal
+                .trace_json(Some(&journal.cursor(start)), Some(&journal.cursor(end)))
+                .unwrap();
+            let (trace, next) = page(token, 32768).await.unwrap();
+            assert_eq!(trace.unwrap().as_bytes(), expected);
+            token = next;
+        }
+        assert_eq!(
+            page(token.clone(), 32768).await.unwrap(),
+            (None, token.clone())
+        );
+        // Even an empty poll must recheck commits before the checkpoint.
+        let db = rusqlite::Connection::open(dir.join("state.sqlite3")).unwrap();
+        assert_eq!(
+            db.execute("UPDATE commits SET payload=x'00' WHERE seq=1", [])
+                .unwrap(),
+            1
+        );
+        assert_eq!(page(token, 32768).await, Err(Error::Denied));
     }
 
     #[tokio::test]

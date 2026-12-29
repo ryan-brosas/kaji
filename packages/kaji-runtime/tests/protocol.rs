@@ -37,6 +37,229 @@ async fn request(c: &Connection, id: &str, body: Value) -> Value {
     .await
 }
 
+async fn hello_changes(c: &Connection) {
+    let hello = json!({"op":"hello","major":1,"minor":0,"required":["changes"]});
+    assert_eq!(
+        request(c, "h", hello).await["ok"]["features"],
+        json!(["changes"])
+    );
+}
+
+async fn changes(c: &Connection, after: &str) -> Value {
+    let id = "\"".repeat(64);
+    let response = request(c, &id, json!({"op":"changes","after":after})).await;
+    assert_eq!(response["id"], id);
+    assert!(serde_json::to_vec(&response).unwrap().len() < kaji_runtime::protocol::MAX_BYTES);
+    response
+}
+
+async fn ask(owner: &Session, n: u128, text: &str) {
+    use kaji_runtime::session::{Change, Feed};
+    let handle = owner.handle();
+    let mut feed = handle.subscribe(Some(handle.snapshot().await.unwrap().cursor));
+    handle
+        .submit(CommandId(n), Command::Ask { text: text.into() })
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                feed.next().await.unwrap().unwrap().change,
+                Change::Answer { .. }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn changes_require_negotiation_and_reject_unknown_positions_without_restarting() {
+    let (_dir, owner, c) = open().await;
+    assert_eq!(changes(&c, "start").await["error"], "hello_required");
+    hello_changes(&c).await;
+    let start = changes(&c, "start").await;
+    let token = start["ok"]["next"].as_str().unwrap();
+    assert_eq!(start["ok"], json!({"trace":null,"next":token}));
+    assert_eq!(changes(&c, token).await, start);
+    let raw = owner.handle().snapshot().await.unwrap().cursor;
+    for bad in [
+        "",
+        "START",
+        &"a".repeat(63),
+        &"A".repeat(64),
+        &"g".repeat(64),
+        &"a".repeat(65),
+        raw.as_str(),
+    ] {
+        assert_eq!(changes(&c, bad).await["error"], "invalid_record");
+    }
+    for bad in [
+        json!({"op":"changes"}),
+        json!({"op":"changes","after":null}),
+        json!({"op":"changes","after":"start","session":"other"}),
+    ] {
+        assert_eq!(request(&c, "bad", bad).await["error"], "invalid_record");
+    }
+    assert_eq!(
+        changes(&c, &"0".repeat(64)).await["error"],
+        "reset_required"
+    );
+    assert_eq!(
+        request(&c, "v", json!({"op":"verify"})).await["error"],
+        "feature_required"
+    );
+    let (_another, other, foreign) = open().await;
+    hello_changes(&foreign).await;
+    assert_eq!(changes(&foreign, token).await["error"], "reset_required");
+    other.shutdown().await.unwrap();
+
+    ask(&owner, 1, "private").await;
+    let page = changes(&c, token).await;
+    assert_eq!(page, changes(&c, "start").await);
+    assert!(page["ok"]["trace"].is_string());
+    assert_ne!(page["ok"]["next"], token);
+    owner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn changes_retry_after_a_partial_response_without_skipping_events() {
+    use std::io::{self, Write};
+
+    struct Interrupted(Vec<u8>);
+    impl Write for Interrupted {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if !self.0.is_empty() {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let count = (bytes.len() / 2).max(1);
+            self.0.extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (root, owner, c) = open().await;
+    let dir = root.path().join("state");
+    hello_changes(&c).await;
+    ask(&owner, 1, "first").await;
+    let first_cursor = owner.handle().snapshot().await.unwrap().cursor;
+    let first = changes(&c, "start").await;
+    let applied = first["ok"]["next"].as_str().unwrap().to_owned();
+    let expected = Session::trace_json(dir.clone(), owner.id(), None, Some(first_cursor.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        first["ok"]["trace"].as_str().unwrap().as_bytes(),
+        expected.as_slice()
+    );
+
+    ask(&owner, 2, "second").await;
+    let second_cursor = owner.handle().snapshot().await.unwrap().cursor;
+    let expected = Session::trace_json(
+        dir.clone(),
+        owner.id(),
+        Some(first_cursor),
+        Some(second_cursor.clone()),
+    )
+    .await
+    .unwrap();
+    let body = json!({"op":"changes","after":applied.as_str()});
+    let raw = serde_json::to_vec(&json!({"id":"lost","body":body.clone()})).unwrap();
+    let frame = read_frame(&mut raw.as_slice().chain(&b"\n"[..]))
+        .unwrap()
+        .unwrap();
+    let mut partial = Interrupted(Vec::new());
+    assert_eq!(
+        c.respond(frame, &mut partial).await.unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert!(!partial.0.is_empty() && !partial.0.contains(&b'\n'));
+    assert!(serde_json::from_slice::<Value>(&partial.0).is_err());
+    drop(c);
+
+    let fresh = Connection::open(dir.clone(), owner.id()).await.unwrap();
+    hello_changes(&fresh).await;
+    let recovered = request(&fresh, "lost", body).await;
+    assert!(
+        serde_json::to_vec(&recovered)
+            .unwrap()
+            .starts_with(&partial.0)
+    );
+    assert_eq!(
+        recovered["ok"]["trace"].as_str().unwrap().as_bytes(),
+        expected.as_slice()
+    );
+    assert_eq!(recovered["ok"], changes(&fresh, &applied).await["ok"]);
+    let head = recovered["ok"]["next"].as_str().unwrap().to_owned();
+    assert_ne!(head, applied);
+    assert_eq!(
+        changes(&fresh, &head).await["ok"],
+        json!({"trace":null,"next":head.as_str()})
+    );
+
+    ask(&owner, 3, "late").await;
+    let late_cursor = owner.handle().snapshot().await.unwrap().cursor;
+    let expected = Session::trace_json(dir, owner.id(), Some(second_cursor), Some(late_cursor))
+        .await
+        .unwrap();
+    let late = changes(&fresh, &head).await;
+    assert_eq!(
+        late["ok"]["trace"].as_str().unwrap().as_bytes(),
+        expected.as_slice()
+    );
+    let next = late["ok"]["next"].as_str().unwrap();
+    assert_ne!(next, head);
+    assert_eq!(
+        changes(&fresh, next).await["ok"],
+        json!({"trace":null,"next":next})
+    );
+    owner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn changes_bind_private_commit_history_even_when_structural_traces_match() {
+    use std::fs;
+    let (root, owner, c) = open().await;
+    let dir = root.path().join("state");
+    let id = owner.id();
+    owner.shutdown().await.unwrap();
+    let db = dir.join("state.sqlite3");
+    assert!(!dir.join("state.sqlite3-wal").exists());
+    let empty = fs::read(&db).unwrap();
+    let left = Session::scripted_at(dir.clone(), "done".into())
+        .await
+        .unwrap();
+    hello_changes(&c).await;
+    ask(&left, 1, "private a").await;
+    let a = changes(&c, "start").await;
+    left.shutdown().await.unwrap();
+    // Simulate divergent history in the same private directory, while closed.
+    assert!(!dir.join("state.sqlite3-wal").exists());
+    fs::write(&db, empty).unwrap();
+    let right = Session::scripted_at(dir, "done".into()).await.unwrap();
+    assert_eq!(right.id(), id);
+    ask(&right, 1, "private b").await;
+    let b = changes(&c, "start").await;
+    assert_eq!(a["ok"]["trace"], b["ok"]["trace"]);
+    let token = a["ok"]["next"].as_str().unwrap();
+    assert_ne!(token, b["ok"]["next"]);
+    assert_eq!(changes(&c, token).await["error"], "reset_required");
+    right.shutdown().await.unwrap();
+
+    // The existing connection must not issue a page or token for damaged history.
+    let current = b["ok"]["next"].as_str().unwrap();
+    fs::write(db, b"truncated sqlite header").unwrap();
+    let rejected = changes(&c, current).await;
+    assert_eq!(rejected["error"], "unavailable");
+    assert!(rejected.get("ok").is_none());
+}
+
 #[tokio::test]
 async fn published_exchange_follows_one_admission_while_the_owner_runs() {
     let (_dir, owner, connection) = open().await;
