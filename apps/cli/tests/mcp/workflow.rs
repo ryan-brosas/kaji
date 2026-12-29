@@ -249,6 +249,108 @@ fn workflow_recovers_a_queued_request_and_its_operator_report() {
 }
 
 #[test]
+fn checked_queue_recovers_its_checkpoint_and_private_report() {
+    const CHECK: &str = r#"{ let hits = kaji.grep_all("target").await?; Ok(0 < hits.len()) }"#;
+    const INPUT: &str = "target UNGRANTED";
+    let home = fixture();
+    let dir = home.path().join("state");
+    let repo = home.path().join("repo");
+    let catalog = home.path().join("catalog");
+    let away = home.path().join("away");
+    fs::create_dir(&catalog).unwrap();
+    fs::write(catalog.join("review.kaji"), SOURCE).unwrap();
+    fs::create_dir(&repo).unwrap();
+    fs::write(repo.join("one"), INPUT).unwrap();
+    fs::write(catalog.join("check.kaji"), CHECK).unwrap();
+    let ready = review::start_checked(&dir, &repo, &catalog, "check", "review", vec!["one".into()])
+        .unwrap();
+    let f = Fixture {
+        home,
+        dir,
+        digest: ready.digest,
+    };
+    let denied = f.command().output().unwrap();
+    assert!(!denied.status.success() && denied.stdout.is_empty());
+
+    let mut command = f.command();
+    command.arg("--queue");
+    kill_before_reply(command, "workflow_start", json!({}), &f.dir, || {
+        review::show(&f.dir).is_ok_and(
+            |r| matches!(&r.view.outcome, Outcome::Queued { request } if request == &f.digest),
+        )
+    });
+    let queued = review::show(&f.dir).unwrap();
+    assert_eq!(queued.view.revision, 2);
+    let checkpoint = review::decide(&f.dir, &queued.digest, Action::Check).unwrap();
+    assert_eq!(checkpoint.view.revision, 3);
+    assert!(
+        matches!(&checkpoint.view.outcome, Outcome::Queued { request } if request == &f.digest)
+    );
+    // Temporarily hide the catalog without modifying either program.
+    fs::rename(&catalog, &away).unwrap();
+    let retry = review::decide(&f.dir, &queued.digest, Action::Check).unwrap();
+    assert_eq!(
+        serde_json::to_value(&retry).unwrap(),
+        serde_json::to_value(&checkpoint).unwrap()
+    );
+    fs::rename(&away, &catalog).unwrap();
+
+    let mut resumed = f.queue_client();
+    let pending = json!({"id":queued.view.session,"revision":3,"state":"queued"});
+    let public = |client: &mut Client, tool: &str| {
+        let wire = client.request("tools/call", json!({"name":tool,"arguments":{}}));
+        for private in [
+            f.digest.as_str(),
+            queued.digest.as_str(),
+            checkpoint.digest.as_str(),
+            "UNGRANTED",
+        ] {
+            assert!(!wire.to_string().contains(private));
+        }
+        wire["result"]["structuredContent"].clone()
+    };
+    for tool in ["workflow_start", "workflow_get", "receipt_get"] {
+        assert_eq!(public(&mut resumed, tool), pending);
+    }
+    assert_eq!(review::history(&f.dir).unwrap().len(), 3);
+    resumed.close();
+
+    let report = review::watch(&f.dir, &f.digest, deadline()).unwrap();
+    assert_eq!(report.view.revision, 4);
+    let check = checkpoint.view.passed.as_ref().unwrap();
+    assert_eq!(check.calls, 1);
+    let review_bytes = kaji_runtime::program::run(&repo, vec!["one".into()], SOURCE)
+        .unwrap()
+        .bytes_read;
+    let total = check.bytes_read + review_bytes;
+    assert!(total > review_bytes);
+    assert!(matches!(&report.view.outcome, Outcome::Reported {
+        request, queued_by: Some(by), result: Ok(_), calls: 3, bytes_read, ..
+    } if request == &checkpoint.digest && by == &f.digest && *bytes_read == total));
+    let report = serde_json::to_value(report).unwrap();
+    assert!(report.to_string().contains("UNGRANTED"));
+    fs::remove_file(catalog.join("review.kaji")).unwrap();
+    fs::remove_file(repo.join("one")).unwrap();
+    assert_eq!(
+        serde_json::to_value(review::watch(&f.dir, &f.digest, deadline()).unwrap()).unwrap(),
+        report
+    );
+
+    let mut recovered = f.queue_client();
+    let committed = json!({"id":queued.view.session,"revision":4,"state":"committed"});
+    for tool in ["workflow_start", "receipt_get"] {
+        assert_eq!(public(&mut recovered, tool), committed);
+    }
+    assert_eq!(
+        public(&mut recovered, "workflow_get"),
+        json!({"id":queued.view.session,"revision":4,"state":"reported","ok":true,
+            "calls":3,"bytes_read":total})
+    );
+    assert_eq!(review::history(&f.dir).unwrap().len(), 4);
+    recovered.close();
+}
+
+#[test]
 fn operator_watch_recovers_a_queued_report_after_kill_before_reply() {
     let f = Fixture::new();
     let mut client = f.queue_client();

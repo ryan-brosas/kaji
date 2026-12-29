@@ -84,7 +84,18 @@ impl RunGrant {
             Outcome::Ready if review.digest == self.digest => Ok(None),
             Outcome::Queued { request } if request == &self.digest => match self.acquire() {
                 // Recheck the queued row under the writer, just like a manual run.
-                Ok(store) => decide_locked(store, &review.digest, Action::Run).map(Some),
+                Ok(store) => {
+                    let action = if review.view.assignment.requires_queue()
+                        && review.view.passed.is_none()
+                    {
+                        Action::Check
+                    } else {
+                        Action::Run
+                    };
+                    let next = decide_locked(store, &review.digest, action)?;
+                    // Recheck the deadline and acquire a fresh writer for step two.
+                    Ok(matches!(next.view.outcome, Outcome::Reported { .. }).then_some(next))
+                }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
                 Err(e) => Err(e),
             },
@@ -142,6 +153,7 @@ pub fn watch_inbox(dir: &Path, digest: &str, until: u64) -> Result<Review> {
 
 pub struct RunGrant {
     dir: PathBuf,
+    queue_only: bool,
     id: u128,
     digest: String,
     until: u64,
@@ -161,13 +173,19 @@ impl RunGrant {
             return Err(denied("expected a canonical review directory"));
         }
         let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
+        let review = decode(id, &rows)?;
         let grant = Self {
+            queue_only: review.view.assignment.requires_queue(),
             id,
             dir: dir.into(),
             digest: digest.into(),
             until,
         };
-        Ok((grant, decode(id, &rows)?))
+        Ok((grant, review))
+    }
+
+    pub fn requires_queue(&self) -> bool {
+        self.queue_only
     }
 
     fn active(&self) -> Result<()> {
@@ -239,6 +257,9 @@ impl RunGrant {
     }
 
     pub fn run(&self) -> Result<Review> {
+        if self.queue_only {
+            return Err(denied("expected a queue request"));
+        }
         let store = self.acquire()?;
         let review = decide_locked(store, &self.digest, Action::Run)?;
         self.active()?;

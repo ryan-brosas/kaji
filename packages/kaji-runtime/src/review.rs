@@ -36,6 +36,8 @@ pub struct Assignment {
     pub fingerprint: String,
     pub files: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    check: Option<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<SkillOrigin>,
     #[cfg(feature = "fix")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +45,23 @@ pub struct Assignment {
     #[cfg(feature = "fix")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     watch: Option<InboxWatch>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct Check {
+    name: String,
+    fingerprint: String,
+}
+
+/// A positive prerequisite result. The queued request stays open until
+/// the second program reports or the operator cancels it.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PassedCheck {
+    pub request: String,
+    pub calls: usize,
+    pub bytes_read: usize,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -69,6 +88,8 @@ pub struct View {
     pub session: String,
     pub revision: u64,
     pub assignment: Assignment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<PassedCheck>,
     pub outcome: Outcome,
 }
 
@@ -103,10 +124,10 @@ pub fn show(dir: &Path) -> Result<Review> {
 
 /// Read the local operator's assignment history from one journal snapshot.
 /// Each narrowing removes at least one of at most 32 files. At most one
-/// queue admission and one final outcome follow the last assignment.
+/// queue admission, one successful check and one final outcome follow.
 pub fn history(dir: &Path) -> Result<Vec<Review>> {
     let (id, rows) = Store::inspect(dir, PROFILE).map_err(Error::other)?;
-    if !(1..=34).contains(&rows.len()) {
+    if !(1..=35).contains(&rows.len()) {
         return Err(denied("invalid review history length"));
     }
     (1..=rows.len()).map(|n| decode(id, &rows[..n])).collect()
@@ -130,7 +151,29 @@ pub fn start(
     name: &str,
     files: Vec<String>,
 ) -> Result<Review> {
-    admit(dir, root, catalog, Selection::Catalog(name), files)
+    admit(dir, root, catalog, Selection::Catalog(name, None), files)
+}
+
+/// Queue-only local review. Both programs use the same file grants. Only
+/// a check returning `Ok(true)` permits the second program to run.
+pub fn start_checked(
+    dir: &Path,
+    root: &Path,
+    catalog: &Path,
+    check: &str,
+    name: &str,
+    files: Vec<String>,
+) -> Result<Review> {
+    if check == name {
+        return Err(denied("expected two distinct reviewers"));
+    }
+    admit(
+        dir,
+        root,
+        catalog,
+        Selection::Catalog(name, Some(check)),
+        files,
+    )
 }
 
 /// Prepare a local review with named inputs from one addressed message.
@@ -193,7 +236,7 @@ pub fn start_skill(
 }
 
 enum Selection<'a> {
-    Catalog(&'a str),
+    Catalog(&'a str, Option<&'a str>),
     #[cfg(feature = "fix")]
     Inbox(&'a str, Message),
     #[cfg(feature = "fix")]
@@ -229,6 +272,7 @@ fn admit(
     let mut delivery = None;
     #[cfg(feature = "fix")]
     let mut watch = None;
+    let mut check = None;
     let (reviewer, path, fingerprint, skill) = match selection {
         #[cfg(feature = "fix")]
         Selection::Inbox(name, message) => {
@@ -242,7 +286,15 @@ fn admit(
             watch = Some(selector.pin(&root, name, &source)?);
             (name.into(), path, fingerprint, None)
         }
-        Selection::Catalog(name) => {
+        Selection::Catalog(name, prerequisite) => {
+            if let Some(name) = prerequisite {
+                let (_, source, fingerprint) = catalog_program(&catalog, name, false)?;
+                program::check(&source).map_err(Error::other)?;
+                check = Some(Check {
+                    name: name.into(),
+                    fingerprint,
+                });
+            }
             let (path, source, fingerprint) = catalog_program(&catalog, name, false)?;
             program::check(&source).map_err(Error::other)?;
             (name.into(), path, fingerprint, None)
@@ -266,6 +318,7 @@ fn admit(
         program: path,
         root_id: (m.dev(), m.ino()),
         fingerprint,
+        check,
         files: program::revisions(&root, files).map_err(Error::other)?,
         root,
         skill,
@@ -274,7 +327,7 @@ fn admit(
         #[cfg(feature = "fix")]
         watch,
     };
-    if assignment.skill.is_some() {
+    if assignment.skill.is_some() || assignment.check.is_some() {
         assignment.current()?;
     }
     let store = Store::acquire(dir, PROFILE, Some(Target::New)).map_err(Error::other)?;
@@ -282,6 +335,7 @@ fn admit(
         session: store.incarnation().to_string(),
         revision: 1,
         assignment,
+        passed: None,
         outcome: Outcome::Ready,
     };
     commit(store, view)
@@ -289,11 +343,16 @@ fn admit(
 
 pub enum Action {
     Narrow(Vec<String>),
+    Check,
     Run,
     Cancel,
 }
 
 impl Assignment {
+    pub fn requires_queue(&self) -> bool {
+        self.check.is_some()
+    }
+
     /// Inbox grants are local and cannot be presented over SSH or MCP.
     pub fn is_inbox_review(&self) -> bool {
         #[cfg(feature = "fix")]
@@ -322,7 +381,7 @@ impl Assignment {
         program::run_pinned(&self.root, &self.files, source).map_err(Error::other)
     }
 
-    fn current(&self) -> Result<String> {
+    fn current(&self) -> Result<(String, Option<String>)> {
         let (text, fingerprint) = match &self.skill {
             Some(pin) => {
                 let skill = Skill::load(&pin.directory)?;
@@ -340,7 +399,20 @@ impl Assignment {
         if (m.dev(), m.ino()) != self.root_id || fingerprint != self.fingerprint {
             return Err(denied("reviewer or workspace replaced"));
         }
-        Ok(text)
+        let prerequisite = if let Some(check) = &self.check {
+            let catalog = self
+                .program
+                .parent()
+                .ok_or_else(|| denied("missing catalog"))?;
+            let (_, source, fingerprint) = catalog_program(catalog, &check.name, false)?;
+            if fingerprint != check.fingerprint {
+                return Err(denied("review check changed"));
+            }
+            Some(source)
+        } else {
+            None
+        };
+        Ok((text, prerequisite))
     }
 }
 
@@ -357,8 +429,23 @@ fn writer(dir: &Path, id: u128) -> std::result::Result<Store, crate::session::Er
 fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
     let rows = store.load().map_err(Error::other)?;
     let review = decode(store.incarnation(), &rows)?;
-    if matches!(action, Action::Run)
-        && matches!(&review.view.outcome,Outcome::Reported{request,..} if request==digest)
+    let passed = review.view.passed.as_ref();
+    let checked = review.view.assignment.requires_queue();
+    // A lost reply can identify only the operation that consumed that digest.
+    // In particular, a repeated check cannot start the named reviewer.
+    if matches!(action, Action::Check)
+        && !matches!(review.view.outcome, Outcome::Cancelled)
+        && passed.is_some_and(|p| p.request == digest)
+    {
+        return Ok(review);
+    }
+    if let Outcome::Reported { request, .. } = &review.view.outcome
+        && request == digest
+        && if checked && passed.is_none() {
+            matches!(action, Action::Check)
+        } else {
+            matches!(action, Action::Run)
+        }
     {
         return Ok(review);
     }
@@ -407,8 +494,38 @@ fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
             }
             a.files.retain(|(path, _)| files.contains(path));
         }
+        Action::Check => {
+            if queued_by.is_none() || view.passed.is_some() {
+                return Err(denied("expected a queued prerequisite"));
+            }
+            let (_, check) = a.current()?;
+            let source = check.ok_or_else(|| denied("no prerequisite assigned"))?;
+            let report = program::run_pinned(&a.root, &a.files, &source).map_err(Error::other)?;
+            a.current()?;
+            if report.result == Ok(serde_json::Value::Bool(true)) {
+                view.passed = Some(PassedCheck {
+                    request: digest.into(),
+                    calls: report.calls,
+                    bytes_read: report.bytes_read,
+                });
+            } else {
+                view.outcome = Outcome::Reported {
+                    request: digest.into(),
+                    queued_by,
+                    result: Err(report
+                        .result
+                        .err()
+                        .unwrap_or_else(|| "review check did not return true".into())),
+                    calls: report.calls,
+                    bytes_read: report.bytes_read,
+                };
+            }
+        }
         Action::Run => {
-            let text = a.current()?;
+            if checked && (queued_by.is_none() || view.passed.is_none()) {
+                return Err(denied("review requires a passed check"));
+            }
+            let (text, _) = a.current()?;
             #[cfg(feature = "fix")]
             if let Some(watch) = &a.watch {
                 let message = watch
@@ -422,8 +539,8 @@ fn decide_locked(store: Store, digest: &str, action: Action) -> Result<Review> {
                 request: digest.into(),
                 queued_by,
                 result: report.result,
-                calls: report.calls,
-                bytes_read: report.bytes_read,
+                calls: report.calls + view.passed.as_ref().map_or(0, |p| p.calls),
+                bytes_read: report.bytes_read + view.passed.as_ref().map_or(0, |p| p.bytes_read),
             };
         }
     }
@@ -472,7 +589,7 @@ fn cancelling_an_admitted_inbox_review_preserves_its_reservation() -> Result<()>
     let ready = start_message(&dir, &repo, root, "lint", message, vec!["file".into()])?;
     // Lose the local result after board admission, before committing a report.
     let assignment = &ready.view.assignment;
-    assignment.execute(&ready.view.session, &assignment.current()?)?;
+    assignment.execute(&ready.view.session, &assignment.current()?.0)?;
     let admitted = team::show(&board)?.log;
     assert!(matches!(&admitted.last().unwrap().request.action,
         team::Action::AdmitReview { message: 2, session } if session == &ready.view.session));

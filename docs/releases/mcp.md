@@ -207,6 +207,11 @@ For a manual decision, run `kaji review show "$dir"` and
 check that `view.outcome.status` is `queued`. Use the **new digest** in that
 private output for one of these actions.
 
+- For a [checked review](review.md#require-a-check-before-review), use
+  `kaji review check "$dir" QUEUED_DIGEST` first. A pass leaves the request
+  queued at a new revision. Use its new private digest for run or cancel.
+  A failed check yields a report with `ok` set to false. The client sees
+  the same three tools and receives no program output.
 - `kaji review run "$dir" QUEUED_DIGEST` rechecks the program and file
   revisions. After it commits, the client can recover the report status
   and usage with its original grant.

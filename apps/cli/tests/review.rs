@@ -105,6 +105,114 @@ fn watch_never_starts_a_ready_review_or_accepts_a_synchronous_report() {
     assert_eq!(run(root, "show", &[], true), direct);
 }
 
+fn checked(root: &Path, source: &str) -> (String, String) {
+    use kaji_runtime::review::RunGrant;
+
+    setup(root);
+    let state = root.join("checked");
+    fs::write(root.join("catalog/present.kaji"), source).unwrap();
+    let ready = invoke(
+        root,
+        "start-checked",
+        &state,
+        &["../catalog", "present", "lint", "--file", "b"],
+        true,
+    );
+    let digest = ready["digest"].as_str().unwrap();
+    let grant = RunGrant::open(&state, digest, now() + 300).unwrap();
+    assert!(grant.run().is_err());
+    for op in ["run", "check"] {
+        invoke(root, op, &state, &[digest], false);
+    }
+    (digest.into(), grant.queue().unwrap().digest)
+}
+
+#[test]
+fn checked_review_resumes_only_with_the_pinned_programs_and_files() {
+    for (file, replacement) in [
+        ("catalog/present.kaji", "{ Ok(true) }"),
+        ("catalog/lint.kaji", "{ Ok(true) }"),
+        ("repo/b", "other target"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let state = root.join("checked");
+        let (_, key) = checked(root, "{ Ok(true) }");
+        let passed = invoke(root, "check", &state, &[&key], true);
+        // Even rewriting identical check text changes the catalog fingerprint.
+        fs::write(root.join(file), replacement).unwrap();
+        let token = passed["digest"].as_str().unwrap();
+        invoke(root, "run", &state, &[token], false);
+        assert_eq!(invoke(root, "show", &state, &[], true), passed);
+    }
+}
+
+#[test]
+fn cancellation_after_a_passed_check_requires_the_checkpoint_digest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let state = root.join("checked");
+    let (original, key) = checked(root, "{ Ok(true) }");
+    let step = |op, key: &str, ok| invoke(root, op, &state, &[key], ok);
+    step("run", &key, false);
+    let passed = step("check", &key, true);
+    assert_eq!(passed["view"]["passed"]["request"], key);
+    let token = passed["digest"].as_str().unwrap();
+    for op in ["run", "cancel"] {
+        step(op, &key, false);
+    }
+    step("check", token, false);
+    let cancelled = step("cancel", token, true);
+    assert_eq!(step("cancel", token, true), cancelled);
+    step("check", &key, false);
+    step("run", token, false);
+    invoke(
+        root,
+        "watch",
+        &state,
+        &[&original, "--until", &(now() + 60).to_string()],
+        false,
+    );
+    assert_eq!(
+        invoke(root, "history", &state, &[], true)
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn only_true_allows_the_queued_reviewer_to_run() {
+    for source in ["{ Ok(false) }", "{ Ok(1) }", "{ Ok(true) }"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let state = root.join("checked");
+        let (original, key) = checked(root, source);
+        let watch = || {
+            invoke(
+                root,
+                "watch",
+                &state,
+                &[&original, "--until", &(now() + 60).to_string()],
+                true,
+            )
+        };
+        let done = watch();
+        let view = &done["view"];
+        assert_eq!(view["outcome"]["status"], "reported");
+        let yes = source == "{ Ok(true) }";
+        assert_eq!(view["revision"], if yes { 4 } else { 3 });
+        assert_eq!(view["outcome"]["calls"], if yes { 2 } else { 0 });
+        assert_eq!(view["outcome"]["result"].get("Ok").is_some(), yes);
+        assert_eq!(done.to_string().contains("target included"), yes);
+        fs::remove_file(root.join("catalog/lint.kaji")).unwrap();
+        assert_eq!(watch(), done);
+        assert_eq!(invoke(root, "check", &state, &[&key], true), done);
+        invoke(root, "run", &state, &[&key], false);
+    }
+}
+
 #[test]
 fn queued_review_requires_the_new_digest_and_cancel_retries_are_idempotent() {
     use kaji_runtime::review::RunGrant;

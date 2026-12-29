@@ -7,11 +7,13 @@ use std::{
 };
 
 const HELP: &str = "Usage: kaji review start DIR CATALOG NAME --file RELATIVE [--file RELATIVE ...]
+       kaji review start-checked DIR CATALOG CHECK NAME --file RELATIVE [--file RELATIVE ...]
        kaji review skill SKILL_DIR
        kaji review start-skill DIR SKILL_DIR SKILL_DIGEST --file RELATIVE [--file RELATIVE ...]
        kaji review show DIR
        kaji review history DIR
        kaji review steer DIR DIGEST --file RELATIVE [--file RELATIVE ...]
+       kaji review check DIR QUEUED_DIGEST
        kaji review run DIR DIGEST
        kaji review watch DIR ASSIGNMENT_DIGEST --until UNIX_SECONDS
        kaji review watch-all DIR ASSIGNMENT_DIGEST [DIR ASSIGNMENT_DIGEST ...] --until UNIX_SECONDS
@@ -20,6 +22,7 @@ const HELP: &str = "Usage: kaji review start DIR CATALOG NAME --file RELATIVE [-
 Select NAME.kaji from a trusted external catalog or inspect a skill before selecting it.
 The skill digest pins both files. Use the session digest for steering, running or cancelling.
 Run commits a single read-only report. Show retrieves its recorded contents.
+Start-checked requires a queue request. Check must return true before run.
 Watch authorizes one queued review until the deadline, at most one hour away.
 Watch-all accepts up to 16 assignments and prints one private report per line.";
 
@@ -136,6 +139,14 @@ fn command(args: &[OsString]) -> io::Result<()> {
             name.to_str().ok_or_else(usage)?,
             super::program::files(files).ok_or_else(usage)?,
         )?,
+        (Some("start-checked"), [catalog, check, name, files @ ..]) => review::start_checked(
+            dir,
+            &std::env::current_dir()?,
+            Path::new(catalog),
+            check.to_str().ok_or_else(usage)?,
+            name.to_str().ok_or_else(usage)?,
+            super::program::files(files).ok_or_else(usage)?,
+        )?,
         (Some("start-skill"), [skill, digest, files @ ..]) => review::start_skill(
             dir,
             &std::env::current_dir()?,
@@ -163,6 +174,7 @@ fn command(args: &[OsString]) -> io::Result<()> {
         )?,
         (Some(verb), [digest, files @ ..]) => {
             let action = match verb {
+                "check" if files.is_empty() => Action::Check,
                 "run" if files.is_empty() => Action::Run,
                 "cancel" if files.is_empty() => Action::Cancel,
                 "steer" => Action::Narrow(super::program::files(files).ok_or_else(usage)?),
