@@ -4,6 +4,7 @@
 
 **A team should be able to delegate to an existing coding agent by role, follow its work from a phone and accept its result against the same checks as a native Kaji actor.** The external agent runs its own loop. Herdr Core keeps the interactive process reachable. Kaji owns the task, permissions it can enforce, evidence and next decision.
 
+Rust hosts can opt into [Codex turn observation](../releases/codex.md).
 Linux Rust hosts can opt into [one Pi RPC delivery](../releases/pi.md). The host supplies a dedicated process and verifies its identity. The automated tests use a scripted peer. A separate [offline pilot](#offline-pi-pilot) used Pi 1.12.0. The managed bridge and mixed team below remain proposals. The [offline example](#run-the-team-exercise) exercises team rules with synthetic observations. [Kaji's provider layer](providers.md) runs Kaji's own loop.
 
 ## A mixed team on one issue
@@ -225,10 +226,30 @@ runtime error. The server checked each result independently. Both runs
 settled, and reopening each journal sent no second prompt. A verifier still
 needs to check the work even when Pi reports settlement.
 
+## Offline Codex pilot
+
+On Linux, `codex-cli 0.172.0-alpha.2` generated the app-server schema.
+The installed app server ran with a private home, no account credentials,
+a read-only workspace policy and no external route. A loopback provider
+sent fixed Responses events. The host initialized the connection and
+started one explicit thread and turn. Kaji replayed the selected records.
+
+| Exercise | Observation |
+| --- | --- |
+| Successful reply | The start reply preceded `turn/started`. The final status was `completed`. |
+| HTTP 400 | A non-retrying `error` preceded `turn/completed` with status `failed`. |
+| Interrupt | In one run `turn/started` preceded the start reply. The host interrupted the acknowledged turn. Its final status was `interrupted`. |
+| Restart | Three separate persistent threads repeated those outcomes. For each, a second process resumed the saved thread and read its turns. The [observer](../../packages/kaji-runtime/src/codex.rs) matched both replies to the saved turn. Each pair of processes made one provider request in total. |
+| Denied command | The test host declined an exact command approval request. The provider saw the rejection, then ended the turn normally. Kaji rejected the approval request when fed to the observer. A completed turn alone cannot prove that a command ran. |
+
+The [redacted tests](../../packages/kaji-runtime/tests/codex.rs) keep both
+start orders and all three terminal outcomes. The packaged runtime only
+observes records. The temporary host sent the requests and made the denial.
+
 ## Qualification order
 
 1. **Pi first.** The [scripted RPC peer](../../packages/kaji-runtime/tests/pi.rs) checks handled prompts, intermediate `agent_end`, late retries, abort, and exit before settlement. It reads through EOF to detect any duplicate send on reconnect. [Interruption tests](../../packages/kaji-runtime/src/pi/tests.rs) check the journal before and after each prompt and cancellation commit. The installed pilots cover local RPC with and without Fabric. Permission mediation, live models and independent result verification remain open for both profiles.
-2. **Codex and Claude Code.** Generate the installed Codex schema and replay recorded redacted notifications. Capture a bounded Claude stream with a reviewed configuration. Require a denied operation, successful result, cancellation and explicit resume case for each.
+2. **Codex and Claude Code.** The [Codex pilot](#offline-codex-pilot) covers local protocol replay and completed-turn recovery. Qualify active-turn recovery, permission mediation and verified work before enabling managed execution. Capture a bounded Claude stream with a reviewed configuration. Require a denial, success, cancellation and explicit resume.
 3. **OpenCode.** Validate server version, event ordering, same-ID retry and permission isolation across two sessions. A queued message without a completed reply must leave the task open.
 4. **Core and phone.** Run one harmless interactive program and one managed bridge under Core. Detach during a turn, reconnect from the phone, rotate control and simulate program replacement. Require no stale keystrokes or task duplication.
 5. **Mixed team.** Execute the four-agent scenario on a synthetic repository with approved accounts and budgets. Change P1 during review and lose a worker after delivery. Compare verified outcomes, cost coverage and recovery against a single-agent baseline using the [eval plan](evals.md). Publish an explicit capability matrix per tested build.
