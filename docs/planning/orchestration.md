@@ -226,12 +226,10 @@ The [Hub](hub.md) should answer four questions for any stalled step. What prereq
 - [Fabric mesh](https://github.com/fabric-runtime/pi-fabric/blob/da33bf1852f9adc29e4a7c9436a2f0303f08d223/skillsets/typescript/fabric-exec/references/mesh.md) supplies examples of cursor reads, presence, scoped topics and compare-and-swap. [DSH Fabric's mesh domain](https://github.com/monotykamary/dsh-fabric/blob/aeb2f6f1a6b27be9fb82b85ddd44d6fc69faf9a1/packages/mesh/src/domain.ts) is a reference for durable delivery claims.
 - [OpenCode agents](https://opencode.ai/docs/agents/) and [Claude Code teams](https://code.claude.com/docs/en/agent-teams) inform the interaction design for named specialists, peer messaging and shared work. Kaji's admission and recovery protocol is a proposal.
 
-Run the [standalone Rust model](examples/orchestration.rs) from the repository root.
+Run the [standalone Rust model](examples/orchestration.rs) from the repository root with [pinned Prism Forge](verification.md#prism-forge).
 
 ```sh
-mkdir -p target
-rustc --edition 2024 --test -D warnings docs/planning/examples/orchestration.rs -o target/orchestration-test
-./target/orchestration-test
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --test orchestration
 ```
 
 The model checks both claim orders, reservation handling after lost contact, stale result rejection, duplicate and conflicting message IDs, and a two-check join across patch versions. It serializes operations in memory and uses a simplified one-unit budget. It does not implement authenticated identities, true concurrency, durable transactions, review independence or external runners.

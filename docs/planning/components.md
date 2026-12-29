@@ -188,12 +188,10 @@ These sources are mostly TypeScript. The reusable assets are contracts, scenario
 
 ### Run the small ownership experiment
 
-From the repo root, with a Rust 2024 compiler on a Unix-like system, run the following commands.
+From the repository root, run the test with [pinned Prism Forge](verification.md#prism-forge).
 
 ```sh
-mkdir -p target
-rustc --edition 2024 --test -D warnings docs/planning/examples/composition.rs -o target/composition-test
-./target/composition-test
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --test composition
 ```
 
-The example uses one synchronous action, explicit constructor injection and a read lock held only while cloning the current view. Tests cover retained bindings, failed and stale publication, and per-call authorization. It deliberately permits a caller-supplied fake policy in tests. A production dispatcher must obtain policy from the trusted host. The example has no async lifecycle, plugin loader, real VPS, sandbox or production authorization. Cargo does not discover this standalone file automatically.
+The example uses one synchronous action, explicit constructor injection and a read lock held only while cloning the current view. Tests cover retained bindings, failed and stale publication, and per-call authorization. It deliberately permits a caller-supplied fake policy in tests. A production dispatcher must obtain policy from the trusted host. The example has no async lifecycle, plugin loader, real VPS, sandbox or production authorization.

@@ -170,10 +170,10 @@ The following pinned sources are engineering references. Follow the [reuse and l
 
 ## Run the lifecycle exercise
 
+From the repository root, run the tests with [pinned Prism Forge](verification.md#prism-forge).
+
 ```sh
-mkdir -p target/evals
-rustc --edition 2024 --test -D warnings docs/planning/examples/environments.rs -o target/evals/environments
-target/evals/environments
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --test environments
 ```
 
 The [Rust decision model](examples/environments.rs) returns one proposed action from a synthetic snapshot. Seven tests cover lost create replies after cancellation, budget and approval checks, readiness and drain, verified export before normal cleanup, expiry with incomplete evidence, attached VPS protection and mismatched identities.

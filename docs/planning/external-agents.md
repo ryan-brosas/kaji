@@ -180,13 +180,11 @@ Selecting Reviewer opens the task, available evidence and permitted operations. 
 
 ## Run the team exercise
 
+From the repository root, run the demo and tests with [pinned Prism Forge](verification.md#prism-forge).
+
 ```sh
-mkdir -p target/evals
-src=docs/planning/examples/external_actors.rs
-rustc --edition 2024 -D warnings "$src" -o target/evals/team-demo
-target/evals/team-demo
-rustc --edition 2024 --test -D warnings "$src" -o target/evals/external_actors
-target/evals/external_actors
+forge run --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --bin external_actors
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --bin external_actors
 ```
 
 The [Rust exercise](examples/external_actors.rs) feeds synthetic normalized reports into a single task graph. The demonstration ignores terminal status for acceptance, waits for an independent test result and rejects a report from a replaced Codex process. Tests cover both join orders, duplicate versus conflicting reports, stale evidence, replacement and self-review. The fixture assumes trusted adapter observations, fixed actors, one project and one task per role. Numeric revisions stand in for immutable artifact identities. It neither parses vendor wire formats nor invokes real CLIs, Core or models.

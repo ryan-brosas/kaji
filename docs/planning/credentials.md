@@ -68,7 +68,7 @@ On a provider authentication failure allow one supported refresh before any acce
 
 ## Disposable worker walkthrough
 
-Suppose a local agent asks to run `cargo test` on snapshot S7. A test build can execute arbitrary repository code. Treat dependency installation, build scripts and tests as untrusted from the first command.
+Suppose a local agent asks to run `forge test` on snapshot S7. A test build can execute arbitrary repository code. Treat dependency installation, build scripts and tests as untrusted from the first command.
 
 1. **Plan.** Pin S7, the image, command, output limits and deadline. Reserve cost and record the cleanup owner before provisioning. Classify source sensitivity independently of credential access. Use a reviewed export that excludes private config, Git credentials, local caches and unapproved files. Block suspicious content pending review.
 2. **Enroll.** The [infrastructure controller](environments.md) authenticates the expected instance using supported platform identity or an expiring, single-use bootstrap channel. Bind it to the pending create operation and worker generation. Reject duplicate claims. If trustworthy enrollment is unavailable, decline sensitive work.
@@ -99,12 +99,10 @@ The TUI should answer “Which account is paying, what can this job access, and 
 
 ## Offline exercise
 
-Run the [Rust grant model](examples/credential_grants.rs) from the repository root.
+Run the [Rust grant model](examples/credential_grants.rs) from the repository root with [pinned Prism Forge](verification.md#prism-forge).
 
 ```sh
-mkdir -p target/evals
-rustc --edition 2024 --test -D warnings docs/planning/examples/credential_grants.rs -o target/evals/credential_grants
-target/evals/credential_grants
+forge test --no-llvm-fallback --locked --offline --manifest-path docs/planning/examples/fixtures/Cargo.toml --target-dir target/fixtures --test credential_grants
 ```
 
 The fixture uses synthetic identifiers and a caller supplied by the test. It assumes the requested operation was preapproved. It checks exact resource matching, host-only model access, lease bounds, revocation, generation changes and disconnection. Its 30 time units illustrate renewal. It implements no login, transport, secure storage, budget accounting or VM isolation.

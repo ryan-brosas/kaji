@@ -1,0 +1,51 @@
+[workspace]
+
+[package]
+name = "kaji-planning-fixtures"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+warnings = "deny"
+
+[lib]
+path = "guide.rs"
+test = false
+doctest = true
+
+[[bin]]
+name = "external_actors"
+path = "../external_actors.rs"
+
+[[test]]
+name = "composition"
+path = "../composition.rs"
+
+[[test]]
+name = "context"
+path = "../context.rs"
+
+[[test]]
+name = "credential_grants"
+path = "../credential_grants.rs"
+
+[[test]]
+name = "environments"
+path = "../environments.rs"
+
+[[test]]
+name = "guest_types"
+path = "../guest_types.rs"
+
+[[test]]
+name = "orchestration"
+path = "../orchestration.rs"
+
+[[test]]
+name = "profile_sync"
+path = "../profile_sync.rs"
+
+[[test]]
+name = "security"
+path = "../security.rs"

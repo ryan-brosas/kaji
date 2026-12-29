@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "kaji-wasm-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../wasm.rs"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
