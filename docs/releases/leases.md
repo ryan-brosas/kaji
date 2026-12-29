@@ -91,9 +91,13 @@ This route needs a local Linux filesystem that supports unnamed temporary
 files, hard links and directory sync, plus access to `/proc/self/fd`.
 
 Kaji syncs the bytes before linking the file into the locked ledger directory.
-It never replaces an existing file. It syncs the directory, verifies the
-published contents, checks the export window and commits the digest. The
-lease then enters `Releasing`. Continue reconciliation through billing.
+It never replaces an existing file. It syncs the directory and holds the
+file open through the receipt commit. Before and after checking provider
+inventory, Kaji verifies the bytes and checks that the same private file
+still occupies the slot. Removal, replacement or a digest mismatch during
+inventory blocks acknowledgment. Kaji checks the export deadline again
+before committing the digest. The lease then enters `Releasing`.
+Continue reconciliation through billing.
 
 After a lost reply, reopen the same ledger. Call `controller.local_artifact(&key)`
 to verify and read the bytes. A digest alone cannot select an artifact.
@@ -102,7 +106,9 @@ missing and the lease is still eligible, repeat the local export with the
 same bytes. A conflicting file blocks the retry. A missing or damaged file
 after acknowledgment requires operator recovery.
 
-Reserve the `.kaji-export-` prefix inside the private ledger. A crash
+Reserve the `.kaji-export-` prefix inside the private ledger. Keep other
+writers out. Holding the file open cannot prevent a separate process from
+changing its name or contents after the final check. A crash
 between publication and commit can leave a complete file without a receipt.
 Keep the ledger and its files together, including after settlement. At most
 32 attempts can publish one file each, or 8 MiB of payloads per ledger.

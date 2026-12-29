@@ -1,8 +1,15 @@
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use tempfile::TempDir;
 
 const PAYLOAD: &[u8] = b"verified job report";
+
+#[derive(Clone, Copy, Debug)]
+enum LocalChange {
+    Remove,
+    Replace,
+    Rewrite,
+}
 
 struct Cloud {
     root: TempDir,
@@ -13,6 +20,7 @@ struct Cloud {
     creates: u32,
     deletes: u32,
     observed: Inventory,
+    change_local_on_inventory: Option<LocalChange>,
 }
 
 impl Cloud {
@@ -29,6 +37,7 @@ impl Cloud {
             creates: 0,
             deletes: 0,
             observed: Inventory::Unknown,
+            change_local_on_inventory: None,
         }
     }
 
@@ -92,6 +101,27 @@ impl Provider for Cloud {
     fn inventory(&mut self, key: &str) -> Result<Inventory> {
         if self.unreachable.as_deref() == Some(key) {
             return Err(Error::other("inventory disconnected"));
+        }
+        if let Some(change) = self.change_local_on_inventory.take() {
+            let path = self.root.path().join(artifact::name(key));
+            assert_eq!(std::fs::read(&path).unwrap(), PAYLOAD);
+            match change {
+                LocalChange::Remove => std::fs::remove_file(path).unwrap(),
+                LocalChange::Rewrite => std::fs::write(path, [0; PAYLOAD.len()]).unwrap(),
+                LocalChange::Replace => {
+                    let replacement = self.root.path().join("replacement");
+                    std::fs::write(&replacement, PAYLOAD).unwrap();
+                    std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                    assert_ne!(
+                        std::fs::metadata(&path).unwrap().ino(),
+                        std::fs::metadata(&replacement).unwrap().ino()
+                    );
+                    // Keep both files linked. Only the slot identity changes.
+                    std::fs::rename(&path, self.root.path().join("original")).unwrap();
+                    std::fs::rename(replacement, path).unwrap();
+                }
+            }
         }
         Ok(self.observed.clone())
     }
@@ -647,6 +677,61 @@ fn local_export_recovers_on_both_sides_of_the_receipt_commit() {
         assert_eq!(cloud.deletes, 0);
         assert_eq!(c.reconcile(&mut cloud, key).unwrap(), Phase::Releasing);
         assert_eq!(cloud.deletes, 1);
+    }
+}
+
+#[test]
+fn local_export_does_not_acknowledge_a_file_changed_during_inventory() {
+    for change in [
+        LocalChange::Remove,
+        LocalChange::Replace,
+        LocalChange::Rewrite,
+    ] {
+        let mut cloud = Cloud::new();
+        let mut c = cloud.start();
+        let allocation = cloud.ready(&mut c);
+        let key = &allocation.operation;
+        assert!(c.claim(&mut cloud, &allocation, "ada").unwrap());
+        let digest = blake3::hash(PAYLOAD).to_hex();
+        cloud.change_local_on_inventory = Some(change);
+        assert!(
+            c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+                .is_err(),
+            "{change:?}"
+        );
+        assert!(cloud.change_local_on_inventory.is_none());
+        let path = cloud.root.path().join(artifact::name(key));
+        match change {
+            LocalChange::Remove => assert!(!path.exists()),
+            LocalChange::Replace => assert_eq!(std::fs::read(path).unwrap(), PAYLOAD),
+            LocalChange::Rewrite => {
+                assert_eq!(std::fs::read(&path).unwrap(), [0; PAYLOAD.len()]);
+                // Restore the original contents before an identical retry.
+                std::fs::write(path, PAYLOAD).unwrap();
+            }
+        }
+        assert_eq!(c.ledger().leases[key].phase, Phase::Claimed);
+        assert!(c.ledger().leases[key].exported.is_none());
+        assert!(c.local_artifact(key).is_err());
+        assert_eq!((cloud.creates, cloud.deletes), (1, 0));
+
+        let mut c = cloud.reopen(c);
+        assert_eq!(c.ledger().leases[key].phase, Phase::Claimed);
+        assert_eq!(
+            c.ledger().leases[key].allocation.as_ref(),
+            Some(&allocation)
+        );
+        assert!(c.ledger().leases[key].exported.is_none());
+        assert!(c.local_artifact(key).is_err());
+        c.export_local(&mut cloud, key, "ada", &digest, PAYLOAD)
+            .unwrap();
+        assert_eq!(c.ledger().leases[key].phase, Phase::Releasing);
+        assert_eq!(
+            c.ledger().leases[key].exported.as_deref(),
+            Some(digest.as_str())
+        );
+        assert_eq!(c.local_artifact(key).unwrap(), PAYLOAD);
+        assert_eq!((cloud.creates, cloud.deletes), (1, 0));
     }
 }
 
