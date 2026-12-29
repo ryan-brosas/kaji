@@ -184,7 +184,11 @@ keeps its staged, unstaged and untracked changes.
   ran on synthetic fixtures. Fovea mapped two R files. Contour identified
   the staged TypeScript change. Repeated reports matched byte for byte.
   Fovea's TypeScript path required an unavailable `ast-grep` binary.
-  The repository does not distribute the bundles.
+  A [second pilot](../releases/adapters.md#installed-tool-checks) used
+  published package versions. Contour 0.5.4 reported no changed paths
+  for a staged R edit. Kaji now checks the synthetic base and every
+  staged path before returning a report. The repository does not
+  distribute the bundles.
 
 ## Release A implementation
 

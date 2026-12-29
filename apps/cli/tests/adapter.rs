@@ -205,15 +205,64 @@ assert '+right' in git('diff','--cached')
 assert 'sentinel' not in git('log')
 assert git('remote') == ''
 assert subprocess.call(['git','cat-file','-e','{}']) != 0
-print(json.dumps(dict(review='staged')))
+print(json.dumps(dict(schemaVersion=1, root='/work', target='staged',
+    baseline=git('rev-parse','HEAD').strip(),
+    changed=git('diff','--cached','--name-only').splitlines(), review='staged')))
 "#,
             c.verified.proposal().base.head
         ),
     );
-    assert_eq!(evidence, json!({"review":"staged"}));
+    let baseline = evidence["baseline"].as_str().unwrap();
+    assert_ne!(baseline, c.verified.proposal().base.head.as_str());
+    assert_eq!(
+        evidence,
+        json!({"schemaVersion":1,"root":"/work","target":"staged","baseline":baseline,
+            "changed":["answer"],"review":"staged"})
+    );
     let accepted = fix::decide(&c.dir, &c.verified.digest, Decision::Accept).unwrap();
     let pin = c.pin("print('unexpected')");
     denied(c.call("fovea", &accepted.digest, &pin).output().unwrap());
+}
+
+#[test]
+fn contour_withholds_reports_that_misstate_the_staged_scope() {
+    let Some(c) = Case::verified() else { return };
+    let report = |change: &str| {
+        format!(
+            r#"
+import json, subprocess
+def git(*args):
+    return subprocess.check_output(['git',*args],text=True)
+report = dict(schemaVersion=1, root='/work', target='staged',
+    baseline=git('rev-parse','HEAD').strip(),
+    changed=git('diff','--cached','--name-only').splitlines())
+{change}
+print(json.dumps(report))
+"#
+        )
+    };
+    let valid = c.report("contour", &report("report['truncated'] = False"));
+    assert_eq!(valid["changed"], json!(["answer"]));
+
+    // Contour 0.5.4 can return an empty changed list for a real staged R edit.
+    for (case, change) in [
+        ("empty changed list", "report['changed'] = []"),
+        ("wrong file", "report['changed'] = ['other']"),
+        ("duplicate file", "report['changed'] += report['changed']"),
+        (
+            "wrong baseline",
+            "report['baseline'] = '0' * len(report['baseline'])",
+        ),
+        ("wrong target", "report['target'] = 'working'"),
+        ("wrong root", "report['root'] = '/other'"),
+        ("wrong schema", "report['schemaVersion'] = 2"),
+        ("partial", "report['truncated'] = True"),
+        ("bad flag", "report['truncated'] = 0"),
+    ] {
+        let result = c.inspect("contour", &c.pin(&report(change)));
+        assert!(!result.status.success(), "accepted {case}");
+        denied(result);
+    }
 }
 
 #[test]
@@ -323,12 +372,20 @@ console.log(process.argv.slice(2).join(" "),readFileSync("answer","utf8").trim()
         "contour",
         r#"
 import {execFileSync} from "node:child_process";
-const diff = execFileSync("git", ["diff","--cached","--name-only"],{encoding:"utf8"});
-console.log(JSON.stringify({diff,argv:process.argv.slice(2)}));
+const git = (...args) => execFileSync("git", args, {encoding:"utf8"});
+const diff = git("diff","--cached","--name-only");
+const baseline = git("rev-parse","HEAD").trim();
+const changed = diff.split("\n").filter(Boolean);
+console.log(JSON.stringify({schemaVersion:1,root:process.cwd(),target:"staged",baseline,
+    changed,truncated:false,diff,argv:process.argv.slice(2)}));
 "#,
     );
+    let baseline = report["baseline"].as_str().unwrap();
+    assert_ne!(baseline, c.verified.proposal().base.head.as_str());
     assert_eq!(
         report,
-        json!({"diff":"answer\n","argv":["review","--root","/work","--json","--max-tokens","1000"]})
+        json!({"schemaVersion":1,"root":"/work","target":"staged","baseline":baseline,
+            "changed":["answer"],"truncated":false,"diff":"answer\n",
+            "argv":["review","--root","/work","--json","--max-tokens","1000"]})
     );
 }
