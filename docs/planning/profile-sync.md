@@ -234,9 +234,18 @@ success. [Process tests](../../apps/cli/tests/profile/sandbox.rs) cover scans of
 generated projects, unchanged retries, stale updates, pending receipts,
 local edits, skill-only changes and rollback of both files. An offline
 exercise read each generated skill through Kaji's catalog and checked
-that a user-only skill stayed out of its prompt. A separate check used the generated
-arguments to start Kaji in a synthetic workspace and read one approved
-file through MCP. The [Codex project pilot](../releases/profiles.md#codex-project-pilot)
+that a user-only skill stayed out of its prompt.
+
+The [registration test](../../apps/cli/tests/mcp/registration.rs) reads
+the command and arguments from each published Claude Code, Codex,
+OpenCode V2 and Pi configuration. For each format it starts a fresh Kaji
+MCP process in a synthetic checkout after the first apply, after a file
+grant change and after rollback. Each launch must list the expected tool
+and read just the selected source. Rollback also restores the original
+configuration digest. This checks Kaji's generated registrations without
+running a vendor client.
+
+The [Codex project pilot](../releases/profiles.md#codex-project-pilot)
 also launched one installed build in fresh processes for a staged change and
 rollback. Automatic activation, live reload, existing-install recovery, skill
 discovery across clients, role limits and hook behavior still need qualification.
